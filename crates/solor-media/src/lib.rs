@@ -18,6 +18,8 @@ pub mod system_controls;
 #[cfg(feature = "video")]
 mod video;
 #[cfg(feature = "video")]
-pub use solor_media_core::{VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession};
+pub use solor_media_core::{
+    SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession,
+};
 #[cfg(feature = "video")]
-pub use video::{VideoPlayback, VideoPlayer, VideoUpdates, video_container};
+pub use video::{VideoPlayback, VideoPlayer, VideoSourceId, VideoUpdates, video_container};

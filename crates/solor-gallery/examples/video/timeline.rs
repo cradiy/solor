@@ -1,11 +1,30 @@
 use super::player::ACCENT;
 use solor::{
-    Context, Div, SharedString, Signal, Styled, div,
+    Div, SharedString, Signal, Styled, div,
     layout::{Origin, Size},
-    pointer::PointerEvent,
+    pointer::{PointerEvent, PointerId},
     px, rgb,
 };
-use solor_media::VideoPlayer;
+use solor_media::{SeekMode, VideoPlayer, VideoSourceId};
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Drag {
+    source: VideoSourceId,
+    pointer: PointerId,
+    duration: Duration,
+    fraction: f32,
+}
+
+impl Drag {
+    fn seek(self, player: &VideoPlayer, mode: SeekMode) -> anyhow::Result<()> {
+        player.seek_if_current(
+            self.source,
+            self.duration.mul_f64(f64::from(self.fraction)),
+            mode,
+        )
+    }
+}
 
 fn fraction(event: &PointerEvent) -> f32 {
     let width = event.content_size().width.get();
@@ -13,12 +32,14 @@ fn fraction(event: &PointerEvent) -> f32 {
 }
 
 pub(super) fn rail(
-    cx: &mut Context<'_>,
+    drag: Signal<Option<Drag>>,
+    seek_range: Signal<Option<(VideoSourceId, Duration)>>,
     player: VideoPlayer,
     progress: Signal<f32>,
     status: Signal<SharedString>,
 ) -> Div {
-    let drag = cx.signal(None);
+    let preview = player.clone();
+    let begin = player.clone();
     div()
         .h(px(26.))
         .cursor_pointer()
@@ -35,7 +56,7 @@ pub(super) fn rail(
             cx.fill_rounded_rect(offset, size, px(2.), rgb(0x47514c))?;
             let fraction = cx
                 .read(drag)?
-                .map(|(_, value)| value)
+                .map(|d| d.fraction)
                 .unwrap_or(*cx.read(progress)?);
             let played = length * fraction;
             cx.fill_rounded_rect(
@@ -56,40 +77,60 @@ pub(super) fn rail(
                 ACCENT,
             )
         })
-        .on_pointer_down({
-            let player = player.clone();
-            move |e, cx| {
-                let playback = player.playback();
-                if e.is_primary_action()
-                    && playback.seekable == Some(true)
-                    && playback.duration.is_some()
-                    && cx.read(drag)?.is_none()
-                {
-                    cx.capture_pointer();
-                    cx.set(drag, Some((e.pointer_id(), fraction(e))))?;
+        .on_pointer_down(move |e, cx| {
+            if e.is_primary_action()
+                && let Some((source, duration)) = *cx.read(seek_range)?
+                && cx.read(drag)?.is_none()
+            {
+                cx.capture_pointer();
+                let next = Drag {
+                    source,
+                    pointer: e.pointer_id(),
+                    duration,
+                    fraction: fraction(e),
+                };
+                cx.set(drag, Some(next))?;
+                if let Err(error) = next.seek(&begin, SeekMode::Preview) {
+                    cx.set(status, error.to_string().into())?;
                 }
-                Ok(())
             }
+            Ok(())
         })
         .on_pointer_move(move |e, cx| {
-            if cx.read(drag)?.is_some_and(|(id, _)| id == e.pointer_id()) {
-                cx.set(drag, Some((e.pointer_id(), fraction(e))))?;
+            if let Some(d) = *cx.read(drag)?
+                && d.pointer == e.pointer_id()
+            {
+                let next = Drag {
+                    fraction: fraction(e),
+                    ..d
+                };
+                if next != d {
+                    cx.set(drag, Some(next))?;
+                    if let Err(error) = next.seek(&preview, SeekMode::Preview) {
+                        cx.set(status, error.to_string().into())?;
+                    }
+                }
             }
             Ok(())
         })
         .on_pointer_up(move |e, cx| {
-            if e.is_primary_action() && cx.read(drag)?.is_some_and(|(id, _)| id == e.pointer_id()) {
+            if e.is_primary_action()
+                && let Some(d) = *cx.read(drag)?
+                && d.pointer == e.pointer_id()
+            {
                 cx.set(drag, None)?;
-                if let Some(end) = player.playback().duration
-                    && let Err(error) = player.seek(end.mul_f64(fraction(e) as f64))
-                {
+                let end = Drag {
+                    fraction: fraction(e),
+                    ..d
+                };
+                if let Err(error) = end.seek(&player, SeekMode::Accurate) {
                     cx.set(status, error.to_string().into())?;
                 }
             }
             Ok(())
         })
         .on_pointer_cancel(move |id, cx| {
-            if cx.read(drag)?.is_some_and(|(owner, _)| owner == id) {
+            if cx.read(drag)?.is_some_and(|d| d.pointer == id) {
                 cx.set(drag, None)?;
             }
             Ok(())

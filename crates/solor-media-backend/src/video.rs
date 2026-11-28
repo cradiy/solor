@@ -2,7 +2,8 @@ use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
 use gst_video::prelude::*;
 use solor_media_core::{
-    MediaSource, PlaybackState, VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession,
+    MediaSource, PlaybackState, SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
+    VideoSession,
 };
 use std::{
     sync::{
@@ -75,14 +76,20 @@ impl VideoBackend for SystemVideoBackend {
         let weak = player.downgrade();
         let ended = Arc::new(AtomicBool::new(false));
         let eos = ended.clone();
+        let video_sink = sink.downgrade();
         bus.set_sync_handler(move |_, message| {
             let state = match message.view() {
                 gst::MessageView::Error(error) => {
                     Some(PlaybackState::Failed(error.error().to_string()))
                 }
-                gst::MessageView::Eos(_) => {
-                    eos.store(true, Ordering::Release);
-                    Some(PlaybackState::Ended)
+                gst::MessageView::Eos(_) => Some(PlaybackState::Ended),
+                gst::MessageView::StepDone(done)
+                    if video_sink
+                        .upgrade()
+                        .is_some_and(|sink| message.src() == Some(sink.upcast_ref())) =>
+                {
+                    let (_, _, _, _, _, at_end) = done.get();
+                    at_end.then_some(PlaybackState::Ended)
                 }
                 gst::MessageView::StateChanged(change)
                     if weak
@@ -90,7 +97,9 @@ impl VideoBackend for SystemVideoBackend {
                         .is_some_and(|p| message.src() == Some(p.upcast_ref())) =>
                 {
                     match change.current() {
-                        gst::State::Paused => Some(PlaybackState::Paused),
+                        gst::State::Paused if !eos.load(Ordering::Acquire) => {
+                            Some(PlaybackState::Paused)
+                        }
                         gst::State::Playing => Some(PlaybackState::Playing),
                         _ => None,
                     }
@@ -98,18 +107,16 @@ impl VideoBackend for SystemVideoBackend {
                 _ => None,
             };
             if let Some(state) = state {
+                if state == PlaybackState::Ended {
+                    eos.store(true, Ordering::Release);
+                }
                 notify(VideoEvent::State(state));
             }
             gst::BusSyncReply::Drop
         });
         let session = Session { player, ended };
         session.player.set_state(gst::State::Paused)?;
-        let (result, state, _) = session.player.state(gst::ClockTime::from_seconds(10));
-        ensure!(
-            result.context("prepare video")? != gst::StateChangeSuccess::NoPreroll,
-            "video source does not support paused preroll"
-        );
-        ensure!(state == gst::State::Paused, "timed out preparing video");
+        session.wait_paused()?;
         ensure!(
             session.player.property::<i32>("n-video") > 0,
             "source has no video stream"
@@ -225,6 +232,22 @@ struct Session {
     ended: Arc<AtomicBool>,
 }
 
+impl Session {
+    fn wait_paused(&self) -> Result<()> {
+        let (result, state, _) = self.player.state(gst::ClockTime::from_seconds(10));
+        let change = result.context("wait for paused video")?;
+        ensure!(
+            change != gst::StateChangeSuccess::NoPreroll,
+            "video source does not support paused preroll"
+        );
+        ensure!(
+            change == gst::StateChangeSuccess::Success && state == gst::State::Paused,
+            "timed out waiting for paused video"
+        );
+        Ok(())
+    }
+}
+
 impl VideoSession for Session {
     fn set_volume(&mut self, volume: f32) {
         self.player.set_property("volume", f64::from(volume));
@@ -244,7 +267,7 @@ impl VideoSession for Session {
     fn play(&mut self) -> Result<()> {
         if self.ended.load(Ordering::Acquire) {
             if self.is_seekable() {
-                self.seek(Duration::ZERO)?;
+                self.seek(Duration::ZERO, SeekMode::Accurate)?;
             } else {
                 self.player.set_state(gst::State::Ready)?;
                 self.ended.store(false, Ordering::Release);
@@ -257,11 +280,29 @@ impl VideoSession for Session {
         self.player.set_state(gst::State::Paused)?;
         Ok(())
     }
-    fn seek(&mut self, position: Duration) -> Result<()> {
+    fn next_frame(&mut self) -> Result<()> {
+        if self.ended.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.pause()?;
+        self.wait_paused()?;
+        let step = gst::event::Step::new(gst::format::Buffers::from_u64(1), 1.0, true, false);
+        ensure!(
+            self.player.send_event(step),
+            "video pipeline rejected frame step"
+        );
+        self.wait_paused()
+    }
+
+    fn seek(&mut self, position: Duration, mode: SeekMode) -> Result<()> {
         let time = gst::ClockTime::try_from(position)?;
-        self.player
-            .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, time)?;
+        let flags = match mode {
+            SeekMode::Accurate => gst::SeekFlags::ACCURATE,
+            SeekMode::Preview => gst::SeekFlags::KEY_UNIT,
+        };
         self.ended.store(false, Ordering::Release);
+        self.player
+            .seek_simple(gst::SeekFlags::FLUSH | flags, time)?;
         Ok(())
     }
 }

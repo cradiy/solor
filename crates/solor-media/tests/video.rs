@@ -1,13 +1,20 @@
 //! Late decoder output during source replacement.
 use anyhow::Result;
 use solor_media::{
-    MediaSource, PlaybackState, VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoPlayer,
-    VideoSession,
+    MediaSource, PlaybackState, SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
+    VideoPlayer, VideoSession,
 };
 use std::{sync::mpsc, time::Duration};
 
-struct Backend(mpsc::Sender<(VideoObserver, mpsc::Receiver<f32>)>);
-struct Session(mpsc::Sender<f32>);
+#[derive(Debug, PartialEq)]
+enum Output {
+    Gain(f32),
+    Seek(Duration, SeekMode),
+    NextFrame,
+}
+
+struct Backend(mpsc::SyncSender<(VideoObserver, mpsc::Receiver<Output>)>);
+struct Session(mpsc::Sender<Output>);
 
 impl VideoBackend for Backend {
     fn open(&mut self, _: &MediaSource, notify: VideoObserver) -> Result<Box<dyn VideoSession>> {
@@ -21,7 +28,7 @@ impl VideoBackend for Backend {
 
 impl VideoSession for Session {
     fn set_volume(&mut self, gain: f32) {
-        let _ = self.0.send(gain);
+        let _ = self.0.send(Output::Gain(gain));
     }
     fn play(&mut self) -> Result<()> {
         Ok(())
@@ -29,7 +36,12 @@ impl VideoSession for Session {
     fn pause(&mut self) -> Result<()> {
         Ok(())
     }
-    fn seek(&mut self, _: Duration) -> Result<()> {
+    fn next_frame(&mut self) -> Result<()> {
+        self.0.send(Output::NextFrame)?;
+        Ok(())
+    }
+    fn seek(&mut self, time: Duration, mode: SeekMode) -> Result<()> {
+        self.0.send(Output::Seek(time, mode))?;
         Ok(())
     }
 }
@@ -37,21 +49,53 @@ impl VideoSession for Session {
 #[test]
 fn mute_survives_source_replacement_and_restores_the_selected_gain() -> Result<()> {
     let wait = Duration::from_secs(3);
-    let (opened, sessions) = mpsc::channel();
+    let (opened, sessions) = mpsc::sync_channel(0);
     let player = VideoPlayer::new(Backend(opened))?;
     player.set_volume(0.35)?;
     player.open("first")?;
-    let (_, gain) = sessions.recv_timeout(wait)?;
-    assert_eq!(gain.recv_timeout(wait)?, 0.35);
+    let (_, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.35));
     player.set_muted(true)?;
-    assert_eq!(gain.recv_timeout(wait)?, 0.0);
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.0));
 
     player.open("second")?;
-    let (_, gain) = sessions.recv_timeout(wait)?;
-    assert_eq!(gain.recv_timeout(wait)?, 0.0);
+    let (_, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.0));
     assert_eq!(player.playback().volume, 0.35);
     player.set_muted(false)?;
-    assert_eq!(gain.recv_timeout(wait)?, 0.35);
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.35));
+    Ok(())
+}
+
+#[test]
+fn queued_scrubs_keep_the_latest_preview_and_preserve_the_release_position() -> Result<()> {
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let id = player.playback().source_id.unwrap();
+    let release = Duration::from_secs(2);
+    for ms in 0..1000 {
+        player.seek_if_current(id, Duration::from_millis(ms), SeekMode::Preview)?;
+    }
+    player.seek_if_current(id, release, SeekMode::Accurate)?;
+    player.next_frame()?;
+    for ms in 0..1000 {
+        player.seek_if_current(id, Duration::from_millis(ms), SeekMode::Preview)?;
+    }
+
+    // Accept the session only after both gestures have reached the playback queue.
+    let wait = Duration::from_secs(3);
+    let (_, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(1.0));
+    assert_eq!(
+        output.recv_timeout(wait)?,
+        Output::Seek(release, SeekMode::Accurate)
+    );
+    assert_eq!(output.recv_timeout(wait)?, Output::NextFrame);
+    assert_eq!(
+        output.recv_timeout(wait)?,
+        Output::Seek(Duration::from_millis(999), SeekMode::Preview)
+    );
     Ok(())
 }
 
@@ -66,7 +110,7 @@ fn frame(red: u8) -> VideoEvent {
 
 #[test]
 fn replacement_retires_frames_and_errors_from_the_previous_decoder() -> Result<()> {
-    let (opened, sessions) = mpsc::channel();
+    let (opened, sessions) = mpsc::sync_channel(0);
     let player = VideoPlayer::new(Backend(opened))?;
     player.open("first")?;
     let (first, _) = sessions.recv_timeout(Duration::from_secs(3))?;
@@ -97,7 +141,7 @@ fn mounted_player_updates_beneath_an_overlay_that_spans_the_letterbox() -> Resul
     use solor_media::video_container;
     use std::{cell::Cell, rc::Rc, task::Waker};
 
-    let (opened, sessions) = mpsc::channel();
+    let (opened, sessions) = mpsc::sync_channel(0);
     let player = VideoPlayer::new(Backend(opened))?;
     player.open("clip")?;
     let (notify, _) = sessions.recv_timeout(Duration::from_secs(3))?;

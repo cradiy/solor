@@ -35,6 +35,15 @@ pub trait VideoBackend {
     ) -> Result<Box<dyn VideoSession>>;
 }
 
+/// How a video seek chooses the frame to display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekMode {
+    /// Decode to the requested presentation time.
+    Accurate,
+    /// Use a nearby keyframe for interactive scrubbing.
+    Preview,
+}
+
 /// Controls one video source and its accompanying audio on a common clock.
 pub trait VideoSession {
     /// Whether this source accepts time-based seeks.
@@ -54,6 +63,8 @@ pub trait VideoSession {
     fn play(&mut self) -> Result<()>;
     /// Pauses at the current position.
     fn pause(&mut self) -> Result<()>;
+    /// Pauses and advances to the next decoded video frame, retaining the last frame at end of stream.
+    fn next_frame(&mut self) -> Result<()>;
     /// Seeks to a presentation time, updating the displayed frame even while paused.
-    fn seek(&mut self, position: Duration) -> Result<()>;
+    fn seek(&mut self, position: Duration, mode: SeekMode) -> Result<()>;
 }

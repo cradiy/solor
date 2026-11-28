@@ -4,16 +4,39 @@ pub use view::video_container;
 use anyhow::{Result, anyhow, ensure};
 use event_listener::Event;
 use solor::{AsyncContext, Context, ImageAsset};
-use solor_media_core::{MediaSource, PlaybackState, VideoBackend, VideoEvent, VideoSession};
+use solor_media_core::{
+    MediaSource, PlaybackState, SeekMode, VideoBackend, VideoEvent, VideoSession,
+};
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    collections::VecDeque,
+    num::NonZeroU64,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::Duration,
 };
 
+/// Identifies one opening of a video, including a reload of the same source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VideoSourceId(NonZeroU64);
+
+impl VideoSourceId {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("video source IDs exhausted");
+        Self(NonZeroU64::new(id).expect("video source IDs start at one"))
+    }
+}
+
 /// The latest displayable frame and transport state of a video player.
 #[derive(Clone, Debug)]
 pub struct VideoPlayback {
+    /// The current opening, or none before the first source is selected.
+    pub source_id: Option<VideoSourceId>,
     /// State reported by the selected session.
     pub state: PlaybackState,
     /// Linear audio volume from zero to one, retained while muted.
@@ -38,7 +61,8 @@ impl VideoPlayback {
 }
 
 struct Status {
-    generation: u64,
+    source: Option<Arc<MediaSource>>,
+    commands: VecDeque<(VideoSourceId, Command)>,
     revision: u64,
     closed: bool,
     playback: VideoPlayback,
@@ -47,12 +71,13 @@ struct Status {
 struct Shared {
     status: Mutex<Status>,
     changed: Event,
+    ready: Condvar,
 }
 
 impl Shared {
-    fn publish(&self, generation: u64, event: VideoEvent) {
+    fn publish(&self, id: VideoSourceId, event: VideoEvent) {
         match event {
-            VideoEvent::State(state) => self.update(generation, |snapshot| {
+            VideoEvent::State(state) => self.update(id, |snapshot| {
                 if state == snapshot.state {
                     return false;
                 }
@@ -61,13 +86,13 @@ impl Shared {
             }),
             VideoEvent::Frame(frame) => {
                 match ImageAsset::from_rgba8(frame.width, frame.height, frame.rgba) {
-                    Ok(image) => self.update(generation, |snapshot| {
+                    Ok(image) => self.update(id, |snapshot| {
                         snapshot.frame = Some(image);
                         snapshot.timestamp = frame.timestamp;
                         true
                     }),
                     Err(error) => self.publish(
-                        generation,
+                        id,
                         VideoEvent::State(PlaybackState::Failed(error.to_string())),
                     ),
                 }
@@ -75,10 +100,10 @@ impl Shared {
         }
     }
 
-    fn update(&self, generation: u64, apply: impl FnOnce(&mut VideoPlayback) -> bool) {
+    fn update(&self, id: VideoSourceId, apply: impl FnOnce(&mut VideoPlayback) -> bool) {
         let mut status = self.status.lock().unwrap();
         if status.closed
-            || status.generation != generation
+            || status.playback.source_id != Some(id)
             || matches!(status.playback.state, PlaybackState::Failed(_))
             || !apply(&mut status.playback)
         {
@@ -91,21 +116,26 @@ impl Shared {
 }
 
 enum Command {
-    Open(MediaSource),
+    Open(Arc<MediaSource>),
     Play,
     Pause,
-    Seek(Duration),
+    NextFrame,
+    Seek(Duration, SeekMode),
     Volume,
 }
 
 struct Controller {
     shared: Arc<Shared>,
-    commands: mpsc::SyncSender<(u64, Command)>,
+    worker: thread::JoinHandle<()>,
 }
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        self.shared.status.lock().unwrap().closed = true;
+        let mut status = self.shared.status.lock().unwrap();
+        status.closed = true;
+        status.commands.clear();
+        drop(status);
+        self.shared.ready.notify_one();
         self.shared.changed.notify(usize::MAX);
     }
 }
@@ -119,10 +149,12 @@ impl VideoPlayer {
     pub fn new(backend: impl VideoBackend + Send + 'static) -> Result<Self> {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status {
-                generation: 0,
+                source: None,
+                commands: VecDeque::new(),
                 revision: 0,
                 closed: false,
                 playback: VideoPlayback {
+                    source_id: None,
                     state: PlaybackState::Idle,
                     volume: 1.0,
                     muted: false,
@@ -133,22 +165,35 @@ impl VideoPlayer {
                 },
             }),
             changed: Event::new(),
+            ready: Condvar::new(),
         });
-        let (commands, receiver) = mpsc::sync_channel(32);
-        let worker = shared.clone();
-        thread::Builder::new()
+        let state = shared.clone();
+        let worker = thread::Builder::new()
             .name("solor-video".into())
-            .spawn(move || run(backend, receiver, worker))?;
-        Ok(Self(Arc::new(Controller { shared, commands })))
+            .spawn(move || run(backend, state))?;
+        Ok(Self(Arc::new(Controller { shared, worker })))
     }
 
     /// Replaces the displayed source and prepares its first frame paused.
     pub fn open(&self, source: impl Into<MediaSource>) -> Result<()> {
+        self.prepare(Some(Arc::new(source.into())))
+    }
+
+    /// Reopens the current source with its original request and pauses at the first frame.
+    pub fn reload(&self) -> Result<()> {
+        self.prepare(None)
+    }
+
+    fn prepare(&self, source: Option<Arc<MediaSource>>) -> Result<()> {
         let mut status = self.0.shared.status.lock().unwrap();
-        let generation = status.generation + 1;
-        self.send(generation, Command::Open(source.into()))?;
-        status.generation = generation;
+        let source = source
+            .or_else(|| status.source.clone())
+            .ok_or_else(|| anyhow!("no video source is open"))?;
+        let id = VideoSourceId::new();
+        self.send(&mut status, id, Command::Open(source.clone()))?;
+        status.source = Some(source);
         status.playback = VideoPlayback {
+            source_id: Some(id),
             state: PlaybackState::Loading,
             volume: status.playback.volume,
             muted: status.playback.muted,
@@ -165,15 +210,30 @@ impl VideoPlayer {
 
     /// Starts or resumes the selected video.
     pub fn play(&self) -> Result<()> {
-        self.transport(Command::Play)
+        self.transport(None, Command::Play)
     }
     /// Pauses on the current frame.
     pub fn pause(&self) -> Result<()> {
-        self.transport(Command::Pause)
+        self.transport(None, Command::Pause)
     }
+    /// Pauses playback and advances to the next decoded video frame.
+    pub fn next_frame(&self) -> Result<()> {
+        self.transport(None, Command::NextFrame)
+    }
+
     /// Requests a new presentation time, including while paused.
     pub fn seek(&self, position: Duration) -> Result<()> {
-        self.transport(Command::Seek(position))
+        self.transport(None, Command::Seek(position, SeekMode::Accurate))
+    }
+
+    /// Seeks only if this opening is still current when the command is submitted.
+    pub fn seek_if_current(
+        &self,
+        source: VideoSourceId,
+        position: Duration,
+        mode: SeekMode,
+    ) -> Result<()> {
+        self.transport(Some(source), Command::Seek(position, mode))
     }
 
     /// Sets linear volume from zero to one and unmutes the player.
@@ -196,8 +256,10 @@ impl VideoPlayer {
         if (volume, muted) == (status.playback.volume, status.playback.muted) {
             return Ok(());
         }
-        if status.generation != 0 && !matches!(status.playback.state, PlaybackState::Failed(_)) {
-            self.send(status.generation, Command::Volume)?;
+        if let Some(id) = status.playback.source_id
+            && !matches!(status.playback.state, PlaybackState::Failed(_))
+        {
+            self.send(&mut status, id, Command::Volume)?;
         }
         status.playback.volume = volume;
         status.playback.muted = muted;
@@ -207,26 +269,44 @@ impl VideoPlayer {
         Ok(())
     }
 
-    fn transport(&self, command: Command) -> Result<()> {
-        let status = self.0.shared.status.lock().unwrap();
-        ensure!(status.generation != 0, "no video source is open");
+    fn transport(&self, expected: Option<VideoSourceId>, command: Command) -> Result<()> {
+        let mut status = self.0.shared.status.lock().unwrap();
+        if expected.is_some() && expected != status.playback.source_id {
+            return Ok(());
+        }
+        let id = status
+            .playback
+            .source_id
+            .ok_or_else(|| anyhow!("no video source is open"))?;
         if let PlaybackState::Failed(error) = &status.playback.state {
             anyhow::bail!("{error}");
         }
-        if matches!(command, Command::Seek(_)) {
+        if matches!(command, Command::Seek(..)) {
             ensure!(
                 status.playback.seekable != Some(false),
                 "source is not seekable"
             );
         }
-        self.send(status.generation, command)
+        self.send(&mut status, id, command)
     }
 
-    fn send(&self, generation: u64, command: Command) -> Result<()> {
-        self.0
-            .commands
-            .try_send((generation, command))
-            .map_err(|err| anyhow!("video command: {err}"))
+    fn send(&self, status: &mut Status, id: VideoSourceId, command: Command) -> Result<()> {
+        ensure!(
+            !self.0.worker.is_finished(),
+            "video playback worker stopped"
+        );
+        if matches!(command, Command::Seek(..))
+            && let Some((source, tail @ Command::Seek(_, SeekMode::Preview))) =
+                status.commands.back_mut()
+            && *source == id
+        {
+            *tail = command;
+            return Ok(());
+        }
+        ensure!(status.commands.len() < 32, "video command queue is full");
+        status.commands.push_back((id, command));
+        self.0.shared.ready.notify_one();
+        Ok(())
     }
 
     /// Reads the latest frame and transport state.
@@ -284,39 +364,40 @@ impl VideoUpdates {
     }
 }
 
-fn run(
-    mut backend: impl VideoBackend,
-    commands: mpsc::Receiver<(u64, Command)>,
-    shared: Arc<Shared>,
-) {
+fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
     let mut session: Option<Box<dyn VideoSession>> = None;
-    for (generation, command) in commands {
-        let volume = {
+    loop {
+        let (id, command, volume) = {
             let status = shared.status.lock().unwrap();
+            let mut status = shared
+                .ready
+                .wait_while(status, |s| s.commands.is_empty() && !s.closed)
+                .unwrap();
             if status.closed {
                 break;
             }
-            if status.generation != generation
+            let (id, command) = status
+                .commands
+                .pop_front()
+                .expect("worker woke with a command");
+            if status.playback.source_id != Some(id)
                 || matches!(status.playback.state, PlaybackState::Failed(_))
             {
                 continue;
             }
-            status.playback.effective_volume()
+            (id, command, status.playback.effective_volume())
         };
         let result = match (command, session.as_mut()) {
             (Command::Open(source), _) => {
                 drop(session.take());
                 let target = shared.clone();
                 backend
-                    .open(
-                        &source,
-                        Arc::new(move |event| target.publish(generation, event)),
-                    )
+                    .open(&source, Arc::new(move |event| target.publish(id, event)))
                     .map(|mut opened| {
                         opened.set_volume(volume);
                         let duration = opened.duration();
                         let seekable = opened.is_seekable();
-                        shared.update(generation, |snapshot| {
+                        shared.update(id, |snapshot| {
                             snapshot.duration = duration;
                             snapshot.seekable = Some(seekable);
                             true
@@ -330,13 +411,14 @@ fn run(
             }
             (Command::Play, Some(s)) => s.play(),
             (Command::Pause, Some(s)) => s.pause(),
-            (Command::Seek(position), Some(s)) if s.is_seekable() => s.seek(position),
-            (Command::Seek(_), Some(_)) => continue,
+            (Command::NextFrame, Some(s)) => s.next_frame(),
+            (Command::Seek(position, mode), Some(s)) if s.is_seekable() => s.seek(position, mode),
+            (Command::Seek(..), Some(_)) => continue,
             (_, None) => continue,
         };
         if let Err(error) = result {
             shared.publish(
-                generation,
+                id,
                 VideoEvent::State(PlaybackState::Failed(format!("{error:#}"))),
             );
             drop(session.take());

@@ -5,7 +5,7 @@ use solor::{
     Context, Div, Fill, IntoElement, Rgba, SharedString, Styled, Ui, component, div, px, rgb, svg,
     text,
 };
-use solor_media::{MediaSource, PlaybackState, Url, VideoPlayer, video_container};
+use solor_media::{MediaSource, PlaybackState, SeekMode, Url, VideoPlayer, video_container};
 use solor_media_backend::SystemVideoBackend;
 use solor_platform::{FilePickerOptions, WindowOptions, current_platform, pick_path};
 use std::path::PathBuf;
@@ -18,6 +18,7 @@ const MUTED: Rgba = rgb(0xa4afab);
 const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4.8a1 1 0 0 1 1.5-.86l12 7.2a1 1 0 0 1 0 1.72l-12 7.2A1 1 0 0 1 7 19.2z"/></svg>"#;
 const PAUSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1.3"/><rect x="14" y="4" width="5" height="16" rx="1.3"/></svg>"#;
 const SPEAKER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z"/><path d="M16 8q4 4 0 8m2-11q7 7 0 14" fill="none" stroke="black" stroke-width="1.7"/></svg>"#;
+const NEXT_FRAME: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 4.5v15l11-7.5z"/><rect x="17" y="4" width="2" height="16" rx="1"/></svg>"#;
 const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="1.7" stroke-linejoin="round" d="M3 18V6a1 1 0 0 1 1-1h5l2.5 3H19a1 1 0 0 1 1 1v2M3 18l3-7h16l-3 8H4z"/></svg>"#;
 const FILM: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="black" stroke-width="1.5"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16m10-16v16M2 9h5m-5 6h5m10-6h5m-5 6h5"/></g></svg>"#;
 
@@ -86,9 +87,13 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
         let playing = cx.signal(false);
         let paused = cx.signal(true);
         let vacant = cx.signal(true);
+        let failed = cx.signal(false);
         let elapsed = cx.signal(SharedString::from("0:00"));
         let total = cx.signal(SharedString::from("–:––"));
         let progress = cx.signal(0_f32);
+        let drag = cx.signal(None);
+        let seek_range = cx.signal(None);
+        let mut last_range = None;
         let volume_label = cx.signal(SharedString::from("100%"));
         let mut last_output = None;
         let mut times = None;
@@ -103,7 +108,18 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
                 cx.set(volume_label, label)?;
                 last_output = Some(output);
             }
-            cx.set(vacant, s.frame.is_none())?;
+            let error = matches!(s.state, PlaybackState::Failed(_));
+            let range = s
+                .source_id
+                .zip(s.duration)
+                .filter(|_| !error && s.seekable == Some(true));
+            if range != last_range {
+                cx.set(seek_range, range)?;
+                cx.set(drag, None)?;
+                last_range = range;
+            }
+            cx.set(failed, error)?;
+            cx.set(vacant, s.frame.is_none() && !error)?;
             let running = s.state == PlaybackState::Playing;
             cx.set(playing, running)?;
             cx.set(paused, !running)?;
@@ -136,6 +152,23 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
             cx.set(progress, fraction)
         });
 
+        let retry_player = player.clone();
+        let retry = move || {
+            let player = retry_player.clone();
+            component(move |cx| {
+                surface(cx, rgb(0x27312e), rgb(0x35433d))
+                    .px(px(16.))
+                    .h(px(36.))
+                    .rounded_full()
+                    .child(text("Retry").whitespace_nowrap())
+                    .on_click(move |cx| {
+                        if let Err(error) = player.reload() {
+                            cx.set(status, error.to_string().into())?;
+                        }
+                        Ok(())
+                    })
+            })
+        };
         let transport = player.clone();
         let toggle = surface(cx, ACCENT, rgb(0xcdfcde))
             .rounded_full()
@@ -178,6 +211,20 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
                 }
                 Ok(())
             });
+        let advance = player.clone();
+        let next_frame = surface(cx, rgb(0x19201d), rgb(0x35433d))
+            .size(px(36.))
+            .rounded_full()
+            .tooltip("Pause and advance one frame")
+            .child(svg(NEXT_FRAME).size(px(18.)))
+            .on_click(move |cx| {
+                if advance.playback().frame.is_some()
+                    && let Err(error) = advance.next_frame()
+                {
+                    cx.set(status, error.to_string().into())?;
+                }
+                Ok(())
+            });
         let skip = player.clone();
         let step = surface(cx, rgb(0x19201d), rgb(0x35433d))
             .w(px(42.))
@@ -193,12 +240,14 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
             .on_click(move |cx| {
                 let snapshot = skip.playback();
                 if snapshot.seekable == Some(true)
-                    && let Some(time) = snapshot.timestamp
+                    && let (Some(source), Some(time)) = (snapshot.source_id, snapshot.timestamp)
                 {
                     let next = time.saturating_add(std::time::Duration::from_secs(1));
-                    if let Err(error) =
-                        skip.seek(snapshot.duration.map_or(next, |end| end.min(next)))
-                    {
+                    if let Err(error) = skip.seek_if_current(
+                        source,
+                        snapshot.duration.map_or(next, |end| end.min(next)),
+                        SeekMode::Accurate,
+                    ) {
                         cx.set(status, error.to_string().into())?;
                     }
                 }
@@ -247,7 +296,8 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .child_when(vacant, || svg(FILM).size(px(52.)).text_color(rgb(0x47534c))),
+                    .child_when(vacant, || svg(FILM).size(px(52.)).text_color(rgb(0x47534c)))
+                    .child_when(failed, retry),
             )
             .child(
                 div()
@@ -267,7 +317,9 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
                             .gap(px(12.))
                             .items_center()
                             .child(time_label(elapsed))
-                            .child(timeline::rail(cx, player, progress, status).flex_1())
+                            .child(
+                                timeline::rail(drag, seek_range, player, progress, status).flex_1(),
+                            )
                             .child(time_label(total))
                             .child(sound),
                     )
@@ -277,7 +329,15 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
                             .flex_row()
                             .items_center()
                             .gap(px(12.))
-                            .child(toggle)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .child(toggle)
+                                    .child(next_frame),
+                            )
                             .child(
                                 div()
                                     .flex_1()
