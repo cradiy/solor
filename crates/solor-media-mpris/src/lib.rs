@@ -2,10 +2,11 @@
 #![cfg(target_os = "linux")]
 
 mod artwork;
+mod metadata;
 
 use anyhow::Result;
 use futures_lite::future;
-use mpris_server::{Metadata, PlaybackStatus, Player as DesktopPlayer, TrackId};
+use mpris_server::{PlaybackStatus, Player as DesktopPlayer, TrackId};
 use solor_media::{PlaybackState, Player};
 use std::sync::Arc;
 
@@ -51,37 +52,24 @@ pub async fn serve(player: &Player, bus_name_suffix: &str, identity: &str) -> Re
                 track_number += 1;
                 let id =
                     TrackId::try_from(format!("/org/mpris/MediaPlayer2/track/{track_number}"))?;
-                let title = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy();
-                let mut metadata = Metadata::builder().trackid(id).title(title);
-                let mut embedded = None;
-                if let Some(url) = &playback.artwork {
-                    metadata = metadata.art_url(url.as_str());
-                } else {
-                    let source = path.clone();
-                    match blocking::unblock(move || artwork::embedded_cover(&source)).await {
-                        Ok(cover) => embedded = cover,
-                        Err(error) => log::debug!("Could not read embedded cover: {error:#}"),
-                    }
-                    if !player
-                        .playback()
-                        .path
-                        .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(path, current))
-                    {
-                        let Some(next) = updates.next().await else {
-                            return Ok(());
-                        };
-                        playback = next;
-                        continue;
-                    }
-                    if let Some(cover) = &embedded {
-                        metadata = metadata.art_url(cover.url.as_str());
-                    }
+                let source = path.clone();
+                let artwork = playback.artwork.clone();
+                let (metadata, embedded) =
+                    blocking::unblock(move || metadata::read(&source, id, artwork.as_deref()))
+                        .await;
+                if !player
+                    .playback()
+                    .path
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(path, current))
+                {
+                    let Some(next) = updates.next().await else {
+                        return Ok(());
+                    };
+                    playback = next;
+                    continue;
                 }
-                desktop.set_metadata(metadata.build()).await?;
+                desktop.set_metadata(metadata).await?;
                 track = Some((path.clone(), embedded));
             }
             let status = match playback.state {
