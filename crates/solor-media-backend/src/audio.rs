@@ -4,7 +4,7 @@ mod decode;
 mod metadata;
 #[cfg(feature = "network")]
 use crate::network::HttpReader;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use decode::DecodedAudio;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, source::EmptyCallback};
 use solor_media_core::{
@@ -13,12 +13,16 @@ use solor_media_core::{
 };
 use std::{
     fs::File,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use symphonia::core::io::MediaSource as Input;
 
-/// Plays audio on the default output device. Enable `network` for HTTP(S) sources.
+/// Plays audio on the default output device. Changing speed also changes pitch.
+/// Enable `network` for HTTP(S) sources.
 #[derive(Default)]
 pub struct SystemAudioBackend;
 
@@ -79,26 +83,23 @@ impl Input for HttpReader {
     }
 }
 
-#[derive(Clone)]
-enum Clock {
-    Device,
-    #[cfg(feature = "network")]
-    Stream(buffer::AudioClock),
-}
-impl Clock {
-    fn position(&self, player: &Player) -> Duration {
-        match self {
-            Self::Device => player.get_pos(),
-            #[cfg(feature = "network")]
-            Self::Stream(clock) => clock.position(),
-        }
+#[derive(Clone, Default)]
+struct AudioClock(Arc<AtomicU64>);
+
+impl AudioClock {
+    fn position(&self) -> Duration {
+        Duration::from_secs_f64(f64::from_bits(self.0.load(Ordering::Relaxed)))
+    }
+
+    fn publish(&self, seconds: f64) {
+        self.0.store(seconds.to_bits(), Ordering::Relaxed);
     }
 }
 
 struct Audio {
     samples: Box<dyn Source + Send>,
     seekable: bool,
-    clock: Clock,
+    clock: AudioClock,
     failure: Arc<Mutex<Option<String>>>,
 }
 
@@ -132,13 +133,18 @@ fn prepare(
         matches!(source, MediaSource::File(_)),
     )
     .context("decode audio")?;
-    let (samples, clock): (Box<dyn Source + Send>, _) = match source {
+    let clock = AudioClock::default();
+    let samples: Box<dyn Source + Send> = match source {
         #[cfg(feature = "network")]
-        MediaSource::Url(_) => {
-            let (buffered, clock) = buffer::BufferedAudio::new(decoded)?;
-            (Box::new(buffered), Clock::Stream(clock))
+        MediaSource::Url(_) => Box::new(buffer::BufferedAudio::new(decoded, clock.clone())?),
+        _ => {
+            let clock = clock.clone();
+            Box::new(
+                decoded.periodic_access(Duration::from_millis(5), move |source| {
+                    clock.publish(source.position_seconds());
+                }),
+            )
         }
-        _ => (Box::new(decoded), Clock::Device),
     };
     Ok(Audio {
         samples,
@@ -157,7 +163,7 @@ struct Session {
     metadata: Arc<TrackMetadata>,
     source: MediaSource,
     seekable: bool,
-    clock: Clock,
+    clock: AudioClock,
     player: Player,
     duration: Option<Duration>,
     offset: Duration,
@@ -204,9 +210,7 @@ impl AudioSession for Session {
             PlaybackState::Ended if self.duration.is_some() => self.duration?,
             PlaybackState::Stopped => Duration::ZERO,
             _ => {
-                let position = self
-                    .offset
-                    .saturating_add(self.clock.position(&self.player));
+                let position = self.offset.saturating_add(self.clock.position());
                 self.duration.map_or(position, |end| position.min(end))
             }
         };
@@ -215,6 +219,19 @@ impl AudioSession for Session {
             seekable: self.seekable,
             duration: self.duration,
         })
+    }
+
+    fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
+        0.25..=4.0
+    }
+
+    fn set_playback_rate(&mut self, rate: f64) -> Result<()> {
+        ensure!(
+            self.playback_rate_range().contains(&rate),
+            "unsupported playback rate {rate}"
+        );
+        self.player.set_speed(rate as f32);
+        Ok(())
     }
 
     fn set_volume(&mut self, volume: f32) {
@@ -291,10 +308,12 @@ impl Session {
         self.clock = audio.clock.clone();
         self.seekable = audio.seekable;
         let volume = self.player.volume();
+        let speed = self.player.speed();
         self.offset = position;
         self.player.stop();
         self.player = queue(&self.device, audio, &self.transport, revision, &self.notify);
         self.player.set_volume(volume);
+        self.player.set_speed(speed);
         if playing {
             self.player.play();
         }

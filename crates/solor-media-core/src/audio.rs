@@ -27,6 +27,17 @@ pub trait AudioSession {
         None
     }
 
+    /// Positive playback speeds supported by this opening, including normal speed.
+    fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
+        1.0..=1.0
+    }
+
+    /// Changes playback speed at the current position without starting or pausing playback.
+    fn set_playback_rate(&mut self, rate: f64) -> Result<()> {
+        anyhow::ensure!(rate == 1.0, "playback rate is fixed");
+        Ok(())
+    }
+
     /// Sets linear output gain (zero is silence, one is unity).
     fn set_volume(&mut self, volume: f32);
 

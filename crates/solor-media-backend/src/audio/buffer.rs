@@ -1,28 +1,13 @@
+use super::AudioClock;
 use rodio::{ChannelCount, SampleRate, Source, source::UniformSourceIterator};
 use std::{
     io,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, TryRecvError},
-    },
+    sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::Duration,
 };
 
-#[derive(Clone)]
-pub(super) struct AudioClock {
-    samples: Arc<AtomicU64>,
-    samples_per_second: f64,
-}
-
-impl AudioClock {
-    pub fn position(&self) -> Duration {
-        Duration::from_secs_f64(
-            self.samples.load(Ordering::Relaxed) as f64 / self.samples_per_second,
-        )
-    }
-}
+const BLOCK_FRAMES: usize = 1024;
 
 pub(super) struct BufferedAudio {
     blocks: Receiver<Vec<f32>>,
@@ -36,14 +21,14 @@ pub(super) struct BufferedAudio {
 }
 
 impl BufferedAudio {
-    pub fn new(source: impl Source + Send + 'static) -> io::Result<(Self, AudioClock)> {
+    pub fn new(source: impl Source + Send + 'static, clock: AudioClock) -> io::Result<Self> {
         let (channels, rate, duration) = (
             source.channels(),
             source.sample_rate(),
             source.total_duration(),
         );
         let mut source = UniformSourceIterator::new(source, channels, rate);
-        let block = 1024 * usize::from(channels.get());
+        let block = BLOCK_FRAMES * usize::from(channels.get());
         let (send, blocks) = mpsc::sync_channel(4);
         thread::Builder::new()
             .name("solor-audio-stream".into())
@@ -55,23 +40,16 @@ impl BufferedAudio {
                     }
                 }
             })?;
-        let clock = AudioClock {
-            samples: Default::default(),
-            samples_per_second: f64::from(rate.get()) * f64::from(channels.get()),
-        };
-        Ok((
-            Self {
-                blocks,
-                current: Vec::new().into_iter(),
-                clock: clock.clone(),
-                played: 0,
-                silence: 0,
-                channels,
-                rate,
-                duration,
-            },
+        Ok(Self {
+            blocks,
+            current: Vec::new().into_iter(),
             clock,
-        ))
+            played: 0,
+            silence: 0,
+            channels,
+            rate,
+            duration,
+        })
     }
 }
 
@@ -80,13 +58,19 @@ impl Iterator for BufferedAudio {
     fn next(&mut self) -> Option<f32> {
         if let Some(sample) = self.current.next() {
             self.played += 1;
+            if self.current.len() == 0 {
+                self.clock.publish(
+                    self.played as f64
+                        / f64::from(self.rate.get())
+                        / f64::from(self.channels.get()),
+                );
+            }
             return Some(sample);
         }
         if self.silence > 0 {
             self.silence -= 1;
             return Some(0.);
         }
-        self.clock.samples.store(self.played, Ordering::Relaxed);
         match self.blocks.try_recv() {
             Ok(block) => {
                 self.current = block.into_iter();
@@ -103,7 +87,7 @@ impl Iterator for BufferedAudio {
 
 impl Source for BufferedAudio {
     fn current_span_len(&self) -> Option<usize> {
-        None
+        Some(BLOCK_FRAMES * usize::from(self.channels.get()))
     }
     fn channels(&self) -> ChannelCount {
         self.channels

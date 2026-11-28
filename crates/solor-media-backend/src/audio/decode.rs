@@ -30,6 +30,7 @@ struct Span {
 }
 
 pub(super) struct DecodedAudio {
+    span_start_seconds: f64,
     packets: Packets,
     samples: Vec<f32>,
     span: Span,
@@ -38,6 +39,10 @@ pub(super) struct DecodedAudio {
 }
 
 impl DecodedAudio {
+    pub fn position_seconds(&self) -> f64 {
+        self.span_start_seconds + self.span.consumed_seconds()
+    }
+
     pub fn open(
         input: Box<dyn MediaSource>,
         position: Duration,
@@ -107,12 +112,19 @@ impl DecodedAudio {
             .next_span(&mut samples, target)?
             .context("no audio samples at this position")?;
         Ok(Self {
+            span_start_seconds: -span.consumed_seconds(),
             packets,
             samples,
             span,
             duration,
             failure,
         })
+    }
+}
+
+impl Span {
+    fn consumed_seconds(&self) -> f64 {
+        self.cursor as f64 / f64::from(self.channels.get()) / f64::from(self.rate.get())
     }
 }
 
@@ -171,7 +183,10 @@ impl Iterator for DecodedAudio {
         self.span.cursor += 1;
         if self.span.cursor == self.samples.len() {
             match self.packets.next_span(&mut self.samples, None) {
-                Ok(Some(span)) => self.span = span,
+                Ok(Some(span)) => {
+                    self.span_start_seconds = self.position_seconds();
+                    self.span = span;
+                }
                 Ok(None) => (),
                 Err(error) => *self.failure.lock().unwrap() = Some(error.to_string()),
             }

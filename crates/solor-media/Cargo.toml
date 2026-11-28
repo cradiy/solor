@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-audio = ["dep:anyhow", "dep:event-listener", "dep:futures-channel", "dep:futures-util", "dep:solor", "dep:solor-media-core", "solor-media-core/audio"]
+audio = ["dep:anyhow", "dep:log", "dep:event-listener", "dep:futures-channel", "dep:futures-util", "dep:solor", "dep:solor-media-core", "solor-media-core/audio"]
 video = ["dep:anyhow", "dep:futures-channel", "dep:futures-util", "dep:event-listener", "dep:image", "dep:log", "dep:solor", "solor-media-core/video"]
 system-controls = [
     "solor-media-core/controls",

@@ -49,6 +49,7 @@ impl Shared {
 
 enum Command {
     Open(Arc<MediaSource>),
+    Rate(f64, Option<oneshot::Sender<Result<()>>>),
     Volume,
     Play,
     Pause,
@@ -174,6 +175,27 @@ impl AudioPlayer {
         Ok(())
     }
 
+    /// Changes speed in the current opening. Returns when the backend accepts the change.
+    pub async fn set_playback_rate(&self, rate: f64) -> Result<()> {
+        let (reply, result) = oneshot::channel();
+        let source = self.request_rate(rate, Some(reply))?;
+        let result = result.await;
+        let status = self.0.shared.status.lock().unwrap();
+        ensure!(status.source == source, "audio opening changed");
+        if let PlaybackState::Failed(error) = &status.playback.state {
+            anyhow::bail!("{error}");
+        }
+        result?
+    }
+
+    fn request_rate(&self, rate: f64, reply: Option<oneshot::Sender<Result<()>>>) -> Result<u64> {
+        ensure!(
+            rate.is_finite() && rate > 0.0,
+            "playback rate must be finite and positive"
+        );
+        self.transport(Command::Rate(rate, reply))
+    }
+
     /// Sets linear volume from zero to one and unmutes the player.
     pub fn set_volume(&self, volume: f32) -> Result<()> {
         ensure!(
@@ -207,22 +229,22 @@ impl AudioPlayer {
 
     /// Requests playback of the selected source.
     pub fn play(&self) -> Result<()> {
-        self.transport(Command::Play)
+        self.transport(Command::Play).map(|_| ())
     }
 
     /// Requests a pause at the current playback position.
     pub fn pause(&self) -> Result<()> {
-        self.transport(Command::Pause)
+        self.transport(Command::Pause).map(|_| ())
     }
 
     /// Switches between playing and paused in command submission order.
     pub fn toggle_playback(&self) -> Result<()> {
-        self.transport(Command::Toggle)
+        self.transport(Command::Toggle).map(|_| ())
     }
 
     /// Stops playback and rewinds the selected source.
     pub fn stop(&self) -> Result<()> {
-        self.transport(Command::Stop)
+        self.transport(Command::Stop).map(|_| ())
     }
 
     /// Requests an absolute position on the source timeline.
@@ -261,13 +283,14 @@ impl AudioPlayer {
         Ok(())
     }
 
-    fn transport(&self, command: Command) -> Result<()> {
+    fn transport(&self, command: Command) -> Result<u64> {
         let status = self.0.shared.status.lock().unwrap();
         ensure!(status.playback.source.is_some(), "no audio source is open");
         if let PlaybackState::Failed(error) = &status.playback.state {
             anyhow::bail!("{error}");
         }
-        self.send(status.source, command)
+        self.send(status.source, command)?;
+        Ok(status.source)
     }
 
     fn send(&self, source: u64, command: Command) -> Result<()> {
@@ -394,6 +417,24 @@ fn run(
                         session = Some(opened);
                     })
             }
+            (Command::Rate(rate, reply), Some(active)) => {
+                let result = active.set_playback_rate(rate);
+                if result.is_ok() {
+                    let mut status = shared.status.lock().unwrap();
+                    if status.source == source && status.playback.rate != rate {
+                        status.playback.rate = rate;
+                        status.revision += 1;
+                        drop(status);
+                        shared.changed.notify(usize::MAX);
+                    }
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                } else if let Err(error) = result {
+                    log::warn!("Could not set audio playback rate: {error:#}");
+                }
+                continue;
+            }
             (Command::Volume, Some(active)) => {
                 active.set_volume(volume);
                 Ok(())
@@ -424,8 +465,11 @@ fn run(
                 status.playback.timeline = sample;
                 status.playback.capabilities =
                     TransportCapabilities::for_player(&status.playback.state, sample);
-                if opening && let Some(metadata) = session.as_ref().and_then(|s| s.metadata()) {
-                    status.playback.metadata = metadata;
+                if opening && let Some(active) = &session {
+                    status.playback.rate_range = active.playback_rate_range();
+                    if let Some(metadata) = active.metadata() {
+                        status.playback.metadata = metadata;
+                    }
                 }
                 if clock_reset {
                     status.playback.timeline_revision += 1;
@@ -456,10 +500,7 @@ impl MediaControls for AudioPlayer {
     fn control(&self, command: MediaCommand) -> Result<()> {
         match command {
             MediaCommand::Next | MediaCommand::Previous => anyhow::bail!("player has no queue"),
-            MediaCommand::Rate(rate) => {
-                ensure!(rate == 1.0, "playback rate is fixed");
-                Ok(())
-            }
+            MediaCommand::Rate(rate) => self.request_rate(rate, None).map(|_| ()),
             MediaCommand::Play => self.play(),
             MediaCommand::Pause => self.pause(),
             MediaCommand::Toggle => self.toggle_playback(),
