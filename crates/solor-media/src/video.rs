@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow, ensure};
 use event_listener::Event;
 use solor::{AsyncContext, Context, ImageAsset};
 use solor_media_core::{
-    MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo,
+    MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, SubtitleCue,
     TrackMetadata, VideoBackend, VideoEvent, VideoSession,
 };
 use std::{
@@ -52,6 +52,7 @@ pub struct VideoPlayback {
     pub muted: bool,
     /// The most recent frame, shared with any views displaying it.
     pub frame: Option<ImageAsset>,
+    cue: Option<SubtitleCue>,
     /// Total presentation time when supplied by the session.
     pub duration: Option<Duration>,
     /// Whether the source accepts a time seek, once preparation finishes.
@@ -61,6 +62,13 @@ pub struct VideoPlayback {
 }
 
 impl VideoPlayback {
+    /// The text subtitle visible at the displayed frame, for application-drawn captions.
+    pub fn subtitle(&self) -> Option<&SubtitleCue> {
+        let cue = self.cue.as_ref()?;
+        let position = self.timestamp?;
+        (position >= cue.start && cue.end.is_none_or(|end| position < end)).then_some(cue)
+    }
+
     /// The gain applied to the video’s audio track, including mute.
     pub fn effective_volume(&self) -> f32 {
         if self.muted { 0.0 } else { self.volume }
@@ -114,8 +122,16 @@ impl Shared {
                 }
                 if matches!(state, PlaybackState::Ended | PlaybackState::Failed(_)) {
                     status.play_requested = false;
+                    status.playback.cue = None;
                 }
                 status.playback.state = state;
+                true
+            }),
+            VideoEvent::Subtitle(cue) => self.update(id, Change::Frame, |status| {
+                if status.playback.cue == cue {
+                    return false;
+                }
+                status.playback.cue = cue;
                 true
             }),
             VideoEvent::Frame(frame) => {
@@ -206,6 +222,7 @@ impl VideoPlayer {
                     volume: 1.0,
                     muted: false,
                     frame: None,
+                    cue: None,
                     timestamp: None,
                     duration: None,
                     seekable: None,
@@ -308,6 +325,7 @@ impl VideoPlayer {
             volume: status.playback.volume,
             muted: status.playback.muted,
             frame: None,
+            cue: None,
             timestamp: None,
             duration: None,
             seekable: None,

@@ -14,10 +14,23 @@ pub struct VideoFrame {
     pub rgba: Vec<u8>,
 }
 
+/// Plain text for one interval on the video presentation timeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubtitleCue {
+    /// Inclusive start of the cue.
+    pub start: Duration,
+    /// Exclusive end, when supplied by the stream.
+    pub end: Option<Duration>,
+    /// Decoded text, including line breaks.
+    pub text: Arc<str>,
+}
+
 /// Output from a video session.
 pub enum VideoEvent {
     /// A frame due for presentation on the backend's playback clock.
     Frame(VideoFrame),
+    /// A timed text cue for application composition, or a reset on a discontinuity.
+    Subtitle(Option<SubtitleCue>),
     /// The session changed playback state.
     State(PlaybackState),
 }

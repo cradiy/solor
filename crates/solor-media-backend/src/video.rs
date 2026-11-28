@@ -1,3 +1,5 @@
+mod subtitles;
+
 use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
 use gst_video::prelude::*;
@@ -66,6 +68,9 @@ impl VideoBackend for SystemVideoBackend {
             .property("uri", uri.as_str())
             .property("video-sink", &sink)
             .build()?;
+        let cues = self
+            .subtitle_cues
+            .then(|| subtitles::CueOutput::attach(&player, notify.clone()));
         #[cfg(feature = "network")]
         if let MediaSource::Url(request) = source
             && !request.headers().is_empty()
@@ -119,6 +124,7 @@ impl VideoBackend for SystemVideoBackend {
             ended,
             pending_audio: None,
             pending_subtitle: None,
+            cues,
         };
         session.player.set_state(gst::State::Paused)?;
         session.wait_paused()?;
@@ -309,6 +315,7 @@ struct Session {
     player: gst::Element,
     pending_audio: Option<String>,
     pending_subtitle: Option<String>,
+    cues: Option<Arc<subtitles::CueOutput>>,
     ended: Arc<AtomicBool>,
 }
 
@@ -401,6 +408,9 @@ impl VideoSession for Session {
             self.player.send_event(gst::event::FlushStop::new(false));
             anyhow::bail!("video pipeline could not flush the paused frame");
         }
+        if let Some(cues) = &self.cues {
+            cues.select(id);
+        }
         if let Some(index) = index {
             self.player.set_property(TEXT.current, index);
         }
@@ -411,6 +421,7 @@ impl VideoSession for Session {
         if let Some(position) = position {
             self.player.send_event(gst::event::FlushStop::new(false));
             self.player
+                .property::<gst::Element>("video-sink")
                 .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, position)?;
         }
         Ok(())

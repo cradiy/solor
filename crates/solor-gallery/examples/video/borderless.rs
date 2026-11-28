@@ -4,13 +4,13 @@ use solor::{
     keyboard::{Key, KeyBinding},
     px, rgb,
 };
-use solor_media::{PlaybackState, VideoPlayer, video_container};
+use solor_media::{PlaybackState, VideoPlayer};
 use solor_platform::{WindowOptions, current_platform};
 
 struct Close;
 struct Toggle;
 
-pub(super) fn run(player: VideoPlayer, title: &str) -> Result<()> {
+pub(super) fn run(player: VideoPlayer, title: &str, text_subtitles: bool) -> Result<()> {
     // Preroll the session that will play in the window, before choosing its initial size.
     let dimensions = pollster::block_on(async {
         let mut updates = player.subscribe();
@@ -42,7 +42,7 @@ pub(super) fn run(player: VideoPlayer, title: &str) -> Result<()> {
         app.open_window_with(options, ui, move |window| {
             component(move |cx| {
                 super::player::publish_controls(cx, player.clone());
-                video_container(player.clone())
+                super::player::video_surface(&player, text_subtitles, cx)
                     .bg(rgb(0))
                     .auto_focus()
                     .window_drag_region()

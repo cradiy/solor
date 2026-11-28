@@ -18,7 +18,22 @@ mod video;
 /// GStreamer video playback on Linux. Enable `network` for HTTP(S) sources.
 #[cfg(all(feature = "video", not(target_family = "wasm")))]
 #[derive(Default)]
-pub struct SystemVideoBackend;
+pub struct SystemVideoBackend {
+    #[cfg(target_os = "linux")]
+    subtitle_cues: bool,
+}
+
+#[cfg(all(feature = "video", not(target_family = "wasm")))]
+impl SystemVideoBackend {
+    /// Delivers embedded text as timed cues for application rendering. The default
+    /// backend composites subtitles directly into its video frames.
+    pub fn with_subtitle_cues() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            subtitle_cues: true,
+        }
+    }
+}
 
 #[cfg(all(
     feature = "video",

@@ -57,8 +57,20 @@ pub(super) fn run() -> Result<()> {
                 .requires("source")
                 .help("Play in a draggable, undecorated window (Space to pause, Escape to close)"),
         )
+        .arg(
+            Arg::new("text-subtitles")
+                .long("text-subtitles")
+                .action(ArgAction::SetTrue)
+                .help("Draw embedded text subtitles with Solor"),
+        )
         .get_matches();
-    let player = VideoPlayer::new(SystemVideoBackend)?;
+    let text_subtitles = args.get_flag("text-subtitles");
+    let backend = if text_subtitles {
+        SystemVideoBackend::with_subtitle_cues()
+    } else {
+        SystemVideoBackend::default()
+    };
+    let player = VideoPlayer::new(backend)?;
     let title = if let Some(input) = args.remove_one::<PathBuf>("source") {
         let source = source(input)?;
         let title = SharedString::from(source.display_name().as_ref());
@@ -68,9 +80,9 @@ pub(super) fn run() -> Result<()> {
         "Video player".into()
     };
     if args.get_flag("borderless") {
-        return super::borderless::run(player, &title);
+        return super::borderless::run(player, &title, text_subtitles);
     }
-    let view = view(player, title);
+    let view = view(player, title, text_subtitles);
     current_platform()?.run_window(
         WindowOptions::new("Solor · Video")
             .size(px(840.), px(534.))
@@ -91,7 +103,55 @@ pub(super) fn publish_controls(cx: &mut Context<'_>, player: VideoPlayer) {
     });
 }
 
-fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render {
+pub(super) fn video_surface(
+    player: &VideoPlayer,
+    text_subtitles: bool,
+    cx: &mut Context<'_>,
+) -> Div {
+    let surface = video_container(player.clone());
+    if !text_subtitles {
+        return surface;
+    }
+    let caption = cx.signal(SharedString::default());
+    let visible = cx.signal(false);
+    let mut previous: Option<std::sync::Arc<str>> = None;
+    player.observe(cx, move |snapshot, cx| {
+        let current = snapshot.subtitle().map(|cue| &cue.text);
+        if current != previous.as_ref() {
+            cx.set(caption, current.map_or("", |s| s.as_ref()).into())?;
+            cx.set(visible, current.is_some())?;
+            previous = current.cloned();
+        }
+        Ok(())
+    });
+    surface.child_when(visible, move || {
+        div()
+            .absolute()
+            .left(px(12.))
+            .right(px(12.))
+            .bottom(px(22.))
+            .items_center()
+            .child(
+                div()
+                    .rounded_md()
+                    .bg(solor::rgba(0x101715df))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .child(
+                        text(caption)
+                            .text_size(px(18.))
+                            .text_center()
+                            .text_color(PAPER),
+                    ),
+            )
+    })
+}
+
+fn view(
+    player: VideoPlayer,
+    initial_title: SharedString,
+    text_subtitles: bool,
+) -> impl solor::Render {
     component(move |cx| {
         publish_controls(cx, player.clone());
         let title = cx.signal(initial_title);
@@ -297,7 +357,7 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
             .bg(rgb(0x0c100f))
             .text_color(PAPER)
             .child(
-                video_container(player.clone())
+                video_surface(&player, text_subtitles, cx)
                     .min_h(px(0.))
                     .flex_1()
                     .items_center()
