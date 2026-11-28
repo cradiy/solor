@@ -51,7 +51,7 @@ fn frame(ui: &mut Ui, view: ViewId) -> Result<(Size, Option<ImageAsset>)> {
             Draw::Fill {
                 fill: Fill::Image(image),
                 ..
-            } => Some(image.asset().clone()),
+            } => image.asset().readback().ok().cloned(),
             _ => None,
         });
     Ok((size, asset))

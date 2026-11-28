@@ -1,4 +1,7 @@
-//! Linux video buffer negotiation for a Vulkan rendering adapter.
+//! Linux video buffer negotiation and import for a Vulkan rendering adapter.
+
+mod frame;
+pub use solor_media_core::frame::{DmaBufPlane, Nv12DmaBuf};
 
 use anyhow::{Result, anyhow};
 use ash::vk;
@@ -28,6 +31,9 @@ pub fn nv12_modifiers(adapter: &wgpu::Adapter) -> Result<Vec<Nv12Modifier>> {
         return Ok(Vec::new());
     };
     let caps = adapter.physical_device_capabilities();
+    if !caps.supports_extension(ash::ext::queue_family_foreign::NAME) {
+        return Ok(Vec::new());
+    }
     if caps.properties().api_version < vk::API_VERSION_1_2
         && !caps.supports_extension(ash::khr::image_format_list::NAME)
     {

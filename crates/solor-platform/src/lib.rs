@@ -11,8 +11,8 @@ use solor::{Assets, Render, Ui};
 mod system;
 
 pub use solor::platform::{
-    FileFilter, FilePickerOptions, GpuMemoryPolicy, Renderer, SurfaceRect, WindowBackground,
-    WindowHandle, WindowOptions, WindowState,
+    FileFilter, FilePickerOptions, GpuMemoryPolicy, PendingContentSize, Renderer, SurfaceRect,
+    WindowBackground, WindowHandle, WindowOptions, WindowState,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{ApplicationSender, layer_shell, popup, session_lock};

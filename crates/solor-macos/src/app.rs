@@ -197,7 +197,6 @@ impl AppState {
                 }
                 WindowRecord::cancel_modal_gestures(record);
                 WindowRecord::poll_tasks(record, &waker);
-                WindowRecord::handle_activation(record);
                 let failure = record.borrow_mut().take_failure();
                 if let Some(error) = failure {
                     Self::fail_window(state, record, error);
@@ -206,6 +205,10 @@ impl AppState {
                     closed.push(Rc::as_ptr(record));
                     continue;
                 }
+                if !WindowRecord::ready_to_show(record, &waker, mtm) {
+                    continue;
+                }
+                WindowRecord::handle_activation(record);
                 WindowRecord::present_if_dirty(record);
                 let failure = record.borrow_mut().take_failure();
                 if let Some(error) = failure {

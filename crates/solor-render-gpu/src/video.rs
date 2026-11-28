@@ -2,39 +2,12 @@
 use anyhow::{Result, ensure};
 use wgpu::{TextureFormat, util::DeviceExt};
 
-/// Matrix coefficients signalled by the video source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum YuvMatrix {
-    /// ITU-R BT.601.
-    Bt601,
-    /// ITU-R BT.709.
-    Bt709,
-}
-
-/// Quantization range of 8-bit luma and chroma samples.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum YuvRange {
-    /// Luma uses 16–235 and chroma uses 16–240.
-    Limited,
-    /// Samples use the full byte range.
-    Full,
-}
-
-/// Position of each chroma sample within its 2 × 2 block of luma samples.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChromaLocation {
-    /// Centered in both directions.
-    Center,
-    /// Horizontally aligned with the left pixel and vertically centered.
-    Left,
-    /// Aligned with the top-left pixel.
-    TopLeft,
-}
+pub use solor_media_core::frame::{ChromaLocation, YuvMatrix, YuvRange};
 
 /// Converts NV12 to opaque, nonlinear RGBA8 on the rendering device.
 /// Reuse the converter for frames with the same color encoding.
 pub struct Nv12Converter {
-    device: wgpu::Device,
+    pub(crate) device: wgpu::Device,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -173,3 +146,10 @@ impl Nv12Converter {
         Ok(())
     }
 }
+
+#[cfg(target_os = "linux")]
+mod window;
+#[cfg(target_os = "linux")]
+pub(crate) use window::WindowTexture;
+#[cfg(target_os = "linux")]
+pub use window::WindowVideoOutput;

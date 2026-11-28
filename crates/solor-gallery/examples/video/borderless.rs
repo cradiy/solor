@@ -4,43 +4,51 @@ use solor::{
     keyboard::{Key, KeyBinding},
     px, rgb,
 };
-use solor_media::{PlaybackState, VideoPlayer};
-use solor_platform::{WindowOptions, current_platform};
+use solor_media::{MediaSource, PlaybackState, VideoPlayer};
+use solor_platform::{PendingContentSize, WindowOptions, current_platform};
 
 struct Close;
 struct Toggle;
 
-pub(super) fn run(player: VideoPlayer, title: &str, text_subtitles: bool) -> Result<()> {
-    // Preroll the session that will play in the window, before choosing its initial size.
-    let dimensions = pollster::block_on(async {
-        let mut updates = player.subscribe();
-        while let Some(playback) = updates.next().await {
-            if let PlaybackState::Failed(message) = playback.state {
-                bail!("{message}");
-            }
-            if let Some(frame) = playback.frame {
-                return Ok(frame.dimensions());
-            }
-            if playback.state == PlaybackState::Ended {
-                break;
-            }
-        }
-        bail!("video ended before its first frame")
-    })?;
+pub(super) fn run(
+    player: VideoPlayer,
+    source: MediaSource,
+    title: &str,
+    text_subtitles: bool,
+) -> Result<()> {
+    let dimensions = PendingContentSize::default();
     let options = WindowOptions::new(title)
         .without_decorations()
         .size(px(1280.), px(720.))
-        .fixed_content_size(dimensions)
+        .deferred_content_size(&dimensions)
         .content_bounds_fraction(2.0 / 3.0);
     let mut ui = Ui::new();
     ui.bind_keys([
         KeyBinding::new(Key::Escape, Close),
         KeyBinding::new(Key::Space, Toggle),
     ]);
+    let initial_size = dimensions.clone();
     current_platform()?.run(move |app| {
         let playback = player.clone();
-        app.open_window_with(options, ui, move |window| {
+        let window = app.open_window_with(options, ui, move |window| {
             component(move |cx| {
+                let startup = player.clone();
+                cx.spawn(move |_| async move {
+                    let mut updates = startup.subscribe();
+                    while let Some(snapshot) = updates.next().await {
+                        if let PlaybackState::Failed(message) = snapshot.state {
+                            bail!("{message}");
+                        }
+                        if let Some(frame) = snapshot.frame {
+                            initial_size.resolve(frame.dimensions())?;
+                            return startup.play();
+                        }
+                        if snapshot.state == PlaybackState::Ended {
+                            break;
+                        }
+                    }
+                    bail!("video ended before its first frame")
+                });
                 super::player::publish_controls(cx, player.clone());
                 super::player::video_surface(&player, text_subtitles, cx)
                     .bg(rgb(0))
@@ -53,6 +61,7 @@ pub(super) fn run(player: VideoPlayer, title: &str, text_subtitles: bool) -> Res
                     .on_action(move |_: &Toggle, _| player.toggle_playback())
             })
         })?;
-        playback.play()
+        playback.set_output_window(&window);
+        playback.open(source)
     })
 }

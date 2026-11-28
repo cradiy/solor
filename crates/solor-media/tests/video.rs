@@ -163,8 +163,11 @@ fn replacement_retires_frames_and_errors_from_the_previous_decoder() -> Result<(
 
     let current = player.playback();
     assert_eq!(current.state, PlaybackState::Paused);
-    assert_eq!(current.frame.unwrap().pixels(), &[[180, 0, 0, 255]]);
-    assert_eq!(retained.pixels(), &[[40, 0, 0, 255]]);
+    assert_eq!(
+        current.frame.unwrap().readback()?.pixels(),
+        &[[180, 0, 0, 255]]
+    );
+    assert_eq!(retained.readback()?.pixels(), &[[40, 0, 0, 255]]);
     Ok(())
 }
 
@@ -223,7 +226,7 @@ fn mounted_player_updates_beneath_an_overlay_that_spans_the_letterbox() -> Resul
                 recorded.draws()
             );
         };
-        assert_eq!(image.asset().pixels(), &[[red, 0, 0, 255]]);
+        assert_eq!(image.asset().readback()?.pixels(), &[[red, 0, 0, 255]]);
         let (offset, fitted) = image.bounds(*bounds)?;
         assert_eq!(
             (offset.x, fitted.width, fitted.height),

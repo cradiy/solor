@@ -107,7 +107,7 @@ fn named_file_and_encoded_sources_render_the_same_pixels() -> Result<()> {
         if let Draw::Fill { fill, .. } = draw {
             files += usize::from(matches!(fill, Fill::ImageFile(_)));
             if let Fill::Image(bitmap) = cache.resolve(fill)?.as_ref() {
-                assert_eq!(bitmap.asset().pixels(), &[[90, 60, 30, 255]]);
+                assert_eq!(bitmap.asset().readback()?.pixels(), &[[90, 60, 30, 255]]);
                 painted += 1;
             }
         }

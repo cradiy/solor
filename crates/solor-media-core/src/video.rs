@@ -40,6 +40,19 @@ pub type VideoObserver = Arc<dyn Fn(VideoEvent) + Send + Sync>;
 
 /// Opens a paused video session on the playback worker.
 pub trait VideoBackend {
+    /// Offers decoder-native NV12 output to a compatible destination. Backends with
+    /// system-memory output deliver their usual RGBA frames to the observer.
+    #[cfg(target_os = "linux")]
+    fn open_with_dma_buf(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+        _modifiers: &[u64],
+        _present: Arc<dyn Fn(crate::frame::DmaBufVideoFrame) -> Result<()> + Send + Sync>,
+    ) -> Result<Box<dyn VideoSession>> {
+        self.open(source, notify)
+    }
+
     /// Prepares the source and delivers its first displayable frame while paused.
     fn open(
         &mut self,

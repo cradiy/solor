@@ -24,7 +24,6 @@ solor = { workspace = true, default-features = true }
 solor-platform.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-pollster.workspace = true
 solor-media.workspace = true
 solor-media-backend.workspace = true
 

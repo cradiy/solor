@@ -71,25 +71,36 @@ pub(super) fn run() -> Result<()> {
         SystemVideoBackend::default()
     };
     let player = VideoPlayer::new(backend)?;
-    let title = if let Some(input) = args.remove_one::<PathBuf>("source") {
-        let source = source(input)?;
-        let title = SharedString::from(source.display_name().as_ref());
-        player.open(source)?;
-        title
-    } else {
-        "Video player".into()
-    };
+    let source = args
+        .remove_one::<PathBuf>("source")
+        .map(source)
+        .transpose()?;
+    let title = source
+        .as_ref()
+        .map(|s| SharedString::from(s.display_name().as_ref()))
+        .unwrap_or_else(|| "Video player".into());
     if args.get_flag("borderless") {
-        return super::borderless::run(player, &title, text_subtitles);
+        return super::borderless::run(
+            player,
+            source.expect("borderless requires a source"),
+            &title,
+            text_subtitles,
+        );
     }
-    let view = view(player, title, text_subtitles);
-    current_platform()?.run_window(
-        WindowOptions::new("Solor · Video")
-            .size(px(840.), px(534.))
-            .min_size(px(300.), px(220.)),
-        Ui::new(),
-        view,
-    )
+    current_platform()?.run(move |app| {
+        let window = app.open_window(
+            WindowOptions::new("Solor · Video")
+                .size(px(840.), px(534.))
+                .min_size(px(300.), px(220.)),
+            Ui::new(),
+            view(player.clone(), title, text_subtitles),
+        )?;
+        player.set_output_window(&window);
+        if let Some(source) = source {
+            player.open(source)?;
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn publish_controls(cx: &mut Context<'_>, player: VideoPlayer) {

@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Pixels,
     layout::Size,
-    platform::{PlatformWindow, WindowOptions},
+    platform::{PendingContentSize, PlatformWindow, WindowContentSize, WindowOptions},
     px,
     raster::{DeviceSize, RasterScale},
 };
@@ -274,8 +274,13 @@ struct ToplevelSizing {
     max: Option<(i32, i32)>,
 }
 
+pub(super) enum ContentPixels {
+    Ready(DeviceSize),
+    Pending(PendingContentSize),
+}
+
 pub(super) struct ContentFit {
-    content: DeviceSize,
+    pub(super) content: ContentPixels,
     fallback: Size,
     bounds_fraction: f32,
     min: (i32, i32),
@@ -294,10 +299,16 @@ impl ContentFit {
     }
 
     fn fitted(&self, scale: RasterScale) -> Size {
+        let ContentPixels::Ready(content) = self.content else {
+            return Size {
+                width: px(1.),
+                height: px(1.),
+            };
+        };
         let mut bounds = self.bounds.unwrap_or(self.fallback);
         bounds.width = (bounds.width * self.bounds_fraction).min(px(self.max.0 as f32));
         bounds.height = (bounds.height * self.bounds_fraction).min(px(self.max.1 as f32));
-        let size = self.content.fit_within(bounds, scale);
+        let size = content.fit_within(bounds, scale);
         Size {
             width: px(size.width.get().round().max(self.min.0 as f32)),
             height: px(size.height.get().round().max(self.min.1 as f32)),
@@ -350,6 +361,9 @@ impl Role {
         else {
             return (allocation, false);
         };
+        if matches!(fit.content, ContentPixels::Pending(_)) {
+            return (allocation, false);
+        }
         let scale = RasterScale(f64::from(scale_120) / 120.);
         let preferred = fit.renderable_size(scale, |size| {
             view.buffer_size(scale_120, size)
@@ -399,9 +413,12 @@ impl ToplevelSizing {
             min_w <= max_w && min_h <= max_h,
             "no whole logical window size fits the requested bounds"
         );
-        let mut fit = options.content_pixels.map(|content| {
+        let mut fit = options.content_pixels.map(|source| {
             Box::new(ContentFit {
-                content,
+                content: match source {
+                    WindowContentSize::Known(pixels) => ContentPixels::Ready(pixels),
+                    WindowContentSize::Pending(size) => ContentPixels::Pending(size.clone()),
+                },
                 fallback: options.size,
                 bounds_fraction: options.content_bounds_fraction,
                 min: (min_w, min_h),
@@ -414,19 +431,20 @@ impl ToplevelSizing {
             })
         });
         let (width, height) = if let Some(fit) = &mut fit {
-            ensure!(
-                fit.content.width > 0 && fit.content.height > 0,
-                "empty window content size"
-            );
-            fit.requested = fit.fitted(RasterScale::ONE);
-            (
-                fit.requested.width.get() as i32,
-                fit.requested.height.get() as i32,
-            )
+            let initial = fit.fitted(RasterScale::ONE);
+            if let ContentPixels::Ready(pixels) = fit.content {
+                ensure!(
+                    pixels.width > 0 && pixels.height > 0,
+                    "empty window content size"
+                );
+                fit.requested = initial;
+            }
+            (initial.width.get() as i32, initial.height.get() as i32)
         } else {
             (width.clamp(min_w, max_w), height.clamp(min_h, max_h))
         };
-        let fixed = Some((width, height));
+        let fixed = (!matches!(options.content_pixels, Some(WindowContentSize::Pending(_))))
+            .then_some((width, height));
         let resizable = options.resizable && fit.is_none();
         Ok(Self {
             fit,

@@ -8,7 +8,7 @@ pub use view::video_container;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use event_listener::Event;
 use futures_channel::oneshot;
-use solor::{AsyncContext, Context, ImageAsset};
+use solor::{AsyncContext, Context, DisplayImage, ImageAsset};
 use solor_media_core::{
     MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, SubtitleCue,
     TrackMetadata, VideoBackend, VideoEvent, VideoSession,
@@ -56,7 +56,7 @@ pub struct VideoPlayback {
     /// Whether audio output is silenced.
     pub muted: bool,
     /// The most recent frame, shared with any views displaying it.
-    pub frame: Option<ImageAsset>,
+    pub frame: Option<DisplayImage>,
     cue: Option<SubtitleCue>,
     /// Total presentation time when supplied by the session.
     pub duration: Option<Duration>,
@@ -93,6 +93,8 @@ impl VideoPlayback {
 }
 
 struct Status {
+    #[cfg(target_os = "linux")]
+    output: Option<Arc<dyn solor::platform::VideoOutput>>,
     source: Option<Arc<MediaSource>>,
     metadata: Arc<TrackMetadata>,
     controls_revision: u64,
@@ -153,11 +155,7 @@ impl Shared {
             }),
             VideoEvent::Frame(frame) => {
                 match ImageAsset::from_shared_rgba8(frame.width, frame.height, frame.rgba) {
-                    Ok(image) => self.update(id, Change::Frame, |status| {
-                        status.playback.frame = Some(image);
-                        status.playback.timestamp = frame.timestamp;
-                        true
-                    }),
+                    Ok(image) => self.present(id, image.into(), frame.timestamp),
                     Err(error) => self.publish(
                         id,
                         VideoEvent::State(PlaybackState::Failed(error.to_string())),
@@ -165,6 +163,14 @@ impl Shared {
                 }
             }
         }
+    }
+
+    fn present(&self, id: VideoSourceId, image: DisplayImage, timestamp: Option<Duration>) {
+        self.update(id, Change::Frame, |status| {
+            status.playback.frame = Some(image);
+            status.playback.timestamp = timestamp;
+            true
+        });
     }
 
     fn update(&self, id: VideoSourceId, change: Change, apply: impl FnOnce(&mut Status) -> bool) {
@@ -180,8 +186,14 @@ impl Shared {
     }
 }
 
+struct Opening {
+    source: Arc<MediaSource>,
+    #[cfg(target_os = "linux")]
+    output: Option<Arc<dyn solor::platform::VideoOutput>>,
+}
+
 enum Command {
-    Open(Arc<MediaSource>),
+    Open(Opening),
     Thumbnail,
     Rate(f64, Option<oneshot::Sender<Result<()>>>),
     AudioTracks(futures_channel::oneshot::Sender<Vec<StreamInfo>>),
@@ -200,7 +212,7 @@ enum Command {
 
 struct Controller {
     shared: Arc<Shared>,
-    worker: thread::JoinHandle<()>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Drop for Controller {
@@ -212,6 +224,13 @@ impl Drop for Controller {
         self.shared.controls_changed.notify(usize::MAX);
         self.shared.ready.notify_one();
         self.shared.changed.notify(usize::MAX);
+        // Complete native session teardown before the host releases its rendering device.
+        if let Some(worker) = self.worker.take()
+            && worker.thread().id() != thread::current().id()
+            && worker.join().is_err()
+        {
+            log::error!("Video worker panicked during shutdown");
+        }
     }
 }
 
@@ -224,6 +243,8 @@ impl VideoPlayer {
     pub fn new(backend: impl VideoBackend + Send + 'static) -> Result<Self> {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status {
+                #[cfg(target_os = "linux")]
+                output: None,
                 source: None,
                 metadata: Default::default(),
                 controls_revision: 0,
@@ -256,7 +277,20 @@ impl VideoPlayer {
         let worker = thread::Builder::new()
             .name("solor-video".into())
             .spawn(move || run(backend, state))?;
-        Ok(Self(Arc::new(Controller { shared, worker })))
+        Ok(Self(Arc::new(Controller {
+            shared,
+            worker: Some(worker),
+        })))
+    }
+
+    /// Selects the rendering device used when opening or reloading a source.
+    pub fn set_output_window(&self, window: &solor::platform::WindowHandle) {
+        #[cfg(target_os = "linux")]
+        {
+            self.0.shared.status.lock().unwrap().output = window.video_output();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = window;
     }
 
     /// Replaces the displayed source and prepares its first frame paused.
@@ -332,7 +366,12 @@ impl VideoPlayer {
         };
         let source = Arc::new(source);
         let id = VideoSourceId::new();
-        self.send(&mut status, id, Command::Open(source.clone()))?;
+        let opening = Opening {
+            source: source.clone(),
+            #[cfg(target_os = "linux")]
+            output: status.output.clone(),
+        };
+        self.send(&mut status, id, Command::Open(opening))?;
         status.source = Some(source);
         status.metadata = Default::default();
         status.clock_anchor = Duration::ZERO;
@@ -483,7 +522,10 @@ impl VideoPlayer {
 
     fn send(&self, status: &mut Status, id: VideoSourceId, command: Command) -> Result<()> {
         ensure!(
-            !self.0.worker.is_finished(),
+            self.0
+                .worker
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished()),
             "video playback worker stopped"
         );
         if matches!(command, Command::Seek(..))
@@ -555,6 +597,33 @@ impl VideoUpdates {
     }
 }
 
+fn open_session(
+    backend: &mut impl VideoBackend,
+    opening: Opening,
+    shared: &Arc<Shared>,
+    id: VideoSourceId,
+) -> Result<Box<dyn VideoSession>> {
+    let target = shared.clone();
+    let notify: solor_media_core::VideoObserver = Arc::new(move |event| target.publish(id, event));
+    #[cfg(target_os = "linux")]
+    if let Some(output) = opening.output {
+        let sink = output.clone();
+        let target = shared.clone();
+        return backend.open_with_dma_buf(
+            &opening.source,
+            notify,
+            output.modifiers(),
+            Arc::new(move |frame| {
+                let timestamp = frame.timestamp;
+                let image = sink.import(frame)?;
+                target.present(id, image, timestamp);
+                Ok(())
+            }),
+        );
+    }
+    backend.open(&opening.source, notify)
+}
+
 fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
     let mut session: Option<Box<dyn VideoSession>> = None;
     loop {
@@ -609,30 +678,24 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
         };
         let stopped = matches!(command, Command::Stop);
         let result = match (command, session.as_mut()) {
-            (Command::Open(source), _) => {
+            (Command::Open(opening), _) => {
                 drop(session.take());
-                let target = shared.clone();
-                backend
-                    .open(&source, Arc::new(move |event| target.publish(id, event)))
-                    .map(|mut opened| {
-                        opened.set_volume(volume);
-                        let duration = opened.duration();
-                        let seekable = opened.is_seekable();
-                        let rates = opened.playback_rate_range();
-                        let metadata = thumbnail::with_cover(
-                            opened.metadata().unwrap_or_default(),
-                            &shared,
-                            id,
-                        );
-                        shared.update(id, Change::Controls, |status| {
-                            status.metadata = metadata;
-                            status.playback.rate_range = rates;
-                            status.playback.duration = duration;
-                            status.playback.seekable = Some(seekable);
-                            true
-                        });
-                        session = Some(opened);
-                    })
+                open_session(&mut backend, opening, &shared, id).map(|mut opened| {
+                    opened.set_volume(volume);
+                    let duration = opened.duration();
+                    let seekable = opened.is_seekable();
+                    let rates = opened.playback_rate_range();
+                    let metadata =
+                        thumbnail::with_cover(opened.metadata().unwrap_or_default(), &shared, id);
+                    shared.update(id, Change::Controls, |status| {
+                        status.metadata = metadata;
+                        status.playback.rate_range = rates;
+                        status.playback.duration = duration;
+                        status.playback.seekable = Some(seekable);
+                        true
+                    });
+                    session = Some(opened);
+                })
             }
             (Command::Rate(rate, reply), Some(s)) => {
                 let result = s.set_playback_rate(rate);

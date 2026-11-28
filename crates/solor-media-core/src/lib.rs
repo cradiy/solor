@@ -1,6 +1,7 @@
 //! Playback contracts for Solor media backends.
 #[cfg(feature = "controls")]
 mod artwork;
+pub mod frame;
 #[cfg(feature = "controls")]
 pub use artwork::MediaArtwork;
 #[cfg(feature = "controls")]

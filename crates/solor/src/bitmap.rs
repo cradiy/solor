@@ -2,6 +2,8 @@
 #[cfg(any(feature = "gif", feature = "webp"))]
 mod animation;
 mod custom;
+mod surface;
+pub use surface::{DisplayImage, ImageSurface};
 #[cfg(feature = "network")]
 pub(crate) mod remote;
 pub use custom::{CustomImage, ImageRegion, ImageRenderer};
@@ -117,7 +119,7 @@ impl ImageAsset {
             "image region must be inside the bitmap"
         );
         Ok(ImageFill {
-            asset: self.clone(),
+            asset: self.clone().into(),
             origin: [bounds.left as u32, bounds.top as u32],
             size: DeviceSize {
                 width: (bounds.right - bounds.left) as u32,
@@ -168,7 +170,7 @@ pub enum ImageSampling {
 /// A shared bitmap or source region with its fit and alignment in the painted box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageFill {
-    asset: ImageAsset,
+    asset: DisplayImage,
     origin: [u32; 2],
     size: DeviceSize,
     pub(crate) placement: Placement,
@@ -176,7 +178,8 @@ pub struct ImageFill {
 }
 
 impl ImageFill {
-    pub(crate) fn new(asset: ImageAsset, placement: Placement) -> Self {
+    pub(crate) fn new(asset: impl Into<DisplayImage>, placement: Placement) -> Self {
+        let asset = asset.into();
         Self {
             size: asset.dimensions(),
             origin: [0, 0],
@@ -194,8 +197,8 @@ impl ImageFill {
     pub fn sampling(&self) -> ImageSampling {
         self.sampling
     }
-    /// Returns the shared source pixels.
-    pub fn asset(&self) -> &ImageAsset {
+    /// Returns the shared image backing this fill.
+    pub fn asset(&self) -> &DisplayImage {
         &self.asset
     }
     /// Returns the selected half-open rectangle in the original bitmap's pixels.
@@ -226,6 +229,12 @@ impl From<ImageAsset> for ImageFill {
 impl From<&ImageAsset> for ImageFill {
     fn from(asset: &ImageAsset) -> Self {
         asset.clone().into()
+    }
+}
+
+impl From<&DisplayImage> for ImageFill {
+    fn from(asset: &DisplayImage) -> Self {
+        Self::new(asset.clone(), Placement::centered(ObjectFit::Cover))
     }
 }
 

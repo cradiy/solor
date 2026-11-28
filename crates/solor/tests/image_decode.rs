@@ -101,7 +101,7 @@ fn file_element_repaints_at_webp_deadlines_and_rests_on_the_final_frame() -> Res
         else {
             anyhow::bail!("expected a decoded frame");
         };
-        Ok(fill.asset().pixels()[0])
+        Ok(fill.asset().readback()?.pixels()[0])
     };
     assert_eq!(pixel(&ui)?, [255, 0, 0, 255]);
     let first_boundary = ui.next_redraw(view).expect("second frame scheduled");

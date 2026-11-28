@@ -1,4 +1,5 @@
 mod color;
+mod dma_buf;
 mod frames;
 mod subtitles;
 use frames::FrameOutput;
@@ -11,7 +12,7 @@ use solor_media_core::{
 };
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -24,6 +25,32 @@ impl VideoBackend for SystemVideoBackend {
         &mut self,
         source: &MediaSource,
         notify: VideoObserver,
+    ) -> Result<Box<dyn VideoSession>> {
+        self.open_session(source, notify, &[], None)
+    }
+
+    /// Offers the destination's NV12 modifiers to the decoder. Native frames arrive on
+    /// the streaming thread. System-memory RGBA frames and playback events go to `notify`.
+    /// Keep at most the frames needed for presentation. While three distinct native
+    /// frames are held, incoming native frames are skipped until a lease is released.
+    fn open_with_dma_buf(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+        modifiers: &[u64],
+        present: dma_buf::Presenter,
+    ) -> Result<Box<dyn VideoSession>> {
+        self.open_session(source, notify, modifiers, Some(present))
+    }
+}
+
+impl SystemVideoBackend {
+    fn open_session(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+        modifiers: &[u64],
+        present: Option<dma_buf::Presenter>,
     ) -> Result<Box<dyn VideoSession>> {
         gst::init()?;
         let uri = match source {
@@ -48,24 +75,14 @@ impl VideoBackend for SystemVideoBackend {
             }
         };
         let sink = gst_app::AppSink::builder()
-            .caps(
-                &gst::Caps::builder("video/x-raw")
-                    .field("format", "RGBA")
-                    .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
-                    .build(),
-            )
+            .caps(&dma_buf::output_caps(modifiers))
             .sync(true)
+            // Let upstream skip late video frames before conversion backs up the audio stream.
+            .qos(true)
+            .max_lateness(5 * gst::ClockTime::MSECOND.nseconds() as i64)
             .max_buffers(1)
             .wait_on_eos(false)
             .build();
-        let frames = FrameOutput::new(notify.clone());
-        let preroll = frames.clone();
-        sink.set_callbacks(
-            gst_app::AppSinkCallbacks::builder()
-                .new_preroll(move |s| preroll.deliver(s.pull_preroll()))
-                .new_sample(move |s| frames.deliver(s.pull_sample()))
-                .build(),
-        );
         let player = gst::ElementFactory::make("playbin")
             .property("uri", uri.as_str())
             .property("video-sink", &sink)
@@ -85,10 +102,41 @@ impl VideoBackend for SystemVideoBackend {
         let ended = Arc::new(AtomicBool::new(false));
         let eos = ended.clone();
         let video_sink = sink.downgrade();
+        let session = Session(Arc::new(Mutex::new(Transport {
+            player,
+            ended,
+            rate: 1.0,
+            pending_audio: None,
+            pending_subtitle: None,
+            cues,
+            sink: sink.clone(),
+            rgba_only: modifiers.is_empty(),
+        })));
+        let output = Arc::new(FrameOutput::new(
+            notify.clone(),
+            present.filter(|_| sink.caps().is_some_and(|caps| caps.size() > 1)),
+            Arc::downgrade(&session.0),
+        ));
+        let bus_output = output.clone();
+        let (startup, ready) = std::sync::mpsc::sync_channel(1);
         bus.set_sync_handler(move |_, message| {
             let state = match message.view() {
                 gst::MessageView::Error(error) => {
-                    Some(PlaybackState::Failed(error.error().to_string()))
+                    let cause = error.error();
+                    let negotiation = cause.matches(gst::CoreError::Negotiation)
+                        || error
+                            .details()
+                            .and_then(|d| d.get::<i32>("flow-return").ok())
+                            == Some(gst::FlowError::NotNegotiated as i32);
+                    if negotiation
+                        && let Some(sink) = video_sink.upgrade()
+                        && bus_output.request_rgba(&sink, None, &cause)
+                    {
+                        let _ = startup.try_send(Ok(()));
+                        return gst::BusSyncReply::Drop;
+                    }
+                    let _ = startup.try_send(Err(cause.clone()));
+                    Some(PlaybackState::Failed(cause.to_string()))
                 }
                 gst::MessageView::Eos(_) => Some(PlaybackState::Ended),
                 gst::MessageView::StepDone(done)
@@ -106,6 +154,7 @@ impl VideoBackend for SystemVideoBackend {
                 {
                     match change.current() {
                         gst::State::Paused if !eos.load(Ordering::Acquire) => {
+                            let _ = startup.try_send(Ok(()));
                             Some(PlaybackState::Paused)
                         }
                         gst::State::Playing => Some(PlaybackState::Playing),
@@ -122,20 +171,55 @@ impl VideoBackend for SystemVideoBackend {
             }
             gst::BusSyncReply::Drop
         });
-        let session = Session {
-            player,
-            ended,
-            rate: 1.0,
-            pending_audio: None,
-            pending_subtitle: None,
-            cues,
-        };
-        session.player.set_state(gst::State::Paused)?;
-        session.wait_paused()?;
-        ensure!(
-            session.player.property::<i32>("n-video") > 0,
-            "source has no video stream"
+        let frames = output.clone();
+        let preroll = output.clone();
+        sink.set_callbacks(
+            gst_app::AppSinkCallbacks::builder()
+                .propose_allocation_if(
+                    |_, query| {
+                        if !query.get().0.is_some_and(gst_video::is_dma_drm_caps) {
+                            return false;
+                        }
+                        query.add_allocation_meta::<gst_video::VideoMeta>(None);
+                        query.add_allocation_pool(
+                            gst::BufferPool::NONE,
+                            0,
+                            frames::MAX_LEASES as u32,
+                            0,
+                        );
+                        true
+                    },
+                    !modifiers.is_empty(),
+                )
+                .new_preroll(move |s| preroll.deliver(s, s.pull_preroll()))
+                .new_sample(move |s| frames.deliver(s, s.pull_sample()))
+                .build(),
         );
+        {
+            let mut transport = session.transport();
+            let transition = transport.player.set_state(gst::State::Paused);
+            ensure!(
+                !matches!(transition, Ok(gst::StateChangeSuccess::NoPreroll)),
+                "video source does not support paused preroll"
+            );
+            // The decoder can fail its state change before the bus reports why.
+            match ready.recv_timeout(Duration::from_secs(10)) {
+                Ok(result) => result?,
+                Err(_) => {
+                    transition?;
+                    anyhow::bail!("timed out waiting for video preroll");
+                }
+            }
+            if output.rejected() {
+                transport
+                    .use_rgba(&output, true)
+                    .context("preparing RGBA video output")?;
+            }
+            ensure!(
+                transport.player.property::<i32>("n-video") > 0,
+                "source has no video stream"
+            );
+        }
         Ok(Box::new(session))
     }
 }
@@ -258,7 +342,11 @@ impl StreamProperties {
     }
 }
 
-struct Session {
+struct Session(Arc<Mutex<Transport>>);
+
+struct Transport {
+    sink: gst_app::AppSink,
+    rgba_only: bool,
     rate: f64,
     player: gst::Element,
     pending_audio: Option<String>,
@@ -267,7 +355,72 @@ struct Session {
     ended: Arc<AtomicBool>,
 }
 
-impl Session {
+impl Transport {
+    fn use_rgba(&mut self, output: &FrameOutput, opening: bool) -> Result<()> {
+        if self.rgba_only {
+            return Ok(());
+        }
+        self.rgba_only = true;
+        let pending = self.player.pending_state();
+        let running = !opening
+            && (pending == gst::State::Playing
+                || (pending == gst::State::VoidPending
+                    && self.player.current_state() == gst::State::Playing));
+        let caps = dma_buf::output_caps(&[]);
+        if !opening && !self.is_seekable() {
+            // Reopening a sequential source would lose its place.
+            output.using_rgba();
+            self.sink.set_caps(Some(&caps));
+            let pad = self
+                .sink
+                .static_pad("sink")
+                .context("missing video sink pad")?;
+            ensure!(
+                pad.push_event(gst::event::Reconfigure::new()),
+                "decoder rejected RGBA renegotiation"
+            );
+            return Ok(());
+        }
+        let position = if opening {
+            gst::ClockTime::ZERO
+        } else {
+            self.player
+                .query_position::<gst::ClockTime>()
+                .or(output.rejected_position())
+                .context("video position unavailable during output change")?
+        };
+        let audio = self.player.property::<i32>(AUDIO.current);
+        let subtitle = self.player.property::<i32>(TEXT.current);
+        // A failed preroll can leave children in an incomplete state transition.
+        // NULL tears down that decoder and its allocation pool before renegotiation.
+        self.player
+            .set_state(gst::State::Null)
+            .context("resetting video pipeline")?;
+        output.using_rgba();
+        self.sink.set_caps(Some(&caps));
+        let seek = position != gst::ClockTime::ZERO || self.rate != 1.;
+        output.suppress_frames(seek);
+        self.player
+            .set_state(gst::State::Paused)
+            .context("restarting video pipeline")?;
+        self.wait_paused()?;
+        if audio >= 0 && self.player.property::<i32>(AUDIO.current) != audio {
+            self.player.set_property(AUDIO.current, audio);
+        }
+        if subtitle >= 0 && self.player.property::<i32>(TEXT.current) != subtitle {
+            self.player.set_property(TEXT.current, subtitle);
+        }
+        if seek {
+            output.suppress_frames(false);
+            self.seek_at_rate(self.rate, position, gst::SeekFlags::ACCURATE)?;
+            self.wait_paused()?;
+        }
+        if running {
+            self.player.set_state(gst::State::Playing)?;
+        }
+        Ok(())
+    }
+
     fn subtitles_enabled(&self) -> bool {
         let flags = self.player.property_value("flags");
         gst::glib::FlagsClass::with_type(flags.type_())
@@ -280,7 +433,7 @@ impl Session {
         position: gst::ClockTime,
         flags: gst::SeekFlags,
     ) -> Result<()> {
-        self.player.property::<gst::Element>("video-sink").seek(
+        self.sink.seek(
             rate,
             gst::SeekFlags::FLUSH | flags,
             gst::SeekType::Set,
@@ -304,23 +457,60 @@ impl Session {
         );
         Ok(())
     }
+
+    fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
+        if self.is_seekable() {
+            0.25..=4.0
+        } else {
+            1.0..=1.0
+        }
+    }
+
+    fn is_seekable(&self) -> bool {
+        let mut query = gst::query::Seeking::new(gst::Format::Time);
+        self.player.query(&mut query) && query.result().0
+    }
+
+    fn pause(&mut self) -> Result<()> {
+        self.player.set_state(gst::State::Paused)?;
+        Ok(())
+    }
+    fn seek(&mut self, position: Duration, mode: SeekMode) -> Result<()> {
+        let time = gst::ClockTime::try_from(position)?;
+        let flags = match mode {
+            SeekMode::Accurate => gst::SeekFlags::ACCURATE,
+            SeekMode::Preview => gst::SeekFlags::KEY_UNIT,
+        };
+        self.ended.store(false, Ordering::Release);
+        self.seek_at_rate(self.rate, time, flags)
+    }
+}
+
+impl Session {
+    fn transport(&self) -> std::sync::MutexGuard<'_, Transport> {
+        self.0.lock().unwrap()
+    }
 }
 
 impl VideoSession for Session {
     fn audio_streams(&mut self) -> Vec<StreamInfo> {
-        AUDIO.streams(&self.player, &mut self.pending_audio)
+        let transport = &mut *self.transport();
+        AUDIO.streams(&transport.player, &mut transport.pending_audio)
     }
 
     fn select_audio_stream(&mut self, id: &str) -> Result<()> {
-        self.player
-            .set_property(AUDIO.current, AUDIO.index(&self.player, id)?);
-        self.pending_audio = Some(id.to_owned());
+        let transport = &mut *self.transport();
+        transport
+            .player
+            .set_property(AUDIO.current, AUDIO.index(&transport.player, id)?);
+        transport.pending_audio = Some(id.to_owned());
         Ok(())
     }
 
     fn subtitle_streams(&mut self) -> Vec<StreamInfo> {
-        let mut streams = TEXT.streams(&self.player, &mut self.pending_subtitle);
-        if !self.subtitles_enabled() {
+        let transport = &mut *self.transport();
+        let mut streams = TEXT.streams(&transport.player, &mut transport.pending_subtitle);
+        if !transport.subtitles_enabled() {
             for stream in &mut streams {
                 stream.selected = false;
             }
@@ -329,17 +519,18 @@ impl VideoSession for Session {
     }
 
     fn select_subtitle_stream(&mut self, id: Option<&str>) -> Result<()> {
-        if id.is_none() && self.player.property::<i32>(TEXT.count) == 0 {
+        let transport = &mut *self.transport();
+        if id.is_none() && transport.player.property::<i32>(TEXT.count) == 0 {
             return Ok(());
         }
-        let index = id.map(|id| TEXT.index(&self.player, id)).transpose()?;
-        let flags = self.player.property_value("flags");
+        let index = id.map(|id| TEXT.index(&transport.player, id)).transpose()?;
+        let flags = transport.player.property_value("flags");
         let class =
             gst::glib::FlagsClass::with_type(flags.type_()).context("missing playbin flags")?;
         let toggle = class.is_set_by_nick(&flags, "text") != id.is_some();
-        let already_selected = match (id, self.pending_subtitle.as_deref()) {
+        let already_selected = match (id, transport.pending_subtitle.as_deref()) {
             (Some(id), Some(pending)) => id == pending,
-            (Some(_), None) => index == Some(self.player.property::<i32>(TEXT.current)),
+            (Some(_), None) => index == Some(transport.player.property::<i32>(TEXT.current)),
             (None, _) => true,
         };
         if !toggle && already_selected {
@@ -356,96 +547,102 @@ impl VideoSession for Session {
         } else {
             None
         };
-        let pending = self.player.pending_state();
+        let pending = transport.player.pending_state();
         let paused = (pending == gst::State::Paused
             || (pending == gst::State::VoidPending
-                && self.player.current_state() == gst::State::Paused))
-            && !self.ended.load(Ordering::Acquire)
-            && self.is_seekable();
+                && transport.player.current_state() == gst::State::Paused))
+            && !transport.ended.load(Ordering::Acquire)
+            && transport.is_seekable();
         let position = if paused {
-            self.wait_paused()?;
-            self.player.query_position::<gst::ClockTime>()
+            transport.wait_paused()?;
+            transport.player.query_position::<gst::ClockTime>()
         } else {
             None
         };
         // Release blocked preroll pads before switching and rebuilding the paused frame.
-        if position.is_some() && !self.player.send_event(gst::event::FlushStart::new()) {
-            self.player.send_event(gst::event::FlushStop::new(false));
+        if position.is_some() && !transport.player.send_event(gst::event::FlushStart::new()) {
+            transport
+                .player
+                .send_event(gst::event::FlushStop::new(false));
             anyhow::bail!("video pipeline could not flush the paused frame");
         }
-        if let Some(cues) = &self.cues {
+        if let Some(cues) = &transport.cues {
             cues.select(id);
         }
         if let Some(index) = index {
-            self.player.set_property(TEXT.current, index);
+            transport.player.set_property(TEXT.current, index);
         }
         if let Some(flags) = updated_flags {
-            self.player.set_property_from_value("flags", &flags);
+            transport.player.set_property_from_value("flags", &flags);
         }
-        self.pending_subtitle = id.map(str::to_owned);
+        transport.pending_subtitle = id.map(str::to_owned);
         if let Some(position) = position {
-            self.player.send_event(gst::event::FlushStop::new(false));
-            self.seek_at_rate(self.rate, position, gst::SeekFlags::ACCURATE)?;
+            transport
+                .player
+                .send_event(gst::event::FlushStop::new(false));
+            transport.seek_at_rate(transport.rate, position, gst::SeekFlags::ACCURATE)?;
         }
         Ok(())
     }
 
     fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
-        if self.is_seekable() {
-            0.25..=4.0
-        } else {
-            1.0..=1.0
-        }
+        self.transport().playback_rate_range()
     }
 
     fn set_playback_rate(&mut self, rate: f64) -> Result<()> {
-        if rate == self.rate {
+        let transport = &mut *self.transport();
+        if rate == transport.rate {
             return Ok(());
         }
         ensure!(
-            self.playback_rate_range().contains(&rate),
+            transport.playback_rate_range().contains(&rate),
             "unsupported playback rate {rate}"
         );
-        if !self.ended.load(Ordering::Acquire) {
-            let (result, _, _) = self.player.state(gst::ClockTime::from_seconds(10));
+        if !transport.ended.load(Ordering::Acquire) {
+            let (result, _, _) = transport.player.state(gst::ClockTime::from_seconds(10));
             ensure!(
                 result? != gst::StateChangeSuccess::Async,
                 "timed out waiting for video playback"
             );
-            let position = self
+            let position = transport
                 .player
                 .query_position::<gst::ClockTime>()
                 .context("video position is unavailable")?;
-            self.seek_at_rate(rate, position, gst::SeekFlags::ACCURATE)?;
+            transport.seek_at_rate(rate, position, gst::SeekFlags::ACCURATE)?;
         }
-        self.rate = rate;
+        transport.rate = rate;
         Ok(())
     }
 
     fn set_volume(&mut self, volume: f32) {
-        self.player.set_property("volume", f64::from(volume));
+        let transport = self.transport();
+        transport.player.set_property("volume", f64::from(volume));
     }
 
     fn is_seekable(&self) -> bool {
-        let mut query = gst::query::Seeking::new(gst::Format::Time);
-        self.player.query(&mut query) && query.result().0
+        self.transport().is_seekable()
     }
 
     fn duration(&self) -> Option<Duration> {
-        self.player
+        let transport = self.transport();
+        transport
+            .player
             .query_duration::<gst::ClockTime>()
             .map(|t| Duration::from_nanos(t.nseconds()))
     }
 
     fn position(&self) -> Option<Duration> {
-        self.player
+        let transport = self.transport();
+        transport
+            .player
             .query_position::<gst::ClockTime>()
             .map(|t| Duration::from_nanos(t.nseconds()))
     }
 
     fn metadata(&self) -> Option<Arc<TrackMetadata>> {
-        let index = self.player.property::<i32>("current-video");
-        let tags = self
+        let transport = self.transport();
+        let index = transport.player.property::<i32>("current-video");
+        let tags = transport
             .player
             .emit_by_name::<Option<gst::TagList>>("get-video-tags", &[&index])?;
         let read_cover = |sample: &gst::Sample| {
@@ -477,60 +674,59 @@ impl VideoSession for Session {
     }
 
     fn stop(&mut self) -> Result<()> {
-        if self.is_seekable() {
-            self.pause()?;
-            self.seek(Duration::ZERO, SeekMode::Accurate)?;
+        let transport = &mut *self.transport();
+        if transport.is_seekable() {
+            transport.pause()?;
+            transport.seek(Duration::ZERO, SeekMode::Accurate)?;
         } else {
-            self.player.set_state(gst::State::Ready)?;
-            self.ended.store(false, Ordering::Release);
-            self.pause()?;
+            transport.player.set_state(gst::State::Ready)?;
+            transport.ended.store(false, Ordering::Release);
+            transport.pause()?;
         }
-        self.wait_paused()
+        transport.wait_paused()
     }
 
     fn play(&mut self) -> Result<()> {
-        if self.ended.load(Ordering::Acquire) {
-            if self.is_seekable() {
-                self.seek(Duration::ZERO, SeekMode::Accurate)?;
+        let transport = &mut *self.transport();
+        if transport.ended.load(Ordering::Acquire) {
+            if transport.is_seekable() {
+                transport.seek(Duration::ZERO, SeekMode::Accurate)?;
             } else {
-                self.player.set_state(gst::State::Ready)?;
-                self.ended.store(false, Ordering::Release);
+                transport.player.set_state(gst::State::Ready)?;
+                transport.ended.store(false, Ordering::Release);
             }
         }
-        self.player.set_state(gst::State::Playing)?;
+        transport.player.set_state(gst::State::Playing)?;
         Ok(())
     }
     fn pause(&mut self) -> Result<()> {
-        self.player.set_state(gst::State::Paused)?;
-        Ok(())
+        self.transport().pause()
     }
+
     fn next_frame(&mut self) -> Result<()> {
-        if self.ended.load(Ordering::Acquire) {
+        let transport = &mut *self.transport();
+        if transport.ended.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.pause()?;
-        self.wait_paused()?;
+        transport.pause()?;
+        transport.wait_paused()?;
         let step = gst::event::Step::new(gst::format::Buffers::from_u64(1), 1.0, true, false);
         ensure!(
-            self.player.send_event(step),
+            transport.player.send_event(step),
             "video pipeline rejected frame step"
         );
-        self.wait_paused()
+        transport.wait_paused()
     }
 
     fn seek(&mut self, position: Duration, mode: SeekMode) -> Result<()> {
-        let time = gst::ClockTime::try_from(position)?;
-        let flags = match mode {
-            SeekMode::Accurate => gst::SeekFlags::ACCURATE,
-            SeekMode::Preview => gst::SeekFlags::KEY_UNIT,
-        };
-        self.ended.store(false, Ordering::Release);
-        self.seek_at_rate(self.rate, time, flags)
+        self.transport().seek(position, mode)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.player.set_state(gst::State::Null);
+        let mut transport = self.transport();
+        transport.rgba_only = true;
+        let _ = transport.player.set_state(gst::State::Null);
     }
 }

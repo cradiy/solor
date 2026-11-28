@@ -25,7 +25,7 @@ pub(super) fn with_cover(
         status.playback.frame.clone()
     };
     if let Some(frame) = frame {
-        match encode(&frame) {
+        match frame.readback().and_then(encode) {
             Ok(cover) => Arc::make_mut(&mut tags).cover = Some(cover),
             Err(error) => log::warn!("Could not encode video cover: {error}"),
         }
