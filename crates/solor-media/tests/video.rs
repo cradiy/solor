@@ -6,17 +6,23 @@ use solor_media::{
 };
 use std::{sync::mpsc, time::Duration};
 
-struct Backend(mpsc::Sender<VideoObserver>);
-struct Session;
+struct Backend(mpsc::Sender<(VideoObserver, mpsc::Receiver<f32>)>);
+struct Session(mpsc::Sender<f32>);
 
 impl VideoBackend for Backend {
     fn open(&mut self, _: &MediaSource, notify: VideoObserver) -> Result<Box<dyn VideoSession>> {
-        self.0.send(notify)?;
-        Ok(Box::new(Session))
+        let (output, gain) = mpsc::channel();
+        self.0
+            .send((notify, gain))
+            .map_err(|_| anyhow::anyhow!("session receiver closed"))?;
+        Ok(Box::new(Session(output)))
     }
 }
 
 impl VideoSession for Session {
+    fn set_volume(&mut self, gain: f32) {
+        let _ = self.0.send(gain);
+    }
     fn play(&mut self) -> Result<()> {
         Ok(())
     }
@@ -26,6 +32,27 @@ impl VideoSession for Session {
     fn seek(&mut self, _: Duration) -> Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn mute_survives_source_replacement_and_restores_the_selected_gain() -> Result<()> {
+    let wait = Duration::from_secs(3);
+    let (opened, sessions) = mpsc::channel();
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.set_volume(0.35)?;
+    player.open("first")?;
+    let (_, gain) = sessions.recv_timeout(wait)?;
+    assert_eq!(gain.recv_timeout(wait)?, 0.35);
+    player.set_muted(true)?;
+    assert_eq!(gain.recv_timeout(wait)?, 0.0);
+
+    player.open("second")?;
+    let (_, gain) = sessions.recv_timeout(wait)?;
+    assert_eq!(gain.recv_timeout(wait)?, 0.0);
+    assert_eq!(player.playback().volume, 0.35);
+    player.set_muted(false)?;
+    assert_eq!(gain.recv_timeout(wait)?, 0.35);
+    Ok(())
 }
 
 fn frame(red: u8) -> VideoEvent {
@@ -42,14 +69,14 @@ fn replacement_retires_frames_and_errors_from_the_previous_decoder() -> Result<(
     let (opened, sessions) = mpsc::channel();
     let player = VideoPlayer::new(Backend(opened))?;
     player.open("first")?;
-    let first = sessions.recv_timeout(Duration::from_secs(3))?;
+    let (first, _) = sessions.recv_timeout(Duration::from_secs(3))?;
     first(frame(40));
     let retained = player.playback().frame.unwrap();
 
     player.open("second")?;
     first(frame(100));
     assert!(player.playback().frame.is_none());
-    let second = sessions.recv_timeout(Duration::from_secs(3))?;
+    let (second, _) = sessions.recv_timeout(Duration::from_secs(3))?;
     second(frame(180));
     second(VideoEvent::State(PlaybackState::Paused));
     first(VideoEvent::State(PlaybackState::Failed(
@@ -73,7 +100,7 @@ fn mounted_player_updates_beneath_an_overlay_that_spans_the_letterbox() -> Resul
     let (opened, sessions) = mpsc::channel();
     let player = VideoPlayer::new(Backend(opened))?;
     player.open("clip")?;
-    let notify = sessions.recv_timeout(Duration::from_secs(3))?;
+    let (notify, _) = sessions.recv_timeout(Duration::from_secs(3))?;
     let size = Size {
         width: px(80.),
         height: px(40.),

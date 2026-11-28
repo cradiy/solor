@@ -226,6 +226,10 @@ struct Session {
 }
 
 impl VideoSession for Session {
+    fn set_volume(&mut self, volume: f32) {
+        self.player.set_property("volume", f64::from(volume));
+    }
+
     fn is_seekable(&self) -> bool {
         let mut query = gst::query::Seeking::new(gst::Format::Time);
         self.player.query(&mut query) && query.result().0

@@ -17,6 +17,7 @@ const MUTED: Rgba = rgb(0xa4afab);
 
 const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4.8a1 1 0 0 1 1.5-.86l12 7.2a1 1 0 0 1 0 1.72l-12 7.2A1 1 0 0 1 7 19.2z"/></svg>"#;
 const PAUSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1.3"/><rect x="14" y="4" width="5" height="16" rx="1.3"/></svg>"#;
+const SPEAKER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z"/><path d="M16 8q4 4 0 8m2-11q7 7 0 14" fill="none" stroke="black" stroke-width="1.7"/></svg>"#;
 const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="1.7" stroke-linejoin="round" d="M3 18V6a1 1 0 0 1 1-1h5l2.5 3H19a1 1 0 0 1 1 1v2M3 18l3-7h16l-3 8H4z"/></svg>"#;
 const FILM: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="black" stroke-width="1.5"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16m10-16v16M2 9h5m-5 6h5m10-6h5m-5 6h5"/></g></svg>"#;
 
@@ -88,8 +89,20 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
         let elapsed = cx.signal(SharedString::from("0:00"));
         let total = cx.signal(SharedString::from("–:––"));
         let progress = cx.signal(0_f32);
+        let volume_label = cx.signal(SharedString::from("100%"));
+        let mut last_output = None;
         let mut times = None;
         player.observe(cx, move |s, cx| {
+            let output = (s.muted, (s.volume * 100.).round() as u8);
+            if last_output != Some(output) {
+                let label = if output.0 {
+                    "Muted".into()
+                } else {
+                    format!("{}%", output.1).into()
+                };
+                cx.set(volume_label, label)?;
+                last_output = Some(output);
+            }
             cx.set(vacant, s.frame.is_none())?;
             let running = s.state == PlaybackState::Playing;
             cx.set(playing, running)?;
@@ -142,6 +155,26 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
                     if let Err(e) = result {
                         cx.set(status, e.to_string().into())?;
                     }
+                }
+                Ok(())
+            });
+        let mute = player.clone();
+        let volume = player.clone();
+        let sound = surface(cx, rgb(0x19201d), rgb(0x35433d))
+            .w(px(72.))
+            .h(px(26.))
+            .rounded_full()
+            .flex_row()
+            .gap(px(5.))
+            .tooltip("Click to mute or unmute · Scroll to adjust volume")
+            .child(svg(SPEAKER).size(px(15.)))
+            .child(text(volume_label).whitespace_nowrap().text_size(px(12.)))
+            .on_click(move |_| mute.set_muted(!mute.playback().muted))
+            .on_scroll(move |event, _| {
+                let delta = event.delta.y.get();
+                if delta != 0. {
+                    let gain = (volume.playback().volume - delta / 400.).clamp(0., 1.);
+                    volume.set_volume(gain)?;
                 }
                 Ok(())
             });
@@ -235,7 +268,8 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
                             .items_center()
                             .child(time_label(elapsed))
                             .child(timeline::rail(cx, player, progress, status).flex_1())
-                            .child(time_label(total)),
+                            .child(time_label(total))
+                            .child(sound),
                     )
                     .child(
                         div()

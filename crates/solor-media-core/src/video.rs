@@ -47,6 +47,9 @@ pub trait VideoSession {
         None
     }
 
+    /// Sets the linear gain of the accompanying audio from zero to one.
+    fn set_volume(&mut self, volume: f32);
+
     /// Starts or resumes playback.
     fn play(&mut self) -> Result<()>;
     /// Pauses at the current position.
