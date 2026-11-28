@@ -23,6 +23,7 @@ network = ["url", "dep:ureq", "dep:event-listener", "image"]
 layout-audit = []
 
 [dependencies]
+bytes.workspace = true
 resvg = { version = "=0.48.1", default-features = false, optional = true }
 swash = { version = "=0.2.10", optional = true }
 solor-shader = { workspace = true, optional = true }

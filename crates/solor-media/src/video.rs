@@ -152,7 +152,7 @@ impl Shared {
                 true
             }),
             VideoEvent::Frame(frame) => {
-                match ImageAsset::from_rgba8(frame.width, frame.height, frame.rgba) {
+                match ImageAsset::from_shared_rgba8(frame.width, frame.height, frame.rgba) {
                     Ok(image) => self.update(id, Change::Frame, |status| {
                         status.playback.frame = Some(image);
                         status.playback.timestamp = frame.timestamp;

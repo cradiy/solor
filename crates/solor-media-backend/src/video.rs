@@ -1,11 +1,12 @@
+mod frames;
 mod subtitles;
+use frames::FrameOutput;
 
 use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
-use gst_video::prelude::*;
 use solor_media_core::{
     MediaSource, PlaybackState, SeekMode, StreamInfo, TrackMetadata, VideoBackend, VideoEvent,
-    VideoFrame, VideoObserver, VideoSession,
+    VideoObserver, VideoSession,
 };
 use std::{
     sync::{
@@ -56,12 +57,12 @@ impl VideoBackend for SystemVideoBackend {
             .max_buffers(1)
             .wait_on_eos(false)
             .build();
-        let preroll = notify.clone();
-        let frames = notify.clone();
+        let frames = FrameOutput::new(notify.clone());
+        let preroll = frames.clone();
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
-                .new_preroll(move |s| deliver(s.pull_preroll(), &preroll))
-                .new_sample(move |s| deliver(s.pull_sample(), &frames))
+                .new_preroll(move |s| preroll.deliver(s.pull_preroll()))
+                .new_sample(move |s| frames.deliver(s.pull_sample()))
                 .build(),
         );
         let player = gst::ElementFactory::make("playbin")
@@ -180,63 +181,6 @@ fn configure_http_source(player: &gst::Element, request: solor_media_core::Media
         source.set_property("extra-headers", headers);
         None
     });
-}
-
-fn deliver(
-    sample: Result<gst::Sample, gst::glib::BoolError>,
-    notify: &VideoObserver,
-) -> Result<gst::FlowSuccess, gst::FlowError> {
-    let sample = sample.map_err(|_| gst::FlowError::Eos)?;
-    match decode(&sample) {
-        Ok(frame) => {
-            notify(VideoEvent::Frame(frame));
-            Ok(gst::FlowSuccess::Ok)
-        }
-        Err(error) => {
-            notify(VideoEvent::State(PlaybackState::Failed(error.to_string())));
-            Err(gst::FlowError::Error)
-        }
-    }
-}
-
-fn decode(sample: &gst::Sample) -> Result<VideoFrame> {
-    let info = gst_video::VideoInfo::from_caps(sample.caps().context("missing video caps")?)?;
-    let buffer = sample.buffer_owned().context("missing video buffer")?;
-    let timestamp = buffer.pts().map(|pts| Duration::from_nanos(pts.nseconds()));
-    let frame = gst_video::VideoFrame::from_buffer_readable(buffer, &info)
-        .map_err(|_| anyhow::anyhow!("failed to map video pixels"))?;
-    let (width, height) = (frame.width(), frame.height());
-    let row = (width as usize)
-        .checked_mul(4)
-        .context("invalid video width")?;
-    let stride = usize::try_from(frame.plane_stride()[0])?;
-    let data = frame.plane_data(0)?;
-    ensure!(
-        row > 0 && height > 0 && stride >= row,
-        "invalid RGBA video stride"
-    );
-    let data = data
-        .get(
-            ..stride
-                .checked_mul(height as usize)
-                .context("invalid video height")?,
-        )
-        .context("incomplete RGBA video frame")?;
-    let rgba = if stride == row {
-        data.to_vec()
-    } else {
-        let mut pixels = Vec::with_capacity(row * height as usize);
-        for line in data.chunks_exact(stride) {
-            pixels.extend_from_slice(&line[..row]);
-        }
-        pixels
-    };
-    Ok(VideoFrame {
-        width,
-        height,
-        timestamp,
-        rgba,
-    })
 }
 
 struct StreamProperties {

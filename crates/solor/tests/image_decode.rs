@@ -56,6 +56,21 @@ fn raw_rgba_validates_pixel_count_and_premultiplies_alpha() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn shared_rgba_preserves_opaque_storage_and_premultiplies_translucent_pixels() -> Result<()> {
+    use bytes::Bytes;
+
+    let opaque = Bytes::from_static(&[32, 64, 255, 255]);
+    let image = ImageAsset::from_shared_rgba8(1, 1, opaque.clone())?;
+    assert_eq!(image.pixels().as_flattened().as_ptr(), opaque.as_ptr());
+
+    let translucent = Bytes::from_static(&[32, 64, 255, 128]);
+    let image = ImageAsset::from_shared_rgba8(1, 1, translucent.clone())?;
+    assert_eq!(image.pixels(), &[[16, 32, 128, 128]]);
+    assert_eq!(&*translucent, &[32, 64, 255, 128]);
+    Ok(())
+}
+
 #[cfg(feature = "webp")]
 #[test]
 fn file_element_repaints_at_webp_deadlines_and_rests_on_the_final_frame() -> Result<()> {

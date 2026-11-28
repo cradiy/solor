@@ -2455,6 +2455,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-task",
+ "bytes",
  "color",
  "cosmic-text",
  "event-listener",
@@ -2565,6 +2566,7 @@ name = "solor-media-backend"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
@@ -2580,6 +2582,7 @@ name = "solor-media-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "futures-core",
  "url",
 ]

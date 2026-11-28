@@ -15,6 +15,7 @@ use crate::{
     style::ObjectFit,
 };
 use anyhow::{Result, ensure};
+use bytes::Bytes;
 use std::{fmt, sync::Arc};
 
 /// Immutable premultiplied RGBA pixels, shared by elements, backgrounds and recorded frames.
@@ -23,9 +24,31 @@ pub struct ImageAsset(Arc<Bitmap>);
 
 struct Bitmap {
     dimensions: DeviceSize,
-    rgba: Vec<u8>,
+    rgba: PixelStorage,
     #[cfg(any(feature = "gif", feature = "webp"))]
     animation: Option<Box<animation::Animation>>,
+}
+
+enum PixelStorage {
+    Owned(Vec<u8>),
+    Shared(Bytes),
+}
+
+impl PixelStorage {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+
+    #[cfg(feature = "image")]
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Owned(bytes) => bytes.capacity(),
+            Self::Shared(bytes) => bytes.len(),
+        }
+    }
 }
 
 #[cfg(feature = "image")]
@@ -36,13 +59,7 @@ pub use decode::ImageFile;
 impl ImageAsset {
     /// Takes ownership of tightly packed, straight-alpha RGBA8 pixels in top-to-bottom row order.
     pub fn from_rgba8(width: u32, height: u32, mut bytes: Vec<u8>) -> Result<Self> {
-        let len = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|n| n.checked_mul(4));
-        ensure!(
-            width > 0 && height > 0 && len == Some(bytes.len()),
-            "invalid RGBA8 image dimensions or byte count"
-        );
+        Self::check_size(width, height, bytes.len())?;
         for [r, g, b, a] in bytes.as_chunks_mut::<4>().0 {
             if *a != 255 {
                 for channel in [r, g, b] {
@@ -50,12 +67,41 @@ impl ImageAsset {
                 }
             }
         }
-        Ok(Self(Arc::new(Bitmap {
+        Ok(Self::with_pixels(width, height, PixelStorage::Owned(bytes)))
+    }
+
+    /// Shares tightly packed opaque RGBA8 pixels with their producer. Translucent
+    /// straight-alpha pixels are premultiplied into owned storage.
+    pub fn from_shared_rgba8(width: u32, height: u32, bytes: Bytes) -> Result<Self> {
+        Self::check_size(width, height, bytes.len())?;
+        if bytes.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+            return Self::from_rgba8(width, height, bytes.into());
+        }
+        Ok(Self::with_pixels(
+            width,
+            height,
+            PixelStorage::Shared(bytes),
+        ))
+    }
+
+    fn check_size(width: u32, height: u32, byte_count: usize) -> Result<()> {
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4));
+        ensure!(
+            width > 0 && height > 0 && len == Some(byte_count),
+            "invalid RGBA8 image dimensions or byte count"
+        );
+        Ok(())
+    }
+
+    fn with_pixels(width: u32, height: u32, rgba: PixelStorage) -> Self {
+        Self(Arc::new(Bitmap {
             dimensions: DeviceSize { width, height },
-            rgba: bytes,
+            rgba,
             #[cfg(any(feature = "gif", feature = "webp"))]
             animation: None,
-        })))
+        }))
     }
 
     /// Returns the source width and height in pixels.
@@ -84,7 +130,7 @@ impl ImageAsset {
 
     /// Premultiplied sRGB RGBA8 pixels in top-to-bottom row order.
     pub fn pixels(&self) -> &[[u8; 4]] {
-        self.0.rgba.as_chunks::<4>().0
+        self.0.rgba.bytes().as_chunks::<4>().0
     }
 }
 
@@ -296,11 +342,11 @@ impl ImageCache {
 
         const BUDGET: usize = 64 * 1024 * 1024;
         let asset = file.decode()?;
-        let bytes = asset.0.rgba.capacity();
+        let bytes = asset.0.rgba.retained_bytes();
         if bytes <= BUDGET {
             while self.bytes + bytes > BUDGET || self.entries.len() >= 128 {
                 let (_, oldest) = self.entries.pop_front().expect("nonempty image cache");
-                self.bytes -= oldest.0.rgba.capacity();
+                self.bytes -= oldest.0.rgba.retained_bytes();
             }
             self.entries.push_back((file.path.clone(), asset.clone()));
             self.bytes += bytes;

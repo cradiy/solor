@@ -107,7 +107,7 @@ fn frame(red: u8) -> VideoEvent {
         width: 1,
         height: 1,
         timestamp: None,
-        rgba: vec![red, 0, 0, 255],
+        rgba: vec![red, 0, 0, 255].into(),
     })
 }
 

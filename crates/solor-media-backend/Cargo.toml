@@ -12,7 +12,7 @@ workspace = true
 [features]
 default = []
 audio = ["dep:anyhow", "dep:rodio", "dep:solor-media-core", "solor-media-core/audio", "dep:symphonia"]
-video = ["dep:anyhow", "solor-media-core/video", "dep:gst", "dep:gst-app", "dep:gst-video", "dep:roxmltree", "v1_24"]
+video = ["dep:anyhow", "dep:bytes", "solor-media-core/video", "dep:gst", "dep:gst-app", "dep:gst-video", "dep:roxmltree", "v1_24"]
 v1_24 = ["gst?/v1_24", "gst-app?/v1_24", "gst-video?/v1_24"]
 v1_26 = ["v1_24", "gst?/v1_26", "gst-app?/v1_26", "gst-video?/v1_26"]
 v1_28 = ["v1_26", "gst?/v1_28", "gst-app?/v1_28", "gst-video?/v1_28"]
@@ -26,6 +26,7 @@ symphonia = { workspace = true, features = ["aac", "pcm", "vorbis"], optional = 
 ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+bytes = { workspace = true, optional = true }
 gst = { package = "gstreamer", version = "0.25", optional = true }
 gst-app = { package = "gstreamer-app", version = "0.25", optional = true }
 gst-video = { package = "gstreamer-video", version = "0.25", optional = true }

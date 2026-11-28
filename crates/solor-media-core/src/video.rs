@@ -11,7 +11,7 @@ pub struct VideoFrame {
     /// Presentation timestamp on the source timeline, when supplied.
     pub timestamp: Option<Duration>,
     /// Top-to-bottom pixel rows.
-    pub rgba: Vec<u8>,
+    pub rgba: bytes::Bytes,
 }
 
 /// Plain text for one interval on the video presentation timeline.

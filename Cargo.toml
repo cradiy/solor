@@ -22,6 +22,7 @@ naga = { version = "30", default-features = false, features = ["wgsl-in"] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 color = "=0.3.3"
 pollster = "0.4"
+bytes = "1"
 anyhow = "1"
 log = "0.4"
 slotmap = "1.1.1"
