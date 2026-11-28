@@ -10,6 +10,7 @@ description = "An interactive gallery of Solor interface primitives"
 workspace = true
 
 [features]
+media = ["dep:solor-media", "dep:solor-media-backend", "dep:solor-media-mpris"]
 gpu = ["shader", "solor-platform/gpu"]
 shader = ["solor-platform/shader", "solor-render-cpu/shader"]
 
@@ -19,6 +20,11 @@ clap = { version = "4", default-features = false, features = ["std", "help", "us
 log.workspace = true
 solor = { workspace = true, default-features = true }
 solor-platform.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+solor-media = { workspace = true, optional = true }
+solor-media-mpris = { workspace = true, optional = true }
+solor-media-backend = { workspace = true, optional = true }
 
 [dev-dependencies]
 solor-render-cpu.workspace = true

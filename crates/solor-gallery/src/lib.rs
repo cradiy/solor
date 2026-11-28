@@ -1,4 +1,6 @@
 //! Interactive specimens of Solor typography, fills and layout.
+#[cfg(all(feature = "media", target_os = "linux"))]
+mod audio;
 mod files;
 mod lists;
 mod markets;
@@ -211,6 +213,8 @@ struct TitlebarInsetState {
 
 /// Prepared gallery state ready to mount into a UI window.
 pub struct Gallery {
+    #[cfg(all(feature = "media", target_os = "linux"))]
+    player: solor_media::Player,
     clipboard: Clipboard,
     ramp: Gradient,
     patterns: [Fill; 2],
@@ -244,6 +248,8 @@ impl Gallery {
         Ok((
             ui,
             Self {
+                #[cfg(all(feature = "media", target_os = "linux"))]
+                player: solor_media::Player::new(solor_media_backend::SystemBackend)?,
                 clipboard,
                 ramp,
                 patterns,
@@ -328,11 +334,25 @@ fn bind_traffic_light_inset(cx: &mut Context<'_>, window: &WindowHandle) -> Sign
 
 fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool) -> impl Render {
     let Gallery {
+        #[cfg(all(feature = "media", target_os = "linux"))]
+        player,
         clipboard,
         ramp,
         patterns,
     } = gallery;
     component(move |cx| {
+        #[cfg(all(feature = "media", target_os = "linux"))]
+        if window.is_some() {
+            let player = player.clone();
+            cx.spawn(move |_| async move {
+                let name = format!("SolorGallery.instance{}", std::process::id());
+                if let Err(error) = solor_media_mpris::serve(&player, &name, "Solor Gallery").await
+                {
+                    log::warn!("Could not publish media controls: {error:#}");
+                }
+                Ok(())
+            });
+        }
         let pages = Selection::new(cx, 3, true);
         let spacing = Selection::new(cx, 1, false);
         let sample_text = cx.signal(solor::text::TextInputState::new("Aa"));
@@ -427,8 +447,29 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
             .child(header)
         };
 
-        root.child_when(pages.choices[0].selected, files::file_drop)
-            .child_when(pages.choices[1].selected, lists::palette)
+        #[cfg(all(feature = "media", target_os = "linux"))]
+        let root = root.child_when(pages.choices[0].selected, move || {
+            let player = player.clone();
+            component(move |cx| {
+                let sections = Selection::new(cx, 0, false);
+                div()
+                    .flex_1()
+                    .items_stretch()
+                    .child(
+                        div()
+                            .px(px(22.))
+                            .pt(px(12.))
+                            .child(sections.buttons(["Files", "Audio"])),
+                    )
+                    .child_when(sections.choices[0].selected, files::file_drop)
+                    .child_when(sections.choices[1].selected, move || {
+                        audio::page(player.clone())
+                    })
+            })
+        });
+        #[cfg(not(all(feature = "media", target_os = "linux")))]
+        let root = root.child_when(pages.choices[0].selected, files::file_drop);
+        root.child_when(pages.choices[1].selected, lists::palette)
             .child_when(pages.choices[2].selected, markets::market)
             .child_when(pages.choices[3].selected, move || {
                 specimens::typography(spacing, sample_text, &clipboard)
