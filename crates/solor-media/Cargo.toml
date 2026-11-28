@@ -12,5 +12,6 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 event-listener = "5.4"
+futures-channel = "0.3"
 solor = { workspace = true, features = ["url"] }
 solor-media-core.workspace = true

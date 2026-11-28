@@ -2374,6 +2374,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "event-listener",
+ "futures-channel",
  "solor",
  "solor-media-core",
 ]

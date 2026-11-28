@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source, source::EmptyCallback};
-use solor_media_core::{MediaBackend, PlaybackObserver, PlaybackSession, PlaybackState};
+use solor_media_core::{
+    MediaBackend, PlaybackObserver, PlaybackSession, PlaybackState, PlaybackTimeline,
+};
 use std::{
     fs::File,
     io::BufReader,
@@ -35,6 +37,7 @@ impl MediaBackend for SystemBackend {
             revision: 0,
             state: PlaybackState::Paused,
         }));
+        let duration = decoder.total_duration();
         let player = queue(&device, decoder, &transport, 0, &notify);
         notify(PlaybackState::Paused);
         Ok(Box::new(Session {
@@ -42,6 +45,8 @@ impl MediaBackend for SystemBackend {
             device,
             player,
             transport,
+            duration,
+            offset: Duration::ZERO,
             notify,
         }))
     }
@@ -63,6 +68,8 @@ struct Transport {
 struct Session {
     path: PathBuf,
     player: Player,
+    duration: Option<Duration>,
+    offset: Duration,
     device: MixerDeviceSink,
     transport: Arc<Mutex<Transport>>,
     notify: Notify,
@@ -91,6 +98,23 @@ fn queue(
 }
 
 impl PlaybackSession for Session {
+    fn timeline(&self) -> Option<PlaybackTimeline> {
+        let state = &self.transport.lock().unwrap().state;
+        let position = match state {
+            PlaybackState::Ended => self.duration?,
+            PlaybackState::Stopped => Duration::ZERO,
+            _ => {
+                let position = self.offset.saturating_add(self.player.get_pos());
+                self.duration.map_or(position, |end| position.min(end))
+            }
+        };
+        Some(PlaybackTimeline {
+            position,
+            seekable: true,
+            duration: self.duration,
+        })
+    }
+
     fn play(&mut self) -> Result<()> {
         if self.transport.lock().unwrap().state == PlaybackState::Ended {
             self.seek(Duration::ZERO)?;
@@ -120,6 +144,14 @@ impl PlaybackSession for Session {
     }
 
     fn seek(&mut self, position: Duration) -> Result<()> {
+        if !position.is_zero() && self.duration.is_some_and(|end| position >= end) {
+            let mut transport = self.transport.lock().unwrap();
+            transport.revision += 1;
+            self.player.stop();
+            transport.state = PlaybackState::Ended;
+            (self.notify)(PlaybackState::Ended);
+            return Ok(());
+        }
         self.reset(position, false)
     }
 }
@@ -127,6 +159,8 @@ impl PlaybackSession for Session {
 impl Session {
     fn reset(&mut self, position: Duration, stop: bool) -> Result<()> {
         let mut decoder = decode(&self.path)?;
+        let duration = decoder.total_duration();
+        let position = duration.map_or(position, |end| position.min(end));
         if !position.is_zero() {
             decoder.try_seek(position).context("seek audio file")?;
         }
@@ -146,6 +180,8 @@ impl Session {
             }
             (transport.revision, playing)
         };
+        self.duration = duration;
+        self.offset = position;
         self.player.stop();
         self.player = queue(
             &self.device,

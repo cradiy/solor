@@ -21,6 +21,17 @@ pub enum PlaybackState {
     Failed(String),
 }
 
+/// One reading of the source timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaybackTimeline {
+    /// Playback position measured from the beginning of the source.
+    pub position: Duration,
+    /// Whether the session supports seeking on this source.
+    pub seekable: bool,
+    /// Total duration when known to the backend.
+    pub duration: Option<Duration>,
+}
+
 /// Publishes a session's state from a backend or device callback.
 pub type PlaybackObserver = Box<dyn Fn(PlaybackState) + Send + Sync>;
 
@@ -36,6 +47,11 @@ pub trait MediaBackend {
 
 /// A prepared source with its own playback clock. Dropping it releases the output.
 pub trait PlaybackSession {
+    /// Reads the source clock, when available.
+    fn timeline(&self) -> Option<PlaybackTimeline> {
+        None
+    }
+
     /// Starts playback, restarting at the beginning after the end of the source.
     fn play(&mut self) -> Result<()>;
     /// Suspends playback at the current position.
