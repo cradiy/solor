@@ -1,43 +1,44 @@
 use super::{Command, VideoPlayback, VideoPlayer, VideoSourceId};
 use anyhow::{Context, Result, ensure};
 use futures_channel::oneshot;
-use solor_media_core::{AudioStream, PlaybackState};
+use solor_media_core::{PlaybackState, StreamInfo};
 
-/// A selectable audio track belonging to one opening of a video.
-#[derive(Clone, Debug)]
-pub struct AudioTrack {
-    source: VideoSourceId,
-    stream: AudioStream,
+macro_rules! track {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug)]
+        pub struct $name {
+            source: VideoSourceId,
+            stream: StreamInfo,
+        }
+
+        impl $name {
+            /// Title supplied by the container.
+            pub fn title(&self) -> Option<&str> { self.stream.title.as_deref() }
+
+            /// Language code supplied by the container.
+            pub fn language(&self) -> Option<&str> { self.stream.language.as_deref() }
+
+            /// Whether the track was selected when queried.
+            pub fn is_selected(&self) -> bool { self.stream.selected }
+        }
+    };
 }
 
-impl AudioTrack {
-    /// Title supplied by the container.
-    pub fn title(&self) -> Option<&str> {
-        self.stream.title.as_deref()
-    }
-    /// Language code supplied by the container.
-    pub fn language(&self) -> Option<&str> {
-        self.stream.language.as_deref()
-    }
-    /// Whether the track was selected when queried.
-    pub fn is_selected(&self) -> bool {
-        self.stream.selected
-    }
-}
+track!(
+    /// A selectable audio track belonging to one opening of a video.
+    AudioTrack
+);
+track!(
+    /// An embedded subtitle track belonging to one opening of a video.
+    SubtitleTrack
+);
 
 impl VideoPlayer {
     /// Queries the audio tracks of the current opening after pending playback commands.
     pub async fn audio_tracks(&self) -> Result<Vec<AudioTrack>> {
-        let (reply, answer) = oneshot::channel();
-        let source = {
-            let mut status = self.0.shared.status.lock().unwrap();
-            let id = status.playback.track_source(None)?;
-            self.send(&mut status, id, Command::AudioTracks(reply))?;
-            id
-        };
-        let tracks = answer.await;
-        self.playback_source_after(source)?;
-        Ok(tracks?
+        let (source, streams) = self.track_command(None, Command::AudioTracks).await?;
+        Ok(streams
             .into_iter()
             .map(|stream| AudioTrack { source, stream })
             .collect())
@@ -45,22 +46,46 @@ impl VideoPlayer {
 
     /// Selects a track in its original opening, preserving the transport state.
     pub async fn select_audio_track(&self, track: &AudioTrack) -> Result<()> {
-        let (reply, answer) = oneshot::channel();
-        {
-            let mut status = self.0.shared.status.lock().unwrap();
-            status.playback.track_source(Some(track.source))?;
-            self.send(
-                &mut status,
-                track.source,
-                Command::SelectAudio(track.stream.id.clone(), reply),
-            )?;
-        }
-        let result = answer.await;
-        self.playback_source_after(track.source)?;
-        result?
+        let (_, selected) = self
+            .track_command(Some(track.source), |reply| {
+                Command::SelectAudio(track.stream.id.clone(), reply)
+            })
+            .await?;
+        selected
     }
 
-    fn playback_source_after(&self, source: VideoSourceId) -> Result<()> {
+    /// Queries the embedded subtitle tracks of the current opening.
+    pub async fn subtitle_tracks(&self) -> Result<Vec<SubtitleTrack>> {
+        let (source, streams) = self.track_command(None, Command::SubtitleTracks).await?;
+        Ok(streams
+            .into_iter()
+            .map(|stream| SubtitleTrack { source, stream })
+            .collect())
+    }
+
+    /// Displays an embedded subtitle track, or hides subtitles with `None`.
+    pub async fn select_subtitle_track(&self, track: Option<&SubtitleTrack>) -> Result<()> {
+        let (_, selected) = self
+            .track_command(track.map(|t| t.source), |reply| {
+                Command::SelectSubtitle(track.map(|t| t.stream.id.clone()), reply)
+            })
+            .await?;
+        selected
+    }
+
+    async fn track_command<T>(
+        &self,
+        expected: Option<VideoSourceId>,
+        command: impl FnOnce(oneshot::Sender<T>) -> Command,
+    ) -> Result<(VideoSourceId, T)> {
+        let (reply, answer) = oneshot::channel();
+        let source = {
+            let mut status = self.0.shared.status.lock().unwrap();
+            let id = status.playback.track_source(expected)?;
+            self.send(&mut status, id, command(reply))?;
+            id
+        };
+        let result = answer.await;
         self.0
             .shared
             .status
@@ -68,7 +93,7 @@ impl VideoPlayer {
             .unwrap()
             .playback
             .track_source(Some(source))?;
-        Ok(())
+        Ok((source, result?))
     }
 }
 
@@ -77,7 +102,7 @@ impl VideoPlayback {
         let source = self.source_id.context("no video source is open")?;
         ensure!(
             expected.is_none_or(|id| id == source),
-            "audio track belongs to a different video opening"
+            "track belongs to a different video opening"
         );
         if let PlaybackState::Failed(error) = &self.state {
             anyhow::bail!("{error}");

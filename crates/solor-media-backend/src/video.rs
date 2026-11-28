@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
 use gst_video::prelude::*;
 use solor_media_core::{
-    AudioStream, MediaSource, PlaybackState, SeekMode, TrackMetadata, VideoBackend, VideoEvent,
+    MediaSource, PlaybackState, SeekMode, StreamInfo, TrackMetadata, VideoBackend, VideoEvent,
     VideoFrame, VideoObserver, VideoSession,
 };
 use std::{
@@ -118,6 +118,7 @@ impl VideoBackend for SystemVideoBackend {
             player,
             ended,
             pending_audio: None,
+            pending_subtitle: None,
         };
         session.player.set_state(gst::State::Paused)?;
         session.wait_paused()?;
@@ -231,20 +232,91 @@ fn decode(sample: &gst::Sample) -> Result<VideoFrame> {
     })
 }
 
+struct StreamProperties {
+    count: &'static str,
+    current: &'static str,
+    pad: &'static str,
+    tags: &'static str,
+}
+
+const AUDIO: StreamProperties = StreamProperties {
+    count: "n-audio",
+    current: "current-audio",
+    pad: "get-audio-pad",
+    tags: "get-audio-tags",
+};
+const TEXT: StreamProperties = StreamProperties {
+    count: "n-text",
+    current: "current-text",
+    pad: "get-text-pad",
+    tags: "get-text-tags",
+};
+
+impl StreamProperties {
+    fn ids<'a>(
+        &'a self,
+        player: &'a gst::Element,
+    ) -> impl Iterator<Item = (i32, gst::glib::GString)> + 'a {
+        (0..player.property::<i32>(self.count)).filter_map(move |index| {
+            let pad = player.emit_by_name::<Option<gst::Pad>>(self.pad, &[&index])?;
+            Some((index, pad.stream_id()?))
+        })
+    }
+
+    fn index(&self, player: &gst::Element, id: &str) -> Result<i32> {
+        self.ids(player)
+            .find(|(_, stream)| stream.as_str() == id)
+            .map(|(index, _)| index)
+            .context("track is no longer present")
+    }
+
+    fn streams(&self, player: &gst::Element, pending: &mut Option<String>) -> Vec<StreamInfo> {
+        let current = player.property::<i32>(self.current);
+        let mut streams: Vec<_> = self
+            .ids(player)
+            .map(|(index, id)| {
+                let tags = player.emit_by_name::<Option<gst::TagList>>(self.tags, &[&index]);
+                StreamInfo {
+                    id: id.into(),
+                    selected: current == index,
+                    title: tags
+                        .as_ref()
+                        .and_then(|tags| tags.get::<gst::tags::Title>())
+                        .map(|tag| tag.get().into()),
+                    language: tags
+                        .as_ref()
+                        .and_then(|tags| tags.get::<gst::tags::LanguageCode>())
+                        .map(|tag| tag.get().into()),
+                }
+            })
+            .collect();
+        if let Some(requested) = pending.as_ref() {
+            match streams.iter().position(|track| &track.id == requested) {
+                Some(index) if !streams[index].selected => {
+                    // A paused pipeline can activate the requested stream on resume.
+                    for (i, track) in streams.iter_mut().enumerate() {
+                        track.selected = i == index;
+                    }
+                }
+                _ => *pending = None,
+            }
+        }
+        streams
+    }
+}
+
 struct Session {
     player: gst::Element,
     pending_audio: Option<String>,
+    pending_subtitle: Option<String>,
     ended: Arc<AtomicBool>,
 }
 
 impl Session {
-    fn audio_stream_ids(&self) -> impl Iterator<Item = (i32, gst::glib::GString)> + '_ {
-        (0..self.player.property::<i32>("n-audio")).filter_map(|index| {
-            let pad = self
-                .player
-                .emit_by_name::<Option<gst::Pad>>("get-audio-pad", &[&index])?;
-            Some((index, pad.stream_id()?))
-        })
+    fn subtitles_enabled(&self) -> bool {
+        let flags = self.player.property_value("flags");
+        gst::glib::FlagsClass::with_type(flags.type_())
+            .is_some_and(|class| class.is_set_by_nick(&flags, "text"))
     }
 
     fn wait_paused(&self) -> Result<()> {
@@ -263,49 +335,84 @@ impl Session {
 }
 
 impl VideoSession for Session {
-    fn audio_streams(&mut self) -> Vec<AudioStream> {
-        let current = self.player.property::<i32>("current-audio");
-        let mut streams: Vec<_> = self
-            .audio_stream_ids()
-            .map(|(index, id)| {
-                let tags = self
-                    .player
-                    .emit_by_name::<Option<gst::TagList>>("get-audio-tags", &[&index]);
-                AudioStream {
-                    id: id.into(),
-                    selected: current == index,
-                    title: tags
-                        .as_ref()
-                        .and_then(|tags| tags.get::<gst::tags::Title>())
-                        .map(|tag| tag.get().into()),
-                    language: tags
-                        .as_ref()
-                        .and_then(|tags| tags.get::<gst::tags::LanguageCode>())
-                        .map(|tag| tag.get().into()),
-                }
-            })
-            .collect();
-        if let Some(requested) = &self.pending_audio {
-            match streams.iter().position(|track| &track.id == requested) {
-                Some(index) if !streams[index].selected => {
-                    // A paused pipeline can activate the requested stream on resume.
-                    for (i, track) in streams.iter_mut().enumerate() {
-                        track.selected = i == index;
-                    }
-                }
-                _ => self.pending_audio = None,
+    fn audio_streams(&mut self) -> Vec<StreamInfo> {
+        AUDIO.streams(&self.player, &mut self.pending_audio)
+    }
+
+    fn select_audio_stream(&mut self, id: &str) -> Result<()> {
+        self.player
+            .set_property(AUDIO.current, AUDIO.index(&self.player, id)?);
+        self.pending_audio = Some(id.to_owned());
+        Ok(())
+    }
+
+    fn subtitle_streams(&mut self) -> Vec<StreamInfo> {
+        let mut streams = TEXT.streams(&self.player, &mut self.pending_subtitle);
+        if !self.subtitles_enabled() {
+            for stream in &mut streams {
+                stream.selected = false;
             }
         }
         streams
     }
 
-    fn select_audio_stream(&mut self, id: &str) -> Result<()> {
-        let (index, _) = self
-            .audio_stream_ids()
-            .find(|(_, stream)| stream.as_str() == id)
-            .context("audio track is no longer present")?;
-        self.player.set_property("current-audio", index);
-        self.pending_audio = Some(id.to_owned());
+    fn select_subtitle_stream(&mut self, id: Option<&str>) -> Result<()> {
+        if id.is_none() && self.player.property::<i32>(TEXT.count) == 0 {
+            return Ok(());
+        }
+        let index = id.map(|id| TEXT.index(&self.player, id)).transpose()?;
+        let flags = self.player.property_value("flags");
+        let class =
+            gst::glib::FlagsClass::with_type(flags.type_()).context("missing playbin flags")?;
+        let toggle = class.is_set_by_nick(&flags, "text") != id.is_some();
+        let already_selected = match (id, self.pending_subtitle.as_deref()) {
+            (Some(id), Some(pending)) => id == pending,
+            (Some(_), None) => index == Some(self.player.property::<i32>(TEXT.current)),
+            (None, _) => true,
+        };
+        if !toggle && already_selected {
+            return Ok(());
+        }
+        let updated_flags = if toggle {
+            let flags = if id.is_some() {
+                class.set_by_nick(flags, "text")
+            } else {
+                class.unset_by_nick(flags, "text")
+            }
+            .map_err(|_| anyhow::anyhow!("playbin does not support subtitle output"))?;
+            Some(flags)
+        } else {
+            None
+        };
+        let pending = self.player.pending_state();
+        let paused = (pending == gst::State::Paused
+            || (pending == gst::State::VoidPending
+                && self.player.current_state() == gst::State::Paused))
+            && !self.ended.load(Ordering::Acquire)
+            && self.is_seekable();
+        let position = if paused {
+            self.wait_paused()?;
+            self.player.query_position::<gst::ClockTime>()
+        } else {
+            None
+        };
+        // Release blocked preroll pads before switching and rebuilding the paused frame.
+        if position.is_some() && !self.player.send_event(gst::event::FlushStart::new()) {
+            self.player.send_event(gst::event::FlushStop::new(false));
+            anyhow::bail!("video pipeline could not flush the paused frame");
+        }
+        if let Some(index) = index {
+            self.player.set_property(TEXT.current, index);
+        }
+        if let Some(flags) = updated_flags {
+            self.player.set_property_from_value("flags", &flags);
+        }
+        self.pending_subtitle = id.map(str::to_owned);
+        if let Some(position) = position {
+            self.player.send_event(gst::event::FlushStop::new(false));
+            self.player
+                .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, position)?;
+        }
         Ok(())
     }
 

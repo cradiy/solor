@@ -19,9 +19,10 @@ pub mod system_controls;
 mod video;
 #[cfg(feature = "video")]
 pub use solor_media_core::{
-    AudioStream, SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession,
+    SeekMode, StreamInfo, VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession,
 };
 #[cfg(feature = "video")]
 pub use video::{
-    AudioTrack, VideoPlayback, VideoPlayer, VideoSourceId, VideoUpdates, video_container,
+    AudioTrack, SubtitleTrack, VideoPlayback, VideoPlayer, VideoSourceId, VideoUpdates,
+    video_container,
 };

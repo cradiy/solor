@@ -44,9 +44,9 @@ pub enum SeekMode {
     Preview,
 }
 
-/// An audio stream reported by a video decoder.
+/// An audio or subtitle stream reported by a video decoder.
 #[derive(Clone, Debug)]
-pub struct AudioStream {
+pub struct StreamInfo {
     /// Backend identifier stable for the lifetime of this stream in the session.
     pub id: String,
     /// Track title supplied by the container.
@@ -80,13 +80,24 @@ pub trait VideoSession {
     }
 
     /// Lists selectable audio streams in presentation order.
-    fn audio_streams(&mut self) -> Vec<AudioStream> {
+    fn audio_streams(&mut self) -> Vec<StreamInfo> {
         Vec::new()
     }
 
     /// Switches audio within this session. A rejected selection leaves playback usable.
     fn select_audio_stream(&mut self, _id: &str) -> Result<()> {
         anyhow::bail!("audio stream selection is unavailable")
+    }
+
+    /// Lists embedded subtitle streams in presentation order.
+    fn subtitle_streams(&mut self) -> Vec<StreamInfo> {
+        Vec::new()
+    }
+
+    /// Selects an embedded subtitle stream, or disables subtitles with `None`.
+    fn select_subtitle_stream(&mut self, id: Option<&str>) -> Result<()> {
+        anyhow::ensure!(id.is_none(), "subtitle selection is unavailable");
+        Ok(())
     }
 
     /// Sets the linear gain of the accompanying audio from zero to one.

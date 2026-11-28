@@ -2,14 +2,14 @@ mod controls;
 mod thumbnail;
 mod tracks;
 mod view;
-pub use tracks::AudioTrack;
+pub use tracks::{AudioTrack, SubtitleTrack};
 pub use view::video_container;
 
 use anyhow::{Result, anyhow, ensure};
 use event_listener::Event;
 use solor::{AsyncContext, Context, ImageAsset};
 use solor_media_core::{
-    AudioStream, MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode,
+    MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo,
     TrackMetadata, VideoBackend, VideoEvent, VideoSession,
 };
 use std::{
@@ -150,7 +150,9 @@ impl Shared {
 enum Command {
     Open(Arc<MediaSource>),
     Thumbnail,
-    AudioTracks(futures_channel::oneshot::Sender<Vec<AudioStream>>),
+    AudioTracks(futures_channel::oneshot::Sender<Vec<StreamInfo>>),
+    SubtitleTracks(futures_channel::oneshot::Sender<Vec<StreamInfo>>),
+    SelectSubtitle(Option<String>, futures_channel::oneshot::Sender<Result<()>>),
     SelectAudio(String, futures_channel::oneshot::Sender<Result<()>>),
     Play,
     Pause,
@@ -561,6 +563,14 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
             }
             (Command::SelectAudio(stream, reply), Some(s)) => {
                 let _ = reply.send(s.select_audio_stream(&stream));
+                continue;
+            }
+            (Command::SubtitleTracks(reply), Some(s)) => {
+                let _ = reply.send(s.subtitle_streams());
+                continue;
+            }
+            (Command::SelectSubtitle(stream, reply), Some(s)) => {
+                let _ = reply.send(s.select_subtitle_stream(stream.as_deref()));
                 continue;
             }
             (Command::Thumbnail, Some(_)) => {
