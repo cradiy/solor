@@ -37,6 +37,11 @@ pub trait VideoBackend {
 
 /// Controls one video source and its accompanying audio on a common clock.
 pub trait VideoSession {
+    /// Whether this source accepts time-based seeks.
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
     /// Total presentation time when known after preparation.
     fn duration(&self) -> Option<Duration> {
         None

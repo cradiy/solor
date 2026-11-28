@@ -5,10 +5,10 @@ use solor::{
     Context, Div, Fill, IntoElement, Rgba, SharedString, Styled, Ui, component, div, px, rgb, svg,
     text,
 };
-use solor_media::{PlaybackState, VideoPlayer, video_container};
+use solor_media::{MediaSource, PlaybackState, Url, VideoPlayer, video_container};
 use solor_media_backend::SystemVideoBackend;
 use solor_platform::{FilePickerOptions, WindowOptions, current_platform, pick_path};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub(super) const ACCENT: Rgba = rgb(0xa6efc7);
 const INK: Rgba = rgb(0x101715);
@@ -31,33 +31,40 @@ fn surface(cx: &mut Context<'_>, base: Rgba, hover: Rgba) -> Div {
         .on_hover(move |inside, cx| cx.set(color, if inside { hover } else { base }.into()))
 }
 
-fn name(path: &Path) -> SharedString {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
-        .into()
+fn source(input: PathBuf) -> Result<MediaSource> {
+    if let Some(text) = input.to_str()
+        && let Some((scheme, _)) = text.split_once("://")
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    {
+        return Ok(Url::parse(text)?.into());
+    }
+    Ok(input.into())
 }
 
 pub(super) fn run() -> Result<()> {
-    let args = Command::new("video")
-        .arg(Arg::new("file").value_parser(value_parser!(PathBuf)))
+    let mut args = Command::new("video")
+        .arg(
+            Arg::new("source")
+                .help("Video file or HTTP(S) URL")
+                .value_parser(value_parser!(PathBuf)),
+        )
         .arg(
             Arg::new("borderless")
                 .long("borderless")
                 .action(ArgAction::SetTrue)
-                .requires("file")
+                .requires("source")
                 .help("Play in a draggable, undecorated window (Space to pause, Escape to close)"),
         )
         .get_matches();
     let player = VideoPlayer::new(SystemVideoBackend)?;
-    let path = args.get_one::<PathBuf>("file");
-    if let Some(path) = path {
-        player.open(path)?;
-    }
-    let title = path
-        .map(|p| name(p))
-        .unwrap_or_else(|| "Video player".into());
+    let title = if let Some(input) = args.remove_one::<PathBuf>("source") {
+        let source = source(input)?;
+        let title = SharedString::from(source.display_name().as_ref());
+        player.open(source)?;
+        title
+    } else {
+        "Video player".into()
+    };
     if args.get_flag("borderless") {
         return super::borderless::run(player, &title);
     }
@@ -152,7 +159,9 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
             )
             .on_click(move |cx| {
                 let snapshot = skip.playback();
-                if let Some(time) = snapshot.timestamp {
+                if snapshot.seekable == Some(true)
+                    && let Some(time) = snapshot.timestamp
+                {
                     let next = time.saturating_add(std::time::Duration::from_secs(1));
                     if let Err(error) =
                         skip.seek(snapshot.duration.map_or(next, |end| end.min(next)))
@@ -178,10 +187,14 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
                 let player = choose.clone();
                 cx.spawn(move |cx| async move {
                     match pick_path(FilePickerOptions::files().title("Open video")).await {
-                        Ok(Some(path)) => match player.open(&path) {
-                            Ok(()) => cx.set(title, name(&path))?,
-                            Err(e) => cx.set(status, e.to_string().into())?,
-                        },
+                        Ok(Some(path)) => {
+                            let source = MediaSource::File(path);
+                            let name = SharedString::from(source.display_name().as_ref());
+                            match player.open(source) {
+                                Ok(()) => cx.set(title, name)?,
+                                Err(e) => cx.set(status, e.to_string().into())?,
+                            }
+                        }
                         Ok(None) => {}
                         Err(e) => cx.set(status, e.to_string().into())?,
                     }

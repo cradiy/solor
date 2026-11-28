@@ -9,7 +9,7 @@ pub mod network;
 
 #[cfg(all(feature = "video", target_os = "linux"))]
 mod video;
-/// System video playback. The Linux implementation plays local files with GStreamer.
+/// GStreamer video playback on Linux. Enable `network` for HTTP(S) sources.
 #[cfg(all(feature = "video", not(target_family = "wasm")))]
 #[derive(Default)]
 pub struct SystemVideoBackend;

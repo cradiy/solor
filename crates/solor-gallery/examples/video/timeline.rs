@@ -59,8 +59,10 @@ pub(super) fn rail(
         .on_pointer_down({
             let player = player.clone();
             move |e, cx| {
+                let playback = player.playback();
                 if e.is_primary_action()
-                    && player.playback().duration.is_some()
+                    && playback.seekable == Some(true)
+                    && playback.duration.is_some()
                     && cx.read(drag)?.is_none()
                 {
                     cx.capture_pointer();

@@ -8,7 +8,7 @@ pub use controls::{
     MediaCommand, MediaControls, Playback, PlaybackState, PlaybackTimeline, TrackMetadata,
 };
 #[cfg(feature = "controls")]
-pub use source::MediaSource;
+pub use source::{MediaRequest, MediaSource};
 #[cfg(feature = "controls")]
 pub use url::Url;
 #[cfg(feature = "audio")]

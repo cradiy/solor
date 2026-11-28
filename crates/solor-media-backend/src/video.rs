@@ -20,14 +20,28 @@ impl VideoBackend for SystemVideoBackend {
         source: &MediaSource,
         notify: VideoObserver,
     ) -> Result<Box<dyn VideoSession>> {
-        let MediaSource::File(path) = source else {
-            anyhow::bail!("expected a local video file")
-        };
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("open {}", path.display()))?;
         gst::init()?;
-        let uri = gst::glib::filename_to_uri(path, None)?;
+        let uri = match source {
+            MediaSource::File(path) => {
+                let path = path
+                    .canonicalize()
+                    .with_context(|| format!("open {}", path.display()))?;
+                gst::glib::filename_to_uri(path, None)?
+            }
+            #[cfg(feature = "network")]
+            MediaSource::Url(request) => {
+                let url = request.url();
+                ensure!(
+                    matches!(url.scheme(), "http" | "https"),
+                    "expected an HTTP(S) video URL"
+                );
+                url.as_str().into()
+            }
+            #[cfg(not(feature = "network"))]
+            MediaSource::Url(_) => {
+                anyhow::bail!("HTTP(S) playback requires the solor-media-backend network feature")
+            }
+        };
         let sink = gst_app::AppSink::builder()
             .caps(
                 &gst::Caps::builder("video/x-raw")
@@ -51,6 +65,12 @@ impl VideoBackend for SystemVideoBackend {
             .property("uri", uri.as_str())
             .property("video-sink", &sink)
             .build()?;
+        #[cfg(feature = "network")]
+        if let MediaSource::Url(request) = source
+            && !request.headers().is_empty()
+        {
+            configure_http_source(&player, request.clone());
+        }
         let bus = player.bus().context("missing video playback bus")?;
         let weak = player.downgrade();
         let ended = Arc::new(AtomicBool::new(false));
@@ -85,7 +105,10 @@ impl VideoBackend for SystemVideoBackend {
         let session = Session { player, ended };
         session.player.set_state(gst::State::Paused)?;
         let (result, state, _) = session.player.state(gst::ClockTime::from_seconds(10));
-        result.context("prepare video")?;
+        ensure!(
+            result.context("prepare video")? != gst::StateChangeSuccess::NoPreroll,
+            "video source does not support paused preroll"
+        );
         ensure!(state == gst::State::Paused, "timed out preparing video");
         ensure!(
             session.player.property::<i32>("n-video") > 0,
@@ -93,6 +116,51 @@ impl VideoBackend for SystemVideoBackend {
         );
         Ok(Box::new(session))
     }
+}
+
+#[cfg(feature = "network")]
+fn configure_http_source(player: &gst::Element, request: solor_media_core::MediaRequest) {
+    player.connect("source-setup", false, move |args| {
+        let source = args[1].get::<gst::Element>().ok()?;
+        let uri = source.dynamic_cast_ref::<gst::URIHandler>()?.uri()?;
+        let url = solor_media_core::Url::parse(&uri).ok()?;
+        if url.origin() != request.url().origin() {
+            return None;
+        }
+
+        if source.find_property("extra-headers").is_none() {
+            gst::element_error!(
+                source,
+                gst::ResourceError::Settings,
+                ("HTTP source does not accept request headers")
+            );
+            return None;
+        }
+        if source.find_property("location-trusted").is_some() {
+            source.set_property("location-trusted", false);
+        } else if source.find_property("automatic-redirect").is_some() {
+            source.set_property("automatic-redirect", false);
+        } else {
+            gst::element_error!(
+                source,
+                gst::ResourceError::Settings,
+                ("HTTP source cannot scope headers across redirects")
+            );
+            return None;
+        }
+        let mut headers = gst::Structure::new_empty("extra-headers");
+        for (name, value) in request.headers() {
+            if name == "user-agent" && source.find_property("user-agent").is_some() {
+                source.set_property("user-agent", value);
+            } else if name == "cookie" && source.find_property("cookies").is_some() {
+                source.set_property("cookies", gst::glib::StrV::from([value.as_str()]));
+            } else {
+                headers.set(name.as_str(), value.as_str());
+            }
+        }
+        source.set_property("extra-headers", headers);
+        None
+    });
 }
 
 fn deliver(
@@ -158,6 +226,11 @@ struct Session {
 }
 
 impl VideoSession for Session {
+    fn is_seekable(&self) -> bool {
+        let mut query = gst::query::Seeking::new(gst::Format::Time);
+        self.player.query(&mut query) && query.result().0
+    }
+
     fn duration(&self) -> Option<Duration> {
         self.player
             .query_duration::<gst::ClockTime>()
@@ -166,7 +239,12 @@ impl VideoSession for Session {
 
     fn play(&mut self) -> Result<()> {
         if self.ended.load(Ordering::Acquire) {
-            self.seek(Duration::ZERO)?;
+            if self.is_seekable() {
+                self.seek(Duration::ZERO)?;
+            } else {
+                self.player.set_state(gst::State::Ready)?;
+                self.ended.store(false, Ordering::Release);
+            }
         }
         self.player.set_state(gst::State::Playing)?;
         Ok(())

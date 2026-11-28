@@ -1,5 +1,6 @@
 //! HTTP(S) byte streams for native media backends.
 use anyhow::{Result, ensure};
+use solor_media_core::{MediaRequest, Url};
 use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{Arc, Mutex},
@@ -9,7 +10,7 @@ use std::{
 /// A streaming HTTP(S) response that supports seeking when the server honors byte ranges.
 pub struct HttpReader {
     agent: ureq::Agent,
-    url: url::Url,
+    source: MediaRequest,
     body: ureq::BodyReader<'static>,
     validator: Option<String>,
     position: u64,
@@ -21,9 +22,14 @@ pub struct HttpReader {
 
 impl HttpReader {
     /// Opens a media URL for blocking reads.
-    pub fn open(url: &url::Url) -> Result<Self> {
+    pub fn open(url: &Url) -> Result<Self> {
+        Self::open_request(&MediaRequest::new(url.clone()))
+    }
+
+    /// Opens a media request, reusing its headers for subsequent byte ranges.
+    pub fn open_request(source: &MediaRequest) -> Result<Self> {
         ensure!(
-            matches!(url.scheme(), "http" | "https"),
+            matches!(source.url().scheme(), "http" | "https"),
             "expected an HTTP(S) URL"
         );
         let timeout = Some(Duration::from_secs(10));
@@ -34,11 +40,7 @@ impl HttpReader {
             .timeout_per_read(timeout)
             .build()
             .into();
-        let response = agent
-            .get(url.as_str())
-            .header("Accept-Encoding", "identity")
-            .header("Range", "bytes=0-")
-            .call()?;
+        let response = get_range(&agent, source, 0, None)?;
         let (end, length, seekable) = match response.status().as_u16() {
             200 => {
                 let length = response
@@ -63,7 +65,7 @@ impl HttpReader {
             .map(str::to_owned);
         Ok(Self {
             agent,
-            url: url.clone(),
+            source: source.clone(),
             body: response.into_body().into_reader(),
             validator,
             position: 0,
@@ -85,15 +87,12 @@ impl HttpReader {
     }
 
     fn reopen(&mut self, position: u64) -> Result<()> {
-        let mut request = self
-            .agent
-            .get(self.url.as_str())
-            .header("Accept-Encoding", "identity")
-            .header("Range", format!("bytes={position}-"));
-        if let Some(tag) = &self.validator {
-            request = request.header("If-Range", tag);
-        }
-        let response = request.call()?;
+        let response = get_range(
+            &self.agent,
+            &self.source,
+            position,
+            self.validator.as_deref(),
+        )?;
         let (end, length) = range(&response, position)?;
         ensure!(Some(length) == self.length, "media resource length changed");
         self.body = response.into_body().into_reader();
@@ -119,6 +118,50 @@ impl HttpReader {
         self.position += n as u64;
         Ok(n)
     }
+}
+
+fn get_range(
+    agent: &ureq::Agent,
+    source: &MediaRequest,
+    position: u64,
+    validator: Option<&str>,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let mut url = source.url().clone();
+    let mut send_headers = true;
+    for _ in 0..=agent.config().max_redirects() {
+        let mut request = agent
+            .get(url.as_str())
+            .header("Accept-Encoding", "identity")
+            .header("Range", format!("bytes={position}-"));
+        if let Some(tag) = validator {
+            request = request.header("If-Range", tag);
+        }
+        if source.headers().is_empty() {
+            return Ok(request.call()?);
+        }
+        for (name, value) in source.headers() {
+            if send_headers || name == "user-agent" {
+                request = request.header(name.as_str(), value.as_str());
+            }
+        }
+        let response = request.config().max_redirects(0).build().call()?;
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(response);
+        }
+        let location = response
+            .headers()
+            .get("Location")
+            .ok_or_else(|| anyhow::anyhow!("media redirect has no location"))?
+            .to_str()?;
+        let next = url.join(location)?;
+        ensure!(
+            matches!(next.scheme(), "http" | "https"),
+            "expected an HTTP(S) redirect"
+        );
+        send_headers &= next.origin() == url.origin();
+        url = next;
+    }
+    anyhow::bail!("too many media redirects")
 }
 
 fn range(response: &ureq::http::Response<ureq::Body>, position: u64) -> Result<(u64, u64)> {

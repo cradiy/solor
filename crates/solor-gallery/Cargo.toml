@@ -11,7 +11,8 @@ workspace = true
 
 [features]
 media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network"]
-video = ["solor-media/video", "solor-media-backend/video"]
+video = ["solor-media?/video", "solor-media-backend?/video"]
+network = ["solor-media-backend?/network"]
 gpu = ["shader", "solor-platform/gpu"]
 shader = ["solor-platform/shader", "solor-render-cpu/shader"]
 
@@ -24,6 +25,8 @@ solor-platform.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 pollster.workspace = true
+solor-media.workspace = true
+solor-media-backend.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 solor-media = { workspace = true, optional = true }

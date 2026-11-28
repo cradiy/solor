@@ -113,8 +113,8 @@ fn prepare(
             Arc::<Mutex<Option<String>>>::default(),
         ),
         #[cfg(feature = "network")]
-        MediaSource::Url(url) => {
-            let reader = HttpReader::open(url).context("open network audio")?;
+        MediaSource::Url(request) => {
+            let reader = HttpReader::open_request(request).context("open network audio")?;
             let failure = reader.failure.clone();
             (Box::new(reader), failure)
         }

@@ -8,8 +8,8 @@ pub use solor_media_core::{AudioBackend, AudioSession, PlaybackObserver};
 
 #[cfg(any(feature = "audio", feature = "video", feature = "system-controls"))]
 pub use solor_media_core::{
-    MediaCommand, MediaControls, MediaSource, Playback, PlaybackState, PlaybackTimeline,
-    TrackMetadata, Url,
+    MediaCommand, MediaControls, MediaRequest, MediaSource, Playback, PlaybackState,
+    PlaybackTimeline, TrackMetadata, Url,
 };
 
 #[cfg(feature = "system-controls")]

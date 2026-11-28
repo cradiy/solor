@@ -112,9 +112,9 @@ impl AudioPlayer {
     }
 
     fn open_source(&self, media: MediaSource, artwork: Option<Arc<Url>>) -> Result<()> {
-        if let MediaSource::Url(url) = &media {
+        if let MediaSource::Url(request) = &media {
             ensure!(
-                matches!(url.scheme(), "http" | "https"),
+                matches!(request.url().scheme(), "http" | "https"),
                 "expected an HTTP(S) audio URL"
             );
         }

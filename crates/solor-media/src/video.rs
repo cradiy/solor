@@ -20,6 +20,8 @@ pub struct VideoPlayback {
     pub frame: Option<ImageAsset>,
     /// Total presentation time when supplied by the session.
     pub duration: Option<Duration>,
+    /// Whether the source accepts a time seek, once preparation finishes.
+    pub seekable: Option<bool>,
     /// Source timestamp of the displayed frame, when available.
     pub timestamp: Option<Duration>,
 }
@@ -113,6 +115,7 @@ impl VideoPlayer {
                     frame: None,
                     timestamp: None,
                     duration: None,
+                    seekable: None,
                 },
             }),
             changed: Event::new(),
@@ -136,6 +139,7 @@ impl VideoPlayer {
             frame: None,
             timestamp: None,
             duration: None,
+            seekable: None,
         };
         status.revision += 1;
         drop(status);
@@ -161,6 +165,12 @@ impl VideoPlayer {
         ensure!(status.generation != 0, "no video source is open");
         if let PlaybackState::Failed(error) = &status.playback.state {
             anyhow::bail!("{error}");
+        }
+        if matches!(command, Command::Seek(_)) {
+            ensure!(
+                status.playback.seekable != Some(false),
+                "source is not seekable"
+            );
         }
         self.send(status.generation, command)
     }
@@ -255,18 +265,20 @@ fn run(
                         Arc::new(move |event| target.publish(generation, event)),
                     )
                     .map(|opened| {
-                        if let Some(duration) = opened.duration() {
-                            shared.update(generation, |snapshot| {
-                                snapshot.duration = Some(duration);
-                                true
-                            });
-                        }
+                        let duration = opened.duration();
+                        let seekable = opened.is_seekable();
+                        shared.update(generation, |snapshot| {
+                            snapshot.duration = duration;
+                            snapshot.seekable = Some(seekable);
+                            true
+                        });
                         session = Some(opened);
                     })
             }
             (Command::Play, Some(s)) => s.play(),
             (Command::Pause, Some(s)) => s.pause(),
-            (Command::Seek(position), Some(s)) => s.seek(position),
+            (Command::Seek(position), Some(s)) if s.is_seekable() => s.seek(position),
+            (Command::Seek(_), Some(_)) => continue,
             (_, None) => continue,
         };
         if let Err(error) = result {
