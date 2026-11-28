@@ -1,9 +1,9 @@
-use crate::artwork::EmbeddedCover;
+use super::artwork::EmbeddedCover;
 use mpris_server::{
     LocalPlayerInterface, LocalRootInterface, LoopStatus, Metadata, PlaybackStatus, Time, TrackId,
     zbus::{self, fdo},
 };
-use solor_media::{Playback, PlaybackState, PlaybackTimeline, Player};
+use solor_media_core::{MediaCommand, MediaControls, Playback, PlaybackState, PlaybackTimeline};
 use std::{
     cell::{Cell, RefCell},
     time::Duration,
@@ -31,25 +31,28 @@ pub(super) fn ready(playback: &Playback) -> bool {
     )
 }
 
-pub(super) struct Desktop {
+pub(super) struct Desktop<P> {
     identity: String,
-    pub player: Player,
+    pub player: P,
     pub source: RefCell<Option<Playback>>,
     pub metadata: RefCell<Metadata>,
     pub cover: RefCell<Option<EmbeddedCover>>,
     pub status: Cell<PlaybackStatus>,
+    pub volume: Cell<f64>,
     pub ready: Cell<bool>,
     pub seekable: Cell<bool>,
 }
 
-impl Desktop {
-    pub fn new(player: Player, identity: &str) -> Self {
+impl<P: MediaControls> Desktop<P> {
+    pub fn new(player: P, identity: &str) -> Self {
+        let volume = Cell::new(f64::from(player.playback().effective_volume()));
         Self {
             identity: identity.into(),
             player,
             source: RefCell::default(),
             metadata: RefCell::default(),
             cover: RefCell::default(),
+            volume,
             status: Cell::new(PlaybackStatus::Stopped),
             ready: Cell::new(false),
             seekable: Cell::new(false),
@@ -77,8 +80,14 @@ impl Desktop {
         {
             return Ok(());
         }
+        let Some(source) = source.source else {
+            return Ok(());
+        };
         self.player
-            .seek_if_current(&source, Duration::from_micros(target.as_micros() as u64))
+            .control(MediaCommand::Seek(
+                source,
+                Duration::from_micros(target.as_micros() as u64),
+            ))
             .map_err(failed)
     }
 }
@@ -93,7 +102,7 @@ macro_rules! fixed_properties {
     };
 }
 
-impl LocalRootInterface for Desktop {
+impl<P: MediaControls> LocalRootInterface for Desktop<P> {
     fixed_properties! {
         can_quit: bool = false, can_raise: bool = false, fullscreen: bool = false,
         can_set_fullscreen: bool = false, has_track_list: bool = false,
@@ -114,18 +123,18 @@ impl LocalRootInterface for Desktop {
     }
 }
 
-impl LocalPlayerInterface for Desktop {
+impl<P: MediaControls> LocalPlayerInterface for Desktop<P> {
     async fn play(&self) -> fdo::Result<()> {
-        self.player.play().map_err(failed)
+        self.player.control(MediaCommand::Play).map_err(failed)
     }
     async fn pause(&self) -> fdo::Result<()> {
-        self.player.pause().map_err(failed)
+        self.player.control(MediaCommand::Pause).map_err(failed)
     }
     async fn play_pause(&self) -> fdo::Result<()> {
-        self.player.toggle_playback().map_err(failed)
+        self.player.control(MediaCommand::Toggle).map_err(failed)
     }
     async fn stop(&self) -> fdo::Result<()> {
-        self.player.stop().map_err(failed)
+        self.player.control(MediaCommand::Stop).map_err(failed)
     }
     async fn position(&self) -> fdo::Result<Time> {
         Ok(self
@@ -161,7 +170,7 @@ impl LocalPlayerInterface for Desktop {
 
     fixed_properties! {
         can_control: bool = true, can_go_next: bool = false, can_go_previous: bool = false,
-        minimum_rate: f64 = 1., maximum_rate: f64 = 1., rate: f64 = 1., volume: f64 = 1.,
+        minimum_rate: f64 = 1., maximum_rate: f64 = 1., rate: f64 = 1.,
         shuffle: bool = false, loop_status: LoopStatus = LoopStatus::None,
     }
     async fn next(&self) -> fdo::Result<()> {
@@ -173,8 +182,20 @@ impl LocalPlayerInterface for Desktop {
     async fn open_uri(&self, _: String) -> fdo::Result<()> {
         Ok(())
     }
-    async fn set_volume(&self, _: f64) -> zbus::Result<()> {
-        Ok(())
+    async fn volume(&self) -> fdo::Result<f64> {
+        Ok(f64::from(self.player.playback().effective_volume()))
+    }
+    async fn set_volume(&self, value: f64) -> zbus::Result<()> {
+        if !value.is_finite() {
+            return Err(fdo::Error::InvalidArgs("invalid volume".into()).into());
+        }
+        let result = if value <= 0.0 {
+            self.player.control(MediaCommand::Mute)
+        } else {
+            self.player
+                .control(MediaCommand::Volume(value.min(1.0) as f32))
+        };
+        result.map_err(|err| failed(err).into())
     }
     async fn set_rate(&self, _: f64) -> zbus::Result<()> {
         Ok(())

@@ -1,5 +1,5 @@
 //! Interactive specimens of Solor typography, fills and layout.
-#[cfg(all(feature = "media", target_os = "linux"))]
+#[cfg(all(feature = "media", not(target_family = "wasm")))]
 mod audio;
 mod files;
 mod lists;
@@ -213,8 +213,8 @@ struct TitlebarInsetState {
 
 /// Prepared gallery state ready to mount into a UI window.
 pub struct Gallery {
-    #[cfg(all(feature = "media", target_os = "linux"))]
-    player: solor_media::Player,
+    #[cfg(all(feature = "media", not(target_family = "wasm")))]
+    player: solor_media::AudioPlayer,
     clipboard: Clipboard,
     ramp: Gradient,
     patterns: [Fill; 2],
@@ -248,8 +248,8 @@ impl Gallery {
         Ok((
             ui,
             Self {
-                #[cfg(all(feature = "media", target_os = "linux"))]
-                player: solor_media::Player::new(solor_media_backend::SystemBackend)?,
+                #[cfg(all(feature = "media", not(target_family = "wasm")))]
+                player: solor_media::AudioPlayer::new(solor_media_backend::SystemAudioBackend)?,
                 clipboard,
                 ramp,
                 patterns,
@@ -334,19 +334,20 @@ fn bind_traffic_light_inset(cx: &mut Context<'_>, window: &WindowHandle) -> Sign
 
 fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool) -> impl Render {
     let Gallery {
-        #[cfg(all(feature = "media", target_os = "linux"))]
+        #[cfg(all(feature = "media", not(target_family = "wasm")))]
         player,
         clipboard,
         ramp,
         patterns,
     } = gallery;
     component(move |cx| {
-        #[cfg(all(feature = "media", target_os = "linux"))]
+        #[cfg(all(feature = "media", not(target_family = "wasm")))]
         if window.is_some() {
             let player = player.clone();
             cx.spawn(move |_| async move {
-                let name = format!("SolorGallery.instance{}", std::process::id());
-                if let Err(error) = solor_media_mpris::serve(&player, &name, "Solor Gallery").await
+                let session_id = format!("SolorGallery.instance{}", std::process::id());
+                if let Err(error) =
+                    solor_media_controls::publish(&player, &session_id, "Solor Gallery").await
                 {
                     log::warn!("Could not publish media controls: {error:#}");
                 }
@@ -447,8 +448,11 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
             .child(header)
         };
 
-        #[cfg(all(feature = "media", target_os = "linux"))]
+        #[cfg(all(feature = "media", not(target_family = "wasm")))]
+        let audio_clipboard = clipboard.clone();
+        #[cfg(all(feature = "media", not(target_family = "wasm")))]
         let root = root.child_when(pages.choices[0].selected, move || {
+            let audio_clipboard = audio_clipboard.clone();
             let player = player.clone();
             component(move |cx| {
                 let sections = Selection::new(cx, 0, false);
@@ -463,11 +467,11 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                     )
                     .child_when(sections.choices[0].selected, files::file_drop)
                     .child_when(sections.choices[1].selected, move || {
-                        audio::page(player.clone())
+                        audio::page(player.clone(), audio_clipboard.clone())
                     })
             })
         });
-        #[cfg(not(all(feature = "media", target_os = "linux")))]
+        #[cfg(not(all(feature = "media", not(target_family = "wasm"))))]
         let root = root.child_when(pages.choices[0].selected, files::file_drop);
         root.child_when(pages.choices[1].selected, lists::palette)
             .child_when(pages.choices[2].selected, markets::market)

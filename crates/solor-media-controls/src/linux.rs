@@ -1,26 +1,25 @@
-//! Linux desktop media controls for an application-selected player.
-#![cfg(target_os = "linux")]
-
 mod artwork;
 mod desktop;
 mod metadata;
 
 use anyhow::Result;
 use desktop::{Desktop, time};
-use futures_lite::future;
+use futures_lite::{StreamExt, future};
 use mpris_server::{LocalServer, Property, Signal, TrackId};
-use solor_media::{Playback, Player};
+use solor_media_core::{MediaControls, Playback};
+use std::{pin::pin, sync::Arc};
 
-/// Publishes the selected player on the session bus after its first source is opened.
-/// `bus_name_suffix` identifies the player under `org.mpris.MediaPlayer2`;
-/// `identity` is the name shown by the desktop. Dropping the future unpublishes it.
-pub async fn serve(player: &Player, bus_name_suffix: &str, identity: &str) -> Result<()> {
-    let mut updates = player.subscribe();
+pub(super) async fn publish(
+    player: &impl MediaControls,
+    bus_name_suffix: &str,
+    identity: &str,
+) -> Result<()> {
+    let mut updates = pin!(player.updates());
     let mut snapshot = loop {
         let Some(snapshot) = updates.next().await else {
             return Ok(());
         };
-        if snapshot.path.is_some() {
+        if snapshot.source.is_some() {
             break snapshot;
         }
     };
@@ -43,29 +42,34 @@ pub async fn serve(player: &Player, bus_name_suffix: &str, identity: &str) -> Re
 }
 
 async fn publish_snapshot(
-    server: &LocalServer<Desktop>,
+    server: &LocalServer<Desktop<impl MediaControls>>,
     snapshot: Playback,
     number: &mut u64,
 ) -> Result<()> {
     let desktop = server.imp();
-    let new_track = !desktop
-        .source
-        .borrow()
-        .as_ref()
-        .is_some_and(|last| snapshot.same_source(last));
-    let tags = if new_track {
-        let Some(path) = snapshot.path.clone() else {
-            return Ok(());
-        };
-        *number += 1;
+    let (new_track, tags_changed) = {
+        let last = desktop.source.borrow();
+        let same = last.as_ref().is_some_and(|p| snapshot.same_source(p));
+        let changed = last.as_ref().is_none_or(|p| {
+            !Arc::ptr_eq(&snapshot.metadata, &p.metadata) || snapshot.artwork != p.artwork
+        });
+        (!same && snapshot.source.is_some(), changed)
+    };
+    let tags = if snapshot.source.is_none() {
+        Some((mpris_server::Metadata::default(), None))
+    } else if new_track || tags_changed {
+        if new_track {
+            *number += 1;
+        }
         let id = TrackId::try_from(format!("/org/mpris/MediaPlayer2/track/{number}"))?;
-        let artwork = snapshot.artwork.clone();
-        Some(blocking::unblock(move || metadata::read(&path, id, artwork.as_deref())).await)
+        let track = snapshot.clone();
+        Some(blocking::unblock(move || metadata::publish(&track, id)).await)
     } else {
         None
     };
     let timeline = snapshot.timeline;
-    if !snapshot.same_source(&desktop.player.playback()) {
+    let current = desktop.player.playback();
+    if (snapshot.source.is_some() || current.source.is_some()) && !snapshot.same_source(&current) {
         return Ok(());
     }
 
@@ -93,6 +97,10 @@ async fn publish_snapshot(
     let seekable = ready && timeline.is_some_and(|t| t.seekable);
     if desktop.seekable.replace(seekable) != seekable {
         changes.push(Property::CanSeek(seekable));
+    }
+    let volume = f64::from(snapshot.effective_volume());
+    if desktop.volume.replace(volume) != volume {
+        changes.push(Property::Volume(volume));
     }
     let revision = snapshot.timeline_revision;
     let previous = desktop.source.replace(Some(snapshot));

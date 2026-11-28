@@ -1,19 +1,28 @@
 use crate::{CITRON, INK, MUTED, PAPER, activation_button, label};
+use solor::clipboard::Clipboard;
 use solor::{Context, Div, IntoElement, SharedString, Styled, component, div, px, text};
-use solor_media::{PlaybackState, Player};
+use solor_media::{AudioPlayer, PlaybackState, Url};
 use solor_platform::{FilePickerOptions, pick_path};
 use std::time::Duration;
 
-pub(super) fn page(player: Player) -> impl IntoElement {
+pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElement {
     component(move |cx| {
         let track = cx.signal(SharedString::from("Choose an audio file"));
         let status = cx.signal(SharedString::from("Idle"));
+        let gain = cx.signal(SharedString::from("100%"));
         let picking = cx.signal(false);
         player.observe(cx, move |playback, cx| {
-            if let Some(path) = &playback.path {
-                let filename = path.file_name().unwrap_or(path.as_os_str());
-                cx.set(track, filename.to_string_lossy().into_owned().into())?;
+            if let Some(source) = &playback.source {
+                cx.set(track, source.display_name().into_owned().into())?;
             }
+            cx.set(
+                gain,
+                if playback.muted {
+                    "Muted".into()
+                } else {
+                    format!("{:.0}%", playback.volume * 100.).into()
+                },
+            )?;
             let label = match &playback.state {
                 PlaybackState::Idle => "Idle",
                 PlaybackState::Loading => "Opening",
@@ -49,12 +58,60 @@ pub(super) fn page(player: Player) -> impl IntoElement {
             });
             Ok(())
         });
+        let stream_player = player.clone();
+        let stream = button("Play URL from clipboard", false, move |cx| {
+            let read = clipboard.read_text();
+            let player = stream_player.clone();
+            cx.spawn(move |cx| async move {
+                let result = async {
+                    let input = read
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("Copy an audio URL first"))?;
+                    player.open(Url::parse(input.trim())?)?;
+                    player.play()
+                }
+                .await;
+                if let Err(error) = result {
+                    cx.set(status, error.to_string().into())?;
+                }
+                Ok(())
+            });
+            Ok(())
+        });
+        let volume = div()
+            .flex_row()
+            .gap(px(8.))
+            .items_center()
+            .child(transport(
+                "Quieter",
+                player.clone(),
+                |p| p.set_volume((p.playback().volume - 0.1).max(0.)),
+                status,
+            ))
+            .child(text(gain))
+            .child(transport(
+                "Louder",
+                player.clone(),
+                |p| p.set_volume((p.playback().volume + 0.1).min(1.)),
+                status,
+            ))
+            .child(transport(
+                "Toggle mute",
+                player.clone(),
+                |p| p.set_muted(!p.playback().muted),
+                status,
+            ));
+        let sources = div().flex_row().gap(px(8.)).child(open).child(stream);
         let controls = div()
             .flex_row()
             .gap(px(8.))
-            .child(open)
-            .child(transport("Play", player.clone(), Player::play, status))
-            .child(transport("Pause", player.clone(), Player::pause, status))
+            .child(transport("Play", player.clone(), AudioPlayer::play, status))
+            .child(transport(
+                "Pause",
+                player.clone(),
+                AudioPlayer::pause,
+                status,
+            ))
             .child(transport(
                 "Rewind to start",
                 player,
@@ -76,18 +133,20 @@ pub(super) fn page(player: Player) -> impl IntoElement {
                     .child(text(track).text_size(px(24.)).truncate())
                     .child(text(status).text_size(px(15.)).text_color(CITRON)),
             )
+            .child(sources)
             .child(controls)
+            .child(volume)
     })
 }
 
 fn transport(
     caption: &'static str,
-    player: Player,
-    action: impl Fn(&Player) -> anyhow::Result<()> + Clone + 'static,
+    player: AudioPlayer,
+    action: impl Fn(&AudioPlayer) -> anyhow::Result<()> + Clone + 'static,
     status: solor::Signal<SharedString>,
 ) -> Div {
     button(caption, false, move |cx| {
-        if player.playback().path.is_some()
+        if player.playback().source.is_some()
             && let Err(error) = action(&player)
         {
             cx.set(status, error.to_string().into())?;

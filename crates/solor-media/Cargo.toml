@@ -9,9 +9,19 @@ description = "Media playback for Solor applications"
 [lints]
 workspace = true
 
+[features]
+default = []
+audio = ["dep:anyhow", "dep:event-listener", "dep:futures-channel", "dep:futures-lite", "dep:solor", "dep:solor-media-core", "solor-media-core/audio"]
+video = []
+
 [dependencies]
-anyhow.workspace = true
-event-listener = "5.4"
-futures-channel = "0.3"
-solor = { workspace = true, features = ["url"] }
-solor-media-core.workspace = true
+futures-lite = { version = "2", optional = true }
+anyhow = { workspace = true, optional = true }
+event-listener = { version = "5.4", optional = true }
+futures-channel = { version = "0.3", optional = true }
+solor = { workspace = true, features = ["url"], optional = true }
+solor-media-core = { workspace = true, optional = true }
+
+[[test]]
+name = "playback"
+required-features = ["audio"]

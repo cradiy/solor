@@ -1,5 +1,8 @@
 //! System media playback backends.
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "linux")]
-pub use linux::SystemBackend;
+#[cfg(all(feature = "audio", not(target_family = "wasm")))]
+mod audio;
+#[cfg(all(feature = "audio", not(target_family = "wasm")))]
+pub use audio::SystemAudioBackend;
+
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
+pub mod network;

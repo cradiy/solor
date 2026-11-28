@@ -1,8 +1,10 @@
 //! Ownership across source replacement and view changes.
 use anyhow::Result;
 use solor::{Ui, component, div};
-use solor_media::{MediaBackend, PlaybackObserver, PlaybackSession, PlaybackState, Player};
-use std::{cell::RefCell, path::Path, rc::Rc, sync::mpsc, task::Waker, time::Duration};
+use solor_media::{
+    AudioBackend, AudioPlayer, AudioSession, MediaSource, PlaybackObserver, PlaybackState,
+};
+use std::{cell::RefCell, rc::Rc, sync::mpsc, task::Waker, time::Duration};
 
 struct Backend(mpsc::Sender<(PlaybackObserver, mpsc::Receiver<()>)>);
 struct Session(mpsc::Sender<()>);
@@ -13,12 +15,8 @@ impl Drop for Session {
     }
 }
 
-impl MediaBackend for Backend {
-    fn open_audio(
-        &mut self,
-        _: &Path,
-        notify: PlaybackObserver,
-    ) -> Result<Box<dyn PlaybackSession>> {
+impl AudioBackend for Backend {
+    fn open(&mut self, _: &MediaSource, notify: PlaybackObserver) -> Result<Box<dyn AudioSession>> {
         let (closed, released) = mpsc::channel();
         notify(PlaybackState::Paused);
         self.0.send((notify, released)).unwrap();
@@ -26,7 +24,8 @@ impl MediaBackend for Backend {
     }
 }
 
-impl PlaybackSession for Session {
+impl AudioSession for Session {
+    fn set_volume(&mut self, _: f32) {}
     fn play(&mut self) -> Result<()> {
         Ok(())
     }
@@ -44,7 +43,7 @@ impl PlaybackSession for Session {
 #[test]
 fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<()> {
     let (opened, sessions) = mpsc::channel();
-    let player = Player::new(Backend(opened))?;
+    let player = AudioPlayer::new(Backend(opened))?;
     let timeout = Duration::from_secs(2);
     let mut ui = Ui::new();
     let shown = Rc::new(RefCell::new(None));
