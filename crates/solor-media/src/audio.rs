@@ -4,9 +4,9 @@ use event_listener::Event;
 use futures_channel::oneshot;
 
 use solor::{AsyncContext, Context};
-pub use solor_media_core::{
-    AudioBackend, AudioSession, MediaCommand, MediaControls, MediaSource, Playback,
-    PlaybackObserver, PlaybackState, PlaybackTimeline, Url,
+use solor_media_core::{
+    AudioBackend, AudioSession, MediaCommand, MediaControls, MediaSource, Playback, PlaybackState,
+    PlaybackTimeline, Url,
 };
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -406,8 +406,8 @@ impl MediaControls for AudioPlayer {
         self.playback()
     }
 
-    fn updates(&self) -> impl futures_lite::Stream<Item = Playback> + 'static {
-        futures_lite::stream::unfold(self.subscribe(), |mut updates| async move {
+    fn updates(&self) -> impl futures_util::Stream<Item = Playback> + 'static {
+        futures_util::stream::unfold(self.subscribe(), |mut updates| async move {
             updates.next().await.map(|snapshot| (snapshot, updates))
         })
     }

@@ -347,7 +347,8 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
             cx.spawn(move |_| async move {
                 let session_id = format!("SolorGallery.instance{}", std::process::id());
                 if let Err(error) =
-                    solor_media_controls::publish(&player, &session_id, "Solor Gallery").await
+                    solor_media::system_controls::publish(&player, &session_id, "Solor Gallery")
+                        .await
                 {
                     log::warn!("Could not publish media controls: {error:#}");
                 }

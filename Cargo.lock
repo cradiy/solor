@@ -2206,7 +2206,6 @@ dependencies = [
  "solor",
  "solor-media",
  "solor-media-backend",
- "solor-media-controls",
  "solor-platform",
  "solor-render-cpu",
  "wasm-bindgen",
@@ -2264,11 +2263,16 @@ name = "solor-media"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blocking",
  "event-listener",
  "futures-channel",
  "futures-lite",
+ "futures-util",
+ "log",
+ "mpris-server",
  "solor",
  "solor-media-core",
+ "tempfile",
 ]
 
 [[package]]
@@ -2281,19 +2285,6 @@ dependencies = [
  "symphonia",
  "ureq",
  "url",
-]
-
-[[package]]
-name = "solor-media-controls"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blocking",
- "futures-lite",
- "log",
- "mpris-server",
- "solor-media-core",
- "tempfile",
 ]
 
 [[package]]

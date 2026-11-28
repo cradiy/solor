@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/solor", "crates/solor-gallery", "crates/solor-media-core", "crates/solor-media-controls", "crates/solor-media-backend", "crates/solor-media", "crates/solor-linux", "crates/solor-macos", "crates/solor-platform", "crates/solor-render-cpu", "crates/solor-shader", "crates/solor-render-gpu"]
+members = ["crates/solor", "crates/solor-gallery", "crates/solor-media-core", "crates/solor-media-backend", "crates/solor-media", "crates/solor-linux", "crates/solor-macos", "crates/solor-platform", "crates/solor-render-cpu", "crates/solor-shader", "crates/solor-render-gpu"]
 resolver = "3"
 
 [workspace.package]
@@ -9,7 +9,6 @@ publish = false
 
 [workspace.dependencies]
 solor = { path = "crates/solor", default-features = false }
-solor-media-controls = { path = "crates/solor-media-controls" }
 solor-media-core = { path = "crates/solor-media-core" }
 solor-media-backend = { path = "crates/solor-media-backend" }
 solor-media = { path = "crates/solor-media" }

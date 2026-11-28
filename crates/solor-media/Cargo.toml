@@ -11,16 +11,32 @@ workspace = true
 
 [features]
 default = []
-audio = ["dep:anyhow", "dep:event-listener", "dep:futures-channel", "dep:futures-lite", "dep:solor", "dep:solor-media-core", "solor-media-core/audio"]
+audio = ["dep:anyhow", "dep:event-listener", "dep:futures-channel", "dep:futures-util", "dep:solor", "dep:solor-media-core", "solor-media-core/audio"]
 video = []
+system-controls = [
+    "solor-media-core/controls",
+    "dep:anyhow",
+    "dep:blocking",
+    "dep:futures-lite",
+    "dep:log",
+    "dep:mpris-server",
+    "dep:tempfile",
+]
 
 [dependencies]
-futures-lite = { version = "2", optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
 anyhow = { workspace = true, optional = true }
 event-listener = { version = "5.4", optional = true }
 futures-channel = { version = "0.3", optional = true }
 solor = { workspace = true, features = ["url"], optional = true }
 solor-media-core = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+blocking = { version = "1", optional = true }
+futures-lite = { version = "2", optional = true }
+log = { workspace = true, optional = true }
+mpris-server = { version = "0.11", optional = true }
+tempfile = { version = "3", optional = true }
 
 [[test]]
 name = "playback"
