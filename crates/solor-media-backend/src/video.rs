@@ -2,8 +2,8 @@ use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
 use gst_video::prelude::*;
 use solor_media_core::{
-    MediaSource, PlaybackState, SeekMode, TrackMetadata, VideoBackend, VideoEvent, VideoFrame,
-    VideoObserver, VideoSession,
+    AudioStream, MediaSource, PlaybackState, SeekMode, TrackMetadata, VideoBackend, VideoEvent,
+    VideoFrame, VideoObserver, VideoSession,
 };
 use std::{
     sync::{
@@ -114,7 +114,11 @@ impl VideoBackend for SystemVideoBackend {
             }
             gst::BusSyncReply::Drop
         });
-        let session = Session { player, ended };
+        let session = Session {
+            player,
+            ended,
+            pending_audio: None,
+        };
         session.player.set_state(gst::State::Paused)?;
         session.wait_paused()?;
         ensure!(
@@ -229,10 +233,20 @@ fn decode(sample: &gst::Sample) -> Result<VideoFrame> {
 
 struct Session {
     player: gst::Element,
+    pending_audio: Option<String>,
     ended: Arc<AtomicBool>,
 }
 
 impl Session {
+    fn audio_stream_ids(&self) -> impl Iterator<Item = (i32, gst::glib::GString)> + '_ {
+        (0..self.player.property::<i32>("n-audio")).filter_map(|index| {
+            let pad = self
+                .player
+                .emit_by_name::<Option<gst::Pad>>("get-audio-pad", &[&index])?;
+            Some((index, pad.stream_id()?))
+        })
+    }
+
     fn wait_paused(&self) -> Result<()> {
         let (result, state, _) = self.player.state(gst::ClockTime::from_seconds(10));
         let change = result.context("wait for paused video")?;
@@ -249,6 +263,52 @@ impl Session {
 }
 
 impl VideoSession for Session {
+    fn audio_streams(&mut self) -> Vec<AudioStream> {
+        let current = self.player.property::<i32>("current-audio");
+        let mut streams: Vec<_> = self
+            .audio_stream_ids()
+            .map(|(index, id)| {
+                let tags = self
+                    .player
+                    .emit_by_name::<Option<gst::TagList>>("get-audio-tags", &[&index]);
+                AudioStream {
+                    id: id.into(),
+                    selected: current == index,
+                    title: tags
+                        .as_ref()
+                        .and_then(|tags| tags.get::<gst::tags::Title>())
+                        .map(|tag| tag.get().into()),
+                    language: tags
+                        .as_ref()
+                        .and_then(|tags| tags.get::<gst::tags::LanguageCode>())
+                        .map(|tag| tag.get().into()),
+                }
+            })
+            .collect();
+        if let Some(requested) = &self.pending_audio {
+            match streams.iter().position(|track| &track.id == requested) {
+                Some(index) if !streams[index].selected => {
+                    // A paused pipeline can activate the requested stream on resume.
+                    for (i, track) in streams.iter_mut().enumerate() {
+                        track.selected = i == index;
+                    }
+                }
+                _ => self.pending_audio = None,
+            }
+        }
+        streams
+    }
+
+    fn select_audio_stream(&mut self, id: &str) -> Result<()> {
+        let (index, _) = self
+            .audio_stream_ids()
+            .find(|(_, stream)| stream.as_str() == id)
+            .context("audio track is no longer present")?;
+        self.player.set_property("current-audio", index);
+        self.pending_audio = Some(id.to_owned());
+        Ok(())
+    }
+
     fn set_volume(&mut self, volume: f32) {
         self.player.set_property("volume", f64::from(volume));
     }

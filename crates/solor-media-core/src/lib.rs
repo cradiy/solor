@@ -24,4 +24,6 @@ pub use audio::{AudioBackend, AudioSession, PlaybackObserver};
 #[cfg(feature = "video")]
 mod video;
 #[cfg(feature = "video")]
-pub use video::{SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession};
+pub use video::{
+    AudioStream, SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession,
+};

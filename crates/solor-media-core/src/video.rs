@@ -44,6 +44,19 @@ pub enum SeekMode {
     Preview,
 }
 
+/// An audio stream reported by a video decoder.
+#[derive(Clone, Debug)]
+pub struct AudioStream {
+    /// Backend identifier stable for the lifetime of this stream in the session.
+    pub id: String,
+    /// Track title supplied by the container.
+    pub title: Option<String>,
+    /// Language code supplied by the container.
+    pub language: Option<String>,
+    /// Whether this stream is selected for playback.
+    pub selected: bool,
+}
+
 /// Controls one video source and its accompanying audio on a common clock.
 pub trait VideoSession {
     /// Whether this source accepts time-based seeks.
@@ -64,6 +77,16 @@ pub trait VideoSession {
     /// Tags and embedded artwork of the prepared source.
     fn metadata(&self) -> Option<Arc<TrackMetadata>> {
         None
+    }
+
+    /// Lists selectable audio streams in presentation order.
+    fn audio_streams(&mut self) -> Vec<AudioStream> {
+        Vec::new()
+    }
+
+    /// Switches audio within this session. A rejected selection leaves playback usable.
+    fn select_audio_stream(&mut self, _id: &str) -> Result<()> {
+        anyhow::bail!("audio stream selection is unavailable")
     }
 
     /// Sets the linear gain of the accompanying audio from zero to one.

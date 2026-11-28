@@ -1,14 +1,16 @@
 mod controls;
 mod thumbnail;
+mod tracks;
 mod view;
+pub use tracks::AudioTrack;
 pub use view::video_container;
 
 use anyhow::{Result, anyhow, ensure};
 use event_listener::Event;
 use solor::{AsyncContext, Context, ImageAsset};
 use solor_media_core::{
-    MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, TrackMetadata,
-    VideoBackend, VideoEvent, VideoSession,
+    AudioStream, MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode,
+    TrackMetadata, VideoBackend, VideoEvent, VideoSession,
 };
 use std::{
     collections::VecDeque,
@@ -148,6 +150,8 @@ impl Shared {
 enum Command {
     Open(Arc<MediaSource>),
     Thumbnail,
+    AudioTracks(futures_channel::oneshot::Sender<Vec<AudioStream>>),
+    SelectAudio(String, futures_channel::oneshot::Sender<Result<()>>),
     Play,
     Pause,
     Toggle,
@@ -550,6 +554,14 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                         });
                         session = Some(opened);
                     })
+            }
+            (Command::AudioTracks(reply), Some(s)) => {
+                let _ = reply.send(s.audio_streams());
+                continue;
+            }
+            (Command::SelectAudio(stream, reply), Some(s)) => {
+                let _ = reply.send(s.select_audio_stream(&stream));
+                continue;
             }
             (Command::Thumbnail, Some(_)) => {
                 let original = shared.status.lock().unwrap().metadata.clone();
