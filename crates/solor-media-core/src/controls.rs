@@ -92,6 +92,10 @@ pub struct Playback {
     pub capabilities: TransportCapabilities,
     /// Allocate a fresh handle each time a source is opened, including replays opened as new tracks.
     pub source: Option<Arc<MediaSource>>,
+    /// Media seconds per second of playback.
+    pub rate: f64,
+    /// Positive speeds supported by the current opening, including normal speed.
+    pub rate_range: std::ops::RangeInclusive<f64>,
     /// Linear player volume from zero to one, retained while muted.
     pub volume: f32,
     /// Whether audio output is silenced.
@@ -114,6 +118,8 @@ impl Default for Playback {
         Self {
             capabilities: TransportCapabilities::default(),
             source: None,
+            rate: 1.0,
+            rate_range: 1.0..=1.0,
             volume: 1.0,
             muted: false,
             metadata: Arc::default(),
@@ -154,6 +160,8 @@ pub enum MediaCommand {
     Toggle,
     /// Stop and return to the beginning.
     Stop,
+    /// Set the playback speed in media seconds per second.
+    Rate(f64),
     /// Set linear gain between zero and one.
     Volume(f32),
     /// Silence output while preserving the selected gain.

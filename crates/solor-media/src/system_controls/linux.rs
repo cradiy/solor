@@ -119,8 +119,20 @@ async fn publish_snapshot(
     if desktop.volume.replace(volume) != volume {
         changes.push(Property::Volume(volume));
     }
+    let rate = snapshot.rate;
+    let (min, max) = (*snapshot.rate_range.start(), *snapshot.rate_range.end());
     let revision = snapshot.timeline_revision;
     let previous = desktop.source.replace(Some(snapshot));
+    let old = previous.as_ref();
+    if rate != old.map_or(1.0, |p| p.rate) {
+        changes.push(Property::Rate(rate));
+    }
+    if min != old.map_or(1.0, |p| *p.rate_range.start()) {
+        changes.push(Property::MinimumRate(min));
+    }
+    if max != old.map_or(1.0, |p| *p.rate_range.end()) {
+        changes.push(Property::MaximumRate(max));
+    }
     if !changes.is_empty() {
         server.properties_changed(changes).await?;
     }

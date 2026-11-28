@@ -122,6 +122,7 @@ impl VideoBackend for SystemVideoBackend {
         let session = Session {
             player,
             ended,
+            rate: 1.0,
             pending_audio: None,
             pending_subtitle: None,
             cues,
@@ -312,6 +313,7 @@ impl StreamProperties {
 }
 
 struct Session {
+    rate: f64,
     player: gst::Element,
     pending_audio: Option<String>,
     pending_subtitle: Option<String>,
@@ -324,6 +326,23 @@ impl Session {
         let flags = self.player.property_value("flags");
         gst::glib::FlagsClass::with_type(flags.type_())
             .is_some_and(|class| class.is_set_by_nick(&flags, "text"))
+    }
+
+    fn seek_at_rate(
+        &self,
+        rate: f64,
+        position: gst::ClockTime,
+        flags: gst::SeekFlags,
+    ) -> Result<()> {
+        self.player.property::<gst::Element>("video-sink").seek(
+            rate,
+            gst::SeekFlags::FLUSH | flags,
+            gst::SeekType::Set,
+            position,
+            gst::SeekType::None,
+            gst::ClockTime::NONE,
+        )?;
+        Ok(())
     }
 
     fn wait_paused(&self) -> Result<()> {
@@ -420,10 +439,40 @@ impl VideoSession for Session {
         self.pending_subtitle = id.map(str::to_owned);
         if let Some(position) = position {
             self.player.send_event(gst::event::FlushStop::new(false));
-            self.player
-                .property::<gst::Element>("video-sink")
-                .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, position)?;
+            self.seek_at_rate(self.rate, position, gst::SeekFlags::ACCURATE)?;
         }
+        Ok(())
+    }
+
+    fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
+        if self.is_seekable() {
+            0.25..=4.0
+        } else {
+            1.0..=1.0
+        }
+    }
+
+    fn set_playback_rate(&mut self, rate: f64) -> Result<()> {
+        if rate == self.rate {
+            return Ok(());
+        }
+        ensure!(
+            self.playback_rate_range().contains(&rate),
+            "unsupported playback rate {rate}"
+        );
+        if !self.ended.load(Ordering::Acquire) {
+            let (result, _, _) = self.player.state(gst::ClockTime::from_seconds(10));
+            ensure!(
+                result? != gst::StateChangeSuccess::Async,
+                "timed out waiting for video playback"
+            );
+            let position = self
+                .player
+                .query_position::<gst::ClockTime>()
+                .context("video position is unavailable")?;
+            self.seek_at_rate(rate, position, gst::SeekFlags::ACCURATE)?;
+        }
+        self.rate = rate;
         Ok(())
     }
 
@@ -530,9 +579,7 @@ impl VideoSession for Session {
             SeekMode::Preview => gst::SeekFlags::KEY_UNIT,
         };
         self.ended.store(false, Ordering::Release);
-        self.player
-            .seek_simple(gst::SeekFlags::FLUSH | flags, time)?;
-        Ok(())
+        self.seek_at_rate(self.rate, time, flags)
     }
 }
 

@@ -160,6 +160,8 @@ impl AudioPlayer {
             capabilities: TransportCapabilities::for_player(&PlaybackState::Loading, None),
             source: Some(media),
             metadata: Default::default(),
+            rate: 1.0,
+            rate_range: 1.0..=1.0,
             volume: status.playback.volume,
             muted: status.playback.muted,
             artwork,
@@ -454,6 +456,10 @@ impl MediaControls for AudioPlayer {
     fn control(&self, command: MediaCommand) -> Result<()> {
         match command {
             MediaCommand::Next | MediaCommand::Previous => anyhow::bail!("player has no queue"),
+            MediaCommand::Rate(rate) => {
+                ensure!(rate == 1.0, "playback rate is fixed");
+                Ok(())
+            }
             MediaCommand::Play => self.play(),
             MediaCommand::Pause => self.pause(),
             MediaCommand::Toggle => self.toggle_playback(),

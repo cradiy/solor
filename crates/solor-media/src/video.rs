@@ -5,8 +5,9 @@ mod view;
 pub use tracks::{AudioTrack, SubtitleTrack};
 pub use view::video_container;
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use event_listener::Event;
+use futures_channel::oneshot;
 use solor::{AsyncContext, Context, ImageAsset};
 use solor_media_core::{
     MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, SubtitleCue,
@@ -46,6 +47,10 @@ pub struct VideoPlayback {
     pub state: PlaybackState,
     /// Application cover selected for this opening.
     pub artwork: MediaArtwork,
+    /// Media seconds per second of playback.
+    pub rate: f64,
+    /// Positive speeds supported by the current opening, including normal speed.
+    pub rate_range: std::ops::RangeInclusive<f64>,
     /// Linear audio volume from zero to one, retained while muted.
     pub volume: f32,
     /// Whether audio output is silenced.
@@ -62,6 +67,18 @@ pub struct VideoPlayback {
 }
 
 impl VideoPlayback {
+    fn session_source(&self, expected: Option<VideoSourceId>) -> Result<VideoSourceId> {
+        let source = self.source_id.context("no video source is open")?;
+        ensure!(
+            expected.is_none_or(|id| id == source),
+            "video opening changed"
+        );
+        if let PlaybackState::Failed(error) = &self.state {
+            anyhow::bail!("{error}");
+        }
+        Ok(source)
+    }
+
     /// The text subtitle visible at the displayed frame, for application-drawn captions.
     pub fn subtitle(&self) -> Option<&SubtitleCue> {
         let cue = self.cue.as_ref()?;
@@ -166,6 +183,7 @@ impl Shared {
 enum Command {
     Open(Arc<MediaSource>),
     Thumbnail,
+    Rate(f64, Option<oneshot::Sender<Result<()>>>),
     AudioTracks(futures_channel::oneshot::Sender<Vec<StreamInfo>>),
     SubtitleTracks(futures_channel::oneshot::Sender<Vec<StreamInfo>>),
     SelectSubtitle(Option<String>, futures_channel::oneshot::Sender<Result<()>>),
@@ -219,6 +237,8 @@ impl VideoPlayer {
                     source_id: None,
                     artwork: MediaArtwork::Automatic,
                     state: PlaybackState::Idle,
+                    rate: 1.0,
+                    rate_range: 1.0..=1.0,
                     volume: 1.0,
                     muted: false,
                     frame: None,
@@ -322,6 +342,8 @@ impl VideoPlayer {
             source_id: Some(id),
             artwork,
             state: PlaybackState::Loading,
+            rate: 1.0,
+            rate_range: 1.0..=1.0,
             volume: status.playback.volume,
             muted: status.playback.muted,
             frame: None,
@@ -370,6 +392,41 @@ impl VideoPlayer {
         mode: SeekMode,
     ) -> Result<()> {
         self.transport(Some(source), Command::Seek(position, mode))
+    }
+
+    /// Changes speed in the current opening. Returns when the backend accepts the change.
+    pub async fn set_playback_rate(&self, rate: f64) -> Result<()> {
+        ensure!(
+            rate.is_finite() && rate > 0.0,
+            "playback rate must be finite and positive"
+        );
+        let (_, result) = self
+            .session_command(None, |reply| Command::Rate(rate, Some(reply)))
+            .await?;
+        result
+    }
+
+    async fn session_command<T>(
+        &self,
+        expected: Option<VideoSourceId>,
+        command: impl FnOnce(oneshot::Sender<T>) -> Command,
+    ) -> Result<(VideoSourceId, T)> {
+        let (reply, answer) = oneshot::channel();
+        let source = {
+            let mut status = self.0.shared.status.lock().unwrap();
+            let id = status.playback.session_source(expected)?;
+            self.send(&mut status, id, command(reply))?;
+            id
+        };
+        let result = answer.await;
+        self.0
+            .shared
+            .status
+            .lock()
+            .unwrap()
+            .playback
+            .session_source(Some(source))?;
+        Ok((source, result?))
     }
 
     /// Sets linear volume from zero to one and unmutes the player.
@@ -561,6 +618,7 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                         opened.set_volume(volume);
                         let duration = opened.duration();
                         let seekable = opened.is_seekable();
+                        let rates = opened.playback_rate_range();
                         let metadata = thumbnail::with_cover(
                             opened.metadata().unwrap_or_default(),
                             &shared,
@@ -568,12 +626,31 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                         );
                         shared.update(id, Change::Controls, |status| {
                             status.metadata = metadata;
+                            status.playback.rate_range = rates;
                             status.playback.duration = duration;
                             status.playback.seekable = Some(seekable);
                             true
                         });
                         session = Some(opened);
                     })
+            }
+            (Command::Rate(rate, reply), Some(s)) => {
+                let result = s.set_playback_rate(rate);
+                if result.is_ok() {
+                    shared.update(id, Change::Controls, |status| {
+                        if status.playback.rate == rate {
+                            return false;
+                        }
+                        status.playback.rate = rate;
+                        true
+                    });
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                } else if let Err(error) = result {
+                    log::warn!("Could not set video playback rate: {error:#}");
+                }
+                continue;
             }
             (Command::AudioTracks(reply), Some(s)) => {
                 let _ = reply.send(s.audio_streams());

@@ -61,6 +61,11 @@ impl Desktop {
     fn dispatch(&self, command: MediaCommand) -> fdo::Result<()> {
         let caps = self.capabilities.get();
         let enabled = match command {
+            MediaCommand::Rate(rate) => self
+                .source
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.rate_range.contains(&rate)),
             MediaCommand::Play => caps.play,
             MediaCommand::Pause => caps.pause,
             MediaCommand::Toggle => {
@@ -204,7 +209,6 @@ impl LocalPlayerInterface for Desktop {
 
     fixed_properties! {
         can_control: bool = true,
-        minimum_rate: f64 = 1., maximum_rate: f64 = 1., rate: f64 = 1.,
         shuffle: bool = false, loop_status: LoopStatus = LoopStatus::None,
     }
     async fn can_go_next(&self) -> fdo::Result<bool> {
@@ -236,8 +240,33 @@ impl LocalPlayerInterface for Desktop {
         };
         result.map_err(Into::into)
     }
-    async fn set_rate(&self, _: f64) -> zbus::Result<()> {
-        Ok(())
+    async fn rate(&self) -> fdo::Result<f64> {
+        Ok(self.source.borrow().as_ref().map_or(1.0, |p| p.rate))
+    }
+    async fn minimum_rate(&self) -> fdo::Result<f64> {
+        Ok(self
+            .source
+            .borrow()
+            .as_ref()
+            .map_or(1.0, |p| *p.rate_range.start()))
+    }
+    async fn maximum_rate(&self) -> fdo::Result<f64> {
+        Ok(self
+            .source
+            .borrow()
+            .as_ref()
+            .map_or(1.0, |p| *p.rate_range.end()))
+    }
+    async fn set_rate(&self, rate: f64) -> zbus::Result<()> {
+        if !rate.is_finite() {
+            return Err(fdo::Error::InvalidArgs("invalid playback rate".into()).into());
+        }
+        let command = if rate == 0.0 {
+            MediaCommand::Pause
+        } else {
+            MediaCommand::Rate(rate)
+        };
+        self.dispatch(command).map_err(Into::into)
     }
     async fn set_loop_status(&self, _: LoopStatus) -> zbus::Result<()> {
         Ok(())

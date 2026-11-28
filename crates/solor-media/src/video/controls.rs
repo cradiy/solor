@@ -25,6 +25,8 @@ impl Status {
             state: self.playback.state.clone(),
             metadata: self.metadata.clone(),
             artwork: self.playback.artwork.clone(),
+            rate: self.playback.rate,
+            rate_range: self.playback.rate_range.clone(),
             volume: self.playback.volume,
             muted: self.playback.muted,
             timeline,
@@ -91,6 +93,7 @@ impl MediaControls for VideoPlayer {
     fn control(&self, command: MediaCommand) -> Result<()> {
         match command {
             MediaCommand::Next | MediaCommand::Previous => anyhow::bail!("player has no queue"),
+            MediaCommand::Rate(rate) => self.transport(None, Command::Rate(rate, None)),
             MediaCommand::Play => self.play(),
             MediaCommand::Pause => self.pause(),
             MediaCommand::Toggle => self.toggle_playback(),
