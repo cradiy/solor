@@ -1,0 +1,280 @@
+use super::timeline;
+use anyhow::Result;
+use clap::{Arg, Command, value_parser};
+use solor::{
+    Context, Div, Fill, ImageAsset, IntoElement, Rgba, SharedString, Styled, Ui, component, div,
+    image, px, rgb, style::ObjectFit, svg, text,
+};
+use solor_media::{PlaybackState, VideoPlayer};
+use solor_media_backend::SystemVideoBackend;
+use solor_platform::{FilePickerOptions, WindowOptions, current_platform, pick_path};
+use std::path::{Path, PathBuf};
+
+pub(super) const ACCENT: Rgba = rgb(0xa6efc7);
+const INK: Rgba = rgb(0x101715);
+const PAPER: Rgba = rgb(0xf0f4f2);
+const MUTED: Rgba = rgb(0xa4afab);
+
+const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4.8a1 1 0 0 1 1.5-.86l12 7.2a1 1 0 0 1 0 1.72l-12 7.2A1 1 0 0 1 7 19.2z"/></svg>"#;
+const PAUSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1.3"/><rect x="14" y="4" width="5" height="16" rx="1.3"/></svg>"#;
+const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="1.7" stroke-linejoin="round" d="M3 18V6a1 1 0 0 1 1-1h5l2.5 3H19a1 1 0 0 1 1 1v2M3 18l3-7h16l-3 8H4z"/></svg>"#;
+const FILM: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="black" stroke-width="1.5"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16m10-16v16M2 9h5m-5 6h5m10-6h5m-5 6h5"/></g></svg>"#;
+
+fn surface(cx: &mut Context<'_>, base: Rgba, hover: Rgba) -> Div {
+    let color = cx.signal(Fill::from(base));
+    div()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .bg(color)
+        .cursor_pointer()
+        .on_hover(move |inside, cx| cx.set(color, if inside { hover } else { base }.into()))
+}
+
+fn name(path: &Path) -> SharedString {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+        .into()
+}
+
+pub(super) fn run() -> Result<()> {
+    let args = Command::new("video")
+        .arg(Arg::new("file").value_parser(value_parser!(PathBuf)))
+        .get_matches();
+    let player = VideoPlayer::new(SystemVideoBackend)?;
+    let path = args.get_one::<PathBuf>("file");
+    if let Some(path) = path {
+        player.open(path)?;
+    }
+    let title = path
+        .map(|p| name(p))
+        .unwrap_or_else(|| "Video player".into());
+    let empty = ImageAsset::from_rgba8(1, 1, vec![0; 4])?;
+    let view = view(player, title, empty);
+    current_platform()?.run_window(
+        WindowOptions::new("Solor · Video")
+            .size(px(840.), px(534.))
+            .min_size(px(300.), px(220.)),
+        Ui::new(),
+        view,
+    )
+}
+
+fn view(player: VideoPlayer, initial_title: SharedString, empty: ImageAsset) -> impl solor::Render {
+    component(move |cx| {
+        let picture = cx.signal(empty.clone());
+        let title = cx.signal(initial_title);
+        let status = cx.signal(SharedString::from("Choose a file"));
+        let playing = cx.signal(false);
+        let paused = cx.signal(true);
+        let vacant = cx.signal(true);
+        let elapsed = cx.signal(SharedString::from("0:00"));
+        let total = cx.signal(SharedString::from("–:––"));
+        let progress = cx.signal(0_f32);
+        let mut times = None;
+        player.observe(cx, move |s, cx| {
+            cx.set(picture, s.frame.as_ref().unwrap_or(&empty).clone())?;
+            cx.set(vacant, s.frame.is_none())?;
+            let running = s.state == PlaybackState::Playing;
+            cx.set(playing, running)?;
+            cx.set(paused, !running)?;
+            let label = match &s.state {
+                PlaybackState::Idle => "Choose a file",
+                PlaybackState::Loading => "Opening…",
+                PlaybackState::Playing => "Playing",
+                PlaybackState::Paused => "Paused",
+                PlaybackState::Ended => "Finished",
+                PlaybackState::Stopped => "Stopped",
+                PlaybackState::Failed(message) => message,
+            };
+            cx.set(status, label.into())?;
+            let pos = if s.state == PlaybackState::Ended {
+                s.duration.or(s.timestamp)
+            } else {
+                s.timestamp
+            }
+            .unwrap_or_default();
+            let stamp = (pos.as_secs(), s.duration.map(|d| d.as_secs()));
+            if times != Some(stamp) {
+                cx.set(elapsed, clock(stamp.0))?;
+                cx.set(total, stamp.1.map(clock).unwrap_or_else(|| "–:––".into()))?;
+                times = Some(stamp);
+            }
+            let fraction = s
+                .duration
+                .filter(|t| !t.is_zero())
+                .map_or(0., |t| pos.div_duration_f32(t).clamp(0., 1.));
+            cx.set(progress, fraction)
+        });
+
+        let transport = player.clone();
+        let toggle = surface(cx, ACCENT, rgb(0xcdfcde))
+            .rounded_full()
+            .size(px(44.))
+            .text_color(INK)
+            .tooltip("Play / pause")
+            .child_when(paused, || svg(PLAY).size(px(19.)))
+            .child_when(playing, || svg(PAUSE).size(px(19.)))
+            .on_click(move |cx| {
+                let current = transport.playback();
+                if current.frame.is_some() {
+                    let result = if current.state == PlaybackState::Playing {
+                        transport.pause()
+                    } else {
+                        transport.play()
+                    };
+                    if let Err(e) = result {
+                        cx.set(status, e.to_string().into())?;
+                    }
+                }
+                Ok(())
+            });
+        let skip = player.clone();
+        let step = surface(cx, rgb(0x19201d), rgb(0x35433d))
+            .w(px(42.))
+            .h(px(36.))
+            .rounded_full()
+            .tooltip("Forward one second")
+            .child(
+                text("+1 s")
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .whitespace_nowrap(),
+            )
+            .on_click(move |cx| {
+                let snapshot = skip.playback();
+                if let Some(time) = snapshot.timestamp {
+                    let next = time.saturating_add(std::time::Duration::from_secs(1));
+                    if let Err(error) =
+                        skip.seek(snapshot.duration.map_or(next, |end| end.min(next)))
+                    {
+                        cx.set(status, error.to_string().into())?;
+                    }
+                }
+                Ok(())
+            });
+        let choose = player.clone();
+        let open = surface(cx, rgb(0x27312e), rgb(0x35433d))
+            .flex_row()
+            .gap(px(8.))
+            .rounded_full()
+            .w(px(88.))
+            .h(px(36.))
+            .border(px(1.))
+            .border_color(rgb(0x414d47))
+            .child(svg(FOLDER).size(px(17.)))
+            .child(text("Open").whitespace_nowrap().text_size(px(13.)))
+            .tooltip("Open a video file")
+            .on_click(move |cx| {
+                let player = choose.clone();
+                cx.spawn(move |cx| async move {
+                    match pick_path(FilePickerOptions::files().title("Open video")).await {
+                        Ok(Some(path)) => match player.open(&path) {
+                            Ok(()) => cx.set(title, name(&path))?,
+                            Err(e) => cx.set(status, e.to_string().into())?,
+                        },
+                        Ok(None) => {}
+                        Err(e) => cx.set(status, e.to_string().into())?,
+                    }
+                    Ok(())
+                });
+                Ok(())
+            });
+
+        div()
+            .w_full()
+            .h_full()
+            .bg(rgb(0x0c100f))
+            .text_color(PAPER)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .min_h(px(0.))
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        image(picture)
+                            .absolute()
+                            .inset(px(0.))
+                            .w_full()
+                            .h_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .child_when(vacant, || svg(FILM).size(px(52.)).text_color(rgb(0x47534c))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px(px(18.))
+                    .pt(px(6.))
+                    .pb(px(14.))
+                    .gap(px(4.))
+                    .bg(rgb(0x19201d))
+                    .border_t(px(1.))
+                    .border_color(rgb(0x323c36))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_row()
+                            .gap(px(12.))
+                            .items_center()
+                            .child(time_label(elapsed))
+                            .child(timeline::rail(cx, player, progress, status).flex_1())
+                            .child(time_label(total)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(toggle)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(2.))
+                                    .child(
+                                        text(title)
+                                            .truncate()
+                                            .text_size(px(16.))
+                                            .line_height(px(21.)),
+                                    )
+                                    .child(
+                                        text(status)
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .text_color(MUTED),
+                                    ),
+                            )
+                            .child(step)
+                            .child(open),
+                    ),
+            )
+    })
+}
+
+fn clock(s: u64) -> SharedString {
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+    .into()
+}
+
+fn time_label(value: solor::Signal<SharedString>) -> impl IntoElement {
+    text(value)
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_family("monospace")
+        .whitespace_nowrap()
+        .flex_none()
+        .text_color(MUTED)
+}

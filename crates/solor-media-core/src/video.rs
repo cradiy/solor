@@ -1,0 +1,51 @@
+use crate::{MediaSource, PlaybackState};
+use anyhow::Result;
+use std::{sync::Arc, time::Duration};
+
+/// A decoded frame in presentation order, with tightly packed straight-alpha RGBA8 pixels.
+pub struct VideoFrame {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Presentation timestamp on the source timeline, when supplied.
+    pub timestamp: Option<Duration>,
+    /// Top-to-bottom pixel rows.
+    pub rgba: Vec<u8>,
+}
+
+/// Output from a video session.
+pub enum VideoEvent {
+    /// A frame due for presentation on the backend's playback clock.
+    Frame(VideoFrame),
+    /// The session changed playback state.
+    State(PlaybackState),
+}
+
+/// Delivers events from the backend's streaming threads.
+pub type VideoObserver = Arc<dyn Fn(VideoEvent) + Send + Sync>;
+
+/// Opens a paused video session on the playback worker.
+pub trait VideoBackend {
+    /// Prepares the source and delivers its first displayable frame while paused.
+    fn open(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+    ) -> Result<Box<dyn VideoSession>>;
+}
+
+/// Controls one video source and its accompanying audio on a common clock.
+pub trait VideoSession {
+    /// Total presentation time when known after preparation.
+    fn duration(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Starts or resumes playback.
+    fn play(&mut self) -> Result<()>;
+    /// Pauses at the current position.
+    fn pause(&mut self) -> Result<()>;
+    /// Seeks to a presentation time, updating the displayed frame even while paused.
+    fn seek(&mut self, position: Duration) -> Result<()>;
+}

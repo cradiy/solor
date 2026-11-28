@@ -6,7 +6,7 @@ pub use audio::{AudioPlayer, AudioUpdates};
 #[cfg(feature = "audio")]
 pub use solor_media_core::{AudioBackend, AudioSession, PlaybackObserver};
 
-#[cfg(any(feature = "audio", feature = "system-controls"))]
+#[cfg(any(feature = "audio", feature = "video", feature = "system-controls"))]
 pub use solor_media_core::{
     MediaCommand, MediaControls, MediaSource, Playback, PlaybackState, PlaybackTimeline,
     TrackMetadata, Url,
@@ -14,3 +14,10 @@ pub use solor_media_core::{
 
 #[cfg(feature = "system-controls")]
 pub mod system_controls;
+
+#[cfg(feature = "video")]
+mod video;
+#[cfg(feature = "video")]
+pub use solor_media_core::{VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession};
+#[cfg(feature = "video")]
+pub use video::{VideoPlayback, VideoPlayer, VideoUpdates};

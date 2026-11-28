@@ -15,3 +15,8 @@ pub use url::Url;
 mod audio;
 #[cfg(feature = "audio")]
 pub use audio::{AudioBackend, AudioSession, PlaybackObserver};
+
+#[cfg(feature = "video")]
+mod video;
+#[cfg(feature = "video")]
+pub use video::{VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession};

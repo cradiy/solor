@@ -10,7 +10,8 @@ description = "An interactive gallery of Solor interface primitives"
 workspace = true
 
 [features]
-media = ["dep:solor-media", "dep:solor-media-backend"]
+media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network"]
+video = ["solor-media/video", "solor-media-backend/video"]
 gpu = ["shader", "solor-platform/gpu"]
 shader = ["solor-platform/shader", "solor-render-cpu/shader"]
 
@@ -22,8 +23,8 @@ solor = { workspace = true, default-features = true }
 solor-platform.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-solor-media = { workspace = true, optional = true, features = ["audio", "system-controls"] }
-solor-media-backend = { workspace = true, features = ["audio", "network"], optional = true }
+solor-media = { workspace = true, optional = true }
+solor-media-backend = { workspace = true, optional = true }
 
 [dev-dependencies]
 solor-render-cpu.workspace = true
@@ -52,3 +53,7 @@ web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "HtmlCanvas
 name = "web_canvas"
 path = "examples/web_canvas/lib.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "video"
+required-features = ["video"]

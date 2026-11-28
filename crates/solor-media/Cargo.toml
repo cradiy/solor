@@ -12,7 +12,7 @@ workspace = true
 [features]
 default = []
 audio = ["dep:anyhow", "dep:event-listener", "dep:futures-channel", "dep:futures-util", "dep:solor", "dep:solor-media-core", "solor-media-core/audio"]
-video = []
+video = ["dep:anyhow", "dep:event-listener", "dep:solor", "solor-media-core/video"]
 system-controls = [
     "solor-media-core/controls",
     "dep:anyhow",
@@ -41,3 +41,7 @@ tempfile = { version = "3", optional = true }
 [[test]]
 name = "playback"
 required-features = ["audio"]
+
+[[test]]
+name = "video"
+required-features = ["video"]

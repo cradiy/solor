@@ -13,7 +13,7 @@ workspace = true
 default = []
 controls = ["dep:anyhow", "dep:futures-core", "dep:url"]
 audio = ["controls"]
-video = []
+video = ["controls"]
 
 [dependencies]
 futures-core = { version = "0.3", optional = true }
