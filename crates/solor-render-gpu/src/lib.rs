@@ -2,12 +2,15 @@
 mod backdrop;
 mod border;
 mod brush;
+#[cfg(target_os = "linux")]
+pub mod dma_buf;
 mod effect;
 mod images;
 mod layers;
 mod masks;
 mod path;
 mod shadow;
+pub mod video;
 use anyhow::{Result, ensure};
 use images::{FrameImages, Images, TextureSource};
 use solor::{
