@@ -106,7 +106,7 @@ impl OutputScales {
             .filter_map(|id| self.0.get(id).map(|(_, scale)| *scale))
             .max()
             .unwrap_or(120);
-        window.configure_raster(window.size, scale);
+        window.configure_display(window.size, scale);
     }
 }
 

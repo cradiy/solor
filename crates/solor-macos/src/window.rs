@@ -1803,7 +1803,7 @@ fn init_native_window_and_view(
     mtm: MainThreadMarker,
 ) -> Result<(Retained<SolorWindow>, Retained<SolorView>)> {
     let style_mask = style_mask_for(options.native_decorations, options.resizable);
-    let content_rect = centered_content_rect(options.size, mtm);
+    let content_rect = centered_content_rect(&options, mtm);
 
     let ns_window = mtm.alloc::<SolorWindow>().set_ivars(WindowIvars {
         record: RefCell::new(Weak::new()),
@@ -1976,15 +1976,35 @@ fn anchor_frame_top(old_frame: NSRect, mut new_frame: NSRect) -> NSRect {
     new_frame
 }
 
-fn centered_content_rect(size: Size, mtm: MainThreadMarker) -> NSRect {
-    let width = f64::from(size.width).max(1.0);
-    let height = f64::from(size.height).max(1.0);
+fn centered_content_rect(options: &WindowOptions<'_>, mtm: MainThreadMarker) -> NSRect {
     if let Some(screen) = NSScreen::mainScreen(mtm) {
         let visible = screen.visibleFrame();
+        let size = options.content_pixels.map_or(options.size, |pixels| {
+            pixels.fit_within(
+                Size {
+                    width: px(visible.size.width as f32) * options.content_bounds_fraction,
+                    height: px(visible.size.height as f32) * options.content_bounds_fraction,
+                },
+                RasterScale(screen.backingScaleFactor()),
+            )
+        });
+        let width = f64::from(size.width).max(1.0);
+        let height = f64::from(size.height).max(1.0);
         let x = visible.origin.x + (visible.size.width - width).max(0.0) * 0.5;
         let y = visible.origin.y + (visible.size.height - height).max(0.0) * 0.5;
         NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
     } else {
+        let size = options.content_pixels.map_or(options.size, |pixels| {
+            pixels.fit_within(
+                Size {
+                    width: options.size.width * options.content_bounds_fraction,
+                    height: options.size.height * options.content_bounds_fraction,
+                },
+                RasterScale::ONE,
+            )
+        });
+        let width = f64::from(size.width).max(1.0);
+        let height = f64::from(size.height).max(1.0);
         NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(width, height))
     }
 }

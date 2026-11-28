@@ -1,5 +1,7 @@
 //! A local video player with a seekable timeline.
 #[cfg(target_os = "linux")]
+mod borderless;
+#[cfg(target_os = "linux")]
 mod player;
 #[cfg(target_os = "linux")]
 mod timeline;

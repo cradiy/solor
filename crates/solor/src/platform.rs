@@ -9,7 +9,7 @@ use crate::{
     layout::{Origin, Size},
     pointer::PointerInput,
     px,
-    raster::RasterScale,
+    raster::{DeviceSize, RasterScale},
 };
 use anyhow::Result;
 use std::rc::{Rc, Weak};
@@ -313,6 +313,10 @@ pub struct WindowOptions<'a> {
     pub max_size: Option<Size>,
     /// Preferred content size before the host supplies an allocation.
     pub size: Size,
+    /// Natural device-pixel dimensions for a window fitted to its display.
+    pub content_pixels: Option<DeviceSize>,
+    /// Fraction of each available dimension used to bound fixed pixel content.
+    pub content_bounds_fraction: f32,
 }
 
 impl<'a> WindowOptions<'a> {
@@ -328,6 +332,8 @@ impl<'a> WindowOptions<'a> {
             title,
             app_id: None,
             resizable: true,
+            content_pixels: None,
+            content_bounds_fraction: 1.0,
             min_size: None,
             max_size: None,
             size: Size {
@@ -391,6 +397,9 @@ impl<'a> WindowOptions<'a> {
     /// Allows user resizing when enabled. A fixed window requests its bounded initial size.
     pub const fn resizable(mut self, enabled: bool) -> Self {
         self.resizable = enabled;
+        if enabled {
+            self.content_pixels = None;
+        }
         self
     }
 
@@ -409,6 +418,21 @@ impl<'a> WindowOptions<'a> {
     /// Sets the preferred content size. The window system supplies the actual allocation.
     pub const fn size(mut self, width: Pixels, height: Pixels) -> Self {
         self.size = Size { width, height };
+        self.content_pixels = None;
+        self
+    }
+
+    /// Fits fixed-size content to the display at its native pixel density. The
+    /// preferred logical size bounds the content until display bounds are known.
+    pub const fn fixed_content_size(mut self, pixels: DeviceSize) -> Self {
+        self.content_pixels = Some(pixels);
+        self.resizable = false;
+        self
+    }
+
+    /// Limits fixed pixel content to a fraction of each available dimension (0 to 1).
+    pub fn content_bounds_fraction(mut self, fraction: f32) -> Self {
+        self.content_bounds_fraction = fraction.clamp(0.0, 1.0);
         self
     }
 }

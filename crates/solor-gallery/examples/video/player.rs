@@ -1,11 +1,11 @@
 use super::timeline;
 use anyhow::Result;
-use clap::{Arg, Command, value_parser};
+use clap::{Arg, ArgAction, Command, value_parser};
 use solor::{
-    Context, Div, Fill, ImageAsset, IntoElement, Rgba, SharedString, Styled, Ui, component, div,
-    image, px, rgb, style::ObjectFit, svg, text,
+    Context, Div, Fill, IntoElement, Rgba, SharedString, Styled, Ui, component, div, px, rgb, svg,
+    text,
 };
-use solor_media::{PlaybackState, VideoPlayer};
+use solor_media::{PlaybackState, VideoPlayer, video_container};
 use solor_media_backend::SystemVideoBackend;
 use solor_platform::{FilePickerOptions, WindowOptions, current_platform, pick_path};
 use std::path::{Path, PathBuf};
@@ -42,6 +42,13 @@ fn name(path: &Path) -> SharedString {
 pub(super) fn run() -> Result<()> {
     let args = Command::new("video")
         .arg(Arg::new("file").value_parser(value_parser!(PathBuf)))
+        .arg(
+            Arg::new("borderless")
+                .long("borderless")
+                .action(ArgAction::SetTrue)
+                .requires("file")
+                .help("Play in a draggable, undecorated window (Space to pause, Escape to close)"),
+        )
         .get_matches();
     let player = VideoPlayer::new(SystemVideoBackend)?;
     let path = args.get_one::<PathBuf>("file");
@@ -51,8 +58,10 @@ pub(super) fn run() -> Result<()> {
     let title = path
         .map(|p| name(p))
         .unwrap_or_else(|| "Video player".into());
-    let empty = ImageAsset::from_rgba8(1, 1, vec![0; 4])?;
-    let view = view(player, title, empty);
+    if args.get_flag("borderless") {
+        return super::borderless::run(player, &title);
+    }
+    let view = view(player, title);
     current_platform()?.run_window(
         WindowOptions::new("Solor · Video")
             .size(px(840.), px(534.))
@@ -62,9 +71,8 @@ pub(super) fn run() -> Result<()> {
     )
 }
 
-fn view(player: VideoPlayer, initial_title: SharedString, empty: ImageAsset) -> impl solor::Render {
+fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render {
     component(move |cx| {
-        let picture = cx.signal(empty.clone());
         let title = cx.signal(initial_title);
         let status = cx.signal(SharedString::from("Choose a file"));
         let playing = cx.signal(false);
@@ -75,7 +83,6 @@ fn view(player: VideoPlayer, initial_title: SharedString, empty: ImageAsset) -> 
         let progress = cx.signal(0_f32);
         let mut times = None;
         player.observe(cx, move |s, cx| {
-            cx.set(picture, s.frame.as_ref().unwrap_or(&empty).clone())?;
             cx.set(vacant, s.frame.is_none())?;
             let running = s.state == PlaybackState::Playing;
             cx.set(playing, running)?;
@@ -189,21 +196,11 @@ fn view(player: VideoPlayer, initial_title: SharedString, empty: ImageAsset) -> 
             .bg(rgb(0x0c100f))
             .text_color(PAPER)
             .child(
-                div()
-                    .relative()
-                    .w_full()
+                video_container(player.clone())
                     .min_h(px(0.))
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .child(
-                        image(picture)
-                            .absolute()
-                            .inset(px(0.))
-                            .w_full()
-                            .h_full()
-                            .object_fit(ObjectFit::Contain),
-                    )
                     .child_when(vacant, || svg(FILM).size(px(52.)).text_color(rgb(0x47534c))),
             )
             .child(

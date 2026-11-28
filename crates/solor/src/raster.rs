@@ -25,6 +25,26 @@ pub struct DeviceSize {
 }
 
 impl DeviceSize {
+    /// Fits the content inside logical bounds without enlarging its native pixels.
+    pub fn fit_within(
+        self,
+        bounds: crate::layout::Size,
+        scale: RasterScale,
+    ) -> crate::layout::Size {
+        if self.width == 0 || self.height == 0 {
+            return crate::layout::Size::default();
+        }
+        let ratio = scale
+            .0
+            .recip()
+            .min(f64::from(bounds.width) / f64::from(self.width))
+            .min(f64::from(bounds.height) / f64::from(self.height));
+        crate::layout::Size {
+            width: crate::px((f64::from(self.width) * ratio) as f32),
+            height: crate::px((f64::from(self.height) * ratio) as f32),
+        }
+    }
+
     /// Returns the logical size at one device pixel per logical pixel.
     pub const fn at_unit_scale(self) -> crate::layout::Size {
         crate::layout::Size {

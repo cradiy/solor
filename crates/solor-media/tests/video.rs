@@ -63,3 +63,69 @@ fn replacement_retires_frames_and_errors_from_the_previous_decoder() -> Result<(
     assert_eq!(retained.pixels(), &[[40, 0, 0, 255]]);
     Ok(())
 }
+
+#[test]
+fn mounted_player_updates_beneath_an_overlay_that_spans_the_letterbox() -> Result<()> {
+    use solor::{Draw, Fill, Styled, Ui, component, div, layout::Size, px, rgb};
+    use solor_media::video_container;
+    use std::{cell::Cell, rc::Rc, task::Waker};
+
+    let (opened, sessions) = mpsc::channel();
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let notify = sessions.recv_timeout(Duration::from_secs(3))?;
+    let size = Size {
+        width: px(80.),
+        height: px(40.),
+    };
+    let paints = Rc::new(Cell::new(0));
+    let overlay_paints = paints.clone();
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| {
+        video_container(player).child(div().w_full().h_full().paint(move |cx| {
+            assert_eq!(cx.size, size);
+            overlay_paints.set(overlay_paints.get() + 1);
+            cx.fill_rect(
+                Default::default(),
+                Size {
+                    width: px(4.),
+                    height: px(4.),
+                },
+                rgb(0xffffff),
+            )
+        }))
+    }))?;
+
+    for red in [40, 180] {
+        notify(frame(red));
+        ui.poll_tasks(Waker::noop())?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let recorded = ui.record_frame(view)?;
+        let [
+            Draw::Fill {
+                fill: Fill::Image(image),
+                size: bounds,
+                ..
+            },
+            Draw::Fill {
+                fill: Fill::Solid(_),
+                ..
+            },
+        ] = recorded.draws()
+        else {
+            anyhow::bail!(
+                "expected the video followed by the overlay: {:?}",
+                recorded.draws()
+            );
+        };
+        assert_eq!(image.asset().pixels(), &[[red, 0, 0, 255]]);
+        let (offset, fitted) = image.bounds(*bounds)?;
+        assert_eq!(
+            (offset.x, fitted.width, fitted.height),
+            (px(20.), px(40.), px(40.))
+        );
+    }
+    assert_eq!(paints.get(), 1);
+    Ok(())
+}

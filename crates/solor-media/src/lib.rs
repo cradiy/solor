@@ -20,4 +20,4 @@ mod video;
 #[cfg(feature = "video")]
 pub use solor_media_core::{VideoBackend, VideoEvent, VideoFrame, VideoObserver, VideoSession};
 #[cfg(feature = "video")]
-pub use video::{VideoPlayback, VideoPlayer, VideoUpdates};
+pub use video::{VideoPlayback, VideoPlayer, VideoUpdates, video_container};

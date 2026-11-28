@@ -824,7 +824,7 @@ impl WindowFactory {
             Request::Toplevel(options) => !options.native_decorations,
             _ => false,
         };
-        let (role, size) = request.create(globals, qh, surface, &self.menus, handle.clone())?;
+        let (mut role, size) = request.create(globals, qh, surface, &self.menus, handle.clone())?;
         if matches!(
             &role,
             Role::Toplevel {
@@ -864,6 +864,7 @@ impl WindowFactory {
         let content = floating.as_ref().map_or(surface, |p| &p.content);
         let popup_parent = self.menus.register(&role, &handle, &life);
         let mut view = build(handle.clone(), content)?;
+        let (size, _) = role.display_size(size, 120, &view);
         let buffer_size = view
             .buffer_size(120, size)?
             .context("initial size exceeds render target limits")?;

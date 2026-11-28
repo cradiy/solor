@@ -327,43 +327,52 @@ fn toplevel_follows_integer_outputs_when_scaling_extensions_are_incomplete() -> 
         &["wp_viewporter"],
     ] {
         let mut host = fixture::Host::without(omitted)?;
-        let factory = &host.events.windows;
-        factory.open(
-            Request::Toplevel(WindowOptions::new("Scale").size(px(80.), px(40.))),
-            None,
-            |_| Ok(Box::new(Redraw::default())),
-        )?;
-        let window = factory.pending.take().pop().unwrap();
-        let surface = window.surface.clone();
-        let id = surface.id();
-        host.events.desktop.windows.insert(id.clone(), window);
+        let logical = WindowOptions::new("Scale").size(px(80.), px(40.));
+        let pixels = solor::raster::DeviceSize {
+            width: 80,
+            height: 40,
+        };
         let output = host.desktop().outputs.as_ref().unwrap().0[&8].0.clone();
         host.deliver(&output, wl_output::Event::Scale { factor: 2 });
-        for (event, expected_width) in [
-            (
-                wl_surface::Event::Enter {
-                    output: output.clone(),
-                },
-                160,
-            ),
-            (
-                wl_surface::Event::Leave {
-                    output: output.clone(),
-                },
-                80,
-            ),
+        for (options, logical_at_2x, device_at_2x) in [
+            (logical, 80., 160),
+            (logical.fixed_content_size(pixels), 40., 80),
         ] {
-            Desktop::event(
-                &mut host.events.desktop,
-                &surface,
-                event,
-                &(),
-                &host.events.connection,
-                &host.events.windows.qh,
-            );
-            let window = &host.events.desktop.windows[&id];
-            assert_eq!(window.size.width, px(80.));
-            assert_eq!(window.buffer_size.unwrap().width, expected_width);
+            host.events
+                .windows
+                .open(Request::Toplevel(options), None, |_| {
+                    Ok(Box::new(Redraw::default()))
+                })?;
+            let id = host.install_pending();
+            let surface = host.events.desktop.windows[&id].surface.clone();
+            for (event, logical_width, device_width) in [
+                (
+                    wl_surface::Event::Enter {
+                        output: output.clone(),
+                    },
+                    logical_at_2x,
+                    device_at_2x,
+                ),
+                (
+                    wl_surface::Event::Leave {
+                        output: output.clone(),
+                    },
+                    80.,
+                    80,
+                ),
+            ] {
+                Desktop::event(
+                    &mut host.events.desktop,
+                    &surface,
+                    event,
+                    &(),
+                    &host.events.connection,
+                    &host.events.windows.qh,
+                );
+                let window = &host.events.desktop.windows[&id];
+                assert_eq!(window.size.width, px(logical_width));
+                assert_eq!(window.buffer_size.unwrap().width, device_width);
+            }
         }
     }
     Ok(())

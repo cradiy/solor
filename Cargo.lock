@@ -2486,6 +2486,7 @@ dependencies = [
  "anyhow",
  "clap",
  "log",
+ "pollster",
  "solor",
  "solor-media",
  "solor-media-backend",

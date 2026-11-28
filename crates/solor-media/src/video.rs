@@ -1,3 +1,6 @@
+mod view;
+pub use view::video_container;
+
 use anyhow::{Result, anyhow, ensure};
 use event_listener::Event;
 use solor::{AsyncContext, Context, ImageAsset};

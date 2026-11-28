@@ -4,6 +4,7 @@ use solor::{
     layout::Size,
     platform::{PlatformWindow, WindowOptions},
     px,
+    raster::{DeviceSize, RasterScale},
 };
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop, globals::GlobalList,
@@ -52,6 +53,7 @@ pub(super) enum Role {
     },
     Toplevel {
         resizable: bool,
+        fit: Option<Box<ContentFit>>,
         shell: XdgWmBase,
         surface: XdgSurface,
         top: XdgToplevel,
@@ -168,7 +170,7 @@ impl Request<'_> {
                     "application identifier contains a null byte"
                 );
                 let sizing = ToplevelSizing::new(&options)?;
-                let shell: XdgWmBase = globals.bind(qh, 1..=1, ())?;
+                let shell: XdgWmBase = globals.bind(qh, 1..=4, ())?;
                 let xdg_surface = shell.get_xdg_surface(surface, qh, surface.id());
                 let top = xdg_surface.get_toplevel(qh, surface.id());
                 sizing.apply(&top);
@@ -194,6 +196,7 @@ impl Request<'_> {
                 Ok((
                     Role::Toplevel {
                         resizable: sizing.resizable,
+                        fit: sizing.fit,
                         shell,
                         surface: xdg_surface,
                         top,
@@ -264,10 +267,103 @@ impl Request<'_> {
 }
 
 struct ToplevelSizing {
+    fit: Option<Box<ContentFit>>,
     resizable: bool,
     initial: Size,
     min: Option<(i32, i32)>,
     max: Option<(i32, i32)>,
+}
+
+pub(super) struct ContentFit {
+    content: DeviceSize,
+    fallback: Size,
+    bounds_fraction: f32,
+    min: (i32, i32),
+    max: (i32, i32),
+    requested: Size,
+    bounds: Option<Size>,
+    pub(super) pending_bounds: Option<Size>,
+    pub(super) managed: bool,
+    pub(super) pending_managed: bool,
+}
+
+impl ContentFit {
+    pub(super) fn configure(&mut self) {
+        self.bounds = self.pending_bounds;
+        self.managed = self.pending_managed;
+    }
+
+    fn fitted(&self, scale: RasterScale) -> Size {
+        let mut bounds = self.bounds.unwrap_or(self.fallback);
+        bounds.width = (bounds.width * self.bounds_fraction).min(px(self.max.0 as f32));
+        bounds.height = (bounds.height * self.bounds_fraction).min(px(self.max.1 as f32));
+        let size = self.content.fit_within(bounds, scale);
+        Size {
+            width: px(size.width.get().round().max(self.min.0 as f32)),
+            height: px(size.height.get().round().max(self.min.1 as f32)),
+        }
+    }
+
+    fn renderable_size(&self, scale: RasterScale, fits: impl Fn(Size) -> bool) -> Size {
+        let natural = self.fitted(scale);
+        if fits(natural) {
+            return natural;
+        }
+        // Search whole logical pixels only when the natural fit exceeds the renderer limit.
+        let extent = natural.width.get().max(natural.height.get()) as u32;
+        let (mut lo, mut hi) = (0, extent);
+        let at = |n| {
+            let fraction = n as f32 / extent as f32;
+            Size {
+                width: px((natural.width.get() * fraction)
+                    .round()
+                    .max(self.min.0 as f32)),
+                height: px((natural.height.get() * fraction)
+                    .round()
+                    .max(self.min.1 as f32)),
+            }
+        };
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if fits(at(mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        at(lo)
+    }
+}
+
+impl Role {
+    pub(super) fn display_size(
+        &mut self,
+        allocation: Size,
+        scale_120: u32,
+        view: &super::WindowView,
+    ) -> (Size, bool) {
+        let Self::Toplevel {
+            top,
+            fit: Some(fit),
+            ..
+        } = self
+        else {
+            return (allocation, false);
+        };
+        let scale = RasterScale(f64::from(scale_120) / 120.);
+        let preferred = fit.renderable_size(scale, |size| {
+            view.buffer_size(scale_120, size)
+                .is_ok_and(|size| size.is_some())
+        });
+        let changed = fit.requested != preferred;
+        if changed {
+            let (w, h) = (preferred.width.get() as i32, preferred.height.get() as i32);
+            top.set_min_size(w, h);
+            top.set_max_size(w, h);
+            fit.requested = preferred;
+        }
+        (if fit.managed { allocation } else { preferred }, changed)
+    }
 }
 
 impl ToplevelSizing {
@@ -303,17 +399,44 @@ impl ToplevelSizing {
             min_w <= max_w && min_h <= max_h,
             "no whole logical window size fits the requested bounds"
         );
-        let width = width.clamp(min_w, max_w);
-        let height = height.clamp(min_h, max_h);
+        let mut fit = options.content_pixels.map(|content| {
+            Box::new(ContentFit {
+                content,
+                fallback: options.size,
+                bounds_fraction: options.content_bounds_fraction,
+                min: (min_w, min_h),
+                max: (max_w, max_h),
+                requested: Size::default(),
+                bounds: None,
+                pending_bounds: None,
+                managed: false,
+                pending_managed: false,
+            })
+        });
+        let (width, height) = if let Some(fit) = &mut fit {
+            ensure!(
+                fit.content.width > 0 && fit.content.height > 0,
+                "empty window content size"
+            );
+            fit.requested = fit.fitted(RasterScale::ONE);
+            (
+                fit.requested.width.get() as i32,
+                fit.requested.height.get() as i32,
+            )
+        } else {
+            (width.clamp(min_w, max_w), height.clamp(min_h, max_h))
+        };
         let fixed = Some((width, height));
+        let resizable = options.resizable && fit.is_none();
         Ok(Self {
-            resizable: options.resizable && (min_w, min_h) != (max_w, max_h),
+            fit,
+            resizable: resizable && (min_w, min_h) != (max_w, max_h),
             initial: Size {
                 width: px(width as f32),
                 height: px(height as f32),
             },
-            min: if options.resizable { min } else { fixed },
-            max: if options.resizable { max } else { fixed },
+            min: if resizable { min } else { fixed },
+            max: if resizable { max } else { fixed },
         })
     }
 
