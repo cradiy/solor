@@ -1,3 +1,4 @@
+mod color;
 mod frames;
 mod subtitles;
 use frames::FrameOutput;
@@ -69,6 +70,7 @@ impl VideoBackend for SystemVideoBackend {
             .property("uri", uri.as_str())
             .property("video-sink", &sink)
             .build()?;
+        color::attach(&player);
         let cues = self
             .subtitle_cues
             .then(|| subtitles::CueOutput::attach(&player, notify.clone()));
