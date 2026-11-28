@@ -1,11 +1,16 @@
 //! Playback contracts for Solor media backends.
 #[cfg(feature = "controls")]
+mod artwork;
+#[cfg(feature = "controls")]
+pub use artwork::MediaArtwork;
+#[cfg(feature = "controls")]
 mod controls;
 #[cfg(feature = "controls")]
 mod source;
 #[cfg(feature = "controls")]
 pub use controls::{
     MediaCommand, MediaControls, Playback, PlaybackState, PlaybackTimeline, TrackMetadata,
+    TransportCapabilities,
 };
 #[cfg(feature = "controls")]
 pub use source::{MediaRequest, MediaSource};

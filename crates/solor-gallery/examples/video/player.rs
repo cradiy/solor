@@ -80,8 +80,20 @@ pub(super) fn run() -> Result<()> {
     )
 }
 
+pub(super) fn publish_controls(cx: &mut Context<'_>, player: VideoPlayer) {
+    cx.spawn(move |_| async move {
+        let id = format!("SolorVideo.instance{}", std::process::id());
+        if let Err(error) = solor_media::system_controls::publish(&player, &id, "Solor Video").await
+        {
+            log::warn!("Could not publish video controls: {error:#}");
+        }
+        Ok(())
+    });
+}
+
 fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render {
     component(move |cx| {
+        publish_controls(cx, player.clone());
         let title = cx.signal(initial_title);
         let status = cx.signal(SharedString::from("Choose a file"));
         let playing = cx.signal(false);
@@ -178,16 +190,10 @@ fn view(player: VideoPlayer, initial_title: SharedString) -> impl solor::Render 
             .child_when(paused, || svg(PLAY).size(px(19.)))
             .child_when(playing, || svg(PAUSE).size(px(19.)))
             .on_click(move |cx| {
-                let current = transport.playback();
-                if current.frame.is_some() {
-                    let result = if current.state == PlaybackState::Playing {
-                        transport.pause()
-                    } else {
-                        transport.play()
-                    };
-                    if let Err(e) = result {
-                        cx.set(status, e.to_string().into())?;
-                    }
+                if transport.playback().frame.is_some()
+                    && let Err(error) = transport.toggle_playback()
+                {
+                    cx.set(status, error.to_string().into())?;
                 }
                 Ok(())
             });

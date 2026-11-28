@@ -1,8 +1,6 @@
 use solor_media_core::TrackMetadata;
 use symphonia::core::meta::{Metadata, StandardTag, StandardVisualKey};
 
-pub(super) const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
-
 pub(super) fn read(mut log: Metadata<'_>, track: u32, metadata: &mut TrackMetadata) {
     let previous: Vec<_> = std::iter::from_fn(|| log.pop()).collect();
     let containers = previous.iter().chain(log.current()).flat_map(|revision| {
@@ -44,7 +42,7 @@ pub(super) fn read(mut log: Metadata<'_>, track: u32, metadata: &mut TrackMetada
     metadata.cover = containers
         .flat_map(|c| &c.visuals)
         .filter(|v| {
-            v.data.len() <= MAX_COVER_BYTES
+            v.data.len() <= crate::MAX_COVER_BYTES
                 && (v.data.starts_with(b"\x89PNG\r\n\x1a\n")
                     || v.data.starts_with(&[0xff, 0xd8, 0xff]))
         })

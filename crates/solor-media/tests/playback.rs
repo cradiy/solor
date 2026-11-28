@@ -80,3 +80,23 @@ fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<(
     closed.recv_timeout(timeout)?;
     Ok(())
 }
+
+#[test]
+fn a_late_audio_cover_cannot_replace_the_next_openings_cover() -> Result<()> {
+    use solor_media::{MediaArtwork, Url};
+    let (opened, sessions) = mpsc::channel();
+    let player = AudioPlayer::new(Backend(opened))?;
+    player.open("track")?;
+    drop(sessions.recv_timeout(Duration::from_secs(2))?);
+    let first = player.playback();
+    let cover = Url::parse("https://example.org/cover.png")?;
+    player.set_artwork_if_current(&first, cover.clone())?;
+    assert_eq!(player.playback().artwork, MediaArtwork::from(cover.clone()));
+    player.open("track")?;
+    drop(sessions.recv_timeout(Duration::from_secs(2))?);
+    player.set_artwork_if_current(&first, cover.clone())?;
+    assert_eq!(player.playback().artwork, MediaArtwork::Automatic);
+    player.set_artwork(cover.clone())?;
+    assert_eq!(player.playback().artwork, MediaArtwork::from(cover));
+    Ok(())
+}

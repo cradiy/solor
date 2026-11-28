@@ -1,4 +1,10 @@
 //! System media playback backends.
+#[cfg(any(
+    all(feature = "audio", not(target_family = "wasm")),
+    all(feature = "video", target_os = "linux")
+))]
+const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
+
 #[cfg(all(feature = "audio", not(target_family = "wasm")))]
 mod audio;
 #[cfg(all(feature = "audio", not(target_family = "wasm")))]

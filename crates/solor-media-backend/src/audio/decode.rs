@@ -53,7 +53,7 @@ impl DecodedAudio {
                 Default::default(),
                 MetadataOptions::default().limit_visual_bytes(Limit::Maximum(
                     if local_file && tags.is_some() {
-                        metadata::MAX_COVER_BYTES
+                        crate::MAX_COVER_BYTES
                     } else {
                         0
                     },

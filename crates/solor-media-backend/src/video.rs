@@ -2,8 +2,8 @@ use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
 use gst_video::prelude::*;
 use solor_media_core::{
-    MediaSource, PlaybackState, SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
-    VideoSession,
+    MediaSource, PlaybackState, SeekMode, TrackMetadata, VideoBackend, VideoEvent, VideoFrame,
+    VideoObserver, VideoSession,
 };
 use std::{
     sync::{
@@ -262,6 +262,57 @@ impl VideoSession for Session {
         self.player
             .query_duration::<gst::ClockTime>()
             .map(|t| Duration::from_nanos(t.nseconds()))
+    }
+
+    fn position(&self) -> Option<Duration> {
+        self.player
+            .query_position::<gst::ClockTime>()
+            .map(|t| Duration::from_nanos(t.nseconds()))
+    }
+
+    fn metadata(&self) -> Option<Arc<TrackMetadata>> {
+        let index = self.player.property::<i32>("current-video");
+        let tags = self
+            .player
+            .emit_by_name::<Option<gst::TagList>>("get-video-tags", &[&index])?;
+        let read_cover = |sample: &gst::Sample| {
+            let buffer = sample.buffer()?;
+            if buffer.size() > crate::MAX_COVER_BYTES {
+                return None;
+            }
+            let bytes = buffer.map_readable().ok()?;
+            let data = bytes.as_slice();
+            (data.starts_with(b"\x89PNG\r\n\x1a\n") || data.starts_with(&[0xff, 0xd8, 0xff]))
+                .then(|| data.into())
+        };
+        let cover = tags
+            .get::<gst::tags::Image>()
+            .and_then(|tag| read_cover(&tag.get()))
+            .or_else(|| {
+                tags.get::<gst::tags::PreviewImage>()
+                    .and_then(|tag| read_cover(&tag.get()))
+            });
+        Some(Arc::new(TrackMetadata {
+            title: tags.get::<gst::tags::Title>().map(|v| v.get().into()),
+            album: tags.get::<gst::tags::Album>().map(|v| v.get().into()),
+            artists: tags
+                .iter_tag::<gst::tags::Artist>()
+                .map(|v| v.get().into())
+                .collect(),
+            cover,
+        }))
+    }
+
+    fn stop(&mut self) -> Result<()> {
+        if self.is_seekable() {
+            self.pause()?;
+            self.seek(Duration::ZERO, SeekMode::Accurate)?;
+        } else {
+            self.player.set_state(gst::State::Ready)?;
+            self.ended.store(false, Ordering::Release);
+            self.pause()?;
+        }
+        self.wait_paused()
     }
 
     fn play(&mut self) -> Result<()> {

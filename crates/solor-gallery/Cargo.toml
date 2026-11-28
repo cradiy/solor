@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network"]
-video = ["solor-media?/video", "solor-media-backend?/video"]
+video = ["solor-media?/video", "solor-media?/system-controls", "solor-media-backend?/video"]
 network = ["solor-media-backend?/network"]
 gpu = ["shader", "solor-platform/gpu"]
 shader = ["solor-platform/shader", "solor-render-cpu/shader"]

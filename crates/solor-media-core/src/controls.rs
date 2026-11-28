@@ -1,4 +1,4 @@
-use crate::{MediaSource, Url};
+use crate::{MediaArtwork, MediaSource};
 use anyhow::Result;
 use std::{future::Future, sync::Arc, time::Duration};
 
@@ -33,7 +33,7 @@ pub struct PlaybackTimeline {
 }
 
 /// Descriptive information supplied by the selected media track.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TrackMetadata {
     /// Display title, when supplied by the source.
     pub title: Option<String>,
@@ -45,19 +45,61 @@ pub struct TrackMetadata {
     pub cover: Option<Box<[u8]>>,
 }
 
+/// Transport actions currently accepted by the application.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransportCapabilities {
+    /// Start or resume the current item.
+    pub play: bool,
+    /// Pause playback.
+    pub pause: bool,
+    /// Stop playback.
+    pub stop: bool,
+    /// Change playback position.
+    pub seek: bool,
+    /// Change the output gain or mute it.
+    pub volume: bool,
+    /// Advance through the application's queue.
+    pub next: bool,
+    /// Return to the preceding item.
+    pub previous: bool,
+}
+
+impl TransportCapabilities {
+    /// Available actions for a single source at this stage of playback.
+    pub fn for_player(state: &PlaybackState, timeline: Option<PlaybackTimeline>) -> Self {
+        let ready = matches!(
+            state,
+            PlaybackState::Playing
+                | PlaybackState::Paused
+                | PlaybackState::Ended
+                | PlaybackState::Stopped
+        );
+        Self {
+            play: ready,
+            pause: ready,
+            stop: ready,
+            seek: ready && timeline.is_some_and(|t| t.seekable),
+            volume: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// The current source and its latest backend state.
 #[derive(Clone, Debug)]
 pub struct Playback {
+    /// Actions the application offers with this snapshot.
+    pub capabilities: TransportCapabilities,
     /// Allocate a fresh handle each time a source is opened, including replays opened as new tracks.
     pub source: Option<Arc<MediaSource>>,
     /// Linear player volume from zero to one, retained while muted.
     pub volume: f32,
     /// Whether audio output is silenced.
     pub muted: bool,
-    /// Descriptive tags and embedded artwork supplied by the player.
+    /// Descriptive tags and cover image supplied by the player.
     pub metadata: Arc<TrackMetadata>,
     /// Application-supplied cover image for this source.
-    pub artwork: Option<Arc<Url>>,
+    pub artwork: MediaArtwork,
     /// Clock sample at session open or the last position jump. Use
     /// [`MediaControls::timeline`] for the current position during playback.
     pub timeline: Option<PlaybackTimeline>,
@@ -65,6 +107,22 @@ pub struct Playback {
     pub timeline_revision: u64,
     /// The current playback state.
     pub state: PlaybackState,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            capabilities: TransportCapabilities::default(),
+            source: None,
+            volume: 1.0,
+            muted: false,
+            metadata: Arc::default(),
+            artwork: MediaArtwork::Automatic,
+            timeline: None,
+            timeline_revision: 0,
+            state: PlaybackState::Idle,
+        }
+    }
 }
 
 impl Playback {
@@ -84,6 +142,10 @@ impl Playback {
 
 /// Transport request from a system media control.
 pub enum MediaCommand {
+    /// Advance to the next item in the application queue.
+    Next,
+    /// Return to the previous item in the application queue.
+    Previous,
     /// Start or resume playback.
     Play,
     /// Suspend playback at the current position.

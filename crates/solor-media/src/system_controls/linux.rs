@@ -2,28 +2,26 @@ mod artwork;
 mod desktop;
 mod metadata;
 
+use super::MediaSession;
 use anyhow::Result;
 use desktop::{Desktop, time};
 use futures_lite::{StreamExt, future};
 use mpris_server::{LocalServer, Property, Signal, TrackId};
-use solor_media_core::{MediaControls, Playback};
+use solor_media_core::{MediaCommand, Playback};
 use std::{pin::pin, sync::Arc};
 
 pub(super) async fn publish(
-    player: &impl MediaControls,
-    bus_name_suffix: &str,
-    identity: &str,
+    session: MediaSession,
+    updates: impl futures_util::Stream<Item = Playback>,
+    on_command: impl Fn(MediaCommand) -> Result<()> + 'static,
+    is_current: impl Fn(&Playback) -> bool + 'static,
 ) -> Result<()> {
-    let mut updates = pin!(player.updates());
-    let mut snapshot = loop {
-        let Some(snapshot) = updates.next().await else {
-            return Ok(());
-        };
-        if snapshot.source.is_some() {
-            break snapshot;
-        }
+    let mut updates = pin!(updates);
+    let Some(mut snapshot) = updates.next().await else {
+        return Ok(());
     };
-    let server = LocalServer::new(bus_name_suffix, Desktop::new(player.clone(), identity)).await?;
+    let desktop = Desktop::new(session.name, session.clock, on_command, is_current);
+    let server = LocalServer::new(&session.id, desktop).await?;
     let publish = async {
         let mut number = 0;
         loop {
@@ -42,7 +40,7 @@ pub(super) async fn publish(
 }
 
 async fn publish_snapshot(
-    server: &LocalServer<Desktop<impl MediaControls>>,
+    server: &LocalServer<Desktop>,
     snapshot: Playback,
     number: &mut u64,
 ) -> Result<()> {
@@ -68,8 +66,7 @@ async fn publish_snapshot(
         None
     };
     let timeline = snapshot.timeline;
-    let current = desktop.player.playback();
-    if (snapshot.source.is_some() || current.source.is_some()) && !snapshot.same_source(&current) {
+    if !(desktop.is_current)(&snapshot) {
         return Ok(());
     }
 
@@ -90,13 +87,33 @@ async fn publish_snapshot(
     if desktop.status.replace(status) != status {
         changes.push(Property::PlaybackStatus(status));
     }
-    let ready = desktop::ready(&snapshot);
-    if desktop.ready.replace(ready) != ready {
-        changes.extend([Property::CanPlay(ready), Property::CanPause(ready)]);
-    }
-    let seekable = ready && timeline.is_some_and(|t| t.seekable);
-    if desktop.seekable.replace(seekable) != seekable {
-        changes.push(Property::CanSeek(seekable));
+    let capabilities = snapshot.capabilities;
+    let old = desktop.capabilities.replace(capabilities);
+    for (changed, property) in [
+        (
+            old.play != capabilities.play,
+            Property::CanPlay(capabilities.play),
+        ),
+        (
+            old.pause != capabilities.pause,
+            Property::CanPause(capabilities.pause),
+        ),
+        (
+            old.seek != capabilities.seek,
+            Property::CanSeek(capabilities.seek),
+        ),
+        (
+            old.next != capabilities.next,
+            Property::CanGoNext(capabilities.next),
+        ),
+        (
+            old.previous != capabilities.previous,
+            Property::CanGoPrevious(capabilities.previous),
+        ),
+    ] {
+        if changed {
+            changes.push(property);
+        }
     }
     let volume = f64::from(snapshot.effective_volume());
     if desktop.volume.replace(volume) != volume {

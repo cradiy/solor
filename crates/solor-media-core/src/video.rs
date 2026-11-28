@@ -1,4 +1,4 @@
-use crate::{MediaSource, PlaybackState};
+use crate::{MediaSource, PlaybackState, TrackMetadata};
 use anyhow::Result;
 use std::{sync::Arc, time::Duration};
 
@@ -56,6 +56,16 @@ pub trait VideoSession {
         None
     }
 
+    /// Reads the current presentation clock, when supplied by the backend.
+    fn position(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Tags and embedded artwork of the prepared source.
+    fn metadata(&self) -> Option<Arc<TrackMetadata>> {
+        None
+    }
+
     /// Sets the linear gain of the accompanying audio from zero to one.
     fn set_volume(&mut self, volume: f32);
 
@@ -63,6 +73,8 @@ pub trait VideoSession {
     fn play(&mut self) -> Result<()>;
     /// Pauses at the current position.
     fn pause(&mut self) -> Result<()>;
+    /// Stops playback and prepares the source to play again from the beginning.
+    fn stop(&mut self) -> Result<()>;
     /// Pauses and advances to the next decoded video frame, retaining the last frame at end of stream.
     fn next_frame(&mut self) -> Result<()>;
     /// Seeks to a presentation time, updating the displayed frame even while paused.

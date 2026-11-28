@@ -1,3 +1,5 @@
+mod controls;
+mod thumbnail;
 mod view;
 pub use view::video_container;
 
@@ -5,13 +7,14 @@ use anyhow::{Result, anyhow, ensure};
 use event_listener::Event;
 use solor::{AsyncContext, Context, ImageAsset};
 use solor_media_core::{
-    MediaSource, PlaybackState, SeekMode, VideoBackend, VideoEvent, VideoSession,
+    MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, TrackMetadata,
+    VideoBackend, VideoEvent, VideoSession,
 };
 use std::{
     collections::VecDeque,
     num::NonZeroU64,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -39,6 +42,8 @@ pub struct VideoPlayback {
     pub source_id: Option<VideoSourceId>,
     /// State reported by the selected session.
     pub state: PlaybackState,
+    /// Application cover selected for this opening.
+    pub artwork: MediaArtwork,
     /// Linear audio volume from zero to one, retained while muted.
     pub volume: f32,
     /// Whether audio output is silenced.
@@ -62,6 +67,11 @@ impl VideoPlayback {
 
 struct Status {
     source: Option<Arc<MediaSource>>,
+    metadata: Arc<TrackMetadata>,
+    controls_revision: u64,
+    timeline_revision: u64,
+    clock_anchor: Duration,
+    play_requested: bool,
     commands: VecDeque<(VideoSourceId, Command)>,
     revision: u64,
     closed: bool,
@@ -70,25 +80,47 @@ struct Status {
 
 struct Shared {
     status: Mutex<Status>,
+    controls_changed: Event,
     changed: Event,
     ready: Condvar,
 }
 
+enum Change {
+    Frame,
+    Controls,
+}
+
 impl Shared {
+    fn notify(&self, mut status: MutexGuard<'_, Status>, change: Change) {
+        status.revision += 1;
+        let controls = matches!(change, Change::Controls);
+        if controls {
+            status.controls_revision += 1;
+        }
+        drop(status);
+        if controls {
+            self.controls_changed.notify(usize::MAX);
+        }
+        self.changed.notify(usize::MAX);
+    }
+
     fn publish(&self, id: VideoSourceId, event: VideoEvent) {
         match event {
-            VideoEvent::State(state) => self.update(id, |snapshot| {
-                if state == snapshot.state {
+            VideoEvent::State(state) => self.update(id, Change::Controls, |status| {
+                if state == status.playback.state {
                     return false;
                 }
-                snapshot.state = state;
+                if matches!(state, PlaybackState::Ended | PlaybackState::Failed(_)) {
+                    status.play_requested = false;
+                }
+                status.playback.state = state;
                 true
             }),
             VideoEvent::Frame(frame) => {
                 match ImageAsset::from_rgba8(frame.width, frame.height, frame.rgba) {
-                    Ok(image) => self.update(id, |snapshot| {
-                        snapshot.frame = Some(image);
-                        snapshot.timestamp = frame.timestamp;
+                    Ok(image) => self.update(id, Change::Frame, |status| {
+                        status.playback.frame = Some(image);
+                        status.playback.timestamp = frame.timestamp;
                         true
                     }),
                     Err(error) => self.publish(
@@ -100,25 +132,27 @@ impl Shared {
         }
     }
 
-    fn update(&self, id: VideoSourceId, apply: impl FnOnce(&mut VideoPlayback) -> bool) {
+    fn update(&self, id: VideoSourceId, change: Change, apply: impl FnOnce(&mut Status) -> bool) {
         let mut status = self.status.lock().unwrap();
         if status.closed
             || status.playback.source_id != Some(id)
             || matches!(status.playback.state, PlaybackState::Failed(_))
-            || !apply(&mut status.playback)
+            || !apply(&mut status)
         {
             return;
         }
-        status.revision += 1;
-        drop(status);
-        self.changed.notify(usize::MAX);
+        self.notify(status, change);
     }
 }
 
 enum Command {
     Open(Arc<MediaSource>),
+    Thumbnail,
     Play,
     Pause,
+    Toggle,
+    Stop,
+    Timeline(futures_channel::oneshot::Sender<Option<PlaybackTimeline>>),
     NextFrame,
     Seek(Duration, SeekMode),
     Volume,
@@ -135,6 +169,7 @@ impl Drop for Controller {
         status.closed = true;
         status.commands.clear();
         drop(status);
+        self.shared.controls_changed.notify(usize::MAX);
         self.shared.ready.notify_one();
         self.shared.changed.notify(usize::MAX);
     }
@@ -150,11 +185,17 @@ impl VideoPlayer {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status {
                 source: None,
+                metadata: Default::default(),
+                controls_revision: 0,
+                timeline_revision: 0,
+                clock_anchor: Duration::ZERO,
+                play_requested: false,
                 commands: VecDeque::new(),
                 revision: 0,
                 closed: false,
                 playback: VideoPlayback {
                     source_id: None,
+                    artwork: MediaArtwork::Automatic,
                     state: PlaybackState::Idle,
                     volume: 1.0,
                     muted: false,
@@ -164,6 +205,7 @@ impl VideoPlayer {
                     seekable: None,
                 },
             }),
+            controls_changed: Event::new(),
             changed: Event::new(),
             ready: Condvar::new(),
         });
@@ -176,7 +218,55 @@ impl VideoPlayer {
 
     /// Replaces the displayed source and prepares its first frame paused.
     pub fn open(&self, source: impl Into<MediaSource>) -> Result<()> {
-        self.prepare(Some(Arc::new(source.into())))
+        self.prepare(Some((source.into(), MediaArtwork::Automatic)))
+    }
+
+    /// Opens a video with an application-supplied cover for system media controls.
+    pub fn open_with_artwork(
+        &self,
+        source: impl Into<MediaSource>,
+        artwork: impl TryInto<MediaArtwork, Error: Into<anyhow::Error>>,
+    ) -> Result<()> {
+        self.prepare(Some((
+            source.into(),
+            artwork.try_into().map_err(Into::into)?,
+        )))
+    }
+
+    /// Replaces the current cover without changing playback. Use `MediaArtwork::Automatic` to restore the source cover.
+    pub fn set_artwork(
+        &self,
+        artwork: impl TryInto<MediaArtwork, Error: Into<anyhow::Error>>,
+    ) -> Result<()> {
+        self.update_artwork(None, artwork.try_into().map_err(Into::into)?)
+    }
+
+    /// Applies a cover only if the opening that requested it is still selected.
+    pub fn set_artwork_if_current(
+        &self,
+        source: VideoSourceId,
+        artwork: impl TryInto<MediaArtwork, Error: Into<anyhow::Error>>,
+    ) -> Result<()> {
+        self.update_artwork(Some(source), artwork.try_into().map_err(Into::into)?)
+    }
+
+    fn update_artwork(&self, expected: Option<VideoSourceId>, artwork: MediaArtwork) -> Result<()> {
+        let mut status = self.0.shared.status.lock().unwrap();
+        if expected.is_some() && expected != status.playback.source_id {
+            return Ok(());
+        }
+        let id = status
+            .playback
+            .source_id
+            .ok_or_else(|| anyhow!("no video source is open"))?;
+        if status.playback.artwork != artwork {
+            if artwork == MediaArtwork::Automatic && status.metadata.cover.is_none() {
+                self.send(&mut status, id, Command::Thumbnail)?;
+            }
+            status.playback.artwork = artwork;
+            self.0.shared.notify(status, Change::Controls);
+        }
+        Ok(())
     }
 
     /// Reopens the current source with its original request and pauses at the first frame.
@@ -184,16 +274,30 @@ impl VideoPlayer {
         self.prepare(None)
     }
 
-    fn prepare(&self, source: Option<Arc<MediaSource>>) -> Result<()> {
+    fn prepare(&self, source: Option<(MediaSource, MediaArtwork)>) -> Result<()> {
         let mut status = self.0.shared.status.lock().unwrap();
-        let source = source
-            .or_else(|| status.source.clone())
-            .ok_or_else(|| anyhow!("no video source is open"))?;
+        let (source, artwork) = match source {
+            Some(opening) => opening,
+            None => (
+                status
+                    .source
+                    .as_deref()
+                    .cloned()
+                    .ok_or_else(|| anyhow!("no video source is open"))?,
+                status.playback.artwork.clone(),
+            ),
+        };
+        let source = Arc::new(source);
         let id = VideoSourceId::new();
         self.send(&mut status, id, Command::Open(source.clone()))?;
         status.source = Some(source);
+        status.metadata = Default::default();
+        status.clock_anchor = Duration::ZERO;
+        status.timeline_revision = 0;
+        status.play_requested = false;
         status.playback = VideoPlayback {
             source_id: Some(id),
+            artwork,
             state: PlaybackState::Loading,
             volume: status.playback.volume,
             muted: status.playback.muted,
@@ -202,9 +306,7 @@ impl VideoPlayer {
             duration: None,
             seekable: None,
         };
-        status.revision += 1;
-        drop(status);
-        self.0.shared.changed.notify(usize::MAX);
+        self.0.shared.notify(status, Change::Controls);
         Ok(())
     }
 
@@ -216,6 +318,16 @@ impl VideoPlayer {
     pub fn pause(&self) -> Result<()> {
         self.transport(None, Command::Pause)
     }
+    /// Toggles playback in command order.
+    pub fn toggle_playback(&self) -> Result<()> {
+        self.transport(None, Command::Toggle)
+    }
+
+    /// Stops the video and returns it to the beginning.
+    pub fn stop(&self) -> Result<()> {
+        self.transport(None, Command::Stop)
+    }
+
     /// Pauses playback and advances to the next decoded video frame.
     pub fn next_frame(&self) -> Result<()> {
         self.transport(None, Command::NextFrame)
@@ -263,9 +375,7 @@ impl VideoPlayer {
         }
         status.playback.volume = volume;
         status.playback.muted = muted;
-        status.revision += 1;
-        drop(status);
-        self.0.shared.changed.notify(usize::MAX);
+        self.0.shared.notify(status, Change::Controls);
         Ok(())
     }
 
@@ -367,7 +477,7 @@ impl VideoUpdates {
 fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
     let mut session: Option<Box<dyn VideoSession>> = None;
     loop {
-        let (id, command, volume) = {
+        let (id, command, volume, play_requested, replay) = {
             let status = shared.status.lock().unwrap();
             let mut status = shared
                 .ready
@@ -376,7 +486,7 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
             if status.closed {
                 break;
             }
-            let (id, command) = status
+            let (id, mut command) = status
                 .commands
                 .pop_front()
                 .expect("worker woke with a command");
@@ -385,8 +495,38 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
             {
                 continue;
             }
-            (id, command, status.playback.effective_volume())
+            match command {
+                Command::Play => status.play_requested = true,
+                Command::Toggle => status.play_requested = !status.play_requested,
+                Command::Pause | Command::Stop | Command::NextFrame => {
+                    status.play_requested = false
+                }
+                Command::Seek(ref mut target, _)
+                    if let Some(duration) = status.playback.duration =>
+                {
+                    *target = (*target).min(duration);
+                }
+                _ => {}
+            }
+            let replay = matches!(command, Command::Play | Command::Toggle)
+                && status.play_requested
+                && status.playback.state == PlaybackState::Ended;
+            (
+                id,
+                command,
+                status.playback.effective_volume(),
+                status.play_requested,
+                replay,
+            )
         };
+        let jump = match &command {
+            Command::Seek(t, SeekMode::Accurate) => Some(Some(*t)),
+            Command::NextFrame => Some(None),
+            Command::Stop => Some(Some(Duration::ZERO)),
+            _ if replay => Some(Some(Duration::ZERO)),
+            _ => None,
+        };
+        let stopped = matches!(command, Command::Stop);
         let result = match (command, session.as_mut()) {
             (Command::Open(source), _) => {
                 drop(session.take());
@@ -397,20 +537,46 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                         opened.set_volume(volume);
                         let duration = opened.duration();
                         let seekable = opened.is_seekable();
-                        shared.update(id, |snapshot| {
-                            snapshot.duration = duration;
-                            snapshot.seekable = Some(seekable);
+                        let metadata = thumbnail::with_cover(
+                            opened.metadata().unwrap_or_default(),
+                            &shared,
+                            id,
+                        );
+                        shared.update(id, Change::Controls, |status| {
+                            status.metadata = metadata;
+                            status.playback.duration = duration;
+                            status.playback.seekable = Some(seekable);
                             true
                         });
                         session = Some(opened);
                     })
+            }
+            (Command::Thumbnail, Some(_)) => {
+                let original = shared.status.lock().unwrap().metadata.clone();
+                let metadata = thumbnail::with_cover(original.clone(), &shared, id);
+                if !Arc::ptr_eq(&original, &metadata) {
+                    shared.update(id, Change::Controls, |s| {
+                        s.metadata = metadata;
+                        true
+                    });
+                }
+                continue;
             }
             (Command::Volume, Some(s)) => {
                 s.set_volume(volume);
                 Ok(())
             }
             (Command::Play, Some(s)) => s.play(),
+            (Command::Toggle, Some(s)) if play_requested => s.play(),
+            (Command::Toggle, Some(s)) => s.pause(),
             (Command::Pause, Some(s)) => s.pause(),
+            (Command::Stop, Some(s)) => s.stop(),
+            (Command::Timeline(reply), Some(s)) => {
+                let position = s.position();
+                let status = shared.status.lock().unwrap();
+                let _ = reply.send(status.timeline(position.or(status.playback.timestamp)));
+                continue;
+            }
             (Command::NextFrame, Some(s)) => s.next_frame(),
             (Command::Seek(position, mode), Some(s)) if s.is_seekable() => s.seek(position, mode),
             (Command::Seek(..), Some(_)) => continue,
@@ -422,6 +588,15 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                 VideoEvent::State(PlaybackState::Failed(format!("{error:#}"))),
             );
             drop(session.take());
+        } else if let Some(target) = jump {
+            shared.update(id, Change::Controls, |status| {
+                if stopped {
+                    status.playback.state = PlaybackState::Stopped;
+                }
+                status.clock_anchor = target.or(status.playback.timestamp).unwrap_or_default();
+                status.timeline_revision += 1;
+                true
+            });
         }
     }
 }

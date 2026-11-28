@@ -1,9 +1,12 @@
+use super::super::Clock;
 use super::artwork::EmbeddedCover;
 use mpris_server::{
     LocalPlayerInterface, LocalRootInterface, LoopStatus, Metadata, PlaybackStatus, Time, TrackId,
     zbus::{self, fdo},
 };
-use solor_media_core::{MediaCommand, MediaControls, Playback, PlaybackState, PlaybackTimeline};
+use solor_media_core::{
+    MediaCommand, Playback, PlaybackState, PlaybackTimeline, TransportCapabilities,
+};
 use std::{
     cell::{Cell, RefCell},
     time::Duration,
@@ -21,55 +24,88 @@ pub(super) fn status(playback: &Playback) -> PlaybackStatus {
     }
 }
 
-pub(super) fn ready(playback: &Playback) -> bool {
-    matches!(
-        playback.state,
-        PlaybackState::Paused
-            | PlaybackState::Playing
-            | PlaybackState::Stopped
-            | PlaybackState::Ended
-    )
-}
-
-pub(super) struct Desktop<P> {
+pub(super) struct Desktop {
     identity: String,
-    pub player: P,
+    clock: Option<Clock>,
+    on_command: Box<dyn Fn(MediaCommand) -> anyhow::Result<()>>,
+    pub is_current: Box<dyn Fn(&Playback) -> bool>,
     pub source: RefCell<Option<Playback>>,
     pub metadata: RefCell<Metadata>,
     pub cover: RefCell<Option<EmbeddedCover>>,
     pub status: Cell<PlaybackStatus>,
     pub volume: Cell<f64>,
-    pub ready: Cell<bool>,
-    pub seekable: Cell<bool>,
+    pub capabilities: Cell<TransportCapabilities>,
 }
 
-impl<P: MediaControls> Desktop<P> {
-    pub fn new(player: P, identity: &str) -> Self {
-        let volume = Cell::new(f64::from(player.playback().effective_volume()));
+impl Desktop {
+    pub(super) fn new(
+        identity: String,
+        clock: Option<Clock>,
+        on_command: impl Fn(MediaCommand) -> anyhow::Result<()> + 'static,
+        is_current: impl Fn(&Playback) -> bool + 'static,
+    ) -> Self {
         Self {
-            identity: identity.into(),
-            player,
+            identity,
+            clock,
+            on_command: Box::new(on_command),
+            is_current: Box::new(is_current),
             source: RefCell::default(),
             metadata: RefCell::default(),
             cover: RefCell::default(),
-            volume,
+            volume: Cell::new(1.0),
             status: Cell::new(PlaybackStatus::Stopped),
-            ready: Cell::new(false),
-            seekable: Cell::new(false),
+            capabilities: Cell::default(),
         }
+    }
+
+    fn dispatch(&self, command: MediaCommand) -> fdo::Result<()> {
+        let caps = self.capabilities.get();
+        let enabled = match command {
+            MediaCommand::Play => caps.play,
+            MediaCommand::Pause => caps.pause,
+            MediaCommand::Toggle => {
+                if self.status.get() == PlaybackStatus::Playing {
+                    caps.pause
+                } else {
+                    caps.play
+                }
+            }
+            MediaCommand::Stop => caps.stop,
+            MediaCommand::Volume(_) | MediaCommand::Mute => caps.volume,
+            MediaCommand::Next => caps.next,
+            MediaCommand::Previous => caps.previous,
+            MediaCommand::Seek(..) => caps.seek,
+        };
+        if enabled {
+            (self.on_command)(command).map_err(failed)?;
+        }
+        Ok(())
     }
 
     async fn sample(&self) -> fdo::Result<Option<(Playback, PlaybackTimeline)>> {
         let Some(source) = self.source.borrow().clone() else {
             return Ok(None);
         };
-        let sample = self.player.timeline().await.map_err(failed)?;
+        let sample = match &self.clock {
+            Some(clock) => clock().await.map_err(failed)?,
+            None => source.timeline,
+        };
         Ok(sample
-            .filter(|_| source.same_source(&self.player.playback()))
+            .filter(|_| {
+                (self.is_current)(&source)
+                    && self
+                        .source
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.same_source(&source))
+            })
             .map(|t| (source, t)))
     }
 
     async fn move_to(&self, target: impl FnOnce(Time) -> Time) -> fdo::Result<()> {
+        if !self.capabilities.get().seek {
+            return Ok(());
+        }
         let Some((source, timeline)) = self.sample().await? else {
             return Ok(());
         };
@@ -83,12 +119,10 @@ impl<P: MediaControls> Desktop<P> {
         let Some(source) = source.source else {
             return Ok(());
         };
-        self.player
-            .control(MediaCommand::Seek(
-                source,
-                Duration::from_micros(target.as_micros() as u64),
-            ))
-            .map_err(failed)
+        self.dispatch(MediaCommand::Seek(
+            source,
+            Duration::from_micros(target.as_micros() as u64),
+        ))
     }
 }
 
@@ -102,7 +136,7 @@ macro_rules! fixed_properties {
     };
 }
 
-impl<P: MediaControls> LocalRootInterface for Desktop<P> {
+impl LocalRootInterface for Desktop {
     fixed_properties! {
         can_quit: bool = false, can_raise: bool = false, fullscreen: bool = false,
         can_set_fullscreen: bool = false, has_track_list: bool = false,
@@ -123,18 +157,18 @@ impl<P: MediaControls> LocalRootInterface for Desktop<P> {
     }
 }
 
-impl<P: MediaControls> LocalPlayerInterface for Desktop<P> {
+impl LocalPlayerInterface for Desktop {
     async fn play(&self) -> fdo::Result<()> {
-        self.player.control(MediaCommand::Play).map_err(failed)
+        self.dispatch(MediaCommand::Play)
     }
     async fn pause(&self) -> fdo::Result<()> {
-        self.player.control(MediaCommand::Pause).map_err(failed)
+        self.dispatch(MediaCommand::Pause)
     }
     async fn play_pause(&self) -> fdo::Result<()> {
-        self.player.control(MediaCommand::Toggle).map_err(failed)
+        self.dispatch(MediaCommand::Toggle)
     }
     async fn stop(&self) -> fdo::Result<()> {
-        self.player.control(MediaCommand::Stop).map_err(failed)
+        self.dispatch(MediaCommand::Stop)
     }
     async fn position(&self) -> fdo::Result<Time> {
         Ok(self
@@ -159,43 +193,48 @@ impl<P: MediaControls> LocalPlayerInterface for Desktop<P> {
         Ok(self.status.get())
     }
     async fn can_play(&self) -> fdo::Result<bool> {
-        Ok(self.ready.get())
+        Ok(self.capabilities.get().play)
     }
     async fn can_pause(&self) -> fdo::Result<bool> {
-        Ok(self.ready.get())
+        Ok(self.capabilities.get().pause)
     }
     async fn can_seek(&self) -> fdo::Result<bool> {
-        Ok(self.seekable.get())
+        Ok(self.capabilities.get().seek)
     }
 
     fixed_properties! {
-        can_control: bool = true, can_go_next: bool = false, can_go_previous: bool = false,
+        can_control: bool = true,
         minimum_rate: f64 = 1., maximum_rate: f64 = 1., rate: f64 = 1.,
         shuffle: bool = false, loop_status: LoopStatus = LoopStatus::None,
     }
+    async fn can_go_next(&self) -> fdo::Result<bool> {
+        Ok(self.capabilities.get().next)
+    }
+    async fn can_go_previous(&self) -> fdo::Result<bool> {
+        Ok(self.capabilities.get().previous)
+    }
     async fn next(&self) -> fdo::Result<()> {
-        Ok(())
+        self.dispatch(MediaCommand::Next)
     }
     async fn previous(&self) -> fdo::Result<()> {
-        Ok(())
+        self.dispatch(MediaCommand::Previous)
     }
     async fn open_uri(&self, _: String) -> fdo::Result<()> {
         Ok(())
     }
     async fn volume(&self) -> fdo::Result<f64> {
-        Ok(f64::from(self.player.playback().effective_volume()))
+        Ok(self.volume.get())
     }
     async fn set_volume(&self, value: f64) -> zbus::Result<()> {
         if !value.is_finite() {
             return Err(fdo::Error::InvalidArgs("invalid volume".into()).into());
         }
         let result = if value <= 0.0 {
-            self.player.control(MediaCommand::Mute)
+            self.dispatch(MediaCommand::Mute)
         } else {
-            self.player
-                .control(MediaCommand::Volume(value.min(1.0) as f32))
+            self.dispatch(MediaCommand::Volume(value.min(1.0) as f32))
         };
-        result.map_err(|err| failed(err).into())
+        result.map_err(Into::into)
     }
     async fn set_rate(&self, _: f64) -> zbus::Result<()> {
         Ok(())

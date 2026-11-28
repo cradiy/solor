@@ -5,8 +5,8 @@ use futures_channel::oneshot;
 
 use solor::{AsyncContext, Context};
 use solor_media_core::{
-    AudioBackend, AudioSession, MediaCommand, MediaControls, MediaSource, Playback, PlaybackState,
-    PlaybackTimeline, Url,
+    AudioBackend, AudioSession, MediaArtwork, MediaCommand, MediaControls, MediaSource, Playback,
+    PlaybackState, PlaybackTimeline, TransportCapabilities,
 };
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -37,6 +37,8 @@ impl Shared {
             if matches!(state, PlaybackState::Failed(_)) {
                 status.playback.timeline = None;
             }
+            status.playback.capabilities =
+                TransportCapabilities::for_player(&state, status.playback.timeline);
             status.playback.state = state;
             status.revision += 1;
             drop(status);
@@ -81,14 +83,8 @@ impl AudioPlayer {
                 revision: 0,
                 closed: false,
                 playback: Playback {
-                    source: None,
-                    metadata: Default::default(),
-                    volume: 1.0,
-                    muted: false,
-                    artwork: None,
-                    timeline: None,
-                    timeline_revision: 0,
-                    state: PlaybackState::Idle,
+                    capabilities: TransportCapabilities::for_player(&PlaybackState::Idle, None),
+                    ..Playback::default()
                 },
             }),
             changed: Event::new(),
@@ -103,15 +99,51 @@ impl AudioPlayer {
 
     /// Replaces the current source and prepares it paused.
     pub fn open(&self, source: impl Into<MediaSource>) -> Result<()> {
-        self.open_source(source.into(), None)
+        self.open_source(source.into(), MediaArtwork::Automatic)
     }
 
     /// Opens a source with an explicit cover image, such as a file or HTTPS URL.
-    pub fn open_with_artwork(&self, source: impl Into<MediaSource>, artwork: Url) -> Result<()> {
-        self.open_source(source.into(), Some(Arc::new(artwork)))
+    pub fn open_with_artwork(
+        &self,
+        source: impl Into<MediaSource>,
+        artwork: impl TryInto<MediaArtwork, Error: Into<anyhow::Error>>,
+    ) -> Result<()> {
+        self.open_source(source.into(), artwork.try_into().map_err(Into::into)?)
     }
 
-    fn open_source(&self, media: MediaSource, artwork: Option<Arc<Url>>) -> Result<()> {
+    /// Replaces the current cover without changing playback. Use `MediaArtwork::Automatic` to restore the source cover.
+    pub fn set_artwork(
+        &self,
+        artwork: impl TryInto<MediaArtwork, Error: Into<anyhow::Error>>,
+    ) -> Result<()> {
+        self.update_artwork(None, artwork.try_into().map_err(Into::into)?)
+    }
+
+    /// Applies a cover only if the opening that requested it is still selected.
+    pub fn set_artwork_if_current(
+        &self,
+        opening: &Playback,
+        artwork: impl TryInto<MediaArtwork, Error: Into<anyhow::Error>>,
+    ) -> Result<()> {
+        self.update_artwork(Some(opening), artwork.try_into().map_err(Into::into)?)
+    }
+
+    fn update_artwork(&self, expected: Option<&Playback>, artwork: MediaArtwork) -> Result<()> {
+        let mut status = self.0.shared.status.lock().unwrap();
+        if expected.is_some_and(|p| !status.playback.same_source(p)) {
+            return Ok(());
+        }
+        ensure!(status.playback.source.is_some(), "no audio source is open");
+        if status.playback.artwork != artwork {
+            status.playback.artwork = artwork;
+            status.revision += 1;
+            drop(status);
+            self.0.shared.changed.notify(usize::MAX);
+        }
+        Ok(())
+    }
+
+    fn open_source(&self, media: MediaSource, artwork: MediaArtwork) -> Result<()> {
         if let MediaSource::Url(request) = &media {
             ensure!(
                 matches!(request.url().scheme(), "http" | "https"),
@@ -125,6 +157,7 @@ impl AudioPlayer {
         status.source = source;
         status.revision += 1;
         status.playback = Playback {
+            capabilities: TransportCapabilities::for_player(&PlaybackState::Loading, None),
             source: Some(media),
             metadata: Default::default(),
             volume: status.playback.volume,
@@ -387,6 +420,8 @@ fn run(
             if status.source == source && !matches!(status.playback.state, PlaybackState::Failed(_))
             {
                 status.playback.timeline = sample;
+                status.playback.capabilities =
+                    TransportCapabilities::for_player(&status.playback.state, sample);
                 if opening && let Some(metadata) = session.as_ref().and_then(|s| s.metadata()) {
                     status.playback.metadata = metadata;
                 }
@@ -418,6 +453,7 @@ impl MediaControls for AudioPlayer {
 
     fn control(&self, command: MediaCommand) -> Result<()> {
         match command {
+            MediaCommand::Next | MediaCommand::Previous => anyhow::bail!("player has no queue"),
             MediaCommand::Play => self.play(),
             MediaCommand::Pause => self.pause(),
             MediaCommand::Toggle => self.toggle_playback(),

@@ -12,9 +12,10 @@ workspace = true
 [features]
 default = []
 audio = ["dep:anyhow", "dep:event-listener", "dep:futures-channel", "dep:futures-util", "dep:solor", "dep:solor-media-core", "solor-media-core/audio"]
-video = ["dep:anyhow", "dep:event-listener", "dep:solor", "solor-media-core/video"]
+video = ["dep:anyhow", "dep:futures-channel", "dep:futures-util", "dep:event-listener", "dep:image", "dep:log", "dep:solor", "solor-media-core/video"]
 system-controls = [
     "solor-media-core/controls",
+    "futures-util/alloc",
     "dep:anyhow",
     "dep:blocking",
     "dep:futures-lite",
@@ -24,6 +25,8 @@ system-controls = [
 ]
 
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }
+log = { workspace = true, optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
 anyhow = { workspace = true, optional = true }
 event-listener = { version = "5.4", optional = true }
@@ -34,7 +37,6 @@ solor-media-core = { workspace = true, optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 blocking = { version = "1", optional = true }
 futures-lite = { version = "2", optional = true }
-log = { workspace = true, optional = true }
 mpris-server = { version = "0.11", optional = true }
 tempfile = { version = "3", optional = true }
 

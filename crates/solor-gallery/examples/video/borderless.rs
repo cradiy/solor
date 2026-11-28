@@ -40,7 +40,8 @@ pub(super) fn run(player: VideoPlayer, title: &str) -> Result<()> {
     current_platform()?.run(move |app| {
         let playback = player.clone();
         app.open_window_with(options, ui, move |window| {
-            component(move |_| {
+            component(move |cx| {
+                super::player::publish_controls(cx, player.clone());
                 video_container(player.clone())
                     .bg(rgb(0))
                     .auto_focus()
@@ -49,13 +50,7 @@ pub(super) fn run(player: VideoPlayer, title: &str) -> Result<()> {
                         window.close();
                         Ok(())
                     })
-                    .on_action(move |_: &Toggle, _| {
-                        if player.playback().state == PlaybackState::Playing {
-                            player.pause()
-                        } else {
-                            player.play()
-                        }
-                    })
+                    .on_action(move |_: &Toggle, _| player.toggle_playback())
             })
         })?;
         playback.play()

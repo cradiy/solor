@@ -36,6 +36,9 @@ impl VideoSession for Session {
     fn pause(&mut self) -> Result<()> {
         Ok(())
     }
+    fn stop(&mut self) -> Result<()> {
+        Ok(())
+    }
     fn next_frame(&mut self) -> Result<()> {
         self.0.send(Output::NextFrame)?;
         Ok(())
@@ -106,6 +109,36 @@ fn frame(red: u8) -> VideoEvent {
         timestamp: None,
         rgba: vec![red, 0, 0, 255],
     })
+}
+
+#[test]
+fn media_controls_sleep_through_frames_and_wake_on_pause() -> Result<()> {
+    use futures_util::{FutureExt, StreamExt};
+    use solor_media::MediaControls;
+
+    let wait = Duration::from_secs(3);
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let (notify, output) = sessions.recv_timeout(wait)?;
+    player.set_volume(0.5)?;
+    while output.recv_timeout(wait)? != Output::Gain(0.5) {}
+    notify(VideoEvent::State(PlaybackState::Playing));
+    let mut updates = std::pin::pin!(player.updates());
+    assert_eq!(
+        updates.next().now_or_never().flatten().unwrap().state,
+        PlaybackState::Playing
+    );
+    for red in 0..120 {
+        notify(frame(red));
+    }
+    assert!(updates.next().now_or_never().is_none());
+    notify(VideoEvent::State(PlaybackState::Paused));
+    assert_eq!(
+        updates.next().now_or_never().flatten().unwrap().state,
+        PlaybackState::Paused
+    );
+    Ok(())
 }
 
 #[test]

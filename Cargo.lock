@@ -2552,6 +2552,7 @@ dependencies = [
  "futures-channel",
  "futures-lite",
  "futures-util",
+ "image",
  "log",
  "mpris-server",
  "solor",
