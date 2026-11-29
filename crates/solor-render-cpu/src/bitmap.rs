@@ -118,7 +118,7 @@ impl<'a> ImageSampler<'a> {
             rows: RowSampling::Scalar,
             upscale: None,
             sampling: fill.sampling(),
-            pixels: &fill.asset().pixels()[first..],
+            pixels: &fill.asset().readback().map_err(Error::other)?.pixels()[first..],
             stride,
             x: Axis::new(
                 offset.x,

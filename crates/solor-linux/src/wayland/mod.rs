@@ -1,5 +1,6 @@
 use solor::px;
 mod activation;
+pub use activation::WaylandWindowExt;
 mod application;
 mod background_effect;
 mod buffer;
@@ -334,6 +335,12 @@ impl Window {
         self.configure_raster(size, self.scale_120);
     }
 
+    fn configure_display(&mut self, allocation: Size, scale_120: u32) {
+        let (size, hints_changed) = self.role.display_size(allocation, scale_120, &self.view);
+        self.dirty |= hints_changed;
+        self.configure_raster(size, scale_120);
+    }
+
     fn configure_raster(&mut self, size: Size, scale_120: u32) {
         if self.size == size && self.scale_120 == scale_120 {
             return;
@@ -615,9 +622,6 @@ impl Window {
                 registration.mapped();
                 self.life.revisit.set(true);
             }
-            if let Some(target) = &self.life.activation {
-                target.activation.apply(&self.surface);
-            }
         }
     }
 }
@@ -652,7 +656,7 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ObjectId> for Desktop
             return;
         };
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
-            state.configure_raster(state.size, scale);
+            state.configure_display(state.size, scale);
         }
     }
 }
@@ -775,6 +779,20 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ObjectId> for Desktop {
             } => {
                 let flags = states.as_chunks::<4>().0;
                 let has = |s: xdg_toplevel::State| flags.contains(&(s as u32).to_ne_bytes());
+                if let Role::Toplevel { fit: Some(fit), .. } = &mut state.role {
+                    use xdg_toplevel::State::*;
+                    fit.pending_managed = [
+                        Fullscreen,
+                        Maximized,
+                        Resizing,
+                        TiledLeft,
+                        TiledRight,
+                        TiledTop,
+                        TiledBottom,
+                    ]
+                    .into_iter()
+                    .any(has);
+                }
                 state.pending_state = Some(solor::platform::WindowState {
                     active: has(xdg_toplevel::State::Activated),
                     maximized: has(xdg_toplevel::State::Maximized),
@@ -792,6 +810,14 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ObjectId> for Desktop {
                         state.size.height
                     },
                 });
+            }
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                if let Role::Toplevel { fit: Some(fit), .. } = &mut state.role {
+                    fit.pending_bounds = (width > 0 && height > 0).then(|| Size {
+                        width: px(width as f32),
+                        height: px(height as f32),
+                    });
+                }
             }
             xdg_toplevel::Event::Close => state.life.request_close(),
             _ => {}
@@ -839,7 +865,11 @@ impl Dispatch<xdg_surface::XdgSurface, ObjectId> for Desktop {
                     state.full_damage = true;
                 }
             }
-            if let Some(size) = state.pending_size.take() {
+            if let Role::Toplevel { fit: Some(fit), .. } = &mut state.role {
+                fit.configure();
+                let allocation = state.pending_size.take().unwrap_or(state.size);
+                state.configure_display(allocation, state.scale_120);
+            } else if let Some(size) = state.pending_size.take() {
                 state.resize(size);
             }
             if let Some(confirmed) = state.pending_state.take()

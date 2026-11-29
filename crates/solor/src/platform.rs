@@ -9,7 +9,7 @@ use crate::{
     layout::{Origin, Size},
     pointer::PointerInput,
     px,
-    raster::RasterScale,
+    raster::{DeviceSize, RasterScale},
 };
 use anyhow::Result;
 use std::rc::{Rc, Weak};
@@ -77,10 +77,27 @@ impl Drop for WindowSubscription {
     }
 }
 
+/// Worker-thread importer sharing the destination window's rendering device.
+#[cfg(target_os = "linux")]
+pub trait VideoOutput: Send + Sync {
+    /// NV12 modifiers that this device can import.
+    fn modifiers(&self) -> &[u64];
+    /// Converts one decoder allocation to a drawable texture on this device.
+    fn import(
+        &self,
+        frame: solor_media_core::frame::DmaBufVideoFrame,
+    ) -> anyhow::Result<crate::DisplayImage>;
+}
+
 /// Host-side lifecycle of a window on its event thread.
-pub trait PlatformWindow {
+pub trait PlatformWindow: std::any::Any {
     /// Returns true while the window accepts input and frame requests, including during startup.
     fn is_open(&self) -> bool;
+    /// Native video output for this window's rendering device.
+    #[cfg(target_os = "linux")]
+    fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
+        None
+    }
     /// Asks the host to activate this window if supported.
     fn activate(&self) {}
     /// Requests compositor blur behind the given surface-local rectangles when supported.
@@ -125,6 +142,14 @@ impl WindowHandle {
         self.0.upgrade().is_some_and(|window| window.is_open())
     }
 
+    /// Returns a worker-thread importer when this open window supports native video.
+    #[cfg(target_os = "linux")]
+    pub fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
+        self.0
+            .upgrade()
+            .filter(|w| w.is_open())
+            .and_then(|w| w.video_output())
+    }
     /// Asks the window system to bring this window to the user's attention.
     /// If a modal dialog blocks this window, activation targets the dialog that accepts input.
     /// The window system decides whether to raise it or transfer keyboard focus.
@@ -133,6 +158,15 @@ impl WindowHandle {
         if let Some(window) = self.0.upgrade().filter(|window| window.is_open()) {
             window.activate();
         }
+    }
+
+    /// Borrows the open native host for a platform-specific window extension.
+    /// Returns `None` for a closed window or a different host implementation.
+    pub fn with_platform_window<W: PlatformWindow, R>(&self, f: impl FnOnce(&W) -> R) -> Option<R> {
+        let window = self.0.upgrade().filter(|window| window.is_open())?;
+        (window.as_ref() as &dyn std::any::Any)
+            .downcast_ref()
+            .map(f)
     }
 
     /// Requests compositor blur behind these window-local rectangles. An empty slice clears it.
@@ -285,6 +319,56 @@ pub enum GpuMemoryPolicy {
     MemoryUsage,
 }
 
+/// Natural dimensions that become available after a window's content starts loading.
+#[derive(Clone, Default, Debug)]
+pub struct PendingContentSize(Rc<std::cell::RefCell<ContentSizeState>>);
+
+#[derive(Default, Debug)]
+struct ContentSizeState {
+    pixels: Option<DeviceSize>,
+    waiters: Vec<std::task::Waker>,
+}
+
+impl PendingContentSize {
+    /// Supplies the initial content dimensions and wakes windows awaiting their first frame.
+    pub fn resolve(&self, pixels: DeviceSize) -> Result<()> {
+        anyhow::ensure!(
+            pixels.width > 0 && pixels.height > 0,
+            "empty window content size"
+        );
+        let mut state = self.0.borrow_mut();
+        anyhow::ensure!(
+            state.pixels.is_none(),
+            "window content size already resolved"
+        );
+        state.pixels = Some(pixels);
+        let waiters = std::mem::take(&mut state.waiters);
+        drop(state);
+        for waker in waiters {
+            waker.wake();
+        }
+        Ok(())
+    }
+
+    /// Returns the dimensions or registers the event loop to wake when they arrive.
+    pub fn poll(&self, waker: &std::task::Waker) -> Option<DeviceSize> {
+        let mut state = self.0.borrow_mut();
+        if state.pixels.is_none() && !state.waiters.iter().any(|w| w.will_wake(waker)) {
+            state.waiters.push(waker.clone());
+        }
+        state.pixels
+    }
+}
+
+/// Source of the natural device-pixel dimensions for a fixed-content window.
+#[derive(Clone, Copy, Debug)]
+pub enum WindowContentSize<'a> {
+    /// Dimensions available at window creation.
+    Known(DeviceSize),
+    /// Keep the window unmapped until its dimensions arrive.
+    Pending(&'a PendingContentSize),
+}
+
 /// Options applied when opening a window.
 #[derive(Clone, Copy, Debug)]
 #[must_use]
@@ -313,6 +397,10 @@ pub struct WindowOptions<'a> {
     pub max_size: Option<Size>,
     /// Preferred content size before the host supplies an allocation.
     pub size: Size,
+    /// Natural device-pixel dimensions for a window fitted to its display.
+    pub content_pixels: Option<WindowContentSize<'a>>,
+    /// Fraction of each available dimension used to bound fixed pixel content.
+    pub content_bounds_fraction: f32,
 }
 
 impl<'a> WindowOptions<'a> {
@@ -328,6 +416,8 @@ impl<'a> WindowOptions<'a> {
             title,
             app_id: None,
             resizable: true,
+            content_pixels: None,
+            content_bounds_fraction: 1.0,
             min_size: None,
             max_size: None,
             size: Size {
@@ -391,6 +481,9 @@ impl<'a> WindowOptions<'a> {
     /// Allows user resizing when enabled. A fixed window requests its bounded initial size.
     pub const fn resizable(mut self, enabled: bool) -> Self {
         self.resizable = enabled;
+        if enabled {
+            self.content_pixels = None;
+        }
         self
     }
 
@@ -409,6 +502,28 @@ impl<'a> WindowOptions<'a> {
     /// Sets the preferred content size. The window system supplies the actual allocation.
     pub const fn size(mut self, width: Pixels, height: Pixels) -> Self {
         self.size = Size { width, height };
+        self.content_pixels = None;
+        self
+    }
+
+    /// Fits fixed-size content to the display at its native pixel density. The
+    /// preferred logical size bounds the content until display bounds are known.
+    pub const fn fixed_content_size(mut self, pixels: DeviceSize) -> Self {
+        self.content_pixels = Some(WindowContentSize::Known(pixels));
+        self.resizable = false;
+        self
+    }
+
+    /// Shows the window at its fitted size once its natural dimensions are available.
+    pub const fn deferred_content_size(mut self, size: &'a PendingContentSize) -> Self {
+        self.content_pixels = Some(WindowContentSize::Pending(size));
+        self.resizable = false;
+        self
+    }
+
+    /// Limits fixed pixel content to a fraction of each available dimension (0 to 1).
+    pub fn content_bounds_fraction(mut self, fraction: f32) -> Self {
+        self.content_bounds_fraction = fraction.clamp(0.0, 1.0);
         self
     }
 }

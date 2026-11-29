@@ -37,7 +37,7 @@ fn gif_composites_partial_frames_and_observes_repetitions() -> anyhow::Result<()
             let mut fill = ImageFill::from(&asset);
             let next = fill.sample_animation(Duration::from_millis(ms));
             (
-                fill.asset().pixels().to_vec(),
+                fill.asset().readback().unwrap().pixels().to_vec(),
                 next.map(|time| time.as_millis()),
             )
         };

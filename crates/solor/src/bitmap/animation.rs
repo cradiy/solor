@@ -74,7 +74,10 @@ impl ImageAsset {
 impl ImageFill {
     // Returns elapsed time at the next frame boundary, relative to the start of playback.
     pub(crate) fn sample_animation(&mut self, elapsed: Duration) -> Option<Duration> {
-        let animation = self.asset.0.animation.as_ref()?;
+        let super::DisplayImage::Bitmap(asset) = &self.asset else {
+            return None;
+        };
+        let animation = asset.0.animation.as_ref()?;
         let (cycle, last) = animation.following.last()?;
         let cycle_ns = cycle.as_nanos();
         let ns = elapsed.as_nanos();
@@ -83,7 +86,7 @@ impl ImageFill {
             .plays
             .is_some_and(|plays| pass >= u128::from(plays))
         {
-            self.asset = last.clone();
+            self.asset = last.clone().into();
             return None;
         }
         let position = ns % cycle_ns;
@@ -99,7 +102,7 @@ impl ImageFill {
                 && animation
                     .plays
                     .is_some_and(|plays| pass + 1 == u128::from(plays));
-            self.asset = frame.clone();
+            self.asset = frame.clone().into();
         }
         (!finished).then(|| elapsed + Duration::from_nanos((end.as_nanos() - position) as u64))
     }

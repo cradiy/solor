@@ -1,11 +1,11 @@
 use super::{
     DamageAudit, Mapping, Wayland, Window, WindowView,
-    activation::{Activation, ActivationTarget},
+    activation::{Activation, ActivationTarget, WaylandWindowExt},
     buffer::PixelOrder,
     floating,
     parent::Toplevels,
     pointer,
-    role::{Request, Role},
+    role::{ContentPixels, Request, Role},
 };
 use crate::{
     layer_shell::LayerShellOptions,
@@ -256,18 +256,21 @@ impl WaylandApplication {
         root: impl FnOnce(WindowHandle) -> R,
     ) -> anyhow::Result<WindowHandle> {
         let windows = self.factory()?;
-        windows.open_with_surface(request, control, |handle, surface| {
+        windows.open_with_surface(request, control, |life, surface| {
             let presenter = super::gpu::Presenter::new(
                 &mut windows.gpu.borrow_mut(),
                 surface,
                 background,
                 windows.trace_submissions,
             )?;
+            if let Some(output) = presenter.video_output() {
+                life.video_output.get_or_init(|| output);
+            }
             let max_dimension = presenter.max_dimension();
             Ok(WindowView::Gpu(
                 Box::new(solor::platform::UiWindow::with_renderer(
                     ui,
-                    root(handle),
+                    root(life.handle()),
                     presenter,
                 )?),
                 max_dimension,
@@ -328,8 +331,11 @@ impl<T: Copy + 'static> WindowListeners<T> {
 }
 
 pub(super) struct WindowLife {
+    #[cfg(feature = "gpu")]
+    video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     blur: BlurRequests,
     pub(super) activation: Option<ActivationTarget>,
+    activation_source: Option<(Rc<Activation>, ObjectId)>,
     open: Cell<bool>,
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     state: Cell<Option<WindowState>>,
@@ -345,16 +351,20 @@ pub(super) struct WindowLife {
 impl WindowLife {
     fn new(
         activation: Option<ActivationTarget>,
+        activation_source: Option<(Rc<Activation>, ObjectId)>,
         revisit: Rc<Cell<bool>>,
         modal_parent: Weak<Self>,
         control: Option<&Binding>,
     ) -> Rc<Self> {
         Rc::new(Self {
+            #[cfg(feature = "gpu")]
+            video_output: Default::default(),
             blur: match control {
                 Some(binding) => BlurRequests::Shared(binding.control()),
                 None => BlurRequests::Local(Cell::default()),
             },
             activation,
+            activation_source,
             open: Cell::new(true),
             should_close: Default::default(),
             state: Default::default(),
@@ -433,6 +443,13 @@ impl WindowLife {
         }
     }
 
+    fn with_activation_target(&self, f: impl FnOnce(&ActivationTarget)) {
+        let modal = self.modal_activation_window();
+        if let Some(target) = &modal.as_deref().unwrap_or(self).activation {
+            f(target);
+        }
+    }
+
     pub(super) fn blocked(&self) -> bool {
         !self.modal_children.borrow().is_empty()
     }
@@ -442,7 +459,35 @@ impl WindowLife {
     }
 }
 
+impl WaylandWindowExt for WindowHandle {
+    fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static) {
+        let source = self.with_platform_window(|life: &WindowLife| life.activation_source.clone());
+        if let Some((activation, id)) = source.flatten() {
+            activation.request_token(&id, Box::new(reply));
+        } else {
+            reply(None);
+        }
+    }
+
+    fn activate_with_token(&self, token: String) {
+        if token.is_empty() || token.contains('\0') {
+            return;
+        }
+        self.with_platform_window(|life: &WindowLife| {
+            life.with_activation_target(|target| {
+                target.grant(token);
+                life.revisit.set(true);
+            });
+        });
+    }
+}
+
 impl PlatformWindow for WindowLife {
+    #[cfg(feature = "gpu")]
+    fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
+        self.video_output.get().cloned()
+    }
+
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.should_close.replace(Some(handler));
     }
@@ -478,10 +523,7 @@ impl PlatformWindow for WindowLife {
     }
 
     fn activate(&self) {
-        let modal = self.modal_activation_window();
-        if let Some(target) = &modal.as_deref().unwrap_or(self).activation {
-            target.request();
-        }
+        self.with_activation_target(ActivationTarget::request);
     }
 
     fn close(&self) {
@@ -725,14 +767,16 @@ impl WindowFactory {
         control: Option<Binding>,
         build: impl FnOnce(WindowHandle) -> anyhow::Result<Box<dyn WindowHandler<Rgba8>>>,
     ) -> anyhow::Result<WindowHandle> {
-        self.open_with_surface(request, control, |h, _| build(h).map(WindowView::Shm))
+        self.open_with_surface(request, control, |life, _| {
+            build(life.handle()).map(WindowView::Shm)
+        })
     }
 
     fn open_with_surface(
         &self,
         request: Request<'_>,
         control: Option<Binding>,
-        build: impl FnOnce(WindowHandle, &wl_surface::WlSurface) -> anyhow::Result<WindowView>,
+        build: impl FnOnce(&Rc<WindowLife>, &wl_surface::WlSurface) -> anyhow::Result<WindowView>,
     ) -> anyhow::Result<WindowHandle> {
         let modal_parent = match &request {
             Request::Toplevel(options) => {
@@ -786,7 +830,7 @@ impl WindowFactory {
         request: Request<'_>,
         control: Option<Binding>,
         modal_parent: Weak<WindowLife>,
-        build: impl FnOnce(WindowHandle, &wl_surface::WlSurface) -> anyhow::Result<WindowView>,
+        build: impl FnOnce(&Rc<WindowLife>, &wl_surface::WlSurface) -> anyhow::Result<WindowView>,
     ) -> anyhow::Result<(Window, WindowHandle)> {
         let qh = &self.qh;
         let background = match &request {
@@ -811,6 +855,9 @@ impl WindowFactory {
         let globals = self.globals.as_ref().expect("live window factory");
         let life = WindowLife::new(
             activation,
+            self.activation
+                .as_ref()
+                .map(|activation| (activation.clone(), surface.id())),
             self.revisit.clone(),
             modal_parent,
             control.as_ref(),
@@ -824,7 +871,7 @@ impl WindowFactory {
             Request::Toplevel(options) => !options.native_decorations,
             _ => false,
         };
-        let (role, size) = request.create(globals, qh, surface, &self.menus, handle.clone())?;
+        let (mut role, size) = request.create(globals, qh, surface, &self.menus, handle.clone())?;
         if matches!(
             &role,
             Role::Toplevel {
@@ -863,7 +910,8 @@ impl WindowFactory {
         };
         let content = floating.as_ref().map_or(surface, |p| &p.content);
         let popup_parent = self.menus.register(&role, &handle, &life);
-        let mut view = build(handle.clone(), content)?;
+        let mut view = build(&life, content)?;
+        let (size, _) = role.display_size(size, 120, &view);
         let buffer_size = view
             .buffer_size(120, size)?
             .context("initial size exceeds render target limits")?;
@@ -994,6 +1042,15 @@ impl EventLoop {
                     closed.push(id.clone());
                     continue;
                 };
+                if let Role::Toplevel { fit: Some(fit), .. } = &mut window.role
+                    && let ContentPixels::Pending(pending) = &fit.content
+                {
+                    let Some(size) = pending.poll(&waker) else {
+                        continue;
+                    };
+                    fit.content = ContentPixels::Ready(size);
+                    window.configure_display(window.size, window.scale_120);
+                }
                 pointer::cancel_modal_gestures(&mut self.desktop.seats, id, window);
                 if let Some(update) = update {
                     if let Some(size) = update.size {
@@ -1079,6 +1136,9 @@ impl EventLoop {
                     pointer::cancel_focus(&mut self.desktop.seats, &id, &mut window);
                     window.destroy();
                 }
+            }
+            if let Some(activation) = &self.desktop.activation {
+                activation.apply(&self.desktop);
             }
             self.desktop.sync_cursors(&self.windows.compositor, &qh);
             self.desktop.sync_text_inputs();

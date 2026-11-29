@@ -4,7 +4,7 @@ use super::*;
 fn a_retained_handle_cannot_close_a_replacement_window() {
     let revisit = Rc::new(Cell::new(false));
     let create = || {
-        let life = WindowLife::new(None, revisit.clone(), Weak::new(), None);
+        let life = WindowLife::new(None, None, revisit.clone(), Weak::new(), None);
         let target = Rc::downgrade(&life);
         (life, WindowHandle::new(target))
     };
@@ -51,6 +51,7 @@ fn modal_children_release_only_their_own_parent_and_close_with_it() {
 
 fn open_window(parent: Option<&Rc<WindowLife>>) -> Rc<WindowLife> {
     let window = WindowLife::new(
+        None,
         None,
         Rc::default(),
         parent.map(Rc::downgrade).unwrap_or_default(),

@@ -32,6 +32,7 @@ impl Host {
                 ("wl_seat", 5),
                 ("xdg_wm_base", 1),
                 ("wl_output", 3),
+                ("xdg_activation_v1", 1),
             ]
             .into_iter()
             .enumerate()

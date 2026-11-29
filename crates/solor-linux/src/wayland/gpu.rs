@@ -6,7 +6,7 @@ use solor::{
     raster::RasterScale,
 };
 use solor_render_gpu::Renderer;
-use std::{cell::OnceCell, ptr::NonNull};
+use std::{cell::OnceCell, ptr::NonNull, rc::Rc, sync::Arc};
 use wayland_client::{Proxy, backend::Backend, protocol::wl_surface::WlSurface};
 use wgpu::{
     CurrentSurfaceTexture as Acquisition,
@@ -21,7 +21,7 @@ impl Presentation for Native {
 pub(super) struct GpuContext {
     memory_policy: GpuMemoryPolicy,
     instance: OnceCell<wgpu::Instance>,
-    hardware: Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)>,
+    hardware: Option<Rc<Hardware>>,
 }
 impl GpuContext {
     pub(super) fn new(memory_policy: GpuMemoryPolicy) -> Self {
@@ -33,6 +33,79 @@ impl GpuContext {
     }
 }
 
+struct Hardware {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    nv12_modifiers: Arc<[u64]>,
+}
+
+impl Hardware {
+    fn new(adapter: wgpu::Adapter, descriptor: wgpu::DeviceDescriptor<'_>) -> Result<Self> {
+        match open_for_video(&adapter, &descriptor) {
+            Ok(Some(hardware)) => return Ok(hardware),
+            Ok(None) => {}
+            Err(error) => log::warn!("Could not enable native NV12 import: {error:#}"),
+        }
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
+        Ok(Self {
+            adapter,
+            device,
+            queue,
+            nv12_modifiers: Arc::default(),
+        })
+    }
+}
+
+#[allow(unsafe_code)]
+fn open_for_video(
+    adapter: &wgpu::Adapter,
+    descriptor: &wgpu::DeviceDescriptor<'_>,
+) -> Result<Option<Hardware>> {
+    let modifiers: Arc<[u64]> = solor_render_gpu::dma_buf::nv12_modifiers(adapter)?
+        .into_iter()
+        .filter(|layout| layout.plane_count == 2)
+        .map(|layout| layout.modifier)
+        .collect();
+    if modifiers.is_empty() {
+        return Ok(None);
+    }
+    let mut descriptor = descriptor.clone();
+    descriptor.required_features |=
+        wgpu::Features::TEXTURE_FORMAT_NV12 | wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
+    anyhow::ensure!(
+        descriptor.required_limits.check_limits(&adapter.limits()),
+        "adapter limits do not satisfy the window device requirements"
+    );
+    // SAFETY: nv12_modifiers checked the features and foreign queue extension
+    // on this Vulkan adapter. The same descriptor is used to open and wrap it.
+    unsafe {
+        let hal = adapter
+            .as_hal::<wgpu::hal::api::Vulkan>()
+            .context("expected Vulkan adapter")?;
+        let opened = hal.open_with_callback(
+            descriptor.required_features,
+            &descriptor.required_limits,
+            &descriptor.memory_hints,
+            Some(Box::new(|args| {
+                let foreign = c"VK_EXT_queue_family_foreign";
+                if !args.extensions.contains(&foreign) {
+                    args.extensions.push(foreign);
+                }
+            })),
+        )?;
+        drop(hal);
+        let (device, queue) =
+            adapter.create_device_from_hal::<wgpu::hal::api::Vulkan>(opened, &descriptor)?;
+        Ok(Some(Hardware {
+            adapter: adapter.clone(),
+            device,
+            queue,
+            nv12_modifiers: modifiers,
+        }))
+    }
+}
+
 pub(super) struct Presenter {
     surface: wgpu::Surface<'static>,
     instance: wgpu::Instance,
@@ -40,8 +113,7 @@ pub(super) struct Presenter {
     connection: Backend,
     config: wgpu::SurfaceConfiguration,
     configured: bool,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    hardware: Rc<Hardware>,
     fills: Renderer,
     clear: wgpu::Color,
 }
@@ -66,8 +138,24 @@ fn native_surface(
 }
 
 impl Presenter {
+    #[allow(unsafe_code)]
+    pub(super) fn video_output(&self) -> Option<Arc<dyn solor::platform::VideoOutput>> {
+        let hw = &self.hardware;
+        // SAFETY: open_for_video obtained these layouts and enabled foreign ownership
+        // on the adapter used to create this device and queue.
+        (!hw.nv12_modifiers.is_empty()).then(|| {
+            Arc::new(unsafe {
+                solor_render_gpu::video::WindowVideoOutput::new(
+                    hw.device.clone(),
+                    hw.queue.clone(),
+                    hw.nv12_modifiers.clone(),
+                )
+            }) as Arc<dyn solor::platform::VideoOutput>
+        })
+    }
+
     pub(super) fn max_dimension(&self) -> u32 {
-        self.device.limits().max_texture_dimension_2d
+        self.hardware.device.limits().max_texture_dimension_2d
     }
 
     pub(super) fn new(
@@ -103,10 +191,10 @@ impl Presenter {
                 },
                 ..Default::default()
             };
-            let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
-            context.hardware = Some((adapter, device, queue));
+            context.hardware = Some(Rc::new(Hardware::new(adapter, descriptor)?));
         }
-        let (adapter, device, queue) = context.hardware.as_ref().unwrap();
+        let hardware = context.hardware.as_ref().unwrap();
+        let adapter = &hardware.adapter;
         let caps = surface.get_capabilities(adapter);
         let mut config = surface
             .get_default_config(adapter, 1, 1)
@@ -133,7 +221,7 @@ impl Presenter {
             }
             WindowBackground::Opaque => wgpu::Color::WHITE,
         };
-        let fills = Renderer::new(device, queue, config.format)?;
+        let fills = Renderer::new(&hardware.device, &hardware.queue, config.format)?;
         Ok(Self {
             surface,
             instance,
@@ -141,8 +229,7 @@ impl Presenter {
             connection,
             config,
             configured: false,
-            device: device.clone(),
-            queue: queue.clone(),
+            hardware: hardware.clone(),
             fills,
             clear,
         })
@@ -163,7 +250,7 @@ impl ViewRenderer for Presenter {
         {
             self.config.width = size.width;
             self.config.height = size.height;
-            self.surface.configure(&self.device, &self.config);
+            self.surface.configure(&self.hardware.device, &self.config);
             self.configured = true;
         }
         let texture = match self.surface.get_current_texture() {
@@ -191,6 +278,6 @@ impl ViewRenderer for Presenter {
             scale,
             self.clear,
         )?;
-        Ok(Some((self.queue.clone(), texture)))
+        Ok(Some((self.hardware.queue.clone(), texture)))
     }
 }

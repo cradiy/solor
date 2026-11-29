@@ -251,7 +251,7 @@ impl ImageBody {
     fn paint_bitmap(&self, cx: &mut PaintContext, image: &ImageFill) -> Result<()> {
         let mut image = image.clone();
         #[cfg(any(feature = "gif", feature = "webp"))]
-        if image.asset().is_animated() {
+        if matches!(image.asset(), crate::DisplayImage::Bitmap(asset) if asset.is_animated()) {
             if !Self::image_visible(cx)? {
                 return Ok(());
             }

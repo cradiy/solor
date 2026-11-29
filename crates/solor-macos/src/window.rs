@@ -38,8 +38,9 @@ use solor::{
     keyboard::KeyState,
     layout::Size,
     platform::{
-        EventResponse, PlatformWindow, SurfaceRect, WindowBackground, WindowControl, WindowEvent,
-        WindowHandle, WindowHandler, WindowOptions, WindowState,
+        EventResponse, PendingContentSize, PlatformWindow, SurfaceRect, WindowBackground,
+        WindowContentSize, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowOptions,
+        WindowState,
     },
     pointer::PointerInput,
     px,
@@ -162,7 +163,15 @@ impl WindowView {
     }
 }
 
+struct PendingPresentation {
+    dimensions: PendingContentSize,
+    fallback: Size,
+    fraction: f32,
+    parent: Option<Weak<RefCell<WindowRecord>>>,
+}
+
 pub(crate) struct WindowRecord {
+    pending_presentation: Option<PendingPresentation>,
     pub(crate) life: Rc<WindowLife>,
     ns_window: Retained<SolorWindow>,
     ns_view: Retained<SolorView>,
@@ -1145,6 +1154,15 @@ impl WindowRecord {
         let initial_size = view_size(&ns_view);
 
         let record = Rc::new(RefCell::new(Self {
+            pending_presentation: match options.content_pixels {
+                Some(WindowContentSize::Pending(dimensions)) => Some(PendingPresentation {
+                    dimensions: dimensions.clone(),
+                    fallback: options.size,
+                    fraction: options.content_bounds_fraction,
+                    parent: modal_parent.map(Rc::downgrade),
+                }),
+                _ => None,
+            },
             life: life.clone(),
             ns_window: ns_window.clone(),
             ns_view: ns_view.clone(),
@@ -1203,20 +1221,30 @@ impl WindowRecord {
         );
         record.borrow_mut().display_link = Some(display_link);
 
-        if let Some(parent) = modal_parent {
+        if options.modal
+            && let Some(parent) = modal_parent
+        {
+            life.attach_modal(&parent.borrow().life);
+        }
+        if record.borrow().pending_presentation.is_none() {
+            Self::show(&record, modal_parent);
+        }
+        record
+    }
+
+    fn show(record: &Rc<RefCell<Self>>, parent: Option<&Rc<RefCell<Self>>>) {
+        let ns_window = record.borrow().ns_window.clone();
+        if let Some(parent) = parent {
             let parent_win = parent.borrow().ns_window.clone();
-            if options.modal {
-                life.attach_modal(&parent.borrow().life);
-            }
             #[allow(unsafe_code)]
-            // SAFETY: Both `parent_win` and `ns_window` are live `NSWindow` instances on main thread.
+            // SAFETY: Both windows are live AppKit windows on the main thread.
             unsafe {
                 parent_win.addChildWindow_ordered(&ns_window, NSWindowOrderingMode::Above);
             }
         }
 
         // Present the first frame before showing the window to avoid an unrendered flash.
-        WindowRecord::present_if_dirty(&record);
+        WindowRecord::present_if_dirty(record);
         ns_window.makeKeyAndOrderFront(None);
         let initial_state = {
             let mut rec = record.borrow_mut();
@@ -1226,11 +1254,9 @@ impl WindowRecord {
             rec.sync_window_state()
         };
         if let Some(state) = initial_state {
-            WindowRecord::dispatch_event(&record, WindowEvent::StateChanged(state));
+            WindowRecord::dispatch_event(record, WindowEvent::StateChanged(state));
         }
-        WindowRecord::present_if_dirty(&record);
-
-        record
+        WindowRecord::present_if_dirty(record);
     }
 
     pub(crate) fn poll_tasks(record: &Rc<RefCell<Self>>, waker: &Waker) {
@@ -1250,6 +1276,35 @@ impl WindowRecord {
         if let Err(error) = result {
             rec.record_failure(error.context("polling foreground tasks"));
         }
+    }
+
+    pub(crate) fn ready_to_show(
+        record: &Rc<RefCell<Self>>,
+        waker: &Waker,
+        mtm: MainThreadMarker,
+    ) -> bool {
+        let (pending, pixels, window) = {
+            let mut rec = record.borrow_mut();
+            let Some(pending) = &rec.pending_presentation else {
+                return true;
+            };
+            let Some(pixels) = pending.dimensions.poll(waker) else {
+                return false;
+            };
+            (
+                rec.pending_presentation.take().unwrap(),
+                pixels,
+                rec.ns_window.clone(),
+            )
+        };
+        let rect = centered_content_rect(pending.fallback, Some(pixels), pending.fraction, mtm);
+        let frame = NSWindow::frameRectForContentRect_styleMask(rect, window.styleMask(), mtm);
+        window.setFrame_display(frame, false);
+        Self::show(
+            record,
+            pending.parent.and_then(|parent| parent.upgrade()).as_ref(),
+        );
+        true
     }
 
     pub(crate) fn cancel_modal_gestures(record: &Rc<RefCell<Self>>) {
@@ -1299,7 +1354,7 @@ impl WindowRecord {
 
         let (should_present, size, scale, background, full_damage) = {
             let mut rec = record.borrow_mut();
-            if rec.failure.is_some() || !rec.life.is_open() {
+            if rec.pending_presentation.is_some() || rec.failure.is_some() || !rec.life.is_open() {
                 return;
             }
             #[cfg(feature = "gpu")]
@@ -1803,7 +1858,12 @@ fn init_native_window_and_view(
     mtm: MainThreadMarker,
 ) -> Result<(Retained<SolorWindow>, Retained<SolorView>)> {
     let style_mask = style_mask_for(options.native_decorations, options.resizable);
-    let content_rect = centered_content_rect(options.size, mtm);
+    let pixels = match options.content_pixels {
+        Some(WindowContentSize::Known(pixels)) => Some(pixels),
+        _ => None,
+    };
+    let content_rect =
+        centered_content_rect(options.size, pixels, options.content_bounds_fraction, mtm);
 
     let ns_window = mtm.alloc::<SolorWindow>().set_ivars(WindowIvars {
         record: RefCell::new(Weak::new()),
@@ -1976,15 +2036,40 @@ fn anchor_frame_top(old_frame: NSRect, mut new_frame: NSRect) -> NSRect {
     new_frame
 }
 
-fn centered_content_rect(size: Size, mtm: MainThreadMarker) -> NSRect {
-    let width = f64::from(size.width).max(1.0);
-    let height = f64::from(size.height).max(1.0);
+fn centered_content_rect(
+    preferred: Size,
+    pixels: Option<DeviceSize>,
+    fraction: f32,
+    mtm: MainThreadMarker,
+) -> NSRect {
     if let Some(screen) = NSScreen::mainScreen(mtm) {
         let visible = screen.visibleFrame();
+        let size = pixels.map_or(preferred, |pixels| {
+            pixels.fit_within(
+                Size {
+                    width: px(visible.size.width as f32) * fraction,
+                    height: px(visible.size.height as f32) * fraction,
+                },
+                RasterScale(screen.backingScaleFactor()),
+            )
+        });
+        let width = f64::from(size.width).max(1.0);
+        let height = f64::from(size.height).max(1.0);
         let x = visible.origin.x + (visible.size.width - width).max(0.0) * 0.5;
         let y = visible.origin.y + (visible.size.height - height).max(0.0) * 0.5;
         NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
     } else {
+        let size = pixels.map_or(preferred, |pixels| {
+            pixels.fit_within(
+                Size {
+                    width: preferred.width * fraction,
+                    height: preferred.height * fraction,
+                },
+                RasterScale::ONE,
+            )
+        });
+        let width = f64::from(size.width).max(1.0);
+        let height = f64::from(size.height).max(1.0);
         NSRect::new(NSPoint::new(100.0, 100.0), NSSize::new(width, height))
     }
 }

@@ -1,4 +1,50 @@
-use super::{ToplevelSizing, WindowOptions, px};
+use super::{DeviceSize, RasterScale, Size, ToplevelSizing, WindowOptions, px};
+
+fn logical(w: f32, h: f32) -> Size {
+    Size {
+        width: px(w),
+        height: px(h),
+    }
+}
+
+#[test]
+fn content_refits_from_its_original_pixels_as_output_bounds_and_scale_change() {
+    let options = WindowOptions::new("Player")
+        .size(px(1280.), px(720.))
+        .fixed_content_size(DeviceSize {
+            width: 1920,
+            height: 1080,
+        });
+    let mut sizing = ToplevelSizing::new(&options).unwrap();
+    assert_eq!(sizing.initial, logical(1280., 720.));
+    let fit = sizing.fit.as_mut().unwrap();
+    fit.pending_bounds = Some(logical(1800., 900.));
+    assert_eq!(fit.fitted(RasterScale::ONE), sizing.initial);
+    fit.configure();
+    assert_eq!(fit.fitted(RasterScale::ONE), logical(1600., 900.));
+    assert_eq!(fit.fitted(RasterScale(1.25)), logical(1536., 864.));
+    assert_eq!(fit.fitted(RasterScale(2.)), logical(960., 540.));
+    fit.pending_bounds = None;
+    fit.configure();
+    assert_eq!(fit.fitted(RasterScale::ONE), sizing.initial);
+}
+
+#[test]
+fn four_k_content_stays_within_the_shm_budget_on_a_large_output() {
+    let options = WindowOptions::new("Player").fixed_content_size(DeviceSize {
+        width: 3840,
+        height: 2160,
+    });
+    let mut fit = ToplevelSizing::new(&options).unwrap().fit.unwrap();
+    fit.pending_bounds = Some(logical(3840., 2160.));
+    fit.configure();
+    let size = fit.renderable_size(RasterScale(1.5), |size| {
+        super::super::buffer_size(180, size).is_ok()
+    });
+    assert!(super::super::buffer_size(180, size).is_ok());
+    assert!(size.width > px(1700.));
+    assert!((size.height.get() - size.width.get() * 9. / 16.).abs() <= 1.);
+}
 
 #[test]
 fn fractional_bounds_constrain_the_initial_allocation_before_fixing_the_size() {

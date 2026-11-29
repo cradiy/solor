@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 use solor::{
-    ImageAsset,
+    DisplayImage,
     raster::{DeviceSize, svg::SvgRaster},
 };
 use std::borrow::Cow;
@@ -65,7 +65,7 @@ impl Texture {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum TextureSource {
-    Bitmap(ImageAsset),
+    Bitmap(DisplayImage),
     Svg(SvgRaster),
 }
 
@@ -79,7 +79,7 @@ impl TextureSource {
 
     fn pixels(&self) -> Result<Cow<'_, [u8]>> {
         Ok(match self {
-            Self::Bitmap(asset) => Cow::Borrowed(bytemuck::cast_slice(asset.pixels())),
+            Self::Bitmap(asset) => Cow::Borrowed(bytemuck::cast_slice(asset.readback()?.pixels())),
             Self::Svg(region) => Cow::Owned(region.rgba()?),
         })
     }
@@ -166,6 +166,15 @@ impl Images {
         }
         let mut groups = Vec::with_capacity(frame.assets.len());
         for asset in frame.assets {
+            #[cfg(target_os = "linux")]
+            if let TextureSource::Bitmap(DisplayImage::Surface(surface)) = &asset
+                && let Some(image) = (surface.as_ref() as &dyn std::any::Any)
+                    .downcast_ref::<crate::video::WindowTexture>()
+                && image.device == *device
+            {
+                groups.push(self.bind(device, &image.texture));
+                continue;
+            }
             let size = asset.dimensions();
             let entry = match self.resident.entry(asset) {
                 Entry::Occupied(entry) => entry.into_mut(),

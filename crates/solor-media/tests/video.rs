@@ -1,0 +1,324 @@
+//! Late decoder output during source replacement.
+use anyhow::Result;
+use solor_media::{
+    MediaSource, PlaybackState, SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
+    VideoOpenCancellation, VideoPlayer, VideoSession,
+};
+use std::{sync::mpsc, time::Duration};
+
+#[derive(Debug, PartialEq)]
+enum Output {
+    Play,
+    Pause,
+    Gain(f32),
+    Seek(Duration, SeekMode),
+    NextFrame,
+}
+
+struct Backend(mpsc::SyncSender<(VideoObserver, mpsc::Receiver<Output>)>);
+struct Session(mpsc::Sender<Output>);
+
+impl VideoBackend for Backend {
+    fn open(
+        &mut self,
+        _: &MediaSource,
+        notify: VideoObserver,
+        _: &VideoOpenCancellation,
+    ) -> Result<Box<dyn VideoSession>> {
+        let (output, gain) = mpsc::channel();
+        self.0
+            .send((notify, gain))
+            .map_err(|_| anyhow::anyhow!("session receiver closed"))?;
+        Ok(Box::new(Session(output)))
+    }
+}
+
+impl VideoSession for Session {
+    fn set_volume(&mut self, gain: f32) {
+        let _ = self.0.send(Output::Gain(gain));
+    }
+    fn play(&mut self) -> Result<()> {
+        self.0.send(Output::Play)?;
+        Ok(())
+    }
+    fn pause(&mut self) -> Result<()> {
+        self.0.send(Output::Pause)?;
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn next_frame(&mut self) -> Result<()> {
+        self.0.send(Output::NextFrame)?;
+        Ok(())
+    }
+    fn seek(&mut self, time: Duration, mode: SeekMode) -> Result<()> {
+        self.0.send(Output::Seek(time, mode))?;
+        Ok(())
+    }
+}
+
+#[test]
+fn replacing_an_open_interrupts_preroll_even_with_a_full_command_queue() -> Result<()> {
+    struct DelayedBackend {
+        started: mpsc::Sender<()>,
+        register: mpsc::Receiver<()>,
+        next: Backend,
+    }
+    impl VideoBackend for DelayedBackend {
+        fn open(
+            &mut self,
+            source: &MediaSource,
+            notify: VideoObserver,
+            cancel: &VideoOpenCancellation,
+        ) -> Result<Box<dyn VideoSession>> {
+            if matches!(source, MediaSource::File(path) if path == std::path::Path::new("delayed"))
+            {
+                self.started.send(())?;
+                self.register.recv_timeout(Duration::from_secs(3))?;
+                let (wake, wait) = mpsc::channel();
+                cancel.on_cancel(move || {
+                    let _ = wake.send(());
+                });
+                wait.recv_timeout(Duration::from_secs(3))?;
+                anyhow::bail!("superseded");
+            }
+            self.next.open(source, notify, cancel)
+        }
+    }
+
+    let (started, pending) = mpsc::channel();
+    let (register, registration) = mpsc::channel();
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(DelayedBackend {
+        started,
+        register: registration,
+        next: Backend(opened),
+    })?;
+    let timeout = Duration::from_secs(2);
+    player.open("delayed")?;
+    pending.recv_timeout(timeout)?;
+    for _ in 0..32 {
+        player.next_frame()?;
+    }
+    player.open("latest")?;
+    register.send(())?;
+    let (_, output) = sessions.recv_timeout(timeout)?;
+    assert_eq!(output.recv_timeout(timeout)?, Output::Gain(1.0));
+    Ok(())
+}
+
+#[test]
+fn pausing_during_a_refill_overrides_automatic_resume() -> Result<()> {
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let wait = Duration::from_secs(3);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let (notify, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(1.0));
+    notify(VideoEvent::Buffering(20));
+    player.play()?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Pause);
+    assert!(player.playback().play_requested);
+    notify(VideoEvent::Buffering(100));
+    assert_eq!(output.recv_timeout(wait)?, Output::Play);
+
+    notify(VideoEvent::Buffering(0));
+    assert_eq!(output.recv_timeout(wait)?, Output::Pause);
+    player.pause()?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Pause);
+    notify(VideoEvent::Buffering(100));
+    player.set_volume(0.5)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.5));
+    assert!(!player.playback().play_requested);
+    assert_eq!(player.playback().buffering_percent, None);
+    Ok(())
+}
+
+#[test]
+fn mute_survives_source_replacement_and_restores_the_selected_gain() -> Result<()> {
+    let wait = Duration::from_secs(3);
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.set_volume(0.35)?;
+    player.open("first")?;
+    let (_, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.35));
+    player.set_muted(true)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.0));
+
+    player.open("second")?;
+    let (_, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.0));
+    assert_eq!(player.playback().volume, 0.35);
+    player.set_muted(false)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.35));
+    Ok(())
+}
+
+#[test]
+fn queued_scrubs_keep_the_latest_preview_and_preserve_the_release_position() -> Result<()> {
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let id = player.playback().source_id.unwrap();
+    let release = Duration::from_secs(2);
+    for ms in 0..1000 {
+        player.seek_if_current(id, Duration::from_millis(ms), SeekMode::Preview)?;
+    }
+    player.seek_if_current(id, release, SeekMode::Accurate)?;
+    player.next_frame()?;
+    for ms in 0..1000 {
+        player.seek_if_current(id, Duration::from_millis(ms), SeekMode::Preview)?;
+    }
+
+    // Accept the session only after both gestures have reached the playback queue.
+    let wait = Duration::from_secs(3);
+    let (_, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(1.0));
+    assert_eq!(
+        output.recv_timeout(wait)?,
+        Output::Seek(release, SeekMode::Accurate)
+    );
+    assert_eq!(output.recv_timeout(wait)?, Output::NextFrame);
+    assert_eq!(
+        output.recv_timeout(wait)?,
+        Output::Seek(Duration::from_millis(999), SeekMode::Preview)
+    );
+    Ok(())
+}
+
+fn frame(red: u8) -> VideoEvent {
+    VideoEvent::Frame(VideoFrame {
+        width: 1,
+        height: 1,
+        timestamp: None,
+        rgba: vec![red, 0, 0, 255].into(),
+    })
+}
+
+#[test]
+fn media_controls_sleep_through_frames_and_wake_on_pause() -> Result<()> {
+    use futures_util::{FutureExt, StreamExt};
+    use solor_media::MediaControls;
+
+    let wait = Duration::from_secs(3);
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let (notify, output) = sessions.recv_timeout(wait)?;
+    player.set_volume(0.5)?;
+    while output.recv_timeout(wait)? != Output::Gain(0.5) {}
+    notify(VideoEvent::State(PlaybackState::Playing));
+    let mut updates = std::pin::pin!(player.updates());
+    assert_eq!(
+        updates.next().now_or_never().flatten().unwrap().state,
+        PlaybackState::Playing
+    );
+    for red in 0..120 {
+        notify(frame(red));
+    }
+    assert!(updates.next().now_or_never().is_none());
+    notify(VideoEvent::State(PlaybackState::Paused));
+    assert_eq!(
+        updates.next().now_or_never().flatten().unwrap().state,
+        PlaybackState::Paused
+    );
+    Ok(())
+}
+
+#[test]
+fn replacement_retires_frames_and_errors_from_the_previous_decoder() -> Result<()> {
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("first")?;
+    let (first, _) = sessions.recv_timeout(Duration::from_secs(3))?;
+    first(frame(40));
+    let retained = player.playback().frame.unwrap();
+
+    player.open("second")?;
+    first(frame(100));
+    assert!(player.playback().frame.is_none());
+    let (second, _) = sessions.recv_timeout(Duration::from_secs(3))?;
+    second(frame(180));
+    second(VideoEvent::State(PlaybackState::Paused));
+    first(VideoEvent::State(PlaybackState::Failed(
+        "late error".into(),
+    )));
+    first(frame(100));
+
+    let current = player.playback();
+    assert_eq!(current.state, PlaybackState::Paused);
+    assert_eq!(
+        current.frame.unwrap().readback()?.pixels(),
+        &[[180, 0, 0, 255]]
+    );
+    assert_eq!(retained.readback()?.pixels(), &[[40, 0, 0, 255]]);
+    Ok(())
+}
+
+#[test]
+fn mounted_player_updates_beneath_an_overlay_that_spans_the_letterbox() -> Result<()> {
+    use solor::{Draw, Fill, Styled, Ui, component, div, layout::Size, px, rgb};
+    use solor_media::video_container;
+    use std::{cell::Cell, rc::Rc, task::Waker};
+
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let (notify, _) = sessions.recv_timeout(Duration::from_secs(3))?;
+    let size = Size {
+        width: px(80.),
+        height: px(40.),
+    };
+    let paints = Rc::new(Cell::new(0));
+    let overlay_paints = paints.clone();
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| {
+        video_container(player).child(div().w_full().h_full().paint(move |cx| {
+            assert_eq!(cx.size, size);
+            overlay_paints.set(overlay_paints.get() + 1);
+            cx.fill_rect(
+                Default::default(),
+                Size {
+                    width: px(4.),
+                    height: px(4.),
+                },
+                rgb(0xffffff),
+            )
+        }))
+    }))?;
+
+    for red in [40, 180] {
+        notify(frame(red));
+        ui.poll_tasks(Waker::noop())?;
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let recorded = ui.record_frame(view)?;
+        let [
+            Draw::Fill {
+                fill: Fill::Image(image),
+                size: bounds,
+                ..
+            },
+            Draw::Fill {
+                fill: Fill::Solid(_),
+                ..
+            },
+        ] = recorded.draws()
+        else {
+            anyhow::bail!(
+                "expected the video followed by the overlay: {:?}",
+                recorded.draws()
+            );
+        };
+        assert_eq!(image.asset().readback()?.pixels(), &[[red, 0, 0, 255]]);
+        let (offset, fitted) = image.bounds(*bounds)?;
+        assert_eq!(
+            (offset.x, fitted.width, fitted.height),
+            (px(20.), px(40.), px(40.))
+        );
+    }
+    assert_eq!(paints.get(), 1);
+    Ok(())
+}

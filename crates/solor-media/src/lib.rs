@@ -1,0 +1,29 @@
+//! Media playback for Solor applications.
+#[cfg(feature = "audio")]
+mod audio;
+#[cfg(feature = "audio")]
+pub use audio::{AudioPlayer, AudioUpdates};
+#[cfg(feature = "audio")]
+pub use solor_media_core::{AudioBackend, AudioSession, PlaybackObserver};
+
+#[cfg(any(feature = "audio", feature = "video", feature = "system-controls"))]
+pub use solor_media_core::{
+    MediaArtwork, MediaCommand, MediaControls, MediaRequest, MediaSource, Playback, PlaybackState,
+    PlaybackTimeline, TrackMetadata, TransportCapabilities, Url,
+};
+
+#[cfg(feature = "system-controls")]
+pub mod system_controls;
+
+#[cfg(feature = "video")]
+mod video;
+#[cfg(feature = "video")]
+pub use solor_media_core::{
+    SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
+    VideoOpenCancellation, VideoSession,
+};
+#[cfg(feature = "video")]
+pub use video::{
+    AudioTrack, SubtitleTrack, VideoPlayback, VideoPlayer, VideoSourceId, VideoUpdates,
+    video_container,
+};
