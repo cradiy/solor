@@ -1,9 +1,6 @@
 use gst::prelude::*;
 use solor_media_core::{SubtitleCue, VideoEvent, VideoObserver};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::sync::{Arc, Mutex};
 
 enum Selection {
     Automatic,
@@ -91,8 +88,7 @@ fn cue(sample: &gst::Sample) -> Option<SubtitleCue> {
         return None;
     }
     let buffer = sample.buffer()?;
-    let start = Duration::from(buffer.pts()?);
-    let end = buffer.duration().and_then(|d| start.checked_add(d.into()));
+    let (start, end) = super::stream_interval(sample)?;
     let bytes = buffer.map_readable().ok()?;
     let raw = std::str::from_utf8(&bytes).ok()?.trim_end_matches('\0');
     let text: Arc<str> = match caps.get::<&str>("format").ok()? {
@@ -109,5 +105,13 @@ fn cue(sample: &gst::Sample) -> Option<SubtitleCue> {
         }
         _ => return None,
     };
-    (!text.trim().is_empty()).then_some(SubtitleCue { start, end, text })
+    (!text.trim().is_empty()).then_some(SubtitleCue {
+        start: start.into(),
+        end: end.map(Into::into),
+        text,
+    })
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/video_timeline.rs"]
+mod tests;

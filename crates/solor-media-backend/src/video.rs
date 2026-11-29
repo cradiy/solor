@@ -20,6 +20,19 @@ use std::{
 
 use crate::SystemVideoBackend;
 
+// Each track can have its own PTS origin. Clip before conversion so a frame
+// or subtitle spanning an accurate seek starts at the new presentation time.
+fn stream_interval(sample: &gst::Sample) -> Option<(gst::ClockTime, Option<gst::ClockTime>)> {
+    let segment = sample.segment()?.downcast_ref::<gst::ClockTime>()?;
+    let buffer = sample.buffer()?;
+    let pts = buffer.pts()?;
+    let end = buffer
+        .duration()
+        .and_then(|duration| pts.checked_add(duration));
+    let (start, end) = segment.clip(pts, end)?;
+    Some((segment.to_stream_time(start)?, segment.to_stream_time(end)))
+}
+
 enum Preroll {
     Progress,
     Ready,

@@ -8,7 +8,6 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
 };
 
 use super::frames::MAX_LEASES;
@@ -143,7 +142,7 @@ pub(super) fn decode(
         Some("cosited") => ChromaLocation::TopLeft,
         Some(site) => bail!("unsupported NV12 chroma site {site}"),
     };
-    let timestamp = buffer.pts().map(|pts| Duration::from_nanos(pts.nseconds()));
+    let timestamp = super::stream_interval(sample).map(|(start, _)| start.into());
     if leases
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n < MAX_LEASES).then_some(n + 1)

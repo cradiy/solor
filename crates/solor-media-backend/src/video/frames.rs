@@ -3,12 +3,9 @@ use bytes::Bytes;
 use gst::prelude::*;
 use gst_video::{VideoFrameExt, video_frame::Readable};
 use solor_media_core::{PlaybackState, VideoEvent, VideoFrame, VideoObserver};
-use std::{
-    sync::{
-        Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc, Mutex, OnceLock, Weak,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 #[cfg(test)]
@@ -114,10 +111,7 @@ impl FrameOutput {
             if let Err(error) = super::dma_buf::decode(sample, caps, &self.leases)
                 .and_then(|frame| frame.map_or(Ok(()), &**present))
             {
-                let position = sample
-                    .segment()
-                    .and_then(|s| s.downcast_ref::<gst::ClockTime>())
-                    .and_then(|segment| segment.to_stream_time(sample.buffer()?.pts()?));
+                let position = super::stream_interval(sample).map(|(start, _)| start);
                 self.request_rgba(sink, position, &error);
             }
         } else if !self.suppress.load(Ordering::Acquire) {
@@ -129,7 +123,7 @@ impl FrameOutput {
     fn frame(&self, sample: &gst::Sample) -> Result<VideoFrame> {
         let info = gst_video::VideoInfo::from_caps(sample.caps().context("missing video caps")?)?;
         let buffer = sample.buffer_owned().context("missing video buffer")?;
-        let timestamp = buffer.pts().map(|pts| Duration::from_nanos(pts.nseconds()));
+        let timestamp = super::stream_interval(sample).map(|(start, _)| start.into());
         let frame = gst_video::VideoFrame::from_buffer_readable(buffer, &info)
             .map_err(|_| anyhow::anyhow!("failed to map video pixels"))?;
         let (x, y, width, height) = frame
