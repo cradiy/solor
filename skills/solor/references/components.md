@@ -1,0 +1,77 @@
+# Compose controls and connect interactions
+
+## A reusable control with caller-owned state
+
+A named `Render` is useful when the caller supplies state or content. Give it the types it actually consumes. Here the parent owns the Boolean, so a toolbar button, a shortcut and a details panel can all share it. The same instance of the signal reaches both event handlers.
+
+```rust
+use solor::keyboard::{Key, KeyBinding};
+use solor::{Context, IntoElement, Render, SharedString, Signal, Styled, Ui, div, px, text};
+
+struct ToggleDetails;
+
+struct Disclosure {
+    title: SharedString,
+    expanded: Signal<bool>,
+}
+
+impl Render for Disclosure {
+    fn render(self, _: &mut Context<'_>) -> impl IntoElement {
+        let expanded = self.expanded;
+        div()
+            .flex_col()
+            .gap(px(6.0))
+            .key_context("Disclosure")
+            .on_action(move |_: &ToggleDetails, cx| cx.update(expanded, |v| *v = !*v))
+            .child(
+                div()
+                    .focusable()
+                    .child(text(self.title))
+                    .on_click(move |cx| cx.update(expanded, |v| *v = !*v)),
+            )
+            .child_when(expanded, || text("Advanced settings"))
+    }
+}
+
+fn bind_disclosure_keys(ui: &mut Ui) {
+    ui.bind_keys([KeyBinding::new(Key::Enter, ToggleDetails).in_context("Disclosure")]);
+}
+```
+
+Register the binding when setting up the `Ui`. The focused descendant supplies the key context; the ancestor handles the action. Choose key bindings for the control's intended behavior. For reusable slots of heterogeneous children, store `Children` and implement `ParentElement::children_mut`. Reach for `Element` and its `LayoutNode` contract when the primitive needs its own measurement or child placement. [Keyboard dispatch](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/key_bindings.rs) · [Focus and navigation](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/keyboard_navigation.rs) · [Component and slot examples](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/docs/component-api.md)
+
+## Editable text
+
+A mutable display label takes `Signal<SharedString>`. An editor needs `Signal<TextInputState>` so selection, caret and IME preedit have an owner. Attach the same signal to the input target and the text leaf. Place it in the parent when an editor may close and reopen with its draft intact.
+
+```rust
+use solor::text::TextInputState;
+use solor::{IntoElement, Signal, Styled, div, px, text};
+
+fn search_field(draft: Signal<TextInputState>) -> impl IntoElement {
+    div()
+        .text_input(draft)
+        .cursor_text()
+        .px(px(8.0))
+        .overflow_hidden()
+        .child(text(draft))
+}
+```
+
+Initialize the draft with `cx.signal(TextInputState::new(""))`. In application key handlers, check active preedit before consuming editing shortcuts. Bind application commands at the appropriate focus scope. For selecting a file rather than typing a path, the native file picker returns asynchronously and can update the same application model. [Gallery input field](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-gallery/src/specimens.rs) · [Editing and IME tests](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/text_input.rs)
+
+## Layout, paint and frame scheduling
+
+| Need | Solor mechanism |
+| --- | --- |
+| Change spacing, size, font, foreground or other supported style | Use a `Styled` builder. Give a setter the fixed value or compatible signal. Use `px`, `rem` or `percent` according to what the dimension is relative to. |
+| Animate between supported property values | Declare a transition for the property, then change the bound value. This fits discrete changes such as toggling a panel or changing color. |
+| Draw a graph from samples | Keep layout in ordinary elements. Use `.paint(move |cx| ...)` for the plot area and read the sample signal inside it. A read there records the dependency for that drawing. |
+| Advance a simulation or sample a clock | Use `.on_frame_when(running, handler)` to update state on host frame ticks while active. Use elapsed time so the motion follows the available refresh rate. |
+| Sample an external paint source on every frame | Choose `RefreshMode::Continuous` on that element. The default `OnDemand` mode already repaints when a tracked input changes. |
+
+Give a custom-painted element a size through layout. Paint receives its allocated logical size and origin; keep application coordinates local and reuse data already owned by the model. For drag gestures, capture the initiating pointer and release local drag state on pointer-up or cancellation. The scrollbar/seek-bar example shows the full interaction. [Live chart](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-gallery/src/markets.rs) · [Pointer capture and seek bar](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-gallery/src/lists.rs) · [Transition declarations](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-gallery/src/transitions.rs) · [Frame behavior](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/frame_updates.rs)
+
+## Choose the verification boundary
+
+For a state-driven control, mount it with `Ui::mount`, dispatch the same click or key that an app uses, and call `ui.flush()?` before inspecting subscribed values or reconciled children. For geometry or painted output, supply a viewport with `ui.layout(view, size)?` and then record the frame. Use a native window to verify system focus, IME behavior or compositor presentation. [Composition tests](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/composition.rs) · [Pointer tests](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/pointer_input.rs) · [Rendered frame tests](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-render-cpu/tests/view_frame.rs)

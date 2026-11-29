@@ -1,0 +1,86 @@
+# Model changes at the consumer's granularity
+
+## Ownership and lifetime
+
+| Where state is created | Who owns it | Typical use |
+| --- | --- | --- |
+| `component(\|cx\| ...)` or `Render::render` | This attachment | An expanded flag, focus behavior or in-progress gesture for this instance. Remounting constructs fresh state. |
+| A parent component | The parent's attachment | An editor draft, selected item or dataset shared by children. A child can disappear while the parent keeps the value. |
+| `ui.context()` before mounting | That `Ui` | Application-owned state used by multiple mounted views in the same UI or by logic outside an element callback. |
+
+Copy a handle into callbacks, and use the context supplied at invocation time. The handle grants access through the owning UI; storing it elsewhere does not extend the owner's lifetime. Separate native windows created with separate `Ui` instances need explicit application data or messages between them. [Context and mount ownership](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/lib.rs) · [Handle identity](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/state.rs) · [Multiple windows](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-platform/examples/multiple_windows.rs)
+
+## Model a custom value
+
+Suppose a download has a changing byte count and total size. A progress bar consumes both together. Keep them in one struct so paint always sees a consistent pair. The type below needs neither cloning nor equality for the chosen update path.
+
+```rust
+use solor::layout::{Origin, Size};
+use solor::{Context, IntoElement, Signal, Styled, div, px, rgb};
+
+struct Transfer {
+    received: u64,
+    total: u64,
+}
+
+fn record_progress(
+    cx: &mut Context<'_>,
+    transfer: Signal<Transfer>,
+    received: u64,
+) -> anyhow::Result<()> {
+    if cx.read(transfer)?.received != received {
+        cx.update_in_place(transfer, |t| t.received = received)?;
+    }
+    Ok(())
+}
+
+fn progress_bar(transfer: Signal<Transfer>) -> impl IntoElement {
+    div().h(px(6.0)).w_full().paint(move |cx| {
+        let t = cx.read(transfer)?;
+        let fraction = if t.total == 0 {
+            0.0
+        } else {
+            t.received.min(t.total) as f32 / t.total as f32
+        };
+        let size = Size {
+            width: cx.size.width * fraction,
+            height: cx.size.height,
+        };
+        cx.fill_rect(Origin::default(), size, rgb(0x45876b))
+    })
+}
+```
+
+If the same view also shows a rarely changing filename, give the label its own `Signal<SharedString>` and use `text(filename)`. Creating a formatted string once inside the mount factory freezes that string. For a derived label that changes with a domain operation, compute it where the operation updates the model and set its text signal in the same event. For an opaque large value, borrow it with `cx.read` and keep the borrow short enough to end before the next write. [Property bindings](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/property_signals.rs) · [Paint reads](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/element.rs) · [Mutation operations](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/lib.rs)
+
+## Observer or UI binding?
+
+Use the receiving UI API first: `text(title)`, a compatible style setter, `child_when(flag, ...)`, or a paint read. Use a subscription when another piece of application logic needs a notification. The callback receives `&T`; take owned data inside the callback if a consumer needs it later.
+
+```rust
+use solor::{SharedString, Ui};
+use std::{cell::RefCell, rc::Rc};
+
+fn observe_title() -> anyhow::Result<()> {
+    let mut ui = Ui::new();
+    let title = ui.context().signal(SharedString::from("Draft"));
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let output = changes.clone();
+    let subscription = ui
+        .context()
+        .subscribe(title, move |s| output.borrow_mut().push(s.clone()))?;
+
+    ui.context().set(title, "Editing".into())?;
+    ui.context().set(title, "Saved".into())?;
+    ui.flush()?;
+    assert_eq!(changes.borrow().as_slice(), &[SharedString::from("Saved")]);
+    ui.context().unsubscribe(subscription)?;
+    Ok(())
+}
+```
+
+The native window host drives flushing. Manual flushing here exposes the batch boundary in a headless example. A subscription sees the latest value once per delivered batch; applications that require every intermediate edit should record those events at the write site. [Subscription behavior](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/signal_subscription.rs)
+
+## Foreground and blocking work
+
+`Context::spawn` gives the future an `AsyncContext` on the UI thread. Use it to publish results after an await. `AsyncContext::read(signal, |value| ...)` restricts the borrow to the callback. A blocking file read or decoder can run through `async_cx.spawn_blocking(move || ...).await` on supported native targets. Give the worker owned input and return data to the foreground. A component-scoped task is cancelled at unmount; a worker that already started can still finish. For requests that may overlap, compare a request ID or query generation before applying a late result. [Foreground tasks](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/tasks.rs) · [Blocking worker](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/tasks/blocking.rs) · [Paged list example](lists.md)
