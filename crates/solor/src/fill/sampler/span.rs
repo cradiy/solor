@@ -32,7 +32,7 @@ impl<'a> OpaqueLinearGradient<'a> {
         {
             return None;
         }
-        let (sin, cos) = (gradient.angle - 90.0).to_radians().sin_cos();
+        let (sin, cos) = gradient.direction();
         let projection = LinearProjection::new(size.width.get(), size.height.get(), sin, cos);
         if !projection.length.is_finite() || projection.length <= 0.0 {
             return None;

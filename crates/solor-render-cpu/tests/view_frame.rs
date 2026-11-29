@@ -163,6 +163,81 @@ fn translucent_gradient_spans_composite_over_the_previous_fill() -> Result<()> {
 }
 
 #[test]
+fn vertical_gradient_rows_match_solid_compositing_at_fractional_edges() -> Result<()> {
+    use solor::{
+        ColorSpace,
+        layout::Size,
+        linear_gradient,
+        platform::{WindowBackground, WindowHandler},
+    };
+    use solor_render_cpu::CpuWindow;
+
+    let scale = RasterScale(1.5);
+    let canvas = Size {
+        width: px(164.),
+        height: px(11.),
+    };
+    let box_size = Size {
+        width: px(160.),
+        height: px(9.),
+    };
+    let render = |fill: Fill| -> Result<Vec<u8>> {
+        let mut window = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                div()
+                    .bg(rgba(0x38266070))
+                    .child(div().absolute().w(px(80.)).h_full().bg(rgb(0x64728a)))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(1.25))
+                            .top(px(0.5))
+                            .w(box_size.width)
+                            .h(box_size.height)
+                            .rounded(px(3.))
+                            .bg(fill),
+                    )
+            }),
+            WindowBackground::Transparent,
+        )?;
+        Ok(window.frame(canvas, scale)?.rgba.to_vec())
+    };
+
+    for angle in [0., 180.] {
+        let gradient = linear_gradient(
+            angle,
+            [
+                color_stop(rgba(0x12bb8800), 0.),
+                color_stop(rgba(0x906018b0), 0.5),
+                color_stop(rgba(0x366fdd80), 0.5),
+                color_stop(rgb(0xffffff), 1.),
+            ],
+        )?
+        .color_space(ColorSpace::Oklab)
+        .gradient_midpoint(0, 0.3)?
+        .opacity(0.8)?;
+        let actual = render(gradient.clone().into())?;
+        let stride = scale.buffer_size(canvas)?.width as usize * 4;
+        for (y, row) in actual.chunks_exact(stride).enumerate() {
+            let local_y = ((y as f64 + 0.5) / scale.0 - 0.5) as f32;
+            let color = gradient.sample_at(0., local_y, box_size)?;
+            assert_eq!(
+                color,
+                gradient.sample_at(box_size.width.get(), local_y, box_size)?
+            );
+            let expected = render(Fill::Solid(color))?;
+            assert_eq!(
+                row,
+                &expected[y * stride..(y + 1) * stride],
+                "angle {angle}, row {y}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn late_recording_failure_preserves_earlier_nodes_repaint_requests() -> Result<()> {
     let mut ui = Ui::new();
     let source = Cell::new(None);

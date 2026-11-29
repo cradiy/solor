@@ -38,7 +38,7 @@ impl Gradient {
             return Err(GradientError::InvalidParameter);
         }
         let angle = (self.angle - 90.0).to_radians();
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = self.direction();
         let linear = LinearProjection::new(w, h, sin, cos);
         Ok(move |x: f32, y: f32| {
             if !x.is_finite() || !y.is_finite() {
@@ -64,6 +64,15 @@ impl Gradient {
             }
             Ok(position)
         })
+    }
+
+    fn direction(&self) -> (f32, f32) {
+        // A vertical linear gradient must select the same stop across the entire scanline.
+        match (self.kind, self.angle) {
+            (GradientKind::Linear, 0.0 | 360.0) => (-1.0, 0.0),
+            (GradientKind::Linear, 180.0) => (1.0, 0.0),
+            _ => (self.angle - 90.0).to_radians().sin_cos(),
+        }
     }
 }
 

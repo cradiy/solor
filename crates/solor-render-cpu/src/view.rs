@@ -53,7 +53,13 @@ enum Brush<'a, F> {
     Stripes(crate::stripes::StripeBrush),
     Region(crate::bitmap::RegionSampler),
     Image(crate::bitmap::ImageSampler<'a>),
-    Gradient(F, Option<OpaqueLinearGradient<'a>>),
+    Gradient(F, GradientSpan<'a>),
+}
+
+enum GradientSpan<'a> {
+    Vertical,
+    Opaque(OpaqueLinearGradient<'a>),
+    Sampled,
 }
 
 mod backdrop;
@@ -148,11 +154,16 @@ fn brush(
             Brush::Image(sampler)
         }
         Fill::Gradient(gradient) => {
-            // Tiny damage on a dense ramp should not scan the complete stop list.
-            let spans = if gradient.stops().len() <= (clip.right - clip.left) as usize {
+            let spans = if gradient.kind() == solor::GradientKind::Linear
+                && matches!(gradient.angle_degrees(), 0.0 | 180.0 | 360.0)
+            {
+                GradientSpan::Vertical
+            } else if gradient.stops().len() <= (clip.right - clip.left) as usize {
                 OpaqueLinearGradient::new(gradient, origin, size, scale)
+                    .map_or(GradientSpan::Sampled, GradientSpan::Opaque)
             } else {
-                None
+                // Tiny damage on a dense ramp should not scan the complete stop list.
+                GradientSpan::Sampled
             };
             Brush::Gradient(gradient.sampler(size).map_err(Error::other)?, spans)
         }
@@ -466,6 +477,14 @@ impl Surface {
             let pixels = row.as_chunks_mut::<4>().0;
             let local_y = ((dy + 0.5) / scale.0) as f32;
             let local_x = |x: i64| ((x as f64 - left + 0.5) / scale.0) as f32;
+            let mut solid_row;
+            let brush = match &mut brush {
+                Brush::Gradient(sample, GradientSpan::Vertical) => {
+                    solid_row = Brush::Solid(sample(0.0, local_y).map_err(Error::other)?);
+                    &mut solid_row
+                }
+                other => other,
+            };
             // Between the corners a solid row has uniform coverage, even on a fractional edge.
             let (from, to) = if row_height == 1.0 || matches!(brush, Brush::Solid(_)) {
                 let inset = if row_has_arcs {
@@ -481,7 +500,7 @@ impl Surface {
             };
             let (leading, rest) = pixels.split_at_mut((from - clip.left) as usize);
             let (middle, trailing) = rest.split_at_mut((to - from) as usize);
-            match &mut brush {
+            match brush {
                 Brush::Solid(c) => {
                     let coverage = (row_height * 255.0).round() as u8;
                     blend_solid_span(middle, *c, coverage);
@@ -490,10 +509,10 @@ impl Surface {
                 Brush::Stripes(pattern) => pattern.blend_span(middle, from, y, 255),
                 Brush::Region(image) => image.blend_span(middle, from, y, scale),
                 Brush::Image(image) => image.blend_span(middle, from, y, [left, top], scale),
-                Brush::Gradient(_, Some(linear)) => linear
+                Brush::Gradient(_, GradientSpan::Opaque(linear)) => linear
                     .write_span(from as u32, y as u32, middle)
                     .map_err(Error::other)?,
-                Brush::Gradient(sample, None) => {
+                Brush::Gradient(sample, _) => {
                     for (x, pixel) in (from..to).zip(middle) {
                         let c = sample(local_x(x), local_y).map_err(Error::other)?;
                         if c.alpha == 255 {
