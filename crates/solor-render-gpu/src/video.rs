@@ -2,7 +2,7 @@
 use anyhow::{Result, ensure};
 use wgpu::{TextureFormat, util::DeviceExt};
 
-pub use solor_media_core::frame::{ChromaLocation, YuvMatrix, YuvRange};
+pub use solor_media_core::frame::{ChromaLocation, VideoOrientation, YuvMatrix, YuvRange};
 
 /// Converts NV12 to opaque, nonlinear RGBA8 on the rendering device.
 /// Reuse the converter for frames with the same color encoding.
@@ -12,6 +12,7 @@ pub struct Nv12Converter {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     encoding: wgpu::Buffer,
+    encoding_stride: u64,
 }
 
 impl Nv12Converter {
@@ -46,15 +47,24 @@ impl Nv12Converter {
             ChromaLocation::Left => [1.0, 0.5, 0.0, 0.0],
             ChromaLocation::TopLeft => [1.0, 1.0, 0.0, 0.0],
         };
-        let rows = [
+        let mut rows = [
             row(0.0, 2.0 * (1.0 - kr)),
             row(-2.0 * kb * (1.0 - kb) / kg, -2.0 * kr * (1.0 - kr) / kg),
             row(2.0 * (1.0 - kb), 0.0),
             offset,
         ];
+        let size = size_of_val(&rows);
+        let stride =
+            size.next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as usize);
+        let mut encodings = vec![0; 7 * stride + size];
+        for flags in 0..8 {
+            rows[3][2] = flags as f32;
+            encodings[flags * stride..flags * stride + size]
+                .copy_from_slice(bytemuck::bytes_of(&rows));
+        }
         let encoding = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("NV12 color encoding"),
-            contents: bytemuck::bytes_of(&rows),
+            contents: &encodings,
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let module = device.create_shader_module(wgpu::include_wgsl!("video/nv12.wgsl"));
@@ -77,17 +87,19 @@ impl Nv12Converter {
             pipeline,
             sampler,
             encoding,
+            encoding_stride: stride as u64,
         }
     }
 
-    /// Encodes conversion at the source resolution. Both textures must belong to this
-    /// device. The NV12 source needs texture binding usage and the RGBA8 destination
-    /// needs storage binding usage. Imported frames must be acquired before submission.
+    /// Converts into an upright RGBA8 texture on the same device. The NV12 source
+    /// needs texture binding usage and the destination needs storage binding usage.
+    /// Acquire imported frames before submission.
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         source: &wgpu::Texture,
         destination: &wgpu::Texture,
+        orientation: VideoOrientation,
     ) -> Result<()> {
         ensure!(
             source.format() == TextureFormat::NV12
@@ -104,7 +116,9 @@ impl Nv12Converter {
             "expected a writable RGBA8 destination"
         );
         ensure!(
-            source.size() == destination.size()
+            orientation.display_size([source.width(), source.height()])
+                == [destination.width(), destination.height()]
+                && destination.depth_or_array_layers() == 1
                 && destination.dimension() == wgpu::TextureDimension::D2
                 && source.depth_or_array_layers() == 1
                 && destination.sample_count() == 1,
@@ -126,11 +140,21 @@ impl Nv12Converter {
             usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
             ..Default::default()
         });
+        let flags = u64::from(orientation.flip_x)
+            | (u64::from(orientation.flip_y) << 1)
+            | (u64::from(orientation.transpose) << 2);
         let entries = [
             (0, wgpu::BindingResource::TextureView(&luma)),
             (1, wgpu::BindingResource::TextureView(&chroma)),
             (2, wgpu::BindingResource::Sampler(&self.sampler)),
-            (3, self.encoding.as_entire_binding()),
+            (
+                3,
+                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.encoding,
+                    offset: flags * self.encoding_stride,
+                    size: wgpu::BufferSize::new(size_of::<[[f32; 4]; 4]>() as u64),
+                }),
+            ),
             (4, wgpu::BindingResource::TextureView(&target)),
         ]
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });

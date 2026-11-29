@@ -166,6 +166,7 @@ impl SystemVideoBackend {
             present.filter(|_| sink.caps().is_some_and(|caps| caps.size() > 1)),
             Arc::downgrade(&session.0),
         ));
+        output.watch_orientation(&sink.static_pad("sink").context("missing video sink pad")?);
         let bus_output = output.clone();
         let transport = Arc::downgrade(&session.0);
         let (startup, ready) = std::sync::mpsc::channel();

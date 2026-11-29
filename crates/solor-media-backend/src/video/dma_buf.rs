@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use solor_media_core::frame::{
-    ChromaLocation, DmaBufPlane, DmaBufVideoFrame, Nv12DmaBuf, YuvMatrix, YuvRange,
+    ChromaLocation, DmaBufPlane, DmaBufVideoFrame, Nv12DmaBuf, VideoOrientation, YuvMatrix,
+    YuvRange,
 };
 use std::{
     os::fd::{AsFd, BorrowedFd, RawFd},
@@ -70,6 +71,7 @@ pub(super) fn decode(
     sample: &gst::Sample,
     caps: &gst::CapsRef,
     leases: &Arc<AtomicUsize>,
+    orientation: VideoOrientation,
 ) -> Result<Option<DmaBufVideoFrame>> {
     let info = gst_video::VideoInfoDmaDrm::from_caps(caps)?;
     ensure!(info.fourcc() == NV12, "expected a negotiated NV12 frame");
@@ -165,6 +167,6 @@ pub(super) fn decode(
     // The retained GstBuffer prevents pool reuse; both layouts were read from its VideoMeta.
     #[allow(unsafe_code)]
     Ok(Some(unsafe {
-        DmaBufVideoFrame::from_decoder(image, timestamp, matrix, range, chroma)
+        DmaBufVideoFrame::from_decoder(image, timestamp, matrix, range, chroma, orientation)
     }))
 }

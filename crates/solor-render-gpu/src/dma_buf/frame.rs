@@ -1,5 +1,5 @@
 //! Vulkan import and queue ownership for a single-object video frame.
-use crate::video::Nv12Converter;
+use crate::video::{Nv12Converter, VideoOrientation};
 use anyhow::{Context, Result, ensure};
 use ash::vk;
 use rustix::event::{PollFd, PollFlags, poll};
@@ -28,6 +28,7 @@ impl Nv12Converter {
         queue: &wgpu::Queue,
         frame: Nv12DmaBuf<B>,
         destination: &wgpu::Texture,
+        orientation: VideoOrientation,
     ) -> Result<wgpu::SubmissionIndex> {
         let device = &self.device;
         let [width, height] = frame.size;
@@ -36,8 +37,8 @@ impl Nv12Converter {
                 && height > 0
                 && width.is_multiple_of(2)
                 && height.is_multiple_of(2)
-                && width == destination.width()
-                && height == destination.height(),
+                && orientation.display_size(frame.size)
+                    == [destination.width(), destination.height()],
             "expected matching even NV12 dimensions"
         );
         ensure!(
@@ -121,7 +122,7 @@ impl Nv12Converter {
         }
         let source = unsafe { device.create_texture_from_hal::<Vulkan>(imported, &desc, uses) };
         let mut encoder = device.create_command_encoder(&Default::default());
-        if let Err(error) = self.encode(&mut encoder, &source, destination) {
+        if let Err(error) = self.encode(&mut encoder, &source, destination, orientation) {
             queue.submit([release]);
             return Err(error);
         }

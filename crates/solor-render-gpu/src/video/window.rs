@@ -43,8 +43,9 @@ impl VideoOutput for WindowVideoOutput {
     #[allow(unsafe_code)]
     fn import(&self, frame: DmaBufVideoFrame) -> Result<DisplayImage> {
         let encoding = (frame.matrix, frame.range, frame.chroma);
+        let orientation = frame.orientation;
         let image = frame.into_image();
-        let [width, height] = image.size;
+        let [width, height] = orientation.display_size(image.size);
         ensure!(
             self.modifiers.contains(&image.modifier),
             "frame uses an unnegotiated modifier"
@@ -100,7 +101,7 @@ impl VideoOutput for WindowVideoOutput {
         // belongs to this device, the new destination and queue share the device,
         // and submit_dma_buf retains the lease until the foreign ownership release.
         unsafe {
-            converter.submit_dma_buf(&self.queue, image, &texture)?;
+            converter.submit_dma_buf(&self.queue, image, &texture, orientation)?;
         }
         Ok(DisplayImage::Surface(Arc::new(WindowTexture {
             texture,

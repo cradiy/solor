@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use gst::prelude::*;
 use gst_video::{VideoFrameExt, video_frame::Readable};
+use solor_media_core::frame::VideoOrientation;
 use solor_media_core::{PlaybackState, VideoEvent, VideoFrame, VideoObserver};
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
@@ -17,6 +18,7 @@ pub(super) const MAX_LEASES: usize = 3;
 
 pub(super) struct FrameOutput {
     notify: VideoObserver,
+    orientation: Mutex<VideoOrientation>,
     present: Option<super::dma_buf::Presenter>,
     rejected: OnceLock<Option<gst::ClockTime>>,
     suppress: AtomicBool,
@@ -33,6 +35,7 @@ impl FrameOutput {
     ) -> Self {
         Self {
             notify,
+            orientation: Mutex::default(),
             rejected: OnceLock::new(),
             suppress: AtomicBool::new(false),
             rgba_only: AtomicBool::new(present.is_none()),
@@ -40,6 +43,35 @@ impl FrameOutput {
             transport,
             leases: Arc::default(),
         }
+    }
+
+    pub fn watch_orientation(self: &Arc<Self>, pad: &gst::Pad) {
+        let output = self.clone();
+        pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+            use gst_video::VideoOrientationMethod as Method;
+            let direction = match info.event().map(|event| event.view()) {
+                Some(gst::EventView::StreamStart(_)) => Some(Method::Identity),
+                Some(gst::EventView::Tag(event)) => Method::from_tag(event.tag()),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                *output.orientation.lock().unwrap() = VideoOrientation {
+                    transpose: matches!(
+                        direction,
+                        Method::_90r | Method::_90l | Method::UlLr | Method::UrLl
+                    ),
+                    flip_x: matches!(
+                        direction,
+                        Method::Horiz | Method::_180 | Method::_90r | Method::UrLl
+                    ),
+                    flip_y: matches!(
+                        direction,
+                        Method::Vert | Method::_180 | Method::_90l | Method::UrLl
+                    ),
+                };
+            }
+            gst::PadProbeReturn::Ok
+        });
     }
 
     pub fn rejected(&self) -> bool {
@@ -108,7 +140,8 @@ impl FrameOutput {
             if self.rejected() {
                 return Ok(());
             }
-            if let Err(error) = super::dma_buf::decode(sample, caps, &self.leases)
+            let orientation = *self.orientation.lock().unwrap();
+            if let Err(error) = super::dma_buf::decode(sample, caps, &self.leases, orientation)
                 .and_then(|frame| frame.map_or(Ok(()), &**present))
             {
                 let position = super::stream_interval(sample).map(|(start, _)| start);
@@ -152,7 +185,18 @@ impl FrameOutput {
             .get(rows.clone())
             .context("incomplete RGBA video frame")?;
         let row = width as usize * 4;
-        let rgba = if stride != row {
+        let orientation = *self.orientation.lock().unwrap();
+        let [display_width, display_height] = orientation.display_size([width, height]);
+        let rgba = if orientation != VideoOrientation::default() {
+            let start = x as usize * 4;
+            orient_rgba(
+                &data[start..],
+                stride,
+                width as usize,
+                height as usize,
+                orientation,
+            )
+        } else if stride != row {
             let start = x as usize * 4;
             let mut pixels = Vec::with_capacity(row * height as usize);
             for line in data.chunks_exact(stride) {
@@ -176,12 +220,44 @@ impl FrameOutput {
             Bytes::copy_from_slice(data)
         };
         Ok(VideoFrame {
-            width,
-            height,
+            width: display_width,
+            height: display_height,
             timestamp,
             rgba,
         })
     }
+}
+
+fn orient_rgba(
+    data: &[u8],
+    stride: usize,
+    width: usize,
+    height: usize,
+    orientation: VideoOrientation,
+) -> Bytes {
+    let (columns, rows, x_step, y_step) = if orientation.transpose {
+        (height, width, stride, 4)
+    } else {
+        (width, height, 4, stride)
+    };
+    let mut pixels = Vec::with_capacity(columns * rows * 4);
+    for y in 0..rows {
+        let base = (if orientation.flip_y { rows - 1 - y } else { y }) * y_step;
+        if x_step == 4 && !orientation.flip_x {
+            pixels.extend_from_slice(&data[base..base + columns * 4]);
+        } else {
+            for x in 0..columns {
+                let offset = base
+                    + (if orientation.flip_x {
+                        columns - 1 - x
+                    } else {
+                        x
+                    }) * x_step;
+                pixels.extend_from_slice(&data[offset..offset + 4]);
+            }
+        }
+    }
+    pixels.into()
 }
 
 // A limited decoder pool may need every buffer back before it can emit another frame.

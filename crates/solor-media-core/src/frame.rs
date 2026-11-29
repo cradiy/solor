@@ -1,5 +1,27 @@
 //! Color encoding and external memory layouts for decoded video.
 
+/// Maps the decoded pixel grid to display coordinates, swapping axes before reflections.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoOrientation {
+    /// Exchange horizontal and vertical coordinates.
+    pub transpose: bool,
+    /// Reverse the display's horizontal axis.
+    pub flip_x: bool,
+    /// Reverse the display's vertical axis.
+    pub flip_y: bool,
+}
+
+impl VideoOrientation {
+    /// Size of the upright image for a decoded width and height.
+    pub fn display_size(self, [width, height]: [u32; 2]) -> [u32; 2] {
+        if self.transpose {
+            [height, width]
+        } else {
+            [width, height]
+        }
+    }
+}
+
 /// Matrix coefficients signalled by the video source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum YuvMatrix {
@@ -63,6 +85,8 @@ pub struct DmaBufVideoFrame {
     image: Nv12DmaBuf<std::sync::Arc<dyn DmaBufLease>>,
     /// Presentation timestamp in the source timeline.
     pub timestamp: Option<std::time::Duration>,
+    /// Transform from decoder coordinates to the upright image.
+    pub orientation: VideoOrientation,
     /// Luma and chroma conversion matrix.
     pub matrix: YuvMatrix,
     /// Quantization of the source samples.
@@ -88,9 +112,11 @@ impl DmaBufVideoFrame {
         matrix: YuvMatrix,
         range: YuvRange,
         chroma: ChromaLocation,
+        orientation: VideoOrientation,
     ) -> Self {
         Self {
             image,
+            orientation,
             timestamp,
             matrix,
             range,
