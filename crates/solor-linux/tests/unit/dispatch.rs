@@ -159,6 +159,7 @@ fn a_failed_foreground_task_leaves_sibling_input_and_submission_live() -> anyhow
 
 #[derive(Default)]
 struct Redraw(Vec<u8>);
+
 impl WindowHandler<Rgba8> for Redraw {
     fn event(&mut self, _: WindowEvent) -> anyhow::Result<EventResponse> {
         Ok(Default::default())
@@ -177,6 +178,31 @@ impl WindowHandler<Rgba8> for Redraw {
             request_callback: false,
         })
     }
+}
+
+#[test]
+fn exported_activation_belongs_to_the_input_window_and_completes_on_shutdown() -> anyhow::Result<()>
+{
+    let mut host = fixture::Host::new()?;
+    let source = host.open(Redraw::default())?;
+    let sibling = host.open(Redraw::default())?;
+    let desktop = host.desktop();
+    let activation = desktop.activation.as_ref().unwrap();
+    let source = &desktop.windows[&source];
+    let input = activation.input(&source.surface, &desktop.seats[0].seat, 42);
+    let replies = Rc::new(RefCell::new(Vec::new()));
+    for (name, handle) in [
+        ("source", source.life.handle()),
+        ("sibling", desktop.windows[&sibling].life.handle()),
+    ] {
+        let replies = replies.clone();
+        handle.request_activation_token(move |token| replies.borrow_mut().push((name, token)));
+    }
+    drop(input);
+    assert_eq!(*replies.borrow(), [("sibling", None)]);
+    drop(host);
+    assert_eq!(*replies.borrow(), [("sibling", None), ("source", None)]);
+    Ok(())
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use solor::px;
 mod activation;
+pub use activation::WaylandWindowExt;
 mod application;
 mod background_effect;
 mod buffer;
@@ -620,9 +621,6 @@ impl Window {
             if let Some(registration) = &self.registration {
                 registration.mapped();
                 self.life.revisit.set(true);
-            }
-            if let Some(target) = &self.life.activation {
-                target.activation.apply(&self.surface);
             }
         }
     }

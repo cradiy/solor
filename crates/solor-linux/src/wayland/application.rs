@@ -1,6 +1,6 @@
 use super::{
     DamageAudit, Mapping, Wayland, Window, WindowView,
-    activation::{Activation, ActivationTarget},
+    activation::{Activation, ActivationTarget, WaylandWindowExt},
     buffer::PixelOrder,
     floating,
     parent::Toplevels,
@@ -335,6 +335,7 @@ pub(super) struct WindowLife {
     video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     blur: BlurRequests,
     pub(super) activation: Option<ActivationTarget>,
+    activation_source: Option<(Rc<Activation>, ObjectId)>,
     open: Cell<bool>,
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     state: Cell<Option<WindowState>>,
@@ -350,6 +351,7 @@ pub(super) struct WindowLife {
 impl WindowLife {
     fn new(
         activation: Option<ActivationTarget>,
+        activation_source: Option<(Rc<Activation>, ObjectId)>,
         revisit: Rc<Cell<bool>>,
         modal_parent: Weak<Self>,
         control: Option<&Binding>,
@@ -362,6 +364,7 @@ impl WindowLife {
                 None => BlurRequests::Local(Cell::default()),
             },
             activation,
+            activation_source,
             open: Cell::new(true),
             should_close: Default::default(),
             state: Default::default(),
@@ -440,12 +443,42 @@ impl WindowLife {
         }
     }
 
+    fn with_activation_target(&self, f: impl FnOnce(&ActivationTarget)) {
+        let modal = self.modal_activation_window();
+        if let Some(target) = &modal.as_deref().unwrap_or(self).activation {
+            f(target);
+        }
+    }
+
     pub(super) fn blocked(&self) -> bool {
         !self.modal_children.borrow().is_empty()
     }
 
     pub(super) fn take_pointer_cancel(&self) -> bool {
         self.cancel_pointer.replace(false)
+    }
+}
+
+impl WaylandWindowExt for WindowHandle {
+    fn request_activation_token(&self, reply: impl FnOnce(Option<String>) + 'static) {
+        let source = self.with_platform_window(|life: &WindowLife| life.activation_source.clone());
+        if let Some((activation, id)) = source.flatten() {
+            activation.request_token(&id, Box::new(reply));
+        } else {
+            reply(None);
+        }
+    }
+
+    fn activate_with_token(&self, token: String) {
+        if token.is_empty() || token.contains('\0') {
+            return;
+        }
+        self.with_platform_window(|life: &WindowLife| {
+            life.with_activation_target(|target| {
+                target.grant(token);
+                life.revisit.set(true);
+            });
+        });
     }
 }
 
@@ -490,10 +523,7 @@ impl PlatformWindow for WindowLife {
     }
 
     fn activate(&self) {
-        let modal = self.modal_activation_window();
-        if let Some(target) = &modal.as_deref().unwrap_or(self).activation {
-            target.request();
-        }
+        self.with_activation_target(ActivationTarget::request);
     }
 
     fn close(&self) {
@@ -825,6 +855,9 @@ impl WindowFactory {
         let globals = self.globals.as_ref().expect("live window factory");
         let life = WindowLife::new(
             activation,
+            self.activation
+                .as_ref()
+                .map(|activation| (activation.clone(), surface.id())),
             self.revisit.clone(),
             modal_parent,
             control.as_ref(),
@@ -1103,6 +1136,9 @@ impl EventLoop {
                     pointer::cancel_focus(&mut self.desktop.seats, &id, &mut window);
                     window.destroy();
                 }
+            }
+            if let Some(activation) = &self.desktop.activation {
+                activation.apply(&self.desktop);
             }
             self.desktop.sync_cursors(&self.windows.compositor, &qh);
             self.desktop.sync_text_inputs();

@@ -90,7 +90,7 @@ pub trait VideoOutput: Send + Sync {
 }
 
 /// Host-side lifecycle of a window on its event thread.
-pub trait PlatformWindow {
+pub trait PlatformWindow: std::any::Any {
     /// Returns true while the window accepts input and frame requests, including during startup.
     fn is_open(&self) -> bool;
     /// Native video output for this window's rendering device.
@@ -158,6 +158,15 @@ impl WindowHandle {
         if let Some(window) = self.0.upgrade().filter(|window| window.is_open()) {
             window.activate();
         }
+    }
+
+    /// Borrows the open native host for a platform-specific window extension.
+    /// Returns `None` for a closed window or a different host implementation.
+    pub fn with_platform_window<W: PlatformWindow, R>(&self, f: impl FnOnce(&W) -> R) -> Option<R> {
+        let window = self.0.upgrade().filter(|window| window.is_open())?;
+        (window.as_ref() as &dyn std::any::Any)
+            .downcast_ref()
+            .map(f)
     }
 
     /// Requests compositor blur behind these window-local rectangles. An empty slice clears it.

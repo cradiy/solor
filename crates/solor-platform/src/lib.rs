@@ -15,7 +15,7 @@ pub use solor::platform::{
     WindowBackground, WindowHandle, WindowOptions, WindowState,
 };
 #[cfg(target_os = "linux")]
-pub use solor_linux::{ApplicationSender, layer_shell, popup, session_lock};
+pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
 #[cfg(target_os = "macos")]
 pub use solor_macos::ApplicationSender;
 
