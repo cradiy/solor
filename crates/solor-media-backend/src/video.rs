@@ -596,8 +596,13 @@ impl Transport {
             SeekMode::Accurate => gst::SeekFlags::ACCURATE,
             SeekMode::Preview => gst::SeekFlags::KEY_UNIT,
         };
+        if !self.ended.load(Ordering::Acquire) {
+            return self.seek_at_rate(self.rate, time, flags);
+        }
+        self.pause()?;
         self.ended.store(false, Ordering::Release);
         self.seek_at_rate(self.rate, time, flags)
+            .inspect_err(|_| self.ended.store(true, Ordering::Release))
     }
 }
 
