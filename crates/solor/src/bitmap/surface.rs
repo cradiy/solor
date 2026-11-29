@@ -15,6 +15,12 @@ pub trait ImageSurface: Any + Send + Sync {
     fn dimensions(&self) -> DeviceSize;
     /// Shares a CPU copy of this snapshot, reading back from its device on demand.
     fn readback(&self) -> Result<&ImageAsset>;
+
+    /// Reads a reduced snapshot at the requested pixel size, if supported.
+    /// Each extent must be positive and at most the corresponding source extent.
+    fn readback_thumbnail(&self, _size: DeviceSize) -> Result<Option<ImageAsset>> {
+        Ok(None)
+    }
 }
 
 /// A shared drawable image in host or renderer memory.

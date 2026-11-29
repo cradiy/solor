@@ -12,6 +12,7 @@ pub struct WindowVideoOutput {
     device: wgpu::Device,
     queue: wgpu::Queue,
     modifiers: Arc<[u64]>,
+    thumbnail_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
     converters: Mutex<Vec<(ColorEncoding, Arc<Nv12Converter>)>>,
 }
 
@@ -29,6 +30,7 @@ impl WindowVideoOutput {
             queue,
             modifiers,
             converters: Mutex::default(),
+            thumbnail_pipeline: Arc::default(),
         }
     }
 }
@@ -104,6 +106,7 @@ impl VideoOutput for WindowVideoOutput {
             texture,
             device: self.device.clone(),
             queue: self.queue.clone(),
+            thumbnail_pipeline: self.thumbnail_pipeline.clone(),
             pixels: OnceLock::new(),
         })))
     }
@@ -114,6 +117,7 @@ pub(crate) struct WindowTexture {
     pub(crate) device: wgpu::Device,
     queue: wgpu::Queue,
     pixels: OnceLock<Result<ImageAsset, String>>,
+    thumbnail_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
 }
 
 impl ImageSurface for WindowTexture {
@@ -125,15 +129,76 @@ impl ImageSurface for WindowTexture {
     }
     fn readback(&self) -> Result<&ImageAsset> {
         self.pixels
-            .get_or_init(|| self.download().map_err(|e| format!("{e:#}")))
+            .get_or_init(|| {
+                self.download(self.dimensions())
+                    .map_err(|e| format!("{e:#}"))
+            })
             .as_ref()
             .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn readback_thumbnail(&self, size: DeviceSize) -> Result<Option<ImageAsset>> {
+        ensure!(
+            size.width > 0
+                && size.height > 0
+                && size.width <= self.texture.width()
+                && size.height <= self.texture.height(),
+            "invalid video thumbnail size"
+        );
+        self.download(size).map(Some)
     }
 }
 
 impl WindowTexture {
-    fn download(&self) -> Result<ImageAsset> {
-        let size = self.texture.size();
+    fn thumbnail(&self, encoder: &mut wgpu::CommandEncoder, size: wgpu::Extent3d) -> wgpu::Texture {
+        let pipeline = self.thumbnail_pipeline.get_or_init(|| {
+            let module = self
+                .device
+                .create_shader_module(wgpu::include_wgsl!("thumbnail.wgsl"));
+            self.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("Video thumbnail"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("thumbnail"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+        });
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Video thumbnail"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let source = self.texture.create_view(&Default::default());
+        let target = texture.create_view(&Default::default());
+        let entries = [(0, &source), (1, &target)].map(|(binding, view)| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Video thumbnail"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(size.width.div_ceil(8), size.height, 1);
+        texture
+    }
+
+    fn download(&self, target: DeviceSize) -> Result<ImageAsset> {
+        let size = wgpu::Extent3d {
+            width: target.width,
+            height: target.height,
+            depth_or_array_layers: 1,
+        };
         let row = size.width * 4;
         let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let bytes = u64::from(pitch) * u64::from(size.height);
@@ -148,8 +213,9 @@ impl WindowTexture {
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let thumbnail = (target != self.dimensions()).then(|| self.thumbnail(&mut encoder, size));
         encoder.copy_texture_to_buffer(
-            self.texture.as_image_copy(),
+            thumbnail.as_ref().unwrap_or(&self.texture).as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &staging,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -178,3 +244,7 @@ impl WindowTexture {
         ImageAsset::from_rgba8(size.width, size.height, pixels)
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/thumbnail.rs"]
+mod tests;

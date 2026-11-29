@@ -2,7 +2,7 @@ use super::{Shared, VideoSourceId};
 use image::{
     ExtendedColorType, ImageBuffer, ImageEncoder, Rgba, codecs::png::PngEncoder, imageops,
 };
-use solor::ImageAsset;
+use solor::{DisplayImage, raster::DeviceSize};
 use solor_media_core::{MediaArtwork, TrackMetadata};
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ pub(super) fn with_cover(
         status.playback.frame.clone()
     };
     if let Some(frame) = frame {
-        match frame.readback().and_then(encode) {
+        match encode(&frame) {
             Ok(cover) => Arc::make_mut(&mut tags).cover = Some(cover),
             Err(error) => log::warn!("Could not encode video cover: {error}"),
         }
@@ -33,19 +33,41 @@ pub(super) fn with_cover(
     tags
 }
 
-fn encode(frame: &ImageAsset) -> anyhow::Result<Box<[u8]>> {
+fn encode(frame: &DisplayImage) -> anyhow::Result<Box<[u8]>> {
     let size = frame.dimensions();
     let scale = (384.0 / f64::from(size.width.max(size.height))).min(1.0);
     let scaled = |n| (f64::from(n) * scale).round().max(1.0) as u32;
+    let target = DeviceSize {
+        width: scaled(size.width),
+        height: scaled(size.height),
+    };
+    let preview = match frame {
+        DisplayImage::Surface(surface) if target != size => surface.readback_thumbnail(target)?,
+        _ => None,
+    };
+    let image = match &preview {
+        Some(image) => {
+            anyhow::ensure!(
+                image.dimensions() == target,
+                "incorrect surface thumbnail dimensions"
+            );
+            image
+        }
+        None => frame.readback()?,
+    };
+    let size = image.dimensions();
     let pixels = ImageBuffer::<Rgba<u8>, _>::from_raw(
         size.width,
         size.height,
-        frame.pixels().as_flattened(),
+        image.pixels().as_flattened(),
     )
     .expect("ImageAsset has tightly packed RGBA pixels");
-    let mut thumbnail = imageops::thumbnail(&pixels, scaled(size.width), scaled(size.height));
-    for pixel in thumbnail.pixels_mut() {
-        let [r, g, b, a] = &mut pixel.0;
+    let mut thumbnail = if size == target {
+        pixels.to_vec()
+    } else {
+        imageops::thumbnail(&pixels, target.width, target.height).into_raw()
+    };
+    for [r, g, b, a] in thumbnail.as_chunks_mut::<4>().0 {
         if *a != 0 && *a != 255 {
             for channel in [r, g, b] {
                 *channel = ((u16::from(*channel) * 255 + u16::from(*a / 2)) / u16::from(*a))
@@ -56,8 +78,8 @@ fn encode(frame: &ImageAsset) -> anyhow::Result<Box<[u8]>> {
     let mut bytes = Vec::new();
     PngEncoder::new(&mut bytes).write_image(
         &thumbnail,
-        thumbnail.width(),
-        thumbnail.height(),
+        target.width,
+        target.height,
         ExtendedColorType::Rgba8,
     )?;
     Ok(bytes.into_boxed_slice())
