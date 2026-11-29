@@ -6,8 +6,9 @@ use std::io::{Error, Result};
 pub use swash::scale::image::Image as GlyphMask;
 use swash::{
     FontRef,
-    scale::{Render, ScaleContext, Source},
+    scale::{ScaleContext, outline::Outline},
 };
+use zeno::{Mask, Origin as MaskOrigin, Scratch, Vector};
 
 /// Identity of a rasterized outline at one device size and baseline phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,6 +27,8 @@ pub struct GlyphKey {
 #[derive(Default)]
 pub struct GlyphRasterizer {
     context: ScaleContext,
+    outline: Outline,
+    scratch: Scratch,
 }
 impl GlyphRasterizer {
     /// Visits glyphs in paint order with their device-space baseline and a mask producer
@@ -43,7 +46,6 @@ impl GlyphRasterizer {
         ) -> Result<()>,
     ) -> Result<()> {
         const Y_PHASES: i64 = 32;
-        let mut renderer = Render::new(&[Source::Outline]);
         let em = paragraph.style.size.get();
         let factor = scale.0 as f32;
         let device_em = em * factor;
@@ -99,16 +101,18 @@ impl GlyphRasterizer {
                     };
                     let mut rasterize = |mask: &mut GlyphMask| {
                         mask.clear();
-                        // Outline coordinates grow upward from the baseline.
-                        renderer.offset(swash::zeno::Vector::new(
-                            0.,
-                            -f32::from(y_phase) / Y_PHASES as f32,
-                        ));
-                        if renderer.render_into(&mut scaler, glyph.id, mask) {
-                            Ok(())
-                        } else {
-                            Err(Error::other("glyph outline unavailable"))
+                        if !scaler.scale_outline_into(glyph.id, &mut self.outline) {
+                            return Err(Error::other("glyph outline unavailable"));
                         }
+                        // Outline coordinates grow upward from the baseline.
+                        let offset = Vector::new(0., -f32::from(y_phase) / Y_PHASES as f32);
+                        mask.placement = Mask::with_scratch(self.outline.path(), &mut self.scratch)
+                            .origin(MaskOrigin::BottomLeft)
+                            .offset(offset)
+                            .render_offset(offset)
+                            .inspect(|format, w, h| mask.data.resize(format.buffer_size(w, h), 0))
+                            .render_into(&mut mask.data, None);
+                        Ok(())
                     };
                     visit(key, [glyph_x, baseline_y], &mut rasterize)?;
                 }

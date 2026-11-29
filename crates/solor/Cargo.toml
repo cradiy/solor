@@ -8,7 +8,7 @@ description = "Platform-independent Solor GUI framework"
 
 [features]
 svg-raster = ["dep:resvg"]
-glyph-raster = ["dep:swash"]
+glyph-raster = ["dep:swash", "dep:zeno"]
 shader = ["dep:solor-shader"]
 default = ["png", "jpeg"]
 image-full = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"]
@@ -26,7 +26,8 @@ layout-audit = []
 bytes.workspace = true
 solor-media-core.workspace = true
 resvg = { version = "=0.48.1", default-features = false, optional = true }
-swash = { version = "=0.2.10", optional = true }
+swash = { version = "=0.2.10", default-features = false, features = ["std", "scale"], optional = true }
+zeno = { version = "0.3.3", optional = true }
 solor-shader = { workspace = true, optional = true }
 event-listener = { version = "5.4", optional = true }
 url = { version = "2.5", optional = true }
