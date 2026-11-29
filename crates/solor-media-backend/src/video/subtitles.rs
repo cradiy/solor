@@ -2,6 +2,56 @@ use gst::prelude::*;
 use solor_media_core::{SubtitleCue, VideoEvent, VideoObserver};
 use std::sync::{Arc, Mutex};
 
+pub(super) fn orient_before_overlay(player: &gst::Element) {
+    player.connect("element-setup", false, |args| {
+        let element = args[1].get::<gst::Element>().ok()?;
+        if element.factory()?.name() == "subtitleoverlay"
+            && let Err(error) = insert_orientation_filter(&element)
+        {
+            gst::element_error!(
+                element,
+                gst::CoreError::Failed,
+                ("Preparing subtitle overlay: {error:#}")
+            );
+        }
+        None
+    });
+}
+
+fn insert_orientation_filter(overlay: &gst::Element) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let bin = overlay
+        .parent()
+        .and_downcast::<gst::Bin>()
+        .context("missing subtitle bin")?;
+    let input = overlay
+        .static_pad("video_sink")
+        .context("missing subtitle video input")?;
+    let upstream = input.peer().context("unlinked subtitle video input")?;
+    const FILTER: &str = "solor-subtitle-orientation";
+    if upstream
+        .parent_element()
+        .is_some_and(|element| element.name() == FILTER)
+    {
+        return Ok(());
+    }
+    // Normalize the video before the subtitle renderer lays out its glyphs. In auto
+    // mode videoflip also resets the orientation tag consumed by the frame sink.
+    let flip = gst::parse::bin_from_description_with_name(
+        "videoconvert ! videoflip video-direction=auto",
+        true,
+        FILTER,
+    )?;
+    let sink = flip.static_pad("sink").context("missing rotation input")?;
+    let src = flip.static_pad("src").context("missing rotation output")?;
+    bin.add(&flip)?;
+    upstream.unlink(&input)?;
+    upstream.link(&sink)?;
+    src.link(&input)?;
+    flip.sync_state_with_parent()?;
+    Ok(())
+}
+
 enum Selection {
     Automatic,
     Track(String),

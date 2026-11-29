@@ -134,9 +134,12 @@ impl SystemVideoBackend {
             .property("video-sink", &sink)
             .build()?;
         color::attach(&player);
-        let cues = self
-            .subtitle_cues
-            .then(|| subtitles::CueOutput::attach(&player, notify.clone()));
+        let cues = if self.subtitle_cues {
+            Some(subtitles::CueOutput::attach(&player, notify.clone()))
+        } else {
+            subtitles::orient_before_overlay(&player);
+            None
+        };
         #[cfg(feature = "network")]
         if let MediaSource::Url(request) = source
             && !request.headers().is_empty()
