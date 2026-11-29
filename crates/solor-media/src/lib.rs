@@ -20,7 +20,7 @@ mod video;
 #[cfg(feature = "video")]
 pub use solor_media_core::{
     SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
-    VideoSession,
+    VideoOpenCancellation, VideoSession,
 };
 #[cfg(feature = "video")]
 pub use video::{

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
 use solor_media_core::{
     MediaSource, PlaybackState, SeekMode, StreamInfo, TrackMetadata, VideoBackend, VideoEvent,
-    VideoObserver, VideoSession,
+    VideoObserver, VideoOpenCancellation, VideoSession,
 };
 use std::{
     sync::{
@@ -34,9 +34,33 @@ fn stream_interval(sample: &gst::Sample) -> Option<(gst::ClockTime, Option<gst::
 }
 
 enum Preroll {
+    Cancelled,
     Progress,
     Ready,
     Failed(gst::glib::Error),
+}
+
+fn wait_preroll(
+    ready: &std::sync::mpsc::Receiver<Preroll>,
+    transition: Result<gst::StateChangeSuccess, gst::StateChangeError>,
+) -> Result<()> {
+    ensure!(
+        !matches!(transition, Ok(gst::StateChangeSuccess::NoPreroll)),
+        "video source does not support paused preroll"
+    );
+    // The decoder can fail its state change before the bus reports why.
+    loop {
+        match ready.recv_timeout(Duration::from_secs(10)) {
+            Ok(Preroll::Cancelled) => anyhow::bail!("video opening cancelled"),
+            Ok(Preroll::Ready) => return Ok(()),
+            Ok(Preroll::Progress) => continue,
+            Ok(Preroll::Failed(error)) => return Err(error.into()),
+            Err(_) => {
+                transition?;
+                anyhow::bail!("timed out waiting for video preroll");
+            }
+        }
+    }
 }
 
 impl VideoBackend for SystemVideoBackend {
@@ -44,8 +68,9 @@ impl VideoBackend for SystemVideoBackend {
         &mut self,
         source: &MediaSource,
         notify: VideoObserver,
+        cancel: &VideoOpenCancellation,
     ) -> Result<Box<dyn VideoSession>> {
-        self.open_session(source, notify, &[], None)
+        self.open_session(source, notify, cancel, &[], None)
     }
 
     /// Offers the destination's NV12 modifiers to the decoder. Native frames arrive on
@@ -56,10 +81,11 @@ impl VideoBackend for SystemVideoBackend {
         &mut self,
         source: &MediaSource,
         notify: VideoObserver,
+        cancel: &VideoOpenCancellation,
         modifiers: &[u64],
         present: dma_buf::Presenter,
     ) -> Result<Box<dyn VideoSession>> {
-        self.open_session(source, notify, modifiers, Some(present))
+        self.open_session(source, notify, cancel, modifiers, Some(present))
     }
 }
 
@@ -68,6 +94,7 @@ impl SystemVideoBackend {
         &mut self,
         source: &MediaSource,
         notify: VideoObserver,
+        cancel: &VideoOpenCancellation,
         modifiers: &[u64],
         present: Option<dma_buf::Presenter>,
     ) -> Result<Box<dyn VideoSession>> {
@@ -142,6 +169,10 @@ impl SystemVideoBackend {
         let bus_output = output.clone();
         let transport = Arc::downgrade(&session.0);
         let (startup, ready) = std::sync::mpsc::channel();
+        let interrupt = startup.clone();
+        cancel.on_cancel(move || {
+            let _ = interrupt.send(Preroll::Cancelled);
+        });
         let preroll_percent = AtomicU8::new(0);
         bus.set_sync_handler(move |_, message| {
             let state = match message.view() {
@@ -258,25 +289,10 @@ impl SystemVideoBackend {
         {
             let mut transport = session.transport();
             let transition = transport.player.set_state(gst::State::Paused);
-            ensure!(
-                !matches!(transition, Ok(gst::StateChangeSuccess::NoPreroll)),
-                "video source does not support paused preroll"
-            );
-            // The decoder can fail its state change before the bus reports why.
-            loop {
-                match ready.recv_timeout(Duration::from_secs(10)) {
-                    Ok(Preroll::Ready) => break,
-                    Ok(Preroll::Progress) => continue,
-                    Ok(Preroll::Failed(error)) => return Err(error.into()),
-                    Err(_) => {
-                        transition?;
-                        anyhow::bail!("timed out waiting for video preroll");
-                    }
-                }
-            }
+            wait_preroll(&ready, transition)?;
             if output.rejected() {
                 transport
-                    .use_rgba(&output, true)
+                    .use_rgba(&output, Some(&ready))
                     .context("preparing RGBA video output")?;
             }
             ensure!(
@@ -443,13 +459,17 @@ impl Transport {
         Ok(())
     }
 
-    fn use_rgba(&mut self, output: &FrameOutput, opening: bool) -> Result<()> {
+    fn use_rgba(
+        &mut self,
+        output: &FrameOutput,
+        opening: Option<&std::sync::mpsc::Receiver<Preroll>>,
+    ) -> Result<()> {
         if self.rgba_only {
             return Ok(());
         }
         self.rgba_only = true;
         let caps = dma_buf::output_caps(&[]);
-        if !opening && !self.is_seekable() {
+        if opening.is_none() && !self.is_seekable() {
             // Reopening a sequential source would lose its place.
             output.using_rgba();
             self.sink.set_caps(Some(&caps));
@@ -463,7 +483,7 @@ impl Transport {
             );
             return Ok(());
         }
-        let position = if opening {
+        let position = if opening.is_some() {
             gst::ClockTime::ZERO
         } else {
             self.player
@@ -482,10 +502,21 @@ impl Transport {
         self.sink.set_caps(Some(&caps));
         let seek = position != gst::ClockTime::ZERO || self.rate != 1.;
         output.suppress_frames(seek);
-        self.player
-            .set_state(gst::State::Paused)
-            .context("restarting video pipeline")?;
-        self.wait_paused()?;
+        if let Some(ready) = opening {
+            // Discard messages from the native pipeline before starting the RGBA preroll.
+            for message in ready.try_iter() {
+                if matches!(message, Preroll::Cancelled) {
+                    anyhow::bail!("video opening cancelled");
+                }
+            }
+            let transition = self.player.set_state(gst::State::Paused);
+            wait_preroll(ready, transition)?;
+        } else {
+            self.player
+                .set_state(gst::State::Paused)
+                .context("restarting video pipeline")?;
+            self.wait_paused()?;
+        }
         if audio >= 0 && self.player.property::<i32>(AUDIO.current) != audio {
             self.player.set_property(AUDIO.current, audio);
         }

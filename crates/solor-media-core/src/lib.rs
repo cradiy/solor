@@ -27,5 +27,5 @@ mod video;
 #[cfg(feature = "video")]
 pub use video::{
     SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
-    VideoSession,
+    VideoOpenCancellation, VideoSession,
 };

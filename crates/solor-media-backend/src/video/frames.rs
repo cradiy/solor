@@ -77,7 +77,7 @@ impl FrameOutput {
             // State changes must run outside the streaming thread and serialize with seeks.
             sink.call_async(move |_| {
                 if let Some(transport) = output.transport.upgrade()
-                    && let Err(e) = transport.lock().unwrap().use_rgba(&output, false)
+                    && let Err(e) = transport.lock().unwrap().use_rgba(&output, None)
                 {
                     (output.notify)(VideoEvent::State(PlaybackState::Failed(format!(
                         "switching to RGBA: {e:#}"

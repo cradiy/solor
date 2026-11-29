@@ -2,7 +2,7 @@
 use anyhow::Result;
 use solor_media::{
     MediaSource, PlaybackState, SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
-    VideoPlayer, VideoSession,
+    VideoOpenCancellation, VideoPlayer, VideoSession,
 };
 use std::{sync::mpsc, time::Duration};
 
@@ -19,7 +19,12 @@ struct Backend(mpsc::SyncSender<(VideoObserver, mpsc::Receiver<Output>)>);
 struct Session(mpsc::Sender<Output>);
 
 impl VideoBackend for Backend {
-    fn open(&mut self, _: &MediaSource, notify: VideoObserver) -> Result<Box<dyn VideoSession>> {
+    fn open(
+        &mut self,
+        _: &MediaSource,
+        notify: VideoObserver,
+        _: &VideoOpenCancellation,
+    ) -> Result<Box<dyn VideoSession>> {
         let (output, gain) = mpsc::channel();
         self.0
             .send((notify, gain))
@@ -51,6 +56,56 @@ impl VideoSession for Session {
         self.0.send(Output::Seek(time, mode))?;
         Ok(())
     }
+}
+
+#[test]
+fn replacing_an_open_interrupts_preroll_even_with_a_full_command_queue() -> Result<()> {
+    struct DelayedBackend {
+        started: mpsc::Sender<()>,
+        register: mpsc::Receiver<()>,
+        next: Backend,
+    }
+    impl VideoBackend for DelayedBackend {
+        fn open(
+            &mut self,
+            source: &MediaSource,
+            notify: VideoObserver,
+            cancel: &VideoOpenCancellation,
+        ) -> Result<Box<dyn VideoSession>> {
+            if matches!(source, MediaSource::File(path) if path == std::path::Path::new("delayed"))
+            {
+                self.started.send(())?;
+                self.register.recv_timeout(Duration::from_secs(3))?;
+                let (wake, wait) = mpsc::channel();
+                cancel.on_cancel(move || {
+                    let _ = wake.send(());
+                });
+                wait.recv_timeout(Duration::from_secs(3))?;
+                anyhow::bail!("superseded");
+            }
+            self.next.open(source, notify, cancel)
+        }
+    }
+
+    let (started, pending) = mpsc::channel();
+    let (register, registration) = mpsc::channel();
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let player = VideoPlayer::new(DelayedBackend {
+        started,
+        register: registration,
+        next: Backend(opened),
+    })?;
+    let timeout = Duration::from_secs(2);
+    player.open("delayed")?;
+    pending.recv_timeout(timeout)?;
+    for _ in 0..32 {
+        player.next_frame()?;
+    }
+    player.open("latest")?;
+    register.send(())?;
+    let (_, output) = sessions.recv_timeout(timeout)?;
+    assert_eq!(output.recv_timeout(timeout)?, Output::Gain(1.0));
+    Ok(())
 }
 
 #[test]

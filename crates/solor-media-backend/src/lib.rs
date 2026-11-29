@@ -45,6 +45,7 @@ impl solor_media_core::VideoBackend for SystemVideoBackend {
         &mut self,
         _: &solor_media_core::MediaSource,
         _: solor_media_core::VideoObserver,
+        _: &solor_media_core::VideoOpenCancellation,
     ) -> anyhow::Result<Box<dyn solor_media_core::VideoSession>> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,

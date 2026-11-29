@@ -11,7 +11,7 @@ use futures_channel::oneshot;
 use solor::{AsyncContext, Context, DisplayImage, ImageAsset};
 use solor_media_core::{
     MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, SubtitleCue,
-    TrackMetadata, VideoBackend, VideoEvent, VideoSession,
+    TrackMetadata, VideoBackend, VideoEvent, VideoOpenCancellation, VideoSession,
 };
 use std::{
     collections::VecDeque,
@@ -100,6 +100,7 @@ struct Status {
     #[cfg(target_os = "linux")]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
     source: Option<Arc<MediaSource>>,
+    preparing: Option<Arc<VideoOpenCancellation>>,
     metadata: Arc<TrackMetadata>,
     controls_revision: u64,
     timeline_revision: u64,
@@ -212,6 +213,7 @@ impl Shared {
 }
 
 struct Opening {
+    cancel: Arc<VideoOpenCancellation>,
     source: Arc<MediaSource>,
     #[cfg(target_os = "linux")]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
@@ -246,7 +248,11 @@ impl Drop for Controller {
         let mut status = self.shared.status.lock().unwrap();
         status.closed = true;
         status.commands.clear();
+        let preparing = status.preparing.take();
         drop(status);
+        if let Some(pending) = preparing {
+            pending.cancel();
+        }
         self.shared.controls_changed.notify(usize::MAX);
         self.shared.ready.notify_one();
         self.shared.changed.notify(usize::MAX);
@@ -272,6 +278,7 @@ impl VideoPlayer {
                 #[cfg(target_os = "linux")]
                 output: None,
                 source: None,
+                preparing: None,
                 metadata: Default::default(),
                 controls_revision: 0,
                 timeline_revision: 0,
@@ -393,12 +400,15 @@ impl VideoPlayer {
         };
         let source = Arc::new(source);
         let id = VideoSourceId::new();
+        let cancel = Arc::<VideoOpenCancellation>::default();
         let opening = Opening {
+            cancel: cancel.clone(),
             source: source.clone(),
             #[cfg(target_os = "linux")]
             output: status.output.clone(),
         };
         self.send(&mut status, id, Command::Open(opening))?;
+        let previous = status.preparing.replace(cancel);
         status.source = Some(source);
         status.metadata = Default::default();
         status.clock_anchor = Duration::ZERO;
@@ -420,6 +430,9 @@ impl VideoPlayer {
             seekable: None,
         };
         self.0.shared.notify(status, Change::Controls);
+        if let Some(previous) = previous {
+            previous.cancel();
+        }
         Ok(())
     }
 
@@ -556,6 +569,9 @@ impl VideoPlayer {
                 .is_some_and(|worker| !worker.is_finished()),
             "video playback worker stopped"
         );
+        if matches!(command, Command::Open(_)) {
+            status.commands.clear();
+        }
         if matches!(command, Command::Seek(..))
             && let Some((source, tail @ Command::Seek(_, SeekMode::Preview))) =
                 status.commands.back_mut()
@@ -640,6 +656,7 @@ fn open_session(
         return backend.open_with_dma_buf(
             &opening.source,
             notify,
+            &opening.cancel,
             output.modifiers(),
             Arc::new(move |frame| {
                 let timestamp = frame.timestamp;
@@ -649,7 +666,7 @@ fn open_session(
             }),
         );
     }
-    backend.open(&opening.source, notify)
+    backend.open(&opening.source, notify, &opening.cancel)
 }
 
 fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
@@ -712,7 +729,15 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
         let result = match (command, session.as_mut()) {
             (Command::Open(opening), _) => {
                 drop(session.take());
-                open_session(&mut backend, opening, &shared, id).map(|mut opened| {
+                let result = open_session(&mut backend, opening, &shared, id);
+                {
+                    let mut status = shared.status.lock().unwrap();
+                    if status.closed || status.playback.source_id != Some(id) {
+                        continue;
+                    }
+                    status.preparing = None;
+                }
+                result.map(|mut opened| {
                     opened.set_volume(volume);
                     let duration = opened.duration();
                     let seekable = opened.is_seekable();
