@@ -6,6 +6,7 @@ mod edit;
 mod family;
 mod fonts;
 mod input;
+mod monospace;
 mod surrounding;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
@@ -270,6 +271,7 @@ pub struct Engine {
     recent_shapes: VecDeque<(Weak<Paragraph>, PreparedText)>,
     fonts: FontSystem,
     preferences: FamilyPreferences,
+    monospace: monospace::Coverage,
     faces: HashMap<(fontdb::ID, u16), FontFace>,
     ellipsis: &'static str,
     /// Cumulative request, cache and shaping counts.
@@ -336,6 +338,7 @@ impl Engine {
             fonts,
             preferences,
             recent_shapes: VecDeque::new(),
+            monospace: Default::default(),
             faces: HashMap::new(),
             ellipsis: if ellipsis { "…" } else { "..." },
             counts: Counts::default(),
@@ -416,9 +419,6 @@ impl Engine {
         fallbacks: &[FontFamily],
     ) {
         use unicode_segmentation::UnicodeSegmentation;
-        if fallbacks.is_empty() {
-            return;
-        }
         let fonts: Vec<_> = std::iter::once(primary.family)
             .chain(fallbacks.iter().map(|f| preferences.resolve(Some(f))))
             .filter_map(|family| {
@@ -577,7 +577,8 @@ impl Engine {
                 TextAlign::Justify => Some(Align::Justified),
             },
         );
-        if let Some(fallbacks) = paragraph.fallbacks.as_deref() {
+        let fallbacks = paragraph.fallbacks.as_deref().unwrap_or_default();
+        if !fallbacks.is_empty() {
             Self::apply_fallbacks(
                 &mut self.fonts,
                 &self.preferences,
@@ -585,6 +586,8 @@ impl Engine {
                 &attrs,
                 fallbacks,
             );
+        } else if family == cosmic_text::Family::Monospace {
+            self.monospace.apply(self.fonts.db(), &mut buffer, &attrs);
         }
         self.counts.shapes += 1;
         Ok(PreparedText { buffer, collapsed })
