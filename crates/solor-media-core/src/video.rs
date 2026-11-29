@@ -31,6 +31,8 @@ pub enum VideoEvent {
     Frame(VideoFrame),
     /// A timed text cue for application composition, or a reset on a discontinuity.
     Subtitle(Option<SubtitleCue>),
+    /// On-demand playback should wait below 100 percent and may resume at 100.
+    Buffering(u8),
     /// The session changed playback state.
     State(PlaybackState),
 }

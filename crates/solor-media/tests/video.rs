@@ -8,6 +8,8 @@ use std::{sync::mpsc, time::Duration};
 
 #[derive(Debug, PartialEq)]
 enum Output {
+    Play,
+    Pause,
     Gain(f32),
     Seek(Duration, SeekMode),
     NextFrame,
@@ -31,9 +33,11 @@ impl VideoSession for Session {
         let _ = self.0.send(Output::Gain(gain));
     }
     fn play(&mut self) -> Result<()> {
+        self.0.send(Output::Play)?;
         Ok(())
     }
     fn pause(&mut self) -> Result<()> {
+        self.0.send(Output::Pause)?;
         Ok(())
     }
     fn stop(&mut self) -> Result<()> {
@@ -47,6 +51,33 @@ impl VideoSession for Session {
         self.0.send(Output::Seek(time, mode))?;
         Ok(())
     }
+}
+
+#[test]
+fn pausing_during_a_refill_overrides_automatic_resume() -> Result<()> {
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let wait = Duration::from_secs(3);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let (notify, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(1.0));
+    notify(VideoEvent::Buffering(20));
+    player.play()?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Pause);
+    assert!(player.playback().play_requested);
+    notify(VideoEvent::Buffering(100));
+    assert_eq!(output.recv_timeout(wait)?, Output::Play);
+
+    notify(VideoEvent::Buffering(0));
+    assert_eq!(output.recv_timeout(wait)?, Output::Pause);
+    player.pause()?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Pause);
+    notify(VideoEvent::Buffering(100));
+    player.set_volume(0.5)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(0.5));
+    assert!(!player.playback().play_requested);
+    assert_eq!(player.playback().buffering_percent, None);
+    Ok(())
 }
 
 #[test]

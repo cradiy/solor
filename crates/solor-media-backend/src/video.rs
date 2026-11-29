@@ -13,12 +13,18 @@ use solor_media_core::{
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
 };
 
 use crate::SystemVideoBackend;
+
+enum Preroll {
+    Progress,
+    Ready,
+    Failed(gst::glib::Error),
+}
 
 impl VideoBackend for SystemVideoBackend {
     fn open(
@@ -97,14 +103,17 @@ impl SystemVideoBackend {
         {
             configure_http_source(&player, request.clone());
         }
+        let on_demand_url = matches!(source, MediaSource::Url(_));
         let bus = player.bus().context("missing video playback bus")?;
         let weak = player.downgrade();
         let ended = Arc::new(AtomicBool::new(false));
         let eos = ended.clone();
+        let play_requested = Arc::new(AtomicBool::new(false));
         let video_sink = sink.downgrade();
         let session = Session(Arc::new(Mutex::new(Transport {
             player,
             ended,
+            play_requested: play_requested.clone(),
             rate: 1.0,
             pending_audio: None,
             pending_subtitle: None,
@@ -118,7 +127,9 @@ impl SystemVideoBackend {
             Arc::downgrade(&session.0),
         ));
         let bus_output = output.clone();
-        let (startup, ready) = std::sync::mpsc::sync_channel(1);
+        let transport = Arc::downgrade(&session.0);
+        let (startup, ready) = std::sync::mpsc::channel();
+        let preroll_percent = AtomicU8::new(0);
         bus.set_sync_handler(move |_, message| {
             let state = match message.view() {
                 gst::MessageView::Error(error) => {
@@ -132,13 +143,43 @@ impl SystemVideoBackend {
                         && let Some(sink) = video_sink.upgrade()
                         && bus_output.request_rgba(&sink, None, &cause)
                     {
-                        let _ = startup.try_send(Ok(()));
+                        let _ = startup.send(Preroll::Ready);
                         return gst::BusSyncReply::Drop;
                     }
-                    let _ = startup.try_send(Err(cause.clone()));
+                    let _ = startup.send(Preroll::Failed(cause.clone()));
                     Some(PlaybackState::Failed(cause.to_string()))
                 }
+                gst::MessageView::Buffering(update)
+                    if on_demand_url && update.mode() != gst::BufferingMode::Live =>
+                {
+                    let percent = update.percent().clamp(0, 100) as u8;
+                    if preroll_percent.fetch_max(percent, Ordering::Relaxed) < percent {
+                        let _ = startup.send(Preroll::Progress);
+                    }
+                    notify(VideoEvent::Buffering(percent));
+                    None
+                }
                 gst::MessageView::Eos(_) => Some(PlaybackState::Ended),
+                gst::MessageView::ClockLost(_) if play_requested.load(Ordering::Acquire) => {
+                    if let Some(player) = weak.upgrade() {
+                        let transport = transport.clone();
+                        // The posting thread may hold a streaming lock needed by set_state.
+                        player.call_async(move |player| {
+                            let Some(transport) = transport.upgrade() else {
+                                return;
+                            };
+                            let result = transport.lock().unwrap().recover_clock();
+                            if let Err(error) = result {
+                                gst::element_error!(
+                                    player,
+                                    gst::CoreError::Clock,
+                                    ("Could not recover playback clock: {error:#}")
+                                );
+                            }
+                        });
+                    }
+                    None
+                }
                 gst::MessageView::StepDone(done)
                     if video_sink
                         .upgrade()
@@ -153,8 +194,11 @@ impl SystemVideoBackend {
                         .is_some_and(|p| message.src() == Some(p.upcast_ref())) =>
                 {
                     match change.current() {
-                        gst::State::Paused if !eos.load(Ordering::Acquire) => {
-                            let _ = startup.try_send(Ok(()));
+                        gst::State::Paused
+                            if !play_requested.load(Ordering::Acquire)
+                                && !eos.load(Ordering::Acquire) =>
+                        {
+                            let _ = startup.send(Preroll::Ready);
                             Some(PlaybackState::Paused)
                         }
                         gst::State::Playing => Some(PlaybackState::Playing),
@@ -164,6 +208,9 @@ impl SystemVideoBackend {
                 _ => None,
             };
             if let Some(state) = state {
+                if matches!(state, PlaybackState::Ended | PlaybackState::Failed(_)) {
+                    play_requested.store(false, Ordering::Release);
+                }
                 if state == PlaybackState::Ended {
                     eos.store(true, Ordering::Release);
                 }
@@ -203,11 +250,15 @@ impl SystemVideoBackend {
                 "video source does not support paused preroll"
             );
             // The decoder can fail its state change before the bus reports why.
-            match ready.recv_timeout(Duration::from_secs(10)) {
-                Ok(result) => result?,
-                Err(_) => {
-                    transition?;
-                    anyhow::bail!("timed out waiting for video preroll");
+            loop {
+                match ready.recv_timeout(Duration::from_secs(10)) {
+                    Ok(Preroll::Ready) => break,
+                    Ok(Preroll::Progress) => continue,
+                    Ok(Preroll::Failed(error)) => return Err(error.into()),
+                    Err(_) => {
+                        transition?;
+                        anyhow::bail!("timed out waiting for video preroll");
+                    }
                 }
             }
             if output.rejected() {
@@ -353,19 +404,37 @@ struct Transport {
     pending_subtitle: Option<String>,
     cues: Option<Arc<subtitles::CueOutput>>,
     ended: Arc<AtomicBool>,
+    play_requested: Arc<AtomicBool>,
 }
 
 impl Transport {
+    fn recover_clock(&self) -> Result<()> {
+        if self.play_requested.load(Ordering::Acquire) {
+            self.player
+                .set_state(gst::State::Paused)
+                .context("pausing to reselect the clock")?;
+            self.resume_if_requested()
+                .context("resuming with a new clock")?;
+        }
+        Ok(())
+    }
+
+    fn resume_if_requested(&self) -> Result<()> {
+        if self.play_requested.load(Ordering::Acquire) {
+            self.player
+                .set_state(gst::State::Playing)
+                .inspect_err(|_| {
+                    self.play_requested.store(false, Ordering::Release);
+                })?;
+        }
+        Ok(())
+    }
+
     fn use_rgba(&mut self, output: &FrameOutput, opening: bool) -> Result<()> {
         if self.rgba_only {
             return Ok(());
         }
         self.rgba_only = true;
-        let pending = self.player.pending_state();
-        let running = !opening
-            && (pending == gst::State::Playing
-                || (pending == gst::State::VoidPending
-                    && self.player.current_state() == gst::State::Playing));
         let caps = dma_buf::output_caps(&[]);
         if !opening && !self.is_seekable() {
             // Reopening a sequential source would lose its place.
@@ -415,10 +484,7 @@ impl Transport {
             self.seek_at_rate(self.rate, position, gst::SeekFlags::ACCURATE)?;
             self.wait_paused()?;
         }
-        if running {
-            self.player.set_state(gst::State::Playing)?;
-        }
-        Ok(())
+        self.resume_if_requested()
     }
 
     fn subtitles_enabled(&self) -> bool {
@@ -472,6 +538,7 @@ impl Transport {
     }
 
     fn pause(&mut self) -> Result<()> {
+        self.play_requested.store(false, Ordering::Release);
         self.player.set_state(gst::State::Paused)?;
         Ok(())
     }
@@ -696,8 +763,8 @@ impl VideoSession for Session {
                 transport.ended.store(false, Ordering::Release);
             }
         }
-        transport.player.set_state(gst::State::Playing)?;
-        Ok(())
+        transport.play_requested.store(true, Ordering::Release);
+        transport.resume_if_requested()
     }
     fn pause(&mut self) -> Result<()> {
         self.transport().pause()
@@ -726,6 +793,7 @@ impl VideoSession for Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let mut transport = self.transport();
+        transport.play_requested.store(false, Ordering::Release);
         transport.rgba_only = true;
         let _ = transport.player.set_state(gst::State::Null);
     }

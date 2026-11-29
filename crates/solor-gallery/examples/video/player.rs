@@ -203,7 +203,7 @@ fn view(
             }
             cx.set(failed, error)?;
             cx.set(vacant, s.frame.is_none() && !error)?;
-            let running = s.state == PlaybackState::Playing;
+            let running = s.play_requested;
             cx.set(playing, running)?;
             cx.set(paused, !running)?;
             let label = match &s.state {
@@ -215,7 +215,13 @@ fn view(
                 PlaybackState::Stopped => "Stopped",
                 PlaybackState::Failed(message) => message,
             };
-            cx.set(status, label.into())?;
+            let label = match s.buffering_percent {
+                Some(percent) if running || s.state == PlaybackState::Loading => {
+                    format!("Buffering {percent}%").into()
+                }
+                _ => label.into(),
+            };
+            cx.set(status, label)?;
             let pos = if s.state == PlaybackState::Ended {
                 s.duration.or(s.timestamp)
             } else {

@@ -45,6 +45,10 @@ pub struct VideoPlayback {
     pub source_id: Option<VideoSourceId>,
     /// State reported by the selected session.
     pub state: PlaybackState,
+    /// Whether playback should run as soon as enough data is available.
+    pub play_requested: bool,
+    /// Current refill progress (0–99), or none when the source is ready or has no report.
+    pub buffering_percent: Option<u8>,
     /// Application cover selected for this opening.
     pub artwork: MediaArtwork,
     /// Media seconds per second of playback.
@@ -100,7 +104,6 @@ struct Status {
     controls_revision: u64,
     timeline_revision: u64,
     clock_anchor: Duration,
-    play_requested: bool,
     commands: VecDeque<(VideoSourceId, Command)>,
     revision: u64,
     closed: bool,
@@ -115,7 +118,7 @@ struct Shared {
 }
 
 enum Change {
-    Frame,
+    Presentation,
     Controls,
 }
 
@@ -140,13 +143,35 @@ impl Shared {
                     return false;
                 }
                 if matches!(state, PlaybackState::Ended | PlaybackState::Failed(_)) {
-                    status.play_requested = false;
+                    status.playback.play_requested = false;
                     status.playback.cue = None;
+                    status.playback.buffering_percent = None;
                 }
                 status.playback.state = state;
                 true
             }),
-            VideoEvent::Subtitle(cue) => self.update(id, Change::Frame, |status| {
+            VideoEvent::Buffering(percent) => self.update(id, Change::Presentation, |status| {
+                let progress = (percent < 100).then_some(percent);
+                let previous = status.playback.buffering_percent;
+                if progress == previous
+                    || (status.playback.state == PlaybackState::Ended
+                        && !status.playback.play_requested)
+                {
+                    return false;
+                }
+                status.playback.buffering_percent = progress;
+                if status.playback.play_requested
+                    && previous.is_some() != progress.is_some()
+                    && !status.commands.iter().any(|(source, cmd)| {
+                        *source == id && matches!(cmd, Command::ApplyBuffering)
+                    })
+                {
+                    status.commands.push_back((id, Command::ApplyBuffering));
+                    self.ready.notify_one();
+                }
+                true
+            }),
+            VideoEvent::Subtitle(cue) => self.update(id, Change::Presentation, |status| {
                 if status.playback.cue == cue {
                     return false;
                 }
@@ -166,7 +191,7 @@ impl Shared {
     }
 
     fn present(&self, id: VideoSourceId, image: DisplayImage, timestamp: Option<Duration>) {
-        self.update(id, Change::Frame, |status| {
+        self.update(id, Change::Presentation, |status| {
             status.playback.frame = Some(image);
             status.playback.timestamp = timestamp;
             true
@@ -203,6 +228,7 @@ enum Command {
     Play,
     Pause,
     Toggle,
+    ApplyBuffering,
     Stop,
     Timeline(futures_channel::oneshot::Sender<Option<PlaybackTimeline>>),
     NextFrame,
@@ -250,7 +276,6 @@ impl VideoPlayer {
                 controls_revision: 0,
                 timeline_revision: 0,
                 clock_anchor: Duration::ZERO,
-                play_requested: false,
                 commands: VecDeque::new(),
                 revision: 0,
                 closed: false,
@@ -258,6 +283,8 @@ impl VideoPlayer {
                     source_id: None,
                     artwork: MediaArtwork::Automatic,
                     state: PlaybackState::Idle,
+                    play_requested: false,
+                    buffering_percent: None,
                     rate: 1.0,
                     rate_range: 1.0..=1.0,
                     volume: 1.0,
@@ -376,11 +403,12 @@ impl VideoPlayer {
         status.metadata = Default::default();
         status.clock_anchor = Duration::ZERO;
         status.timeline_revision = 0;
-        status.play_requested = false;
         status.playback = VideoPlayback {
             source_id: Some(id),
             artwork,
             state: PlaybackState::Loading,
+            play_requested: false,
+            buffering_percent: None,
             rate: 1.0,
             rate_range: 1.0..=1.0,
             volume: status.playback.volume,
@@ -627,7 +655,7 @@ fn open_session(
 fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
     let mut session: Option<Box<dyn VideoSession>> = None;
     loop {
-        let (id, command, volume, play_requested, replay) = {
+        let (id, command, volume, should_play, replay) = {
             let status = shared.status.lock().unwrap();
             let mut status = shared
                 .ready
@@ -645,11 +673,12 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
             {
                 continue;
             }
+            let was_requested = status.playback.play_requested;
             match command {
-                Command::Play => status.play_requested = true,
-                Command::Toggle => status.play_requested = !status.play_requested,
+                Command::Play => status.playback.play_requested = true,
+                Command::Toggle => status.playback.play_requested = !status.playback.play_requested,
                 Command::Pause | Command::Stop | Command::NextFrame => {
-                    status.play_requested = false
+                    status.playback.play_requested = false
                 }
                 Command::Seek(ref mut target, _)
                     if let Some(duration) = status.playback.duration =>
@@ -659,15 +688,18 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                 _ => {}
             }
             let replay = matches!(command, Command::Play | Command::Toggle)
-                && status.play_requested
+                && status.playback.play_requested
                 && status.playback.state == PlaybackState::Ended;
-            (
-                id,
-                command,
-                status.playback.effective_volume(),
-                status.play_requested,
-                replay,
-            )
+            if matches!(command, Command::ApplyBuffering) && !status.playback.play_requested {
+                continue;
+            }
+            let volume = status.playback.effective_volume();
+            let should_play =
+                status.playback.play_requested && status.playback.buffering_percent.is_none();
+            if was_requested != status.playback.play_requested {
+                shared.notify(status, Change::Presentation);
+            }
+            (id, command, volume, should_play, replay)
         };
         let jump = match &command {
             Command::Seek(t, SeekMode::Accurate) => Some(Some(*t)),
@@ -746,10 +778,16 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                 s.set_volume(volume);
                 Ok(())
             }
-            (Command::Play, Some(s)) => s.play(),
-            (Command::Toggle, Some(s)) if play_requested => s.play(),
-            (Command::Toggle, Some(s)) => s.pause(),
-            (Command::Pause, Some(s)) => s.pause(),
+            (
+                Command::Play | Command::Toggle | Command::ApplyBuffering | Command::Pause,
+                Some(s),
+            ) => {
+                if should_play {
+                    s.play()
+                } else {
+                    s.pause()
+                }
+            }
             (Command::Stop, Some(s)) => s.stop(),
             (Command::Timeline(reply), Some(s)) => {
                 let position = s.position();
