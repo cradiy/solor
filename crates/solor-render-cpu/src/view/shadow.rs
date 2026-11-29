@@ -1,5 +1,5 @@
 //! Scanline convolution of rounded boxes with a compact three-box blur kernel.
-use crate::pixels::{Clip, Surface, blend};
+use crate::pixels::{Clip, Surface, blend, blend_solid_span};
 use solor::raster::{BoxShadowGeometry, RoundedBox};
 
 type Span = (f64, f64);
@@ -10,6 +10,21 @@ fn overlap((a, b): Span, (c, d): Span) -> f64 {
 }
 
 pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Clip) {
+    // Every nonempty horizontal chord contains this interval. In the caster,
+    // allow room for the entire blur kernel on both sides of a pixel.
+    let chord = |shape: &RoundedBox| {
+        let [tl, tr, br, bl] = shape.corners;
+        (
+            shape.bounds[0] + tl[0].max(bl[0]),
+            shape.bounds[2] - tr[0].max(br[0]),
+        )
+    };
+    let base = chord(&geometry.base);
+    let caster = chord(&geometry.caster);
+    let margin = 1.5 * geometry.blur;
+    let uniform_left = base.0.max(caster.0 + margin).ceil() as i64;
+    let uniform_right = base.1.min(caster.1 - margin).floor() as i64;
+
     for y in clip.top..clip.bottom {
         let row = y as f64;
         let mut cuts = [
@@ -65,14 +80,26 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
         let row_start = 4 * (y as usize * stride + clip.left as usize);
         let row_end = row_start + 4 * (clip.right - clip.left) as usize;
         let pixels = surface.rgba[row_start..row_end].as_chunks_mut::<4>().0;
+        let alpha_at = |x: i64| {
+            let pixel = (x as f64, x as f64 + 1.);
+            let coverage: f64 = bands
+                .iter()
+                .map(|b| b.coverage(pixel, geometry.blur, geometry.inset))
+                .sum();
+            (coverage * 255.).round() as u8
+        };
         let mut run = |start: i64, end: i64| {
-            for x in start..end {
-                let pixel = (x as f64, x as f64 + 1.);
-                let coverage: f64 = bands
-                    .iter()
-                    .map(|b| b.coverage(pixel, geometry.blur, geometry.inset))
-                    .sum();
-                let alpha = (coverage * 255.).round() as u8;
+            if start >= end {
+                return;
+            }
+            let from = uniform_left.clamp(start, end);
+            let to = uniform_right.clamp(from, end);
+            if from < to {
+                let span = &mut pixels[(from - clip.left) as usize..(to - clip.left) as usize];
+                blend_solid_span(span, geometry.color, alpha_at(from));
+            }
+            for x in (start..from).chain(to..end) {
+                let alpha = alpha_at(x);
                 if alpha > 0 {
                     blend(&mut pixels[(x - clip.left) as usize], geometry.color, alpha);
                 }
@@ -81,7 +108,6 @@ pub(super) fn draw(geometry: &BoxShadowGeometry, surface: &mut Surface, clip: Cl
         // A rounded box is convex. Inside the common chord, even the full
         // blur footprint is inside the inset shadow's transparent hole.
         if geometry.inset {
-            let margin = 1.5 * geometry.blur;
             let upper = geometry.caster.span(row - margin).unwrap_or(EMPTY);
             let lower = geometry.caster.span(row + 1. + margin).unwrap_or(EMPTY);
             solid_left = upper.0.max(lower.0) + margin;

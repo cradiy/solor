@@ -106,3 +106,42 @@ fn moving_a_soft_shadow_repairs_its_tail_through_an_ancestor_clip() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn a_soft_shadow_along_the_top_edge_is_independent_of_distant_bottom_corners() -> Result<()> {
+    let size = Size {
+        width: px(180.),
+        height: px(180.),
+    };
+    let scale = RasterScale(1.5);
+    let render = |bottom_radius: f32, inset: bool| -> Result<Vec<u8>> {
+        let shadow = BoxShadow::new(px(1.5), px(2.25), solor::rgba(0x283e6580))
+            .spread(px(1.25))
+            .blur(px(8.5));
+        let mut window = CpuWindow::mount_with_background(
+            Ui::new(),
+            component(move |_| {
+                div().p(px(17.25)).bg(solor::rgba(0xef9e4440)).child(
+                    div()
+                        .size(px(140.))
+                        .rounded(px(5.))
+                        .rounded_tr(px(10.))
+                        .rounded_bl(px(bottom_radius))
+                        .rounded_br(px(bottom_radius))
+                        .shadow([if inset { shadow.inset() } else { shadow }]),
+                )
+            }),
+            solor::platform::WindowBackground::Transparent,
+        )?;
+        let frame = window.frame(size, scale)?;
+        // The blur kernel on these rows cannot reach either bottom corner.
+        Ok(frame.rgba[..60 * frame.size.width as usize * 4].to_vec())
+    };
+    for inset in [false, true] {
+        let round = render(70., inset)?;
+        let square = render(0., inset)?;
+        assert!(round.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 64));
+        assert_eq!(square, round);
+    }
+    Ok(())
+}
