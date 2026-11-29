@@ -20,7 +20,7 @@ pub use surrounding::SurroundingText;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::style::{FontFeature, TextAlign, TextAttributes, TextOverflow, WhiteSpace};
 use crate::{Pixels, SharedString, px};
@@ -183,7 +183,7 @@ pub struct Counts {
     pub requests: usize,
     /// Number of requests satisfied by cached paragraphs.
     pub hits: usize,
-    /// Number of shaping operations.
+    /// Number of fresh shaping buffers used to resolve paragraphs.
     pub shapes: usize,
 }
 
@@ -266,6 +266,8 @@ impl CollapsedText {
 
 /// Font matching and shaping shared between text nodes.
 pub struct Engine {
+    // Recent width probes share shaped lines without retaining a buffer for every label.
+    recent_shapes: VecDeque<(Weak<Paragraph>, PreparedText)>,
     fonts: FontSystem,
     preferences: FamilyPreferences,
     faces: HashMap<(fontdb::ID, u16), FontFace>,
@@ -333,6 +335,7 @@ impl Engine {
         Rc::new(RefCell::new(Self {
             fonts,
             preferences,
+            recent_shapes: VecDeque::new(),
             faces: HashMap::new(),
             ellipsis: if ellipsis { "…" } else { "..." },
             counts: Counts::default(),
@@ -516,14 +519,12 @@ impl Engine {
         Ok((glyphs, layout.w))
     }
 
-    fn shape(
+    fn prepare(
         &mut self,
         text: &SharedString,
         style: TextStyle,
         paragraph: &ParagraphStyle,
-        width: Option<Pixels>,
-        allow_notdef: bool,
-    ) -> Result<Cached> {
+    ) -> Result<PreparedText> {
         if self.fonts.db().is_empty() {
             return Err(LayoutError::Node("no fonts available"));
         }
@@ -544,24 +545,6 @@ impl Engine {
         } else {
             Wrap::WordOrGlyph
         });
-        if nowrap && width.is_some() {
-            let limit = EllipsizeHeightLimit::Lines(1);
-            buffer.set_ellipsize(match paragraph.overflow {
-                TextOverflow::Ellipsis => Ellipsize::End(limit),
-                TextOverflow::EllipsisStart => Ellipsize::Start(limit),
-                TextOverflow::EllipsisMiddle => Ellipsize::Middle(limit),
-                TextOverflow::Clip => Ellipsize::None,
-            });
-        }
-        let line_clamp = paragraph.line_clamp;
-        let mark_overflow =
-            !nowrap && paragraph.overflow == TextOverflow::Ellipsis && line_clamp.is_some();
-        // One line of lookahead distinguishes an exact fit from hidden content.
-        let height = line_clamp.map(|count| {
-            (count.get().saturating_add(usize::from(mark_overflow)) as f32)
-                * style.line_height.get()
-        });
-        buffer.set_size(width.map(Pixels::get), height);
         let family = self.preferences.resolve(paragraph.family.as_ref());
         let mut attrs = Attrs::new()
             .family(family)
@@ -603,9 +586,41 @@ impl Engine {
                 fallbacks,
             );
         }
+        self.counts.shapes += 1;
+        Ok(PreparedText { buffer, collapsed })
+    }
+
+    fn reflow(
+        &mut self,
+        prepared: &mut PreparedText,
+        text: &SharedString,
+        style: TextStyle,
+        paragraph: &ParagraphStyle,
+        width: Option<Pixels>,
+        allow_notdef: bool,
+    ) -> Result<Cached> {
+        let PreparedText { buffer, collapsed } = prepared;
+        let nowrap = matches!(paragraph.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
+        if nowrap {
+            let limit = EllipsizeHeightLimit::Lines(1);
+            buffer.set_ellipsize(match (width, paragraph.overflow) {
+                (Some(_), TextOverflow::Ellipsis) => Ellipsize::End(limit),
+                (Some(_), TextOverflow::EllipsisStart) => Ellipsize::Start(limit),
+                (Some(_), TextOverflow::EllipsisMiddle) => Ellipsize::Middle(limit),
+                _ => Ellipsize::None,
+            });
+        }
+        let line_clamp = paragraph.line_clamp;
+        let mark_overflow =
+            !nowrap && paragraph.overflow == TextOverflow::Ellipsis && line_clamp.is_some();
+        // One line of lookahead distinguishes an exact fit from hidden content.
+        let height = line_clamp.map(|count| {
+            (count.get().saturating_add(usize::from(mark_overflow)) as f32)
+                * style.line_height.get()
+        });
+        buffer.set_size(width.map(Pixels::get), height);
         buffer.shape_until_scroll(&mut self.fonts, false);
 
-        self.counts.shapes += 1;
         let mut faces = Vec::new();
         let mut lines = Vec::new();
         let mut content = Size::default();
@@ -622,7 +637,7 @@ impl Engine {
             let source_offset = |i: usize| collapsed.as_ref().map_or(i, |c| c.offsets[i]);
             let (glyphs, line_width) =
                 if mark_overflow && lines.len() + 1 == limit && runs.peek().is_some() {
-                    self.marked_run(&buffer, &mut faces, &run, allow_notdef, source_offset)?
+                    self.marked_run(buffer, &mut faces, &run, allow_notdef, source_offset)?
                 } else {
                     (
                         self.glyphs(&mut faces, run.glyphs.iter(), allow_notdef, source_offset)?,
@@ -662,6 +677,11 @@ impl Engine {
             }),
         })
     }
+}
+
+struct PreparedText {
+    buffer: Buffer,
+    collapsed: Option<CollapsedText>,
 }
 
 struct Cached {
@@ -815,7 +835,7 @@ impl Text {
         )
     }
 
-    /// Resolves a paragraph for the requested width, shaping on a cache miss.
+    /// Resolves a paragraph for the requested width, reusing recently shaped text across widths.
     pub fn resolve(&self, query: Query) -> Result<Rc<Paragraph>> {
         let width = match query {
             Query::Natural => None,
@@ -834,7 +854,22 @@ impl Text {
             engine.counts.hits += 1;
             return Ok(Rc::clone(&cached.paragraph));
         }
-        let shaped = engine.shape(
+        let reusable = cache.back().and_then(|last| {
+            let index = engine
+                .recent_shapes
+                .iter()
+                .position(|(key, _)| key.as_ptr() == Rc::as_ptr(&last.paragraph))?;
+            engine
+                .recent_shapes
+                .remove(index)
+                .map(|(_, prepared)| prepared)
+        });
+        let mut prepared = match reusable {
+            Some(prepared) => prepared,
+            None => engine.prepare(&self.content, self.style, &self.paragraph)?,
+        };
+        let shaped = engine.reflow(
+            &mut prepared,
             &self.content,
             self.style,
             &self.paragraph,
@@ -842,6 +877,14 @@ impl Text {
             self.input.is_some(),
         )?;
         if self.cache_enabled {
+            if !shaped.width_independent {
+                if engine.recent_shapes.len() == CACHE_SLOTS {
+                    engine.recent_shapes.pop_front();
+                }
+                engine
+                    .recent_shapes
+                    .push_back((Rc::downgrade(&shaped.paragraph), prepared));
+            }
             if cache.len() == CACHE_SLOTS {
                 cache.pop_front();
             }

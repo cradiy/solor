@@ -249,7 +249,7 @@ fn shared_source_across_nodes_and_widths() {
         assert_eq!(node.content().as_ptr(), source.as_ptr());
         [96, 240].map(|width| node.resolve(Query::Exact(px(width as f32))).unwrap())
     });
-    assert_eq!(engine.borrow().counts.shapes, 4);
+    assert_eq!(engine.borrow().counts.shapes, 2);
     for [narrow, wide] in &paragraphs {
         assert!(narrow.lines.len() > wide.lines.len());
         assert_eq!(narrow.text.as_ptr(), source.as_ptr());

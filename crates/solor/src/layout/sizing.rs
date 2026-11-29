@@ -170,7 +170,7 @@ pub(crate) struct FlexBasis {
 impl FlexBasis {
     pub(super) fn resolve(&self, mode: ItemQuery, parent: ContainingBlock) -> Result<ItemBasis> {
         Ok(match mode {
-            ItemQuery::Row(_) => ItemBasis::Width(border_extent(
+            ItemQuery::Row(_) | ItemQuery::RowBasis => ItemBasis::Width(border_extent(
                 Some(self.length),
                 parent.width,
                 self.extra.width,

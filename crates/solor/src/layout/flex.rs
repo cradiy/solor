@@ -341,7 +341,11 @@ impl<'a> LineItems<'a> {
         index: usize,
         mut measure: impl FnMut(usize, ItemQuery) -> Result<MeasuredItem>,
     ) -> Result<MeasuredItem> {
-        let mode = self.mode(None);
+        let mode = if self.available.is_some() && self.flex.direction.is_row() {
+            ItemQuery::RowBasis
+        } else {
+            self.mode(None)
+        };
         let item = measure(index, mode)?;
         let Some(available) = self.available else {
             return Ok(item);
@@ -389,8 +393,8 @@ impl<'a> LineItems<'a> {
                 spacing: line.spacing(remaining, self.flex.justify_content),
             });
         }
-        if let Some(plan) = &self.plan {
-            let used = match plan.allocation {
+        let used = if let Some(plan) = &self.plan {
+            match plan.allocation {
                 Allocation::Shrink(shrink) => shrink.extent(base, &item),
                 Allocation::Grow(unit) if unit > 0.0 && item.style.grow > 0.0 => {
                     let grown = f64::from(base) + unit * f64::from(item.style.grow);
@@ -401,13 +405,15 @@ impl<'a> LineItems<'a> {
                         as f32)
                 }
                 Allocation::Grow(_) => base,
-            };
-            if !used.is_extent() {
-                return Err(LayoutError::InvalidSize);
             }
-            if used != base {
-                return measure(index, self.mode(Some(used)));
-            }
+        } else {
+            base
+        };
+        if !used.is_extent() {
+            return Err(LayoutError::InvalidSize);
+        }
+        if used != base || item.basis_only {
+            return measure(index, self.mode(Some(used)));
         }
         Ok(item)
     }

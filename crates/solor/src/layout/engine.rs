@@ -502,6 +502,7 @@ pub(crate) struct MeasuredItem {
     pub(crate) style: FlexItemStyle,
     pub(super) main_limits: SizeRange,
     pub(super) shrink_inset: Pixels,
+    pub(super) basis_only: bool,
     height_limits: Option<AxisLimits>,
 }
 
@@ -523,6 +524,7 @@ pub enum ItemQuery {
     Direct,
     Stack,
     Row(Option<Pixels>),
+    RowBasis,
     Column(Align, Option<Pixels>),
 }
 
@@ -687,7 +689,7 @@ impl MeasureContext<'_, '_> {
             self.access.execute_child(id, |entry, access| {
                 let (main_limits, shrink_inset) =
                     match (entry.item_style.is_flexible(), mode, &entry.item_sizing) {
-                        (true, ItemQuery::Row(_), Some(s)) => (
+                        (true, ItemQuery::Row(_) | ItemQuery::RowBasis, Some(s)) => (
                             s.width.map(|w| (w, self.child_basis.width)),
                             s.shrink_inset.width,
                         ),
@@ -705,7 +707,7 @@ impl MeasureContext<'_, '_> {
                     shrink_inset,
                 ))
             })?;
-        let (metrics, margins) = result?;
+        let (metrics, margins, basis_only) = result?;
         let main_limits = match main_limits {
             Some((limits, basis)) => limits.resolve(basis)?,
             None => SizeRange::default(),
@@ -725,6 +727,7 @@ impl MeasureContext<'_, '_> {
             margins,
             style,
             height_limits,
+            basis_only,
             main_limits,
             shrink_inset,
         })
@@ -738,7 +741,7 @@ fn measure_item(
     basis: ContainingBlock,
     force: bool,
     mode: ItemQuery,
-) -> Result<(Metrics, Margins)> {
+) -> Result<(Metrics, Margins, bool)> {
     let (query, margins) = if !matches!(mode, ItemQuery::Direct) {
         let margins = entry.body.margins(match query {
             Query::Exact(width) => Some(width),
@@ -771,9 +774,35 @@ fn measure_item(
             None => ItemBasis::Preferred,
         },
     };
+    if let (ItemQuery::RowBasis, ItemBasis::Width(Some(width))) = (mode, item_basis) {
+        // A resolved border-box basis fully determines this allocation input.
+        let limits = entry
+            .item_sizing
+            .as_ref()
+            .and_then(|s| s.width)
+            .map(|axis| axis.resolve(basis.width))
+            .transpose()?
+            .unwrap_or_default();
+        let size = Size {
+            width: limits.clamp(width),
+            ..Size::default()
+        };
+        return Ok((
+            Metrics {
+                size,
+                baseline: None,
+            },
+            margins,
+            true,
+        ));
+    }
     let query = match item_basis {
         ItemBasis::Width(Some(width)) => Query::Exact(width),
-        _ if mode == ItemQuery::Row(None) && entry.item_style.shrink > 0.0 => Query::Natural,
+        _ if matches!(mode, ItemQuery::Row(None) | ItemQuery::RowBasis)
+            && entry.item_style.shrink > 0.0 =>
+        {
+            Query::Natural
+        }
         _ => query,
     };
     let input = MeasureInput {
@@ -815,9 +844,9 @@ fn measure_item(
                 force,
             )?;
         }
-        return Ok((metrics, margins));
+        return Ok((metrics, margins, false));
     }
-    Ok((measure(entry, access, input, force)?, margins))
+    Ok((measure(entry, access, input, force)?, margins, false))
 }
 
 fn measure(

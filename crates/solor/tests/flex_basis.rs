@@ -249,3 +249,46 @@ fn animated_content_box_padding_contributes_to_flex_basis_and_minimum_width() ->
     }
     Ok(())
 }
+
+#[test]
+fn wrapping_child_of_growing_pane_is_measured_at_allocated_width() -> Result<()> {
+    use solor::{
+        element,
+        layout::Query,
+        text::{Engine, Text, TextStyle},
+    };
+    let font = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
+    let engine = Engine::from_font(font.to_vec())?;
+    let source = "Audio settings and output device ".repeat(8);
+    let style = TextStyle::default();
+    let label = Text::new(engine.clone(), source.clone(), style, true)?;
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| {
+        div().flex_row().child(div().w(px(64.0))).child(
+            div()
+                .flex_1()
+                .min_w(px(80.0))
+                .items_stretch()
+                .p(px(4.0))
+                .child(element(label)),
+        )
+    }))?;
+    ui.layout(
+        view,
+        Size {
+            width: px(288.5),
+            height: px(240.0),
+        },
+    )?;
+    let counts = engine.borrow().counts;
+    assert_eq!(counts.requests - counts.hits, 1);
+    let pane = ui.children(view, ui.root(view)?)?.nth(1).unwrap();
+    let label = ui.children(view, pane)?.next().unwrap();
+    let bounds = ui.geometry(view, label).unwrap();
+    let query = Query::Exact(px(216.5));
+    let expected = Text::new(engine, source, style, false)?.resolve(query)?;
+    assert!(expected.lines.len() > 1);
+    assert_eq!(bounds.metrics, expected.metrics(query));
+    assert_eq!(bounds.content, expected.content);
+    Ok(())
+}
