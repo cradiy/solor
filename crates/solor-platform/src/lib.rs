@@ -3,6 +3,9 @@ use anyhow::Result;
 use solor::{Assets, Render, Ui};
 use solor_io::{FileHandle, IoExecutor, LocationHandle};
 
+mod logging;
+pub use logging::init_logging;
+
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(
@@ -20,22 +23,14 @@ pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, s
 #[cfg(target_os = "macos")]
 pub use solor_macos::ApplicationSender;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use solor_web::{WebView, init_web_logging, register_web_font, run_web};
+pub use solor_web::{WebView, register_web_font};
 
 /// Runs a single desktop window or mounts a view on the browser canvas.
 ///
-/// Window options apply on desktop. The browser page controls the canvas size
-/// and document title.
+/// The browser uses the title and background from `options`. The page controls
+/// the size of the canvas and the native window settings apply on desktop.
 pub fn run_window(options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    {
-        let _ = options;
-        run_web(ui, root).map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
-    }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    {
-        current_platform()?.run_window(options, ui, root)
-    }
+    current_platform()?.run_window(options, ui, root)
 }
 
 /// Opens the system file picker from a UI task. Cancelling returns `None`.
@@ -108,8 +103,8 @@ pub struct SystemPlatform {
     assets: Option<Assets>,
 }
 
-/// Selects the platform for this process. Returns an unsupported-platform error
-/// on targets without a window implementation.
+/// Selects the platform for this process, including the browser for a Web build.
+/// Returns an error on targets without a window implementation.
 pub fn current_platform() -> Result<SystemPlatform> {
     Ok(SystemPlatform {
         renderer: default_renderer(),
@@ -287,6 +282,7 @@ impl SystemPlatform {
     }
 
     /// Sets the allocation preference used when the first GPU window opens.
+    /// This applies to desktop GPU renderers.
     #[must_use]
     pub fn with_gpu_memory_policy(mut self, policy: GpuMemoryPolicy) -> Self {
         self.host.set_gpu_memory_policy(policy);
@@ -301,6 +297,7 @@ impl SystemPlatform {
 
     /// Calls the setup function once, then runs the windows together on the calling thread
     /// until all windows, application channels and session locks close.
+    /// For the browser's single canvas, use [`Self::run_window`] or [`Self::run_window_with`].
     pub fn run(&self, setup: impl FnOnce(Application) -> Result<()>) -> Result<()> {
         self.host.run(|windows| {
             setup(Application {
@@ -312,9 +309,40 @@ impl SystemPlatform {
     }
 
     /// Mounts the root and hands input, frame scheduling and presentation to the host.
-    /// On Linux this runs the event loop until the window closes.
+    /// On desktop this runs the event loop until the window closes. On Web this
+    /// returns after mounting on the page's canvas.
     pub fn run_window(&self, options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
-        self.run(|app| app.open_window(options, ui, root).map(drop))
+        self.run_window_with(options, ui, |_| root)
+    }
+
+    /// Builds the root once the host is ready. The factory receives the native
+    /// window handle on desktop or `None` for the browser canvas.
+    pub fn run_window_with<R: Render>(
+        &self,
+        options: WindowOptions<'_>,
+        ui: Ui,
+        root: impl FnOnce(Option<WindowHandle>) -> R,
+    ) -> Result<()> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            anyhow::ensure!(
+                options.renderer.unwrap_or(self.renderer) == Renderer::Cpu,
+                "Web windows currently require the CPU renderer"
+            );
+            anyhow::ensure!(
+                options.parent.is_none() && !options.modal,
+                "Web windows cannot have a native parent or be modal"
+            );
+            solor_web::run_web_with_options(options, configured_ui(ui, &self.assets), || root(None))
+                .map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            self.run(|app| {
+                app.open_window_with(options, ui, |window| root(Some(window)))
+                    .map(drop)
+            })
+        }
     }
 
     /// Runs a client-sized popup on the panel thread while the host dispatches its

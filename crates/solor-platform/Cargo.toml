@@ -15,6 +15,7 @@ shader = ["solor/shader", "solor-render-cpu/shader"]
 
 [dependencies]
 anyhow.workspace = true
+log.workspace = true
 solor.workspace = true
 solor-io.workspace = true
 

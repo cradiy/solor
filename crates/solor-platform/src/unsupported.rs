@@ -5,9 +5,14 @@ use solor::{Render, Ui};
 
 use super::{WindowHandle, WindowOptions};
 
-#[derive(Clone)]
-pub(super) enum Host {}
+pub(super) struct Host;
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(super) fn select() -> Result<Host> {
+    Ok(Host)
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(super) fn select() -> Result<Host> {
     Err(Error::new(
         ErrorKind::Unsupported,
@@ -19,7 +24,8 @@ pub(super) fn select() -> Result<Host> {
     .into())
 }
 
-pub(super) type Windows = Host;
+#[derive(Clone)]
+pub(super) enum Windows {}
 
 pub(super) fn open_window<R: Render>(
     _: super::Renderer,
@@ -31,20 +37,24 @@ pub(super) fn open_window<R: Render>(
     match *app {}
 }
 
-impl Host {
+impl Windows {
     pub(super) fn on_window_error(
         &self,
         _: impl Fn(WindowHandle, &anyhow::Error) + 'static,
     ) -> Result<()> {
         match *self {}
     }
+}
 
-    pub(super) fn set_gpu_memory_policy(&mut self, _: super::GpuMemoryPolicy) {
-        match *self {}
-    }
+impl Host {
+    pub(super) fn set_gpu_memory_policy(&mut self, _: super::GpuMemoryPolicy) {}
 
     pub(super) fn run(&self, _: impl FnOnce(Windows) -> Result<()>) -> Result<()> {
-        match *self {}
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "the application event loop is available on desktop; use run_window for Web",
+        )
+        .into())
     }
 }
 

@@ -16,13 +16,13 @@ pub use logging::init_web_logging;
 use solor::{
     Instant, Render, Ui,
     layout::{Origin, Size},
-    platform::{WindowEvent, WindowHandler},
+    platform::{WindowBackground, WindowEvent, WindowHandler, WindowOptions},
     px,
-    raster::RasterScale,
+    raster::{Clip, RasterFrame, RasterScale},
 };
 use solor_render_cpu::CpuWindow;
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::RefCell,
     rc::{Rc, Weak},
     sync::Arc,
     task::{Wake, Waker},
@@ -35,23 +35,50 @@ use web_sys::{
 type BrowserResult<T> = Result<T, JsValue>;
 
 thread_local! {
-    static PAGE_VIEW: OnceCell<WebView> = const { OnceCell::new() };
+    static PAGE_VIEW: RefCell<Option<WebView>> = const { RefCell::new(None) };
 }
 
 /// Mounts and retains the application's view on the canvas provided by `cargo solor run`.
 /// Call this from the application's entry point.
 pub fn run_web(ui: Ui, root: impl Render) -> BrowserResult<()> {
+    mount_page(None, WindowBackground::Opaque, ui, || root)
+}
+
+/// Mounts the page view with the application's title and background.
+pub fn run_web_with_options<R: Render>(
+    options: WindowOptions<'_>,
+    ui: Ui,
+    root: impl FnOnce() -> R,
+) -> BrowserResult<()> {
+    mount_page(Some(options.title), options.background, ui, root)
+}
+
+fn mount_page<R: Render>(
+    title: Option<&str>,
+    background: WindowBackground,
+    ui: Ui,
+    root: impl FnOnce() -> R,
+) -> BrowserResult<()> {
     PAGE_VIEW.with(|view| {
-        if view.get().is_some() {
+        let mut view = view
+            .try_borrow_mut()
+            .map_err(|_| JsError::new("a Solor page view is already mounting"))?;
+        if view.is_some() {
             return Err(JsError::new("a Solor page view is already mounted").into());
         }
-        let canvas = web_sys::window()
+        let document = web_sys::window()
             .and_then(|window| window.document())
-            .and_then(|document| document.get_element_by_id("solor-canvas"))
+            .ok_or_else(|| JsError::new("no browser document for the Solor page view"))?;
+        let canvas = document
+            .get_element_by_id("solor-canvas")
             .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok())
             .ok_or_else(|| JsError::new("the page requires a canvas with id solor-canvas"))?;
-        view.set(WebView::mount(canvas, ui, root)?)
-            .map_err(|_| JsError::new("a Solor page view is already mounted").into())
+        let mounted = WebView::mount_with_background(canvas, ui, root(), background)?;
+        if let Some(title) = title {
+            document.set_title(title);
+        }
+        *view = Some(mounted);
+        Ok(())
     })
 }
 
@@ -68,7 +95,16 @@ pub struct WebView {
 impl WebView {
     /// Mounts `root` in an existing canvas. Set the canvas size through CSS.
     /// Retain the returned value for as long as the view should receive events.
-    pub fn mount(canvas: HtmlCanvasElement, mut ui: Ui, root: impl Render) -> BrowserResult<Self> {
+    pub fn mount(canvas: HtmlCanvasElement, ui: Ui, root: impl Render) -> BrowserResult<Self> {
+        Self::mount_with_background(canvas, ui, root, WindowBackground::Opaque)
+    }
+
+    fn mount_with_background(
+        canvas: HtmlCanvasElement,
+        mut ui: Ui,
+        root: impl Render,
+        background: WindowBackground,
+    ) -> BrowserResult<Self> {
         logging::install_default_logger();
         let window = canvas
             .owner_document()
@@ -80,7 +116,7 @@ impl WebView {
             .ok_or_else(|| JsError::new("canvas 2D context unavailable"))?;
         ui.use_missing_glyph_placeholders();
         ui.set_default_platform_text(Rc::new(text::BrowserText::new(&canvas)?));
-        let mounted = CpuWindow::mount(ui, root).map_err(js_error)?;
+        let mounted = CpuWindow::mount_with_background(ui, root, background).map_err(js_error)?;
         let ime = ime::Ime::new(&canvas)?;
         let (wake, wakes) = async_channel::bounded(1);
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));
@@ -98,6 +134,7 @@ impl WebView {
                 window,
                 canvas: canvas.clone(),
                 context,
+                transparent_pixels: (background == WindowBackground::Transparent).then(Vec::new),
                 mounted,
                 ime,
                 keyboard_focused: false,
@@ -245,6 +282,7 @@ struct State {
     window: web_sys::Window,
     canvas: HtmlCanvasElement,
     context: CanvasRenderingContext2d,
+    transparent_pixels: Option<Vec<u8>>,
     mounted: CpuWindow,
     ime: ime::Ime,
     keyboard_focused: bool,
@@ -349,21 +387,27 @@ impl State {
             self.canvas.set_height(frame.size.height);
         }
         if let Some(area) = frame.damage.bounds() {
-            let image = ImageData::new_with_u8_clamped_array_and_sh(
-                Clamped(frame.rgba),
-                frame.size.width,
-                frame.size.height,
-            )?;
-            self.context
-                .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
-                    &image,
-                    0.,
-                    0.,
-                    area.left as f64,
-                    area.top as f64,
-                    (area.right - area.left) as f64,
-                    (area.bottom - area.top) as f64,
+            if let Some(pixels) = &mut self.transparent_pixels {
+                let image = transparent_image_data(pixels, &frame, area)?;
+                self.context
+                    .put_image_data(&image, area.left as f64, area.top as f64)?;
+            } else {
+                let image = ImageData::new_with_u8_clamped_array_and_sh(
+                    Clamped(frame.rgba),
+                    frame.size.width,
+                    frame.size.height,
                 )?;
+                self.context
+                    .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
+                        &image,
+                        0.,
+                        0.,
+                        area.left as f64,
+                        area.top as f64,
+                        (area.right - area.left) as f64,
+                        (area.bottom - area.top) as f64,
+                    )?;
+            }
         }
         let request_callback = frame.request_callback;
         self.mounted.frame_submitted().map_err(js_error)?;
@@ -378,4 +422,31 @@ impl State {
         self.dirty |= self.mounted.event(event).map_err(js_error)?.redraw;
         self.schedule_redraw()
     }
+}
+
+fn transparent_image_data(
+    pixels: &mut Vec<u8>,
+    frame: &RasterFrame<'_>,
+    area: Clip,
+) -> BrowserResult<ImageData> {
+    let width = area.right.abs_diff(area.left) as u32;
+    let height = area.bottom.abs_diff(area.top) as u32;
+    let stride = frame.size.width as usize * 4;
+    let row_bytes = width as usize * 4;
+    pixels.clear();
+    pixels.reserve(row_bytes * height as usize);
+    for row in area.top as usize..area.bottom as usize {
+        let offset = row * stride + area.left as usize * 4;
+        pixels.extend_from_slice(&frame.rgba[offset..offset + row_bytes]);
+    }
+    // Solor raster frames use premultiplied alpha. ImageData takes straight alpha.
+    for [red, green, blue, alpha] in pixels.as_chunks_mut::<4>().0 {
+        if (1..u8::MAX).contains(alpha) {
+            let alpha = u16::from(*alpha);
+            for channel in [red, green, blue] {
+                *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha) as u8;
+            }
+        }
+    }
+    ImageData::new_with_u8_clamped_array_and_sh(Clamped(pixels), width, height)
 }

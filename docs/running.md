@@ -27,6 +27,23 @@ offers available platform and target combinations. Desktop runs on macOS and
 Linux with Wayland. Web availability in the menu is based on Solor
 dependencies. The selected program must support the Web target.
 
+## Logging
+
+Call `solor_platform::init_logging` before starting the UI to choose a log
+level and capture startup records. The same code writes to stderr on desktop
+and to DevTools Console on Web.
+
+```rust
+solor_platform::init_logging(log::LevelFilter::Debug)?;
+log::debug!("Starting the application");
+```
+
+The initializer returns an error if a logger is already installed and leaves
+that logger's filter intact. The Web host installs a default logger on mount
+if the application has not installed one. It enables `Debug` and above in
+development builds and `Info` and above in release builds. Enable Verbose in
+DevTools Console to see debug and trace output.
+
 ## Web
 
 Call `solor_platform::run_window` from an ordinary Rust `fn main()` to mount
@@ -42,6 +59,13 @@ fn main() -> anyhow::Result<()> {
     )
 }
 ```
+
+`current_platform()` and its `run_window` method also work on both targets.
+Use `SystemPlatform::run_window_with` to construct the root with an optional
+window handle. The factory receives `Some(handle)` on desktop and `None`
+in the browser. The browser uses the title and background from `WindowOptions`.
+CSS controls the canvas size. Web supports one CPU-rendered canvas. GPU,
+parented and modal windows require a desktop host.
 
 The runner builds the target, generates JavaScript and a page with a
 full-viewport canvas, and serves them on `127.0.0.1`. The default port is 8000.
@@ -61,7 +85,7 @@ and `--locked` requires the Cargo lockfile to stay unchanged.
 
 ## Browser host
 
-`run_web` retains the mounted view for the lifetime of the page. For an existing
+`run_window` retains the mounted view for the lifetime of the page. For an existing
 web page with its own canvas, use `solor_platform::WebView::mount(canvas, ui,
 root)` and keep the returned handle while the view is active. Set the canvas
 size through CSS. The host renders CPU pixels at the browser device scale,
@@ -104,13 +128,6 @@ the Solor caret delivers composition updates and commits to the currently
 focused editor. The view keeps one input proxy and clears its composition
 state when the editor session changes. Accessibility and GPU presentation
 require further host support.
-
-The Web host writes Rust `log` records to the browser console. Development
-builds enable debug records and release builds enable info and above. Enable
-the browser's verbose console messages to see debug and trace output. Call
-`solor_platform::init_web_logging` before mounting to select a filter and
-capture startup records. An application logger that was already installed
-takes precedence.
 
 The Gallery `web_canvas` example exercises pointer input and an asynchronous
 signal update.
