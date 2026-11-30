@@ -17,7 +17,7 @@ use web_sys::{
 
 // Wheel events have no pointer ID. Use the same identity for all mouse samples
 // from the browser's single cursor, outside the range of DOM pointer IDs.
-const MOUSE: PointerId = PointerId(u64::MAX);
+pub(super) const MOUSE: PointerId = PointerId(u64::MAX);
 const SCROLL_LINE_PIXELS: f64 = 20.;
 
 pub(super) fn listen(
@@ -168,6 +168,11 @@ impl State {
             _ => return Ok(()),
         };
         self.input_event(WindowEvent::Pointer(input))?;
+        if kind == PointerKind::Mouse {
+            self.cursor.inside = !matches!(input, PointerInput::Cancel(_) | PointerInput::Leave(_))
+                && mouse_inside_canvas(event, &rect);
+            self.sync_cursor()?;
+        }
         if name == "pointerdown" && button == PointerButton::Primary && event.is_trusted() {
             self.set_keyboard_focus(true)?;
             if self.mounted.text_input_session().is_some() {
@@ -205,8 +210,15 @@ impl State {
         {
             event.prevent_default();
         }
+        self.cursor.inside = mouse_inside_canvas(event, &rect);
+        self.sync_cursor()?;
         self.schedule_redraw()
     }
+}
+
+fn mouse_inside_canvas(event: &MouseEvent, rect: &DomRect) -> bool {
+    (rect.left()..rect.right()).contains(&f64::from(event.client_x()))
+        && (rect.top()..rect.bottom()).contains(&f64::from(event.client_y()))
 }
 
 fn mouse_sample(

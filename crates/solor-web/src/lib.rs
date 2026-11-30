@@ -3,6 +3,7 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
 mod clipboard;
+mod cursor;
 mod drop_files;
 mod font;
 mod ime;
@@ -137,6 +138,7 @@ impl WebView {
                 transparent_pixels: (background == WindowBackground::Transparent).then(Vec::new),
                 mounted,
                 ime,
+                cursor: cursor::MouseCursor::new(canvas.style()),
                 keyboard_focused: false,
                 waker,
                 frame_callback,
@@ -285,6 +287,7 @@ struct State {
     transparent_pixels: Option<Vec<u8>>,
     mounted: CpuWindow,
     ime: ime::Ime,
+    cursor: cursor::MouseCursor,
     keyboard_focused: bool,
     waker: Waker,
     frame_callback: Closure<dyn FnMut()>,
@@ -316,6 +319,7 @@ impl State {
 
     fn stop(&mut self) {
         self.stopped = true;
+        let _ = self.cursor.apply(None);
         if let Some(frame) = self.frame.take() {
             let _ = self.window.cancel_animation_frame(frame);
         }
@@ -411,6 +415,7 @@ impl State {
         }
         let request_callback = frame.request_callback;
         self.mounted.frame_submitted().map_err(js_error)?;
+        self.sync_cursor()?;
         self.update_file_drop_hover()?;
         if request_callback {
             self.request_frame()?;
