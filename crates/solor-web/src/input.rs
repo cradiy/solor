@@ -11,7 +11,8 @@ use solor::{
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{
-    DomRect, Event, HtmlCanvasElement, KeyboardEvent, MouseEvent, PointerEvent, WheelEvent,
+    DomRect, Event, FocusEvent, HtmlCanvasElement, KeyboardEvent, MouseEvent, PointerEvent,
+    WheelEvent,
 };
 
 // Wheel events have no pointer ID. Use the same identity for all mouse samples
@@ -48,26 +49,35 @@ pub(super) fn listen(
     });
     listeners.push(Listener::new(canvas.as_ref(), "wheel", wheel)?);
 
-    for (name, key_state) in [("keydown", KeyState::Down), ("keyup", KeyState::Up)] {
-        let state = Rc::downgrade(state);
-        let callback = Closure::new(move |event: Event| {
-            if let Some(event) = event.dyn_ref::<KeyboardEvent>() {
-                dispatch(&state, |state| state.key(key_state, event));
-            }
-        });
-        listeners.push(Listener::new(canvas.as_ref(), name, callback)?);
+    let editor = state.borrow().ime.element.clone();
+    for target in [canvas.as_ref(), editor.as_ref()] {
+        for (name, key_state) in [("keydown", KeyState::Down), ("keyup", KeyState::Up)] {
+            let state = Rc::downgrade(state);
+            let callback = Closure::new(move |event: Event| {
+                if let Some(event) = event.dyn_ref::<KeyboardEvent>() {
+                    dispatch(&state, |state| state.key(key_state, event));
+                }
+            });
+            listeners.push(Listener::new(target, name, callback)?);
+        }
     }
 
     let window = state.borrow().window.clone();
-    for target in [canvas.as_ref(), window.as_ref()] {
+    for target in [canvas.as_ref(), editor.as_ref(), window.as_ref()] {
         for (name, focused) in [("focus", true), ("blur", false)] {
             let state = Rc::downgrade(state);
-            let callback = Closure::new(move |_: Event| {
+            let callback = Closure::new(move |event: Event| {
                 dispatch(&state, |state| {
                     if focused {
                         state.sync_keyboard_focus()
+                    } else if event
+                        .dyn_ref::<FocusEvent>()
+                        .and_then(FocusEvent::related_target)
+                        .is_some_and(|target| state.owns_focus_target(&target))
+                    {
+                        Ok(())
                     } else {
-                        state.input_event(WindowEvent::KeyboardFocus(false))
+                        state.set_keyboard_focus(false)
                     }
                 });
             });
@@ -81,13 +91,27 @@ impl State {
     pub(super) fn sync_keyboard_focus(&mut self) -> BrowserResult<()> {
         let active = self.canvas.owner_document().is_some_and(|document| {
             document.has_focus().unwrap_or(false)
-                && document.active_element().as_ref() == Some(self.canvas.as_ref())
+                && document
+                    .active_element()
+                    .is_some_and(|element| self.owns_focus_target(element.as_ref()))
         });
+        self.set_keyboard_focus(active)
+    }
+
+    fn set_keyboard_focus(&mut self, active: bool) -> BrowserResult<()> {
+        if self.keyboard_focused == active {
+            return Ok(());
+        }
+        self.keyboard_focused = active;
         self.input_event(WindowEvent::KeyboardFocus(active))
     }
 
+    fn owns_focus_target(&self, target: &web_sys::EventTarget) -> bool {
+        target == self.canvas.as_ref() || target == self.ime.element.as_ref()
+    }
+
     fn key(&mut self, state: KeyState, event: &KeyboardEvent) -> BrowserResult<()> {
-        if event.is_composing() {
+        if event.is_composing() || self.ime.is_composing() {
             return Ok(());
         }
         let value = event.key();
@@ -143,7 +167,16 @@ impl State {
             "pointerleave" => PointerInput::Leave(id),
             _ => return Ok(()),
         };
-        self.input_event(WindowEvent::Pointer(input))
+        self.input_event(WindowEvent::Pointer(input))?;
+        if name == "pointerdown" && button == PointerButton::Primary && event.is_trusted() {
+            self.set_keyboard_focus(true)?;
+            if self.mounted.text_input_session().is_some() {
+                // Keep the browser from moving focus back to the canvas after
+                // the input proxy has taken focus during this pointer gesture.
+                event.prevent_default();
+            }
+        }
+        Ok(())
     }
 
     fn wheel(&mut self, event: &WheelEvent) -> BrowserResult<()> {

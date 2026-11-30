@@ -3072,6 +3072,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "js-sys",
+ "log",
  "solor",
  "solor-io",
  "solor-render-cpu",

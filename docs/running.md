@@ -99,8 +99,18 @@ no local path.
 
 The browser routes plain-text copy, cut, and paste events to the focused
 Solor text field. Gallery's Typography specimen also handles typing and
-selection through its keyboard bindings. IME, accessibility, and GPU
-presentation require further host support.
+selection through its keyboard bindings. A native browser input anchored to
+the Solor caret delivers composition updates and commits to the currently
+focused editor. The view keeps one input proxy and clears its composition
+state when the editor session changes. Accessibility and GPU presentation
+require further host support.
+
+The Web host writes Rust `log` records to the browser console. Development
+builds enable debug records and release builds enable info and above. Enable
+the browser's verbose console messages to see debug and trace output. Call
+`solor_platform::init_web_logging` before mounting to select a filter and
+capture startup records. An application logger that was already installed
+takes precedence.
 
 The Gallery `web_canvas` example exercises pointer input and an asynchronous
 signal update.

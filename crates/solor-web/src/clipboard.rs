@@ -46,6 +46,9 @@ pub(super) fn listen(
 
 impl State {
     fn clipboard(&mut self, name: &str, event: &ClipboardEvent) -> BrowserResult<()> {
+        if self.ime.is_composing() {
+            return Ok(());
+        }
         let Some(data) = event.clipboard_data() else {
             return Ok(());
         };

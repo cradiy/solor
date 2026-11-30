@@ -5,10 +5,13 @@
 mod clipboard;
 mod drop_files;
 mod font;
+mod ime;
 mod input;
+mod logging;
 mod text;
 
 pub use font::register_web_font;
+pub use logging::init_web_logging;
 
 use solor::{
     Render, Ui,
@@ -67,6 +70,7 @@ impl WebView {
     /// Mounts `root` in an existing canvas. Set the canvas size through CSS.
     /// Retain the returned value for as long as the view should receive events.
     pub fn mount(canvas: HtmlCanvasElement, mut ui: Ui, root: impl Render) -> BrowserResult<Self> {
+        logging::install_default_logger();
         let window = canvas
             .owner_document()
             .and_then(|document| document.default_view())
@@ -78,6 +82,7 @@ impl WebView {
         ui.use_missing_glyph_placeholders();
         ui.set_default_platform_text(Rc::new(text::BrowserText::new(&canvas)?));
         let mounted = CpuWindow::mount(ui, root).map_err(js_error)?;
+        let ime = ime::Ime::new(&canvas)?;
         let (wake, wakes) = async_channel::bounded(1);
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));
         let state = Rc::new_cyclic(|state: &Weak<RefCell<State>>| {
@@ -95,6 +100,8 @@ impl WebView {
                 canvas: canvas.clone(),
                 context,
                 mounted,
+                ime,
+                keyboard_focused: false,
                 waker,
                 frame_callback,
                 timer_callback,
@@ -109,6 +116,7 @@ impl WebView {
         });
 
         let mut listeners = input::listen(&canvas, &state)?;
+        ime::listen(&state, &mut listeners)?;
         clipboard::listen(&canvas, &state, &mut listeners)?;
         drop_files::listen(&canvas, &state, &mut listeners)?;
 
@@ -132,10 +140,18 @@ impl WebView {
             listeners,
             added_tab_index: false,
         };
-        view.state.borrow_mut().sync_keyboard_focus()?;
         if !canvas.has_attribute("tabindex") {
             canvas.set_tab_index(0);
             view.added_tab_index = true;
+        }
+        let focus = {
+            let mut state = view.state.borrow_mut();
+            state.sync_keyboard_focus()?;
+            state.request_frame()?;
+            state.sync_ime()
+        };
+        if let Some(focus) = focus {
+            focus.apply();
         }
         let state = Rc::downgrade(&view.state);
         wasm_bindgen_futures::spawn_local(async move {
@@ -206,14 +222,23 @@ impl Drop for Listener {
 }
 
 fn dispatch(state: &Weak<RefCell<State>>, action: impl FnOnce(&mut State) -> BrowserResult<()>) {
-    if let Some(state) = state.upgrade() {
+    let Some(state) = state.upgrade() else {
+        return;
+    };
+    let focus = {
         let mut state = state.borrow_mut();
-        if !state.stopped
-            && let Err(error) = action(&mut state)
-        {
+        if state.stopped {
+            return;
+        }
+        if let Err(error) = action(&mut state) {
             state.stop();
             web_sys::console::error_1(&error);
+            return;
         }
+        state.sync_ime()
+    };
+    if let Some(focus) = focus {
+        focus.apply();
     }
 }
 
@@ -222,6 +247,8 @@ struct State {
     canvas: HtmlCanvasElement,
     context: CanvasRenderingContext2d,
     mounted: CpuWindow,
+    ime: ime::Ime,
+    keyboard_focused: bool,
     waker: Waker,
     frame_callback: Closure<dyn FnMut()>,
     timer_callback: Closure<dyn FnMut()>,
@@ -306,6 +333,7 @@ impl State {
                 width: px(rect.width() as f32),
                 height: px(rect.height() as f32),
             })?;
+            self.position_ime(&rect)?;
         }
         self.schedule_redraw()
     }
