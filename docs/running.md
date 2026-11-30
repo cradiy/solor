@@ -75,6 +75,11 @@ Use `WindowOptions::renderer(Renderer::Cpu)` to select CPU explicitly. If the
 GPU device is lost after startup, reload the page to initialize it again.
 WebGPU requires a secure context, such as HTTPS or the runner's loopback URL.
 
+For CPU-only Web builds, enable `solor-platform`'s `shader` feature to use WGSL
+fills. WebGPU builds also include this CPU support for fallback. The CPU
+renderer uses its portable WGSL subset and runs shader sampling on the browser
+thread.
+
 For a runner session, `--renderer` selects Web and overrides the application's
 renderer preference at startup. The GPU option requires the `solor-platform`
 `gpu` feature and still falls back if the browser cannot initialize WebGPU.

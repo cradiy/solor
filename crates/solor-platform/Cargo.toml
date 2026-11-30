@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 gpu = ["solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu"]
-shader = ["solor/shader", "solor-render-cpu/shader"]
+shader = ["solor/shader", "solor-render-cpu/shader", "solor-web/shader"]
 
 [dependencies]
 anyhow.workspace = true
