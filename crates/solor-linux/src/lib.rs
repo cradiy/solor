@@ -9,5 +9,5 @@ mod portal;
 mod surface_control;
 mod wayland;
 pub use desktop_font::system_ui_font;
-pub use portal::{open_url, select_files};
+pub use portal::{open_url, select_files, select_save_path};
 pub use wayland::{ApplicationSender, Wayland, WaylandApplication, WaylandWindowExt, session_lock};

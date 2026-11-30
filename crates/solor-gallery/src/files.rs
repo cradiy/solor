@@ -2,10 +2,10 @@ use crate::{CITRON, INK, LINE, MUTED, activation_button, label, rule};
 use anyhow::Result;
 use solor::{
     AsyncContext, Div, IntoElement, ListScrollHandle, ScrollAlignment, SharedString, Signal,
-    Styled, component, div, layout::Origin, px, rgb, scrollbar, text, uniform_list,
+    Styled, component, div, layout::Origin, px, rgb, scrollbar, style::Cursor, text, uniform_list,
 };
 use solor_io::FileHandle;
-use solor_platform::{FilePickerOptions, pick_files};
+use solor_platform::{FilePickerOptions, export_file, pick_files};
 use std::{cell::Cell, io::ErrorKind, path::Path, rc::Rc};
 
 #[cfg(test)]
@@ -17,9 +17,34 @@ const READ_LIMIT: usize = 4 * 1024 * 1024;
 #[derive(Clone)]
 struct FileSelection {
     rows: Signal<Vec<(usize, FileHandle)>>,
+    export_availability: Signal<ExportAvailability>,
     summary: Signal<SharedString>,
     list: ListScrollHandle,
     revision: Rc<Cell<u64>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportAvailability {
+    Empty,
+    Ready,
+}
+
+impl From<ExportAvailability> for Cursor {
+    fn from(value: ExportAvailability) -> Self {
+        match value {
+            ExportAvailability::Empty => Self::Default,
+            ExportAvailability::Ready => Self::Pointer,
+        }
+    }
+}
+
+impl From<ExportAvailability> for f32 {
+    fn from(value: ExportAvailability) -> Self {
+        match value {
+            ExportAvailability::Empty => 0.55,
+            ExportAvailability::Ready => 1.,
+        }
+    }
 }
 
 impl FileSelection {
@@ -33,6 +58,7 @@ impl FileSelection {
         let revision = self.revision.get().wrapping_add(1);
         self.revision.set(revision);
         cx.set(self.rows, rows)?;
+        cx.set(self.export_availability, ExportAvailability::Ready)?;
         cx.set(
             self.summary,
             format!("{count} - Reading first file...").into(),
@@ -69,6 +95,7 @@ pub(super) fn file_drop() -> impl IntoElement {
     component(|cx| {
         let selection = FileSelection {
             rows: cx.signal(Vec::new()),
+            export_availability: cx.signal(ExportAvailability::Empty),
             summary: cx.signal(SharedString::from("0 files")),
             list: ListScrollHandle::new(),
             revision: Rc::new(Cell::new(0)),
@@ -78,6 +105,37 @@ pub(super) fn file_drop() -> impl IntoElement {
         let picker_selection = selection.clone();
         let drop_selection = selection.clone();
         let choosing = cx.signal(false);
+        let exporting = cx.signal(false);
+        let rows = selection.rows;
+        let export = activation_button(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .rounded_md()
+                .bg(rgb(0xe9ede3))
+                .opacity(selection.export_availability)
+                .child(label("Export list", 14., 20.)),
+            None,
+            move |cx| {
+                let files = cx.read(rows)?;
+                if files.is_empty() || *cx.read(exporting)? {
+                    return Ok(());
+                }
+                let mut contents = Vec::new();
+                for (_, file) in files {
+                    contents.extend_from_slice(file.name().to_string_lossy().as_bytes());
+                    contents.push(b'\n');
+                }
+                cx.set(exporting, true)?;
+                cx.spawn(move |cx| async move {
+                    let result = export_file("solor-files.txt", contents).await;
+                    cx.set(exporting, false)?;
+                    result.map(drop)
+                });
+                Ok(())
+            },
+        )
+        .cursor(selection.export_availability);
         let choose = activation_button(
             div()
                 .px(px(12.))
@@ -154,7 +212,7 @@ pub(super) fn file_drop() -> impl IntoElement {
                     .items_center()
                     .justify_between()
                     .child(label("Files", 33., 44.).letter_spacing(px(-1.3)))
-                    .child(choose),
+                    .child(div().flex_row().gap(px(8.)).child(export).child(choose)),
             )
             .child(target)
             .child(

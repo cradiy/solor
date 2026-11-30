@@ -3,7 +3,9 @@ use anyhow::Result;
 use solor::{Assets, Render, Ui};
 use solor_io::{FileHandle, IoExecutor, LocationHandle};
 
+mod file_export;
 mod logging;
+pub use file_export::export_file;
 pub use logging::init_logging;
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]

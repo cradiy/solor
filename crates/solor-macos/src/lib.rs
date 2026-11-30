@@ -10,7 +10,7 @@ mod display_link;
 mod events;
 mod file_picker;
 mod font;
-pub use file_picker::select_files;
+pub use file_picker::{select_files, select_save_path};
 #[cfg(feature = "gpu")]
 mod gpu;
 mod life;

@@ -120,3 +120,13 @@ writes, system locations, and persistent grants return `ErrorKind::Unsupported`.
 browser. `pick_directory` uses the native Linux and macOS pickers. Gallery uses
 these handles for selections and wraps dropped native paths in the same type.
 Its summary reads the first file with a 4 MiB limit and follows the latest selection.
+
+Use `solor_platform::export_file("report.txt", bytes).await` with an owned
+`Vec<u8>` and a suggested file name. The desktop save dialog chooses the
+destination. `true` means the file has been saved by atomic replacement and
+`false` means the dialog was cancelled.
+
+On Web, poll the future with the bytes ready during user activation. `true`
+means a browser download was requested. The browser controls the destination,
+completion and cancellation. Gallery's Files specimen exports the selected file
+names as a UTF-8 text file.

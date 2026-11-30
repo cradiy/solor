@@ -1,4 +1,4 @@
-use super::{FileHandle, FileSelection, Result};
+use super::{ExportAvailability, FileHandle, FileSelection, Result};
 use solor::{SharedString, Ui};
 use std::{
     path::Path,
@@ -20,6 +20,7 @@ fn the_latest_selection_keeps_its_rows_and_read_result() -> Result<()> {
     let mut ui = Ui::new();
     let selection = FileSelection {
         rows: ui.context().signal(Vec::new()),
+        export_availability: ui.context().signal(ExportAvailability::Empty),
         summary: ui.context().signal(SharedString::from("0 files")),
         list: Default::default(),
         revision: Default::default(),
@@ -52,6 +53,7 @@ fn the_latest_selection_keeps_its_rows_and_read_result() -> Result<()> {
     }
     let cx = ui.context();
     let rows = cx.read(selection.rows)?;
+    assert!(*cx.read(selection.export_availability)? == ExportAvailability::Ready);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1.path(), Some(file.as_path()));
     assert_eq!(

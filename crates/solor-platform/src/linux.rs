@@ -151,4 +151,4 @@ impl Host {
     }
 }
 
-pub(super) use solor_linux::{open_url, select_files};
+pub(super) use solor_linux::{open_url, select_files, select_save_path};

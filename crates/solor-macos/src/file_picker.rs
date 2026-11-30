@@ -3,12 +3,14 @@ use std::{cell::Cell, path::PathBuf};
 use anyhow::{Context, Result, ensure};
 use block2::RcBlock;
 use futures_channel::oneshot;
-use objc2_app_kit::{NSApplication, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
+use objc2_app_kit::{
+    NSApplication, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSSavePanel,
+};
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
 use solor::platform::FilePickerOptions;
 
-struct PendingPanel<'a>(Option<&'a NSOpenPanel>);
+struct PendingPanel<'a>(Option<&'a NSSavePanel>);
 
 impl Drop for PendingPanel<'_> {
     fn drop(&mut self) {
@@ -51,6 +53,34 @@ pub async fn select_files(options: FilePickerOptions, multiple: bool) -> Result<
             .collect::<Result<Vec<_>>>()?;
         panel.setAllowedContentTypes(&NSArray::from_retained_slice(&types));
     }
+    if !show_panel(mtm, &panel).await? {
+        return Ok(Vec::new());
+    }
+    let urls = panel.URLs();
+    (0..urls.count())
+        .map(|index| {
+            urls.objectAtIndex(index)
+                .to_file_path()
+                .context("file picker returned an invalid file URL")
+        })
+        .collect()
+}
+
+/// Opens an AppKit save dialog on the main thread. Cancelling returns `None`.
+pub async fn select_save_path(suggested_name: &str) -> Result<Option<PathBuf>> {
+    let mtm = MainThreadMarker::new().context("open the save dialog on the main thread")?;
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setNameFieldStringValue(&NSString::from_str(suggested_name));
+    if !show_panel(mtm, &panel).await? {
+        return Ok(None);
+    }
+    let path = panel.URL().and_then(|url| url.to_file_path());
+    Ok(Some(
+        path.context("save dialog returned an invalid file URL")?,
+    ))
+}
+
+async fn show_panel(mtm: MainThreadMarker, panel: &NSSavePanel) -> Result<bool> {
     let (tx, rx) = oneshot::channel();
     let tx = Cell::new(Some(tx));
     let completed = RcBlock::new(move |status| {
@@ -63,22 +93,15 @@ pub async fn select_files(options: FilePickerOptions, multiple: bool) -> Result<
     } else {
         panel.beginWithCompletionHandler(&completed);
     }
-    let mut pending = PendingPanel(Some(&panel));
+    let mut pending = PendingPanel(Some(panel));
     let status = rx.await?;
     pending.0 = None;
     if status == NSModalResponseCancel {
-        return Ok(Vec::new());
+        return Ok(false);
     }
     ensure!(
         status == NSModalResponseOK,
-        "file picker ended with response {status}"
+        "file dialog ended with response {status}"
     );
-    let urls = panel.URLs();
-    (0..urls.count())
-        .map(|index| {
-            urls.objectAtIndex(index)
-                .to_file_path()
-                .context("file picker returned an invalid file URL")
-        })
-        .collect()
+    Ok(true)
 }

@@ -23,6 +23,28 @@ pub async fn select_files(options: FilePickerOptions, multiple: bool) -> Result<
     on_portal_thread(move |conn, cancelled| open_files(conn, options, multiple, cancelled)).await
 }
 
+/// Opens the desktop portal's save dialog. Cancelling returns `None`.
+pub async fn select_save_path(suggested_name: &str) -> Result<Option<PathBuf>> {
+    ensure!(
+        !suggested_name.contains('\0'),
+        "the suggested name contains a NUL byte"
+    );
+    let name = suggested_name.to_owned();
+    on_portal_thread(move |conn, cancelled| {
+        let mut options = PropMap::new();
+        options.insert("current_name".into(), Variant(Box::new(name)));
+        let call = Message::new_method_call(PORTAL, DESKTOP_PATH, FILE_CHOOSER, "SaveFile")
+            .map_err(anyhow::Error::msg)?
+            .append3("", "Save File", options);
+        let Some(values) = request(conn, call, cancelled).context("open the system save dialog")?
+        else {
+            return Ok(None);
+        };
+        Ok(selected_paths(values, false)?.pop())
+    })
+    .await
+}
+
 /// Opens a URL with the default application through the desktop portal.
 pub async fn open_url(url: &str) -> Result<()> {
     let url = url.to_owned();
@@ -110,6 +132,10 @@ fn open_files(
     else {
         return Ok(Vec::new());
     };
+    selected_paths(values, multiple)
+}
+
+fn selected_paths(values: PropMap, multiple: bool) -> Result<Vec<PathBuf>> {
     let uris =
         prop_cast::<Vec<String>>(&values, "uris").context("file chooser returned no URI list")?;
     ensure!(

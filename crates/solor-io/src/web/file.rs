@@ -1,4 +1,4 @@
-use super::resource::BrowserResource;
+use super::resource::{BrowserResource, ObjectUrl};
 use crate::{FileHandle, FileMetadata, FileReader, PlatformFile, PlatformReader};
 use anyhow::{Result, anyhow};
 use futures::future::LocalBoxFuture;
@@ -7,12 +7,7 @@ use std::{io::SeekFrom, sync::Arc};
 #[derive(Debug)]
 struct FileResource {
     file: web_sys::File,
-    url: String,
-}
-impl Drop for FileResource {
-    fn drop(&mut self) {
-        let _ = web_sys::Url::revoke_object_url(&self.url);
-    }
+    _url: ObjectUrl,
 }
 #[derive(Debug)]
 struct BrowserFile {
@@ -114,11 +109,10 @@ impl PlatformReader for BrowserReader {
 /// Wraps a browser file and keeps its object URL valid while the handle or a reader exists.
 pub fn selected_file(file: web_sys::File) -> Result<FileHandle> {
     let name = file.name();
-    let url = web_sys::Url::create_object_url_with_blob(&file)
-        .map_err(|e| anyhow!("browser file URL: {e:?}"))?;
+    let url = ObjectUrl::new(&file).map_err(|e| anyhow!("browser file URL: {e:?}"))?;
     Ok(FileHandle::new(Arc::new(BrowserFile {
         name,
-        url: url.clone(),
-        resource: BrowserResource::new(FileResource { file, url }),
+        url: url.as_str().to_owned(),
+        resource: BrowserResource::new(FileResource { file, _url: url }),
     })))
 }
