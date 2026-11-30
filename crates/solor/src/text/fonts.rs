@@ -1,5 +1,6 @@
 //! Font discovery, registration and retained face data.
 use std::{
+    collections::HashSet,
     path::Path,
     sync::{
         Arc,
@@ -19,13 +20,14 @@ use super::{FontFamily, GenericFontFamily, family::FamilyPreferences};
 /// Font sources and preferences used when creating a UI or text engine.
 pub struct Fonts {
     pub(super) db: fontdb::Database,
+    pub(super) registered_families: HashSet<SharedString>,
     locale: String,
     preferences: FamilyPreferences,
-    system_fonts: bool,
+    pub(super) system_fonts: bool,
 }
 
 impl Fonts {
-    /// Discovers installed fonts in the directories supported by the host font database.
+    /// Uses host fonts alongside any fonts registered by the application.
     pub fn system() -> Self {
         let mut fonts = Self::empty();
         fonts.db.load_system_fonts();
@@ -37,6 +39,7 @@ impl Fonts {
     pub fn empty() -> Self {
         Self {
             db: fontdb::Database::new(),
+            registered_families: HashSet::new(),
             preferences: FamilyPreferences::default(),
             system_fonts: false,
             locale: sys_locale::get_locale().unwrap_or_else(|| "en-US".into()),
@@ -48,11 +51,19 @@ impl Fonts {
         let ids = self
             .db
             .load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
-        let face = ids
+        let family = ids
             .first()
             .and_then(|id| self.db.face(*id))
+            .and_then(|face| face.families.first())
+            .map(|(name, _)| SharedString::from(name.as_str()))
             .ok_or(LayoutError::Node("font contains no usable faces"))?;
-        Ok(face.families[0].0.as_str().into())
+        self.registered_families.extend(
+            ids.into_iter()
+                .filter_map(|id| self.db.face(id))
+                .flat_map(|face| face.families.iter())
+                .map(|(name, _)| SharedString::from(name.as_str())),
+        );
+        Ok(family)
     }
 
     /// Reads and registers a font file or collection.

@@ -72,28 +72,30 @@ impl Text {
                 });
             }
             let engine = self.engine.borrow();
-            let db = engine.fonts.db();
-            let family = engine.preferences.resolve(self.paragraph.family.as_ref());
-            let query = cosmic_text::fontdb::Query {
-                families: &[family],
-                weight: self.paragraph.weight,
-                style: self.paragraph.slant,
-                ..Default::default()
+            let metrics = if engine.host_text(self.paragraph.family.as_ref()).is_some() {
+                Some((1.0, None, None))
+            } else {
+                let db = engine.fonts.db();
+                let family = engine.preferences.resolve(self.paragraph.family.as_ref());
+                let query = cosmic_text::fontdb::Query {
+                    families: &[family],
+                    weight: self.paragraph.weight,
+                    style: self.paragraph.slant,
+                    ..Default::default()
+                };
+                db.query(&query)
+                    .or_else(|| db.query(&super::sans_query()))
+                    .and_then(|id| {
+                        db.with_face_data(id, |bytes, index| {
+                            let face = ttf_parser::Face::parse(bytes, index).ok()?;
+                            Some((
+                                f32::from(face.units_per_em()),
+                                face.underline_metrics(),
+                                face.strikeout_metrics(),
+                            ))
+                        })?
+                    })
             };
-            let metrics = db
-                .query(&query)
-                .or_else(|| db.query(&super::sans_query()))
-                .and_then(|id| {
-                    db.with_face_data(id, |bytes, index| {
-                        let face = ttf_parser::Face::parse(bytes, index).ok()?;
-                        Some((
-                            f32::from(face.units_per_em()),
-                            face.underline_metrics(),
-                            face.strikeout_metrics(),
-                        ))
-                    })?
-                })
-                .or_else(|| engine.platform.is_some().then_some((1.0, None, None)));
             Some(Box::new(Decorations {
                 background,
                 underline: underline.zip(metrics).map(|(kind, (em, line, _))| {

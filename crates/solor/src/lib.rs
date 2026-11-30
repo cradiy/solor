@@ -934,8 +934,9 @@ impl Ui {
         self.engine.use_missing_glyph_placeholders();
     }
 
-    /// Uses host-managed text for a UI created with default fonts.
-    /// Install this before mounting views. A supplied font collection takes priority.
+    /// Uses host-managed text for system fonts. Paragraphs selecting registered
+    /// families use the supplied bytes. Install this before mounting views.
+    /// Isolated font collections continue to use the supplied bytes throughout.
     pub fn set_default_platform_text(&mut self, text: Rc<dyn text::PlatformText>) {
         self.engine.set_platform_text(text);
     }

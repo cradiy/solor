@@ -200,16 +200,18 @@ The `text` builder accepts a literal, an owned string, a `SharedString`, or a
 same bytes through layout. Short labels fit inline. The [source text
 experiment](text-layout.md#shared-source-text) measures both cases.
 
-`Ui::new()` discovers installed fonts when the first text element needs them.
-Native windows use the platform interface font by default. An application can register additional
-fonts before mounting its root and select them by family name:
+### Fonts
+
+`Ui::new()` uses the host's text defaults. An application can combine system
+fonts and embedded fonts by registering bytes before mounting its root.
+The same setup works on desktop and Web:
 
 ```rust
 let mut fonts = Fonts::system();
-let body = fonts.load_font("assets/Body.ttf")?;
+let heading = fonts.add_font(include_bytes!("assets/Heading.otf").to_vec())?;
 let ui = Ui::with_fonts(fonts);
 let content = div()
-    .font_family(body)
+    .child(text("Settings").font_family(heading))
     .child(text("Audio settings"))
     .child(text("48 kHz").font_family(GenericFontFamily::Monospace));
 ```
@@ -227,12 +229,13 @@ positions. Pass `None` to restore platform resolution. A fallback list can
 mix both kinds, e.g. `.font_fallbacks(["Body CJK".into(), GenericFontFamily::Serif.into()])`.
 
 Text inherits its parent's font family, weight, style and ordered
-`.font_fallbacks(...)`. An element can override any of these. If the selected
-families cannot supply a glyph, the shaper searches the other available faces.
-Applications can use `Fonts::add_font(bytes)` for in-memory data and
-`set_default_family` for the application-wide default. Registration uses the
-family names in the font file. The system locale guides script-specific fallback
-and can be overridden with `Fonts::set_locale`.
+`.font_fallbacks(...)`. On Web, a paragraph selecting a registered family is
+shaped with the byte-backed collection. Other paragraphs use browser font
+matching and fallbacks. Use `Fonts::empty()` or `Ui::with_font` for a collection
+isolated from host fonts. Registration uses the family names in the font file.
+Use `set_default_family` to choose the application-wide default. The system
+locale guides script-specific fallback for the byte-backed shaper and can be
+overridden with `Fonts::set_locale`.
 
 Solor ships without a runtime font. Applications that need predictable coverage
 can supply their own fonts. Text defaults to 16 logical pixels with a line height

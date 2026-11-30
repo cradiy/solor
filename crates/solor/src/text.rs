@@ -23,8 +23,9 @@ pub use platform::{
 };
 pub use surrounding::SurroundingText;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::rc::{Rc, Weak};
 
@@ -278,6 +279,7 @@ pub struct Engine {
     recent_shapes: VecDeque<(Weak<Paragraph>, PreparedText)>,
     fonts: FontSystem,
     preferences: FamilyPreferences,
+    registered_families: HashSet<SharedString>,
     monospace: monospace::Coverage,
     faces: HashMap<(fontdb::ID, u16), FontFace>,
     ellipsis: &'static str,
@@ -296,15 +298,15 @@ pub(crate) struct TextSystem {
     collection: std::cell::Cell<Option<Box<Fonts>>>,
     pub(crate) platform_family: Option<fn() -> Option<String>>,
     allow_missing_glyphs: bool,
-    explicit_fonts: bool,
+    isolated_fonts: bool,
     platform: Option<Rc<dyn PlatformText>>,
 }
 
 impl TextSystem {
     pub(crate) fn with_fonts(collection: Fonts) -> Self {
         Self {
+            isolated_fonts: !collection.system_fonts,
             collection: Some(Box::new(collection)).into(),
-            explicit_fonts: true,
             ..Self::default()
         }
     }
@@ -333,7 +335,7 @@ impl TextSystem {
     }
 
     pub(crate) fn set_platform_text(&mut self, platform: Rc<dyn PlatformText>) {
-        if self.explicit_fonts {
+        if self.isolated_fonts {
             return;
         }
         if let Some(engine) = self.engine.get() {
@@ -359,7 +361,8 @@ fn extent(value: f32) -> Result<Pixels> {
 
 impl Engine {
     /// Creates a shaping engine using the registered faces and locale preferences.
-    pub fn with_fonts(collection: Fonts) -> SharedEngine {
+    pub fn with_fonts(mut collection: Fonts) -> SharedEngine {
+        let registered_families = std::mem::take(&mut collection.registered_families);
         let (fonts, preferences) = collection.into_system();
         let db = fonts.db();
         let primary = db.query(&fontdb::Query {
@@ -379,6 +382,7 @@ impl Engine {
         Rc::new(RefCell::new(Self {
             fonts,
             preferences,
+            registered_families,
             recent_shapes: VecDeque::new(),
             monospace: Default::default(),
             faces: HashMap::new(),
@@ -395,6 +399,21 @@ impl Engine {
         let family = fonts.add_font(bytes)?;
         fonts.set_default_family(&family)?;
         Ok(Self::with_fonts(fonts))
+    }
+
+    fn host_text(
+        &self,
+        family: Option<&FontFamily>,
+    ) -> Option<(&dyn PlatformText, Option<FontFamily>)> {
+        let platform = self.platform.as_deref()?;
+        let selected = self
+            .preferences
+            .host_family(family.unwrap_or(&self.preferences.default));
+        if matches!(&selected, FontFamily::Named(name) if self.registered_families.contains(name)) {
+            return None;
+        }
+        let use_default = family.is_none() && selected == FontFamily::default();
+        Some((platform, (!use_default).then_some(selected)))
     }
 
     fn glyphs<'a>(
@@ -902,8 +921,9 @@ impl Text {
             engine.counts.hits += 1;
             return Ok(Rc::clone(&cached.paragraph));
         }
-        if let Some(platform) = &engine.platform {
-            let shaped = self.resolve_platform(platform.as_ref(), width)?;
+        if let Some((platform, family)) = engine.host_text(self.paragraph.family.as_ref()) {
+            let shaped =
+                self.resolve_platform(platform, family.as_ref(), &engine.preferences, width)?;
             engine.counts.shapes += 1;
             let paragraph = Rc::clone(&shaped.paragraph);
             if self.cache_enabled {
@@ -960,9 +980,22 @@ impl Text {
     fn resolve_platform(
         &self,
         platform: &dyn PlatformText,
+        family: Option<&FontFamily>,
+        preferences: &FamilyPreferences,
         width: Option<Pixels>,
     ) -> Result<Cached> {
         let style = &self.paragraph;
+        let fallbacks = style.fallbacks.as_deref().unwrap_or_default();
+        let fallbacks = if preferences.generics.is_empty() {
+            Cow::Borrowed(fallbacks)
+        } else {
+            Cow::Owned(
+                fallbacks
+                    .iter()
+                    .map(|family| preferences.host_family(family))
+                    .collect::<Vec<_>>(),
+            )
+        };
         let collapsed = matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap)
             .then(|| CollapsedText::new(&self.content))
             .flatten();
@@ -973,8 +1006,8 @@ impl Text {
             text,
             style: self.style,
             width,
-            family: style.family.as_ref(),
-            fallbacks: style.fallbacks.as_deref().unwrap_or_default(),
+            family,
+            fallbacks: &fallbacks,
             weight: style.weight.0,
             slant: match style.slant {
                 fontdb::Style::Normal => FontStyle::Normal,

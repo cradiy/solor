@@ -101,23 +101,16 @@ restores the canvas cursor, and cancels frames and redraw timers.
 
 A default `Ui::new()` uses browser fonts on the Web. Text without an explicit
 family inherits the canvas's computed CSS font family when the view mounts.
-Canvas measures and rasterizes text with browser font matching and fallback.
-Solor composites the resulting masks with its own clipping, fills, and layer
-ordering. Web fonts must be loaded before mounting the view. Custom OpenType
-feature tags beyond kerning require a byte-backed collection, supplied through
-`Ui::with_font` or `Ui::with_fonts`. Missing glyphs in those collections use the
-font's placeholder.
+Use `Fonts::system()`, `Fonts::add_font`, and `Ui::with_fonts` to [mix browser
+and embedded fonts](component-api.md#fonts) in the same view. A paragraph that
+selects a registered family uses byte-backed shaping, including custom OpenType
+features. Its glyph fallbacks come from the byte-backed collection. Paragraphs
+that use browser fonts use the browser's font matching and fallbacks.
 
-From async browser startup, load an embedded face and select it only where
-needed. Await registration before mounting the `Ui::new()` view.
-
-```rust,ignore
-use solor::Styled;
-
-solor_platform::register_web_font("Brand", include_bytes!("Brand.otf")).await?;
-let heading = solor::text("Brand heading").font_family("Brand");
-let body = solor::text("Body text");
-```
+To make embedded bytes available as a browser font, await
+`solor_platform::register_web_font` before mounting. This makes the family
+available to the page and to browser-shaped paragraphs' `.font_fallbacks(...)`.
+Load CSS web fonts before mounting the view.
 
 Use `solor_platform::pick_files` and `on_drop_files` to receive the same
 file handle type on desktop and Web. Browser files are read-only and have
