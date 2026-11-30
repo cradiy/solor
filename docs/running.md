@@ -1,0 +1,69 @@
+# Run a Solor application
+
+Install the standalone `solor` tool and the `cargo solor` entry point from the
+Solor workspace.
+
+```sh
+cargo install --path crates/cargo-solor --locked
+```
+
+```sh
+solor doctor
+solor run
+solor run web -p solor-gallery --example web_canvas
+```
+
+Run either command from a Cargo project, or point it at one with
+`--manifest-path`. The Solor workspace also provides `cargo solor` through a
+Cargo alias for development without installation.
+
+The runner reads Cargo's target list. By default it looks for binaries in the
+current package or the workspace's default members. It honors Cargo's
+`default-run` setting. Use `--package` and `--bin` to select a binary, or
+`--example NAME` for a Cargo example such as `examples/NAME.rs` or
+`examples/NAME/main.rs`. With no platform argument, an interactive terminal
+offers available platform and target combinations. Desktop runs on macOS and
+Linux with Wayland. Web availability in the menu is based on Solor
+dependencies. The selected program must support the Web target.
+
+## Web
+
+Call `solor_platform::run_window` from an ordinary Rust `fn main()` to mount
+the same root on desktop and in the browser.
+
+```rust
+fn main() -> anyhow::Result<()> {
+    let root = solor::component(|_| solor::div());
+    solor_platform::run_window(
+        solor_platform::WindowOptions::new("My App"),
+        solor::Ui::new(),
+        root,
+    )
+}
+```
+
+The runner builds the target, generates JavaScript and a page with a
+full-viewport canvas, and serves them on `127.0.0.1`. The default port is 8000.
+If the preferred port is occupied, the kernel assigns a free one. `--port`
+changes the preferred port and `--no-open` keeps the browser closed. The
+runner prints the actual URL and cleans up the temporary site on Ctrl+C.
+
+Run `solor doctor web` to check the Rust `wasm32-unknown-unknown` target
+and the `wasm-bindgen` CLI version resolved by Cargo. The command prints the
+installation command for a missing or incompatible tool. `--wasm-bindgen`
+checks or runs a CLI at a specific path. `--offline` uses cached Cargo packages
+and `--locked` requires the Cargo lockfile to stay unchanged.
+
+## Browser host
+
+`run_web` retains the mounted view for the lifetime of the page. For an existing
+web page with its own canvas, use `solor_platform::WebView::mount(canvas, ui,
+root)` and keep the returned handle while the view is active. Set the canvas
+size through CSS. The host renders CPU pixels at the browser device scale,
+forwards mouse, pen and touch events, responds to canvas resizing, and wakes
+foreground tasks. Dropping an owned view detaches handlers and cancels frames
+and redraw timers. Pass fonts through `Ui::with_font` or `Ui::with_fonts`.
+
+The Gallery Web example exercises pointer input and an asynchronous signal
+update. The canvas host covers these interactions and animation frames. Text
+input, IME, accessibility, and GPU presentation require further host support.

@@ -1,0 +1,2 @@
+[alias]
+solor = "run --quiet --locked -p cargo-solor --"

@@ -26,6 +26,9 @@ solor-render-cpu.workspace = true
 solor-macos.workspace = true
 solor-render-cpu.workspace = true
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+solor-web.workspace = true
+
 [[example]]
 name = "image"
 required-features = ["solor/webp"]

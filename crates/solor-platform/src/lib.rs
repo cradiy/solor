@@ -19,6 +19,24 @@ pub use solor::platform::{
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
 #[cfg(target_os = "macos")]
 pub use solor_macos::ApplicationSender;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use solor_web::{WebView, run_web};
+
+/// Runs a single desktop window or mounts a view on the browser canvas.
+///
+/// Window options apply on desktop. The browser page controls the canvas size
+/// and document title.
+pub fn run_window(options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        let _ = options;
+        run_web(ui, root).map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        current_platform()?.run_window(options, ui, root)
+    }
+}
 
 /// Opens the system file picker from a UI task. Cancelling returns `None`.
 pub async fn pick_path(options: FilePickerOptions) -> Result<Option<std::path::PathBuf>> {
