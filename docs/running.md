@@ -10,6 +10,7 @@ cargo install --path crates/cargo-solor --locked
 ```sh
 solor doctor
 solor run
+solor run web -p solor-gallery
 solor run web -p solor-gallery --example web_canvas
 ```
 
@@ -61,9 +62,23 @@ web page with its own canvas, use `solor_platform::WebView::mount(canvas, ui,
 root)` and keep the returned handle while the view is active. Set the canvas
 size through CSS. The host renders CPU pixels at the browser device scale,
 forwards mouse, pen and touch events, responds to canvas resizing, and wakes
-foreground tasks. Dropping an owned view detaches handlers and cancels frames
-and redraw timers. Pass fonts through `Ui::with_font` or `Ui::with_fonts`.
+foreground tasks. The canvas participates in browser focus and forwards keys
+to Solor while focused. Tab traverses Solor controls and returns to normal
+browser navigation at either end. Wheel and trackpad scrolling use Solor's
+scroll containers. The browser retains its default action for unconsumed
+scrolls and Control-modified zoom gestures. Dropping an owned view detaches
+handlers and cancels frames and redraw timers. Pass fonts through
+`Ui::with_font` or `Ui::with_fonts`. Characters outside the registered
+fonts' coverage use the font's missing glyph without failing the frame.
 
-The Gallery Web example exercises pointer input and an asynchronous signal
-update. The canvas host covers these interactions and animation frames. Text
-input, IME, accessibility, and GPU presentation require further host support.
+Use `solor_platform::pick_files` and `on_drop_files` to receive the same
+file handle type on desktop and Web. Browser files are read-only and have
+no local path.
+
+The browser routes plain-text copy, cut, and paste events to the focused
+Solor text field. Gallery's Typography specimen also handles typing and
+selection through its keyboard bindings. IME, accessibility, and GPU
+presentation require further host support.
+
+The Gallery `web_canvas` example exercises pointer input and an asynchronous
+signal update.

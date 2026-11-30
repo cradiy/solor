@@ -56,7 +56,7 @@ fn the_latest_selection_keeps_its_rows_and_read_result() -> Result<()> {
     assert_eq!(rows[0].1.path(), Some(file.as_path()));
     assert_eq!(
         cx.read(selection.summary)?.as_ref(),
-        format!("1 file · Read {size} bytes from first file"),
+        format!("1 file - Read {size} bytes from first file"),
     );
     Ok(())
 }

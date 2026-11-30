@@ -274,6 +274,7 @@ pub struct Engine {
     monospace: monospace::Coverage,
     faces: HashMap<(fontdb::ID, u16), FontFace>,
     ellipsis: &'static str,
+    allow_missing_glyphs: bool,
     /// Cumulative request, cache and shaping counts.
     pub counts: Counts,
 }
@@ -286,6 +287,7 @@ pub(crate) struct TextSystem {
     engine: std::cell::OnceCell<SharedEngine>,
     collection: std::cell::Cell<Option<Box<Fonts>>>,
     pub(crate) platform_family: Option<fn() -> Option<String>>,
+    allow_missing_glyphs: bool,
 }
 
 impl TextSystem {
@@ -303,8 +305,17 @@ impl TextSystem {
                 .take()
                 .map_or_else(Fonts::system, |fonts| *fonts);
             fonts.apply_platform_family(self.platform_family);
-            Engine::with_fonts(fonts)
+            let engine = Engine::with_fonts(fonts);
+            engine.borrow_mut().allow_missing_glyphs = self.allow_missing_glyphs;
+            engine
         })
+    }
+
+    pub(crate) fn use_missing_glyph_placeholders(&mut self) {
+        self.allow_missing_glyphs = true;
+        if let Some(engine) = self.engine.get() {
+            engine.borrow_mut().allow_missing_glyphs = true;
+        }
     }
 }
 
@@ -341,6 +352,7 @@ impl Engine {
             monospace: Default::default(),
             faces: HashMap::new(),
             ellipsis: if ellipsis { "…" } else { "..." },
+            allow_missing_glyphs: false,
             counts: Counts::default(),
         }))
     }
@@ -871,13 +883,14 @@ impl Text {
             Some(prepared) => prepared,
             None => engine.prepare(&self.content, self.style, &self.paragraph)?,
         };
+        let allow_notdef = self.input.is_some() || engine.allow_missing_glyphs;
         let shaped = engine.reflow(
             &mut prepared,
             &self.content,
             self.style,
             &self.paragraph,
             width,
-            self.input.is_some(),
+            allow_notdef,
         )?;
         if self.cache_enabled {
             if !shaped.width_independent {

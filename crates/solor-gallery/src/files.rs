@@ -35,14 +35,14 @@ impl FileSelection {
         cx.set(self.rows, rows)?;
         cx.set(
             self.summary,
-            format!("{count} · Reading first file…").into(),
+            format!("{count} - Reading first file...").into(),
         )?;
         self.list.scroll_to(0, ScrollAlignment::Top);
 
         let result = first.read_limited(READ_LIMIT).await;
         if self.revision.get() == revision {
             let message = match result {
-                Ok(bytes) => format!("{count} · Read {} bytes from first file", bytes.len()),
+                Ok(bytes) => format!("{count} - Read {} bytes from first file", bytes.len()),
                 Err(error)
                     if error
                         .downcast_ref::<std::io::Error>()
@@ -50,13 +50,13 @@ impl FileSelection {
                         == Some(ErrorKind::FileTooLarge) =>
                 {
                     format!(
-                        "{count} · First file exceeds {} MiB",
+                        "{count} - First file exceeds {} MiB",
                         READ_LIMIT / (1024 * 1024)
                     )
                 }
                 Err(error) => {
                     log::warn!("Could not read selected file: {error}");
-                    format!("{count} · Could not read first file")
+                    format!("{count} - Could not read first file")
                 }
             };
             cx.set(self.summary, message.into())?;
@@ -136,9 +136,9 @@ pub(super) fn file_drop() -> impl IntoElement {
                     .into(),
                 )
             })
-            .on_file_drop(move |files, cx| {
+            .on_drop_files(move |files, cx| {
                 let selection = drop_selection.clone();
-                let files = files.iter().map(FileHandle::from_path).collect();
+                let files = files.to_vec();
                 cx.spawn(move |cx| async move { selection.show(files, &cx).await });
                 Ok(())
             });

@@ -925,6 +925,12 @@ impl Ui {
         self.engine.platform_family = Some(provider);
     }
 
+    /// Uses the font's missing glyph when registered fonts cannot cover a character.
+    /// Hosts with limited font collections can keep laying out user-supplied text.
+    pub fn use_missing_glyph_placeholders(&mut self) {
+        self.engine.use_missing_glyph_placeholders();
+    }
+
     /// Renders once and attaches the declaration. Flush to initialize conditional children.
     pub fn mount(&mut self, item: impl Render) -> Result<ViewId> {
         self.mount_with_rem_size(item, px(16.0))

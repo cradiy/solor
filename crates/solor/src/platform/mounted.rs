@@ -48,6 +48,40 @@ impl<R: ViewRenderer> UiWindow<R> {
             caret: None,
         })
     }
+
+    /// Dispatches keyboard input in an embedded host. Tab can leave the view at
+    /// either end of its focus order. Returns whether Solor consumed the event,
+    /// allowing the host to retain its default action for unconsumed keys.
+    pub fn dispatch_embedded_key(&mut self, event: &crate::keyboard::KeyEvent) -> Result<bool> {
+        self.ui.dispatch_embedded_key(self.view, event)
+    }
+
+    /// Dispatches scroll input and reports whether the view consumed any of
+    /// the delta. The host can apply its default action when no delta was consumed.
+    pub fn dispatch_embedded_scroll(
+        &mut self,
+        sample: crate::pointer::PointerSample,
+        delta: crate::pointer::ScrollDelta,
+    ) -> Result<bool> {
+        self.ui.dispatch_embedded_scroll(self.view, sample, delta)
+    }
+
+    /// Finds a recipient for a host that supplies files without local paths.
+    pub fn file_handle_drop_target(
+        &self,
+        position: crate::layout::Origin,
+    ) -> Option<crate::NodeId> {
+        self.ui.file_handle_drop_target(self.view, position)
+    }
+
+    /// Delivers file handles to a recipient found by [Self::file_handle_drop_target].
+    pub fn drop_file_handles(
+        &mut self,
+        target: crate::NodeId,
+        files: &[solor_io::FileHandle],
+    ) -> Result<bool> {
+        self.ui.drop_file_handles(self.view, target, files)
+    }
 }
 impl<R: ViewRenderer + From<WindowBackground>> UiWindow<R> {
     /// Mounts the root with an opaque background.

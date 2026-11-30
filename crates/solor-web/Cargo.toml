@@ -12,8 +12,9 @@ workspace = true
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 async-channel = "2"
 solor.workspace = true
+solor-io.workspace = true
 solor-render-cpu.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-time = "1"
-web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "Document", "DomRect", "Element", "Event", "EventTarget", "HtmlCanvasElement", "ImageData", "MouseEvent", "Node", "PointerEvent", "ResizeObserver", "Window", "console"] }
+web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "ClipboardEvent", "DataTransfer", "Document", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlElement", "ImageData", "KeyboardEvent", "MouseEvent", "Node", "PointerEvent", "ResizeObserver", "WheelEvent", "Window", "console"] }

@@ -3072,6 +3072,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "solor",
+ "solor-io",
  "solor-render-cpu",
  "wasm-bindgen",
  "wasm-bindgen-futures",

@@ -158,6 +158,7 @@ impl TabOrder {
         &mut self,
         focused: Option<NodeId>,
         backwards: bool,
+        wrap: bool,
         eligible: impl Fn(NodeId) -> Result<bool>,
     ) -> Result<Option<NodeId>> {
         let Some(last) = self.stops.len().checked_sub(1) else {
@@ -171,19 +172,27 @@ impl TabOrder {
                 self.stops.iter().position(|&stop| stop == id)
             }
         });
-        let mut index = current.unwrap_or(if backwards { 0 } else { last });
+        let start = if backwards { last } else { 0 };
+        let step = |index: usize| {
+            if backwards {
+                index.checked_sub(1)
+            } else {
+                (index < last).then_some(index + 1)
+            }
+        };
+        let mut next = current.map_or(Some(start), step);
         for _ in 0..self.stops.len() {
-            index = match (backwards, index) {
-                (true, 0) => last,
-                (true, i) => i - 1,
-                (false, i) if i < last => i + 1,
-                _ => 0,
+            let index = match next {
+                Some(index) => index,
+                None if wrap => start,
+                None => return Ok(None),
             };
             let id = self.stops[index];
             if eligible(id)? {
                 self.cursor = index;
                 return Ok(Some(id));
             }
+            next = step(index);
         }
         Ok(None)
     }
@@ -332,7 +341,12 @@ impl Ui {
         Ok(())
     }
 
-    fn advance_focus(&mut self, view: ViewId, backwards: bool) -> Result<Option<NodeId>> {
+    fn advance_focus(
+        &mut self,
+        view: ViewId,
+        backwards: bool,
+        wrap: bool,
+    ) -> Result<Option<NodeId>> {
         let instance = self
             .instances
             .get_mut(&view)
@@ -345,7 +359,7 @@ impl Ui {
             instance.tab_order = Some(TabOrder::collect(instance, state)?);
         }
         let order = instance.tab_order.as_mut().expect("collected tab order");
-        let next = order.step(instance.focused, backwards, |id| {
+        let next = order.step(instance.focused, backwards, wrap, |id| {
             match instance.bodies[&id]
                 .handlers
                 .as_deref()
@@ -355,7 +369,7 @@ impl Ui {
                 None => Ok(true),
             }
         })?;
-        if next.is_some() {
+        if next.is_some() || !wrap {
             instance.set_focus(next, true, state, &self.engine, &self.tasks);
         }
         Ok(next)
@@ -363,24 +377,32 @@ impl Ui {
 
     /// Focuses the next eligible Tab stop, wrapping at the end of the view.
     pub fn focus_next(&mut self, view: ViewId) -> Result<Option<NodeId>> {
-        self.advance_focus(view, false)
+        self.advance_focus(view, false, true)
     }
 
     /// Focuses the previous eligible Tab stop, wrapping at the start of the view.
     pub fn focus_previous(&mut self, view: ViewId) -> Result<Option<NodeId>> {
-        self.advance_focus(view, true)
+        self.advance_focus(view, true, true)
     }
 
     /// Delivers the transition to the focused element, then resolves bound actions on
     /// its focus path. An unconsumed Tab or Shift+Tab press moves focus through the view.
     /// Returns true when a callback ran or Tab navigation found a focus target.
     pub fn dispatch_key(&mut self, view: ViewId, event: &KeyEvent) -> Result<bool> {
+        Ok(self.route_key(view, event, true)? != KeyDispatch::Ignored)
+    }
+
+    pub(crate) fn dispatch_embedded_key(&mut self, view: ViewId, event: &KeyEvent) -> Result<bool> {
+        Ok(self.route_key(view, event, false)? == KeyDispatch::Consumed)
+    }
+
+    fn route_key(&mut self, view: ViewId, event: &KeyEvent, wrap_tab: bool) -> Result<KeyDispatch> {
         let instance = self
             .instances
             .get_mut(&view)
             .ok_or(TreeError::InvalidNode(view.0))?;
         if !instance.keyboard_active {
-            return Ok(false);
+            return Ok(KeyDispatch::Ignored);
         }
         let mut delivered = false;
         let mut request = None;
@@ -414,7 +436,7 @@ impl Ui {
                                 &self.engine,
                                 &self.tasks,
                             );
-                            return Ok(true);
+                            return Ok(KeyDispatch::Consumed);
                         }
                         delivered = true;
                     }
@@ -448,11 +470,11 @@ impl Ui {
                     &self.engine,
                     &self.tasks,
                 );
-                return Ok(true);
+                return Ok(KeyDispatch::Consumed);
             }
         }
         if instance.apply_focus_request(request, self.state.get_mut(), &self.engine, &self.tasks) {
-            return Ok(true);
+            return Ok(KeyDispatch::Consumed);
         }
         let mods = event.modifiers;
         if event.state == KeyState::Down
@@ -460,9 +482,21 @@ impl Ui {
             && !mods.alt
             && !mods.meta
             && !mods.control
+            && self.advance_focus(view, mods.shift, wrap_tab)?.is_some()
         {
-            return Ok(self.advance_focus(view, mods.shift)?.is_some() || delivered);
+            return Ok(KeyDispatch::Consumed);
         }
-        Ok(delivered)
+        if delivered {
+            Ok(KeyDispatch::Delivered)
+        } else {
+            Ok(KeyDispatch::Ignored)
+        }
     }
+}
+
+#[derive(PartialEq, Eq)]
+enum KeyDispatch {
+    Ignored,
+    Delivered,
+    Consumed,
 }

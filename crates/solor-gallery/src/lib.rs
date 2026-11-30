@@ -366,7 +366,19 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
         let alignment = Selection::new(cx, 1, false);
 
         let root = div().items_stretch().bg(PAPER).text_color(INK);
-        let root = if mac_titlebar {
+        let root = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+            root.child(
+                div()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .bg(INK)
+                    .px(px(18.0))
+                    .h(px(58.0))
+                    .child(brand())
+                    .child(pages.buttons(PAGES)),
+            )
+        } else if mac_titlebar {
             let traffic_light_inset = window
                 .as_ref()
                 .map(|handle| bind_traffic_light_inset(cx, handle))

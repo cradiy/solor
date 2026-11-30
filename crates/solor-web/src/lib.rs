@@ -2,11 +2,14 @@
 
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
+mod clipboard;
+mod drop_files;
+mod input;
+
 use solor::{
     Render, Ui,
     layout::{Origin, Size},
     platform::{WindowEvent, WindowHandler},
-    pointer::{Modifiers, PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
     px,
     raster::RasterScale,
 };
@@ -19,8 +22,7 @@ use std::{
 };
 use wasm_bindgen::{Clamped, JsCast, JsError, JsValue, closure::Closure};
 use web_sys::{
-    CanvasRenderingContext2d, Event, EventTarget, HtmlCanvasElement, ImageData, PointerEvent,
-    ResizeObserver,
+    CanvasRenderingContext2d, Event, EventTarget, HtmlCanvasElement, ImageData, ResizeObserver,
 };
 use web_time::Instant;
 
@@ -31,7 +33,7 @@ thread_local! {
 }
 
 /// Mounts and retains the application's view on the canvas provided by `cargo solor run`.
-/// Call this from the application's `#[wasm_bindgen(start)]` entry point.
+/// Call this from the application's entry point.
 pub fn run_web(ui: Ui, root: impl Render) -> BrowserResult<()> {
     PAGE_VIEW.with(|view| {
         if view.get().is_some() {
@@ -53,13 +55,14 @@ pub struct WebView {
     wake: async_channel::Sender<()>,
     observer: ResizeObserver,
     _resize_callback: Closure<dyn FnMut()>,
-    _listeners: Vec<Listener>,
+    listeners: Vec<Listener>,
+    added_tab_index: bool,
 }
 
 impl WebView {
     /// Mounts `root` in an existing canvas. Set the canvas size through CSS.
     /// Retain the returned value for as long as the view should receive events.
-    pub fn mount(canvas: HtmlCanvasElement, ui: Ui, root: impl Render) -> BrowserResult<Self> {
+    pub fn mount(canvas: HtmlCanvasElement, mut ui: Ui, root: impl Render) -> BrowserResult<Self> {
         let window = canvas
             .owner_document()
             .and_then(|document| document.default_view())
@@ -68,6 +71,7 @@ impl WebView {
             .get_context("2d")?
             .and_then(|value| value.dyn_into().ok())
             .ok_or_else(|| JsError::new("canvas 2D context unavailable"))?;
+        ui.use_missing_glyph_placeholders();
         let mounted = CpuWindow::mount(ui, root).map_err(js_error)?;
         let (wake, wakes) = async_channel::bounded(1);
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));
@@ -94,25 +98,14 @@ impl WebView {
                 start: Instant::now(),
                 dirty: true,
                 stopped: false,
+                file_drag: None,
+                file_drop_hover: None,
             })
         });
 
-        let mut listeners = Vec::new();
-        for name in [
-            "pointerdown",
-            "pointerup",
-            "pointermove",
-            "pointercancel",
-            "pointerleave",
-        ] {
-            let state = Rc::downgrade(&state);
-            let callback = Closure::new(move |event: Event| {
-                if let Some(event) = event.dyn_ref::<PointerEvent>() {
-                    dispatch(&state, |state| state.pointer(event));
-                }
-            });
-            listeners.push(Listener::new(canvas.as_ref(), name, callback)?);
-        }
+        let mut listeners = input::listen(&canvas, &state)?;
+        clipboard::listen(&canvas, &state, &mut listeners)?;
+        drop_files::listen(&canvas, &state, &mut listeners)?;
 
         let resize_state = Rc::downgrade(&state);
         let window_resize = Closure::new(move |_: Event| dispatch(&resize_state, State::redraw));
@@ -126,14 +119,19 @@ impl WebView {
         let resize_callback = Closure::new(move || dispatch(&resize_state, State::redraw));
         let observer = ResizeObserver::new(resize_callback.as_ref().unchecked_ref())?;
         observer.observe(&canvas);
-        let view = Self {
+        let mut view = Self {
             state,
             wake,
             observer,
             _resize_callback: resize_callback,
-            _listeners: listeners,
+            listeners,
+            added_tab_index: false,
         };
-        view.state.borrow_mut().request_frame()?;
+        view.state.borrow_mut().sync_keyboard_focus()?;
+        if !canvas.has_attribute("tabindex") {
+            canvas.set_tab_index(0);
+            view.added_tab_index = true;
+        }
         let state = Rc::downgrade(&view.state);
         wasm_bindgen_futures::spawn_local(async move {
             while wakes.recv().await.is_ok() {
@@ -148,7 +146,12 @@ impl Drop for WebView {
     fn drop(&mut self) {
         self.wake.close();
         self.observer.disconnect();
-        self.state.borrow_mut().stop();
+        self.listeners.clear();
+        let mut state = self.state.borrow_mut();
+        state.stop();
+        if self.added_tab_index && state.canvas.get_attribute("tabindex").as_deref() == Some("0") {
+            let _ = state.canvas.remove_attribute("tabindex");
+        }
     }
 }
 
@@ -222,6 +225,8 @@ struct State {
     start: Instant,
     dirty: bool,
     stopped: bool,
+    file_drag: Option<Origin>,
+    file_drop_hover: Option<solor::NodeId>,
 }
 
 impl State {
@@ -330,55 +335,15 @@ impl State {
         }
         let request_callback = frame.request_callback;
         self.mounted.frame_submitted().map_err(js_error)?;
+        self.update_file_drop_hover()?;
         if request_callback {
             self.request_frame()?;
         }
         Ok(())
     }
 
-    fn pointer(&mut self, event: &PointerEvent) -> BrowserResult<()> {
-        let id = PointerId(event.pointer_id() as u64);
-        let rect = self.canvas.get_bounding_client_rect();
-        let sample = PointerSample {
-            id,
-            kind: match event.pointer_type().as_str() {
-                "touch" => PointerKind::Touch,
-                "pen" => PointerKind::Pen,
-                _ => PointerKind::Mouse,
-            },
-            position: Origin {
-                x: px((f64::from(event.client_x()) - rect.left()) as f32),
-                y: px((f64::from(event.client_y()) - rect.top()) as f32),
-            },
-            modifiers: Modifiers {
-                shift: event.shift_key(),
-                control: event.ctrl_key(),
-                alt: event.alt_key(),
-                meta: event.meta_key(),
-            },
-        };
-        let button = match event.button() {
-            0 => PointerButton::Primary,
-            1 => PointerButton::Middle,
-            2 => PointerButton::Secondary,
-            n => PointerButton::Other(n as u16),
-        };
-        let input = match event.type_().as_str() {
-            "pointerdown" => {
-                let _ = self.canvas.set_pointer_capture(event.pointer_id());
-                PointerInput::Down(sample, button)
-            }
-            "pointerup" => PointerInput::Up(sample, button),
-            "pointermove" => PointerInput::Move(sample),
-            "pointercancel" => PointerInput::Cancel(id),
-            "pointerleave" => PointerInput::Leave(id),
-            _ => return Ok(()),
-        };
-        self.dirty |= self
-            .mounted
-            .event(WindowEvent::Pointer(input))
-            .map_err(js_error)?
-            .redraw;
+    fn input_event(&mut self, event: WindowEvent) -> BrowserResult<()> {
+        self.dirty |= self.mounted.event(event).map_err(js_error)?.redraw;
         self.schedule_redraw()
     }
 }

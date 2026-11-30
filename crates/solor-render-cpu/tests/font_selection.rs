@@ -46,6 +46,26 @@ fn registered_file_provides_glyphs_after_ui_is_dropped() -> Result<()> {
 }
 
 #[test]
+fn missing_glyph_placeholders_keep_supported_text_in_the_frame() -> Result<()> {
+    let mut ui = Ui::with_font(std::fs::read(fixture())?)?;
+    ui.use_missing_glyph_placeholders();
+    let view = ui.mount(component(|_| text("A🦀B")))?;
+    ui.layout(view, SIZE.at_unit_scale())?;
+    let frame = ui.record_frame(view)?;
+    let [Draw::Text { paragraph, .. }] = frame.draws() else {
+        panic!("expected one paragraph");
+    };
+    let glyphs = &paragraph.lines[0].glyphs;
+    assert_eq!(paragraph.text, "A🦀B");
+    assert_eq!(glyphs.len(), 3);
+    assert_ne!(glyphs[0].id, 0);
+    assert_eq!(glyphs[1].id, 0);
+    assert_ne!(glyphs[2].id, 0);
+    Surface::draw_view(&frame, SIZE, RasterScale::ONE)?;
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires SOLOR_TEST_LATIN_FONT pointing to a Latin font without CJK glyphs"]
 fn inherited_family_falls_back_and_a_child_can_override_it() -> Result<()> {
     let latin_bytes = std::fs::read(std::env::var("SOLOR_TEST_LATIN_FONT")?)?;
