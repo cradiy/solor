@@ -55,7 +55,7 @@ impl DeviceSize {
 }
 
 /// A half-open rectangle in pixel coordinates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Clip {
     /// Inclusive left edge.
     pub left: i64,

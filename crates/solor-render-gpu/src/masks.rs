@@ -1,7 +1,11 @@
-use solor::raster::{
-    DeviceSize,
-    glyphs::{GlyphKey, GlyphMask},
-    svg::SvgRaster,
+use solor::{
+    layout::Origin,
+    raster::{
+        Clip, DeviceSize, RasterScale,
+        glyphs::{GlyphKey, GlyphMask},
+        svg::SvgRaster,
+    },
+    text::PlatformTextRaster,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -53,8 +57,17 @@ impl Page {
 pub(super) struct Atlas {
     entries: HashMap<GlyphKey, Option<Tile>>,
     svgs: HashMap<SvgRaster, Tile>,
+    platform_text: HashMap<TextKey, Vec<(Clip, Tile)>>,
     storage: Pages,
     scratch: GlyphMask,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct TextKey {
+    raster: PlatformTextRaster,
+    origin: [u32; 2],
+    scale: u64,
+    clip: Clip,
 }
 
 #[derive(Default)]
@@ -71,7 +84,8 @@ impl Atlas {
         if self.scratch.data.capacity() as u64 > BYTE_BUDGET {
             self.scratch = GlyphMask::default();
         }
-        if self.storage.bytes <= BYTE_BUDGET && self.entries.len() + self.svgs.len() <= ENTRY_BUDGET
+        if self.storage.bytes <= BYTE_BUDGET
+            && self.entries.len() + self.svgs.len() + self.platform_text.len() <= ENTRY_BUDGET
         {
             return;
         }
@@ -86,6 +100,11 @@ impl Atlas {
         self.svgs.retain(|_, t| t.page >= self.storage.first_page);
         self.entries
             .retain(|_, tile| tile.is_some_and(|t| t.page >= self.storage.first_page));
+        self.platform_text.retain(|_, masks| {
+            masks
+                .iter()
+                .all(|(_, tile)| tile.page >= self.storage.first_page)
+        });
     }
 
     pub(super) fn group(&self, page: usize) -> &wgpu::BindGroup {
@@ -139,6 +158,55 @@ impl Atlas {
             .upload(device, queue, images, region.size(), &region.mask()?)?;
         self.svgs.insert(region, tile);
         Ok(tile)
+    }
+
+    pub(super) fn platform_text(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        images: &super::images::Images,
+        raster: &PlatformTextRaster,
+        placement: (Origin, RasterScale, Clip),
+    ) -> Result<&[(Clip, Tile)]> {
+        use std::collections::hash_map::Entry;
+
+        let (origin, scale, clip) = placement;
+        let key = TextKey {
+            raster: raster.clone(),
+            origin: [origin.x.get().to_bits(), origin.y.get().to_bits()],
+            scale: scale.0.to_bits(),
+            clip,
+        };
+        match self.platform_text.entry(key) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                let mut masks = Vec::new();
+                raster.rasterize(origin, scale, clip, &mut |extent, pixels| {
+                    if extent.empty() || extent.intersect(clip) != extent {
+                        return Err(Error::other("invalid platform text mask bounds"));
+                    }
+                    let width = extent.right - extent.left;
+                    let height = extent.bottom - extent.top;
+                    let len = width
+                        .checked_mul(height)
+                        .and_then(|n| usize::try_from(n).ok());
+                    if len != Some(pixels.len()) {
+                        return Err(Error::other("invalid platform text mask length"));
+                    }
+                    let size = DeviceSize {
+                        width: u32::try_from(width).map_err(Error::other)?,
+                        height: u32::try_from(height).map_err(Error::other)?,
+                    };
+                    let tile = self.storage.upload(device, queue, images, size, pixels)?;
+                    masks.push((extent, tile));
+                    Ok(())
+                })?;
+                if masks.is_empty() {
+                    return Ok(&[]);
+                }
+                Ok(entry.insert(masks))
+            }
+        }
     }
 }
 

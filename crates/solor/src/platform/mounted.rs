@@ -50,6 +50,11 @@ impl<R: ViewRenderer> UiWindow<R> {
         })
     }
 
+    /// Accesses the renderer to manage host presentation resources.
+    pub fn renderer_mut(&mut self) -> &mut R {
+        &mut self.renderer
+    }
+
     /// Dispatches keyboard input in an embedded host. Tab can leave the view at
     /// either end of its focus order. Returns whether Solor consumed the event,
     /// allowing the host to retain its default action for unconsumed keys.

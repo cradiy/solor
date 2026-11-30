@@ -5,7 +5,13 @@ use crate::{
     raster::{Clip, RasterScale},
     style::{FontFeature, FontStyle, TextAlign, TextOverflow, WhiteSpace},
 };
-use std::{fmt, io, num::NonZeroUsize, rc::Rc};
+use std::{
+    fmt,
+    hash::{Hash, Hasher},
+    io,
+    num::NonZeroUsize,
+    rc::Rc,
+};
 
 /// Text and layout constraints sent to a host that can use its own fonts.
 pub struct PlatformTextRequest<'a> {
@@ -99,5 +105,13 @@ impl fmt::Debug for PlatformTextRaster {
 impl PartialEq for PlatformTextRaster {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for PlatformTextRaster {}
+
+impl Hash for PlatformTextRaster {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Rc::as_ptr(&self.0).cast::<()>().hash(state);
     }
 }

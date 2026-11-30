@@ -28,7 +28,7 @@ pub use solor_web::{WebView, register_web_font};
 /// Runs a single desktop window or mounts a view on the browser canvas.
 ///
 /// The browser uses the title and background from `options`. The page controls
-/// the size of the canvas and the native window settings apply on desktop.
+/// the size of the canvas. WebGPU initialization completes asynchronously.
 pub fn run_window(options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
     current_platform()?.run_window(options, ui, root)
 }
@@ -102,7 +102,17 @@ pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<Loc
 }
 
 fn default_renderer() -> Renderer {
-    #[cfg(feature = "gpu")]
+    if cfg!(all(
+        feature = "gpu",
+        target_arch = "wasm32",
+        target_os = "unknown"
+    )) {
+        return Renderer::Gpu;
+    }
+    #[cfg(all(
+        feature = "gpu",
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     if std::env::var_os("SOLOR_RENDERER").as_deref() == Some(std::ffi::OsStr::new("gpu")) {
         return Renderer::Gpu;
     }
@@ -323,7 +333,7 @@ impl SystemPlatform {
 
     /// Mounts the root and hands input, frame scheduling and presentation to the host.
     /// On desktop this runs the event loop until the window closes. On Web this
-    /// returns after mounting on the page's canvas.
+    /// returns after mounting the view and starting presentation setup.
     pub fn run_window(&self, options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
         self.run_window_with(options, ui, |_| root)
     }
@@ -339,15 +349,15 @@ impl SystemPlatform {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         {
             anyhow::ensure!(
-                options.renderer.unwrap_or(self.renderer) == Renderer::Cpu,
-                "Web windows currently require the CPU renderer"
-            );
-            anyhow::ensure!(
                 options.parent.is_none() && !options.modal,
                 "Web windows cannot have a native parent or be modal"
             );
-            solor_web::run_web_with_options(options, configured_ui(ui, &self.assets), || root(None))
-                .map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
+            solor_web::run_web_with_options(
+                options.renderer(options.renderer.unwrap_or(self.renderer)),
+                configured_ui(ui, &self.assets),
+                || root(None),
+            )
+            .map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
         }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         {

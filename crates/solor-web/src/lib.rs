@@ -1,4 +1,4 @@
-//! Hosts Solor views in a browser's canvas using CPU rendering.
+//! Hosts Solor views in a browser canvas with CPU or WebGPU rendering.
 
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
@@ -6,34 +6,35 @@ mod clipboard;
 mod cursor;
 mod drop_files;
 mod font;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod ime;
 mod input;
 mod logging;
 mod open_url;
+mod presentation;
 mod text;
 
 pub use font::register_web_font;
 pub use logging::init_web_logging;
 pub use open_url::open_url;
 
+use presentation::{CanvasRenderer, Frame};
 use solor::{
     Instant, Render, Ui,
     layout::{Origin, Size},
-    platform::{WindowBackground, WindowEvent, WindowHandler, WindowOptions},
+    platform::{Renderer, UiWindow, WindowBackground, WindowEvent, WindowHandler, WindowOptions},
     px,
-    raster::{Clip, RasterFrame, RasterScale},
+    raster::RasterScale,
 };
-use solor_render_cpu::CpuWindow;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
     sync::Arc,
     task::{Wake, Waker},
 };
-use wasm_bindgen::{Clamped, JsCast, JsError, JsValue, closure::Closure};
-use web_sys::{
-    CanvasRenderingContext2d, Event, EventTarget, HtmlCanvasElement, ImageData, ResizeObserver,
-};
+use wasm_bindgen::{JsCast, JsError, JsValue, closure::Closure};
+use web_sys::{Event, EventTarget, HtmlCanvasElement, ResizeObserver};
 
 type BrowserResult<T> = Result<T, JsValue>;
 
@@ -44,21 +45,30 @@ thread_local! {
 /// Mounts and retains the application's view on the canvas provided by `cargo solor run`.
 /// Call this from the application's entry point.
 pub fn run_web(ui: Ui, root: impl Render) -> BrowserResult<()> {
-    mount_page(None, WindowBackground::Opaque, ui, || root)
+    mount_page(None, WindowBackground::Opaque, Renderer::Cpu, ui, || root)
 }
 
 /// Mounts the page view with the application's title and background.
+/// A WebGPU request starts asynchronous initialization and falls back to CPU
+/// if initialization fails before the visible canvas binds a GPU context.
 pub fn run_web_with_options<R: Render>(
     options: WindowOptions<'_>,
     ui: Ui,
     root: impl FnOnce() -> R,
 ) -> BrowserResult<()> {
-    mount_page(Some(options.title), options.background, ui, root)
+    mount_page(
+        Some(options.title),
+        options.background,
+        options.renderer.unwrap_or(Renderer::Cpu),
+        ui,
+        root,
+    )
 }
 
 fn mount_page<R: Render>(
     title: Option<&str>,
     background: WindowBackground,
+    renderer: Renderer,
     ui: Ui,
     root: impl FnOnce() -> R,
 ) -> BrowserResult<()> {
@@ -76,7 +86,7 @@ fn mount_page<R: Render>(
             .get_element_by_id("solor-canvas")
             .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok())
             .ok_or_else(|| JsError::new("the page requires a canvas with id solor-canvas"))?;
-        let mounted = WebView::mount_with_background(canvas, ui, root(), background)?;
+        let mounted = WebView::mount_with_renderer(canvas, ui, root(), background, renderer)?;
         if let Some(title) = title {
             document.set_title(title);
         }
@@ -99,28 +109,32 @@ impl WebView {
     /// Mounts `root` in an existing canvas. Set the canvas size through CSS.
     /// Retain the returned value for as long as the view should receive events.
     pub fn mount(canvas: HtmlCanvasElement, ui: Ui, root: impl Render) -> BrowserResult<Self> {
-        Self::mount_with_background(canvas, ui, root, WindowBackground::Opaque)
+        Self::mount_with_renderer(canvas, ui, root, WindowBackground::Opaque, Renderer::Cpu)
     }
 
-    fn mount_with_background(
+    fn mount_with_renderer(
         canvas: HtmlCanvasElement,
         mut ui: Ui,
         root: impl Render,
         background: WindowBackground,
+        renderer: Renderer,
     ) -> BrowserResult<Self> {
         logging::install_default_logger();
         let window = canvas
             .owner_document()
             .and_then(|document| document.default_view())
             .ok_or_else(|| JsError::new("canvas has no browser window"))?;
-        let context = canvas
-            .get_context("2d")?
-            .and_then(|value| value.dyn_into().ok())
-            .ok_or_else(|| JsError::new("canvas 2D context unavailable"))?;
+        let presenter = match renderer {
+            Renderer::Cpu => CanvasRenderer::cpu(canvas.clone(), background)?,
+            #[cfg(feature = "gpu")]
+            Renderer::Gpu => CanvasRenderer::Starting,
+            #[cfg(not(feature = "gpu"))]
+            Renderer::Gpu => return Err(JsError::new("WebGPU requires the `gpu` feature").into()),
+        };
         ui.use_missing_glyph_placeholders();
         ui.set_default_platform_text(Rc::new(text::BrowserText::new(&canvas)?));
         ui.set_clipboard(Rc::new(clipboard::BrowserClipboard(window.clone())));
-        let mounted = CpuWindow::mount_with_background(ui, root, background).map_err(js_error)?;
+        let mounted = UiWindow::with_renderer(ui, root, presenter).map_err(js_error)?;
         let ime = ime::Ime::new(&canvas)?;
         let (wake, wakes) = async_channel::bounded(1);
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));
@@ -137,8 +151,6 @@ impl WebView {
             RefCell::new(State {
                 window,
                 canvas: canvas.clone(),
-                context,
-                transparent_pixels: (background == WindowBackground::Transparent).then(Vec::new),
                 mounted,
                 ime,
                 cursor: cursor::MouseCursor::new(canvas.style()),
@@ -193,6 +205,14 @@ impl WebView {
         };
         if let Some(focus) = focus {
             focus.apply();
+        }
+        #[cfg(feature = "gpu")]
+        if renderer == Renderer::Gpu {
+            let weak = Rc::downgrade(&view.state);
+            wasm_bindgen_futures::spawn_local(async move {
+                let startup = gpu::Startup::new().await;
+                dispatch(&weak, |state| state.finish_gpu_startup(startup, background));
+            });
         }
         let state = Rc::downgrade(&view.state);
         wasm_bindgen_futures::spawn_local(async move {
@@ -286,9 +306,7 @@ fn dispatch(state: &Weak<RefCell<State>>, action: impl FnOnce(&mut State) -> Bro
 struct State {
     window: web_sys::Window,
     canvas: HtmlCanvasElement,
-    context: CanvasRenderingContext2d,
-    transparent_pixels: Option<Vec<u8>>,
-    mounted: CpuWindow,
+    mounted: UiWindow<CanvasRenderer>,
     ime: ime::Ime,
     cursor: cursor::MouseCursor,
     keyboard_focused: bool,
@@ -305,12 +323,36 @@ struct State {
 }
 
 impl State {
+    #[cfg(feature = "gpu")]
+    fn finish_gpu_startup(
+        &mut self,
+        startup: anyhow::Result<gpu::Startup>,
+        background: WindowBackground,
+    ) -> BrowserResult<()> {
+        let renderer = match startup.and_then(|gpu| gpu.attach(self.canvas.clone(), background)) {
+            Ok(gpu) => {
+                log::info!("Web renderer: WebGPU");
+                CanvasRenderer::Gpu(Box::new(gpu))
+            }
+            Err(error) => {
+                log::warn!("WebGPU initialization failed, using CPU: {error:#}");
+                CanvasRenderer::cpu(self.canvas.clone(), background)?
+            }
+        };
+        *self.mounted.renderer_mut() = renderer;
+        self.redraw()
+    }
+
     fn redraw(&mut self) -> BrowserResult<()> {
         self.dirty = true;
         self.request_frame()
     }
 
     fn request_frame(&mut self) -> BrowserResult<()> {
+        #[cfg(feature = "gpu")]
+        if matches!(self.mounted.renderer_mut(), CanvasRenderer::Starting) {
+            return Ok(());
+        }
         if self.frame.is_none() {
             self.frame = Some(
                 self.window
@@ -383,44 +425,22 @@ impl State {
     }
 
     fn draw(&mut self, size: Size) -> BrowserResult<()> {
-        let frame = self
+        let animate = match self
             .mounted
             .frame(size, RasterScale(self.window.device_pixel_ratio()))
-            .map_err(js_error)?;
-        if self.canvas.width() != frame.size.width {
-            self.canvas.set_width(frame.size.width);
-        }
-        if self.canvas.height() != frame.size.height {
-            self.canvas.set_height(frame.size.height);
-        }
-        if let Some(area) = frame.damage.bounds() {
-            if let Some(pixels) = &mut self.transparent_pixels {
-                let image = transparent_image_data(pixels, &frame, area)?;
-                self.context
-                    .put_image_data(&image, area.left as f64, area.top as f64)?;
-            } else {
-                let image = ImageData::new_with_u8_clamped_array_and_sh(
-                    Clamped(frame.rgba),
-                    frame.size.width,
-                    frame.size.height,
-                )?;
-                self.context
-                    .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
-                        &image,
-                        0.,
-                        0.,
-                        area.left as f64,
-                        area.top as f64,
-                        (area.right - area.left) as f64,
-                        (area.bottom - area.top) as f64,
-                    )?;
+            .map_err(js_error)?
+        {
+            Frame::Presented { animate } => animate,
+            #[cfg(feature = "gpu")]
+            Frame::Retry => {
+                self.dirty = true;
+                return self.request_frame();
             }
-        }
-        let request_callback = frame.request_callback;
+        };
         self.mounted.frame_submitted().map_err(js_error)?;
         self.sync_cursor()?;
         self.update_file_drop_hover()?;
-        if request_callback {
+        if animate {
             self.request_frame()?;
         }
         Ok(())
@@ -430,31 +450,4 @@ impl State {
         self.dirty |= self.mounted.event(event).map_err(js_error)?.redraw;
         self.schedule_redraw()
     }
-}
-
-fn transparent_image_data(
-    pixels: &mut Vec<u8>,
-    frame: &RasterFrame<'_>,
-    area: Clip,
-) -> BrowserResult<ImageData> {
-    let width = area.right.abs_diff(area.left) as u32;
-    let height = area.bottom.abs_diff(area.top) as u32;
-    let stride = frame.size.width as usize * 4;
-    let row_bytes = width as usize * 4;
-    pixels.clear();
-    pixels.reserve(row_bytes * height as usize);
-    for row in area.top as usize..area.bottom as usize {
-        let offset = row * stride + area.left as usize * 4;
-        pixels.extend_from_slice(&frame.rgba[offset..offset + row_bytes]);
-    }
-    // Solor raster frames use premultiplied alpha. ImageData takes straight alpha.
-    for [red, green, blue, alpha] in pixels.as_chunks_mut::<4>().0 {
-        if (1..u8::MAX).contains(alpha) {
-            let alpha = u16::from(*alpha);
-            for channel in [red, green, blue] {
-                *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha) as u8;
-            }
-        }
-    }
-    ImageData::new_with_u8_clamped_array_and_sh(Clamped(pixels), width, height)
 }

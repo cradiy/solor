@@ -274,19 +274,23 @@ fn view(materials: Materials, scene_only: bool) -> impl Render {
 }
 
 fn main() -> Result<()> {
-    let args = clap::Command::new("pool")
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let scene_only = clap::Command::new("pool")
         .arg(
             clap::Arg::new("scene-only")
                 .long("scene-only")
                 .action(clap::ArgAction::SetTrue)
                 .help("Measure the interactive water scene without the text footer"),
         )
-        .get_matches();
+        .get_matches()
+        .get_flag("scene-only");
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    let scene_only = false;
     current_platform()?.run_window(
         WindowOptions::new("Stillwater")
             .app_id("org.solor.Stillwater")
             .size(px(680.), px(454.)),
         Ui::new(),
-        view(Materials::load()?, args.get_flag("scene-only")),
+        view(Materials::load()?, scene_only),
     )
 }

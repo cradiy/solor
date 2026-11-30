@@ -23,6 +23,9 @@ solor = { workspace = true, default-features = true }
 solor-io.workspace = true
 solor-platform.workspace = true
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+solor-platform = { workspace = true, features = ["gpu"] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 solor-media.workspace = true
 solor-media-backend.workspace = true

@@ -3077,12 +3077,14 @@ dependencies = [
  "solor",
  "solor-io",
  "solor-render-cpu",
+ "solor-render-gpu",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wgpu",
 ]
 
 [[package]]

@@ -9,6 +9,9 @@ description = "Browser canvas host for Solor views"
 [lints]
 workspace = true
 
+[features]
+gpu = ["dep:solor-render-gpu", "dep:wgpu"]
+
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 anyhow.workspace = true
 async-channel = "2"
@@ -17,9 +20,11 @@ log.workspace = true
 solor.workspace = true
 solor-io.workspace = true
 solor-render-cpu.workspace = true
+solor-render-gpu = { workspace = true, optional = true }
 unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+wgpu = { workspace = true, features = ["webgpu"], optional = true }
 web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "Clipboard", "ClipboardEvent", "CompositionEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomException", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FontFace", "FontFaceSet", "FocusEvent", "FocusOptions", "HtmlCanvasElement", "HtmlElement", "HtmlTextAreaElement", "ImageData", "InputEvent", "KeyboardEvent", "Location", "MouseEvent", "Navigator", "Node", "PointerEvent", "Range", "ResizeObserver", "TextMetrics", "WheelEvent", "Window", "console"] }

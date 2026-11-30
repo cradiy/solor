@@ -64,8 +64,16 @@ fn main() -> anyhow::Result<()> {
 Use `SystemPlatform::run_window_with` to construct the root with an optional
 window handle. The factory receives `Some(handle)` on desktop and `None`
 in the browser. The browser uses the title and background from `WindowOptions`.
-CSS controls the canvas size. Web supports one CPU-rendered canvas. GPU,
-parented and modal windows require a desktop host.
+CSS controls the size of the single canvas. Parented and modal windows require
+a desktop host.
+
+Enable `solor-platform`'s `gpu` feature to prefer WebGPU in the browser.
+The Gallery enables this feature for Web. `run_window` initializes WebGPU
+asynchronously, then renders directly into the canvas. If initialization fails
+before the canvas is bound, it logs the reason and starts the CPU renderer.
+Use `WindowOptions::renderer(Renderer::Cpu)` to select CPU explicitly. If the
+GPU device is lost after startup, reload the page to initialize it again.
+WebGPU requires a secure context, such as HTTPS or the runner's loopback URL.
 
 The runner builds the target, generates JavaScript and a page with a
 full-viewport canvas, and serves them on `127.0.0.1`. The default port is 8000.
@@ -88,7 +96,7 @@ and `--locked` requires the Cargo lockfile to stay unchanged.
 `run_window` retains the mounted view for the lifetime of the page. For an existing
 web page with its own canvas, use `solor_platform::WebView::mount(canvas, ui,
 root)` and keep the returned handle while the view is active. Set the canvas
-size through CSS. The host renders CPU pixels at the browser device scale,
+size through CSS. The host renders at the browser device scale,
 forwards mouse, pen and touch events, responds to canvas resizing, and wakes
 foreground tasks. The canvas participates in browser focus and forwards keys
 to Solor while focused. Tab traverses Solor controls and returns to normal
@@ -130,7 +138,7 @@ specimen handles typing and selection through its keyboard bindings. A native
 browser input anchored to the Solor caret delivers composition updates and
 commits to the currently focused editor. The view keeps one input proxy and
 clears its composition state when the editor session changes. Accessibility
-and GPU presentation require further host support.
+requires further host support.
 
 The Gallery `web_canvas` example exercises pointer input and an asynchronous
 signal update.

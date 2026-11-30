@@ -22,4 +22,4 @@ mod stripes;
 mod svg;
 mod view;
 mod window;
-pub use window::CpuWindow;
+pub use window::{CpuRenderer, CpuWindow};
