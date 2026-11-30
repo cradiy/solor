@@ -154,6 +154,7 @@ impl Surface {
                     bounds.left,
                     bounds.top,
                     scale,
+                    clip,
                 );
                 for_each_span(
                     contours,

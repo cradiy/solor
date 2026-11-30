@@ -200,6 +200,29 @@ fn gradient_uses_unclipped_vertex_bounds_across_a_fractional_repair() -> anyhow:
 }
 
 #[test]
+fn clipped_checkerboard_combines_cell_and_polygon_edge_coverage() -> anyhow::Result<()> {
+    let points = [
+        point(0., 0.5),
+        point(12., 0.5),
+        point(12., 8.5),
+        point(0., 8.5),
+    ];
+    let clip = Clip {
+        left: 2,
+        top: 1,
+        right: 10,
+        bottom: 8,
+    };
+    let pattern = solor::checkerboard(rgba(0xff000080), px(2.5))?;
+    let image = render(&points, pattern.into(), RasterScale::ONE, clip)?;
+    assert_eq!(pixel(&image, 3, 1), [255, 223, 223, 255]);
+    assert_eq!(pixel(&image, 2, 2), [255; 4]);
+    assert_eq!(pixel(&image, 3, 2), [255, 127, 127, 255]);
+    assert_eq!(pixel(&image, 5, 2), [255, 191, 191, 255]);
+    Ok(())
+}
+
+#[test]
 fn diagonal_stripes_match_box_paint_across_a_clipped_polygon() -> anyhow::Result<()> {
     use solor::{Styled, Ui, component, diagonal_stripes, div};
 

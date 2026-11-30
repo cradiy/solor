@@ -134,7 +134,7 @@ fn brush(
             Brush::Stripes(crate::stripes::StripeBrush::new(*pattern, left, top, scale))
         }
         Fill::Checkerboard(pattern) => Brush::Checkerboard(crate::checkerboard::CheckerBrush::new(
-            *pattern, left, top, scale,
+            *pattern, left, top, scale, clip,
         )),
         #[cfg(feature = "shader")]
         Fill::Shader(fill) => {
