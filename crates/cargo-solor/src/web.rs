@@ -1,4 +1,4 @@
-use crate::{Project, Run, cargo_target_args, server, toolchain};
+use crate::{Project, Run, WebRenderer, cargo_target_args, server, toolchain};
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::{DependencyKind, Message, Package, Target};
 use std::{
@@ -43,7 +43,7 @@ pub(crate) fn run(
     );
     fs::write(
         output.path().join("index.html"),
-        page(package.name.as_str()),
+        page(package.name.as_str(), options.renderer),
     )?;
     server::serve(
         output.path(),
@@ -52,7 +52,12 @@ pub(crate) fn run(
     )
 }
 
-fn page(package: &str) -> String {
+fn page(package: &str, renderer: Option<WebRenderer>) -> String {
+    let renderer = match renderer {
+        Some(WebRenderer::Cpu) => r#" data-solor-renderer="cpu""#,
+        Some(WebRenderer::Gpu) => r#" data-solor-renderer="gpu""#,
+        None => "",
+    };
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -63,7 +68,7 @@ fn page(package: &str) -> String {
   body {{ margin: 0; }}
   canvas {{ display: block; width: 100vw; height: 100vh; touch-action: none; }}
 </style>
-<canvas id="solor-canvas" aria-label="{package}"></canvas>
+<canvas id="solor-canvas" aria-label="{package}"{renderer}></canvas>
 <script type="module">
   import init from "./{BINDINGS}.js";
   try {{

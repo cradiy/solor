@@ -41,6 +41,9 @@ struct Run {
     /// Use a specific Cargo build profile with the project's settings.
     #[arg(long, value_name = "PROFILE", conflicts_with = "release")]
     profile: Option<String>,
+    /// Select the Web renderer at startup. GPU requests fall back to CPU if unavailable.
+    #[arg(long, value_enum)]
+    renderer: Option<WebRenderer>,
     /// Preferred Web port (default 8000). Uses a free port if occupied.
     #[arg(long, value_name = "PORT")]
     port: Option<u16>,
@@ -50,6 +53,12 @@ struct Run {
     /// Path to the matching wasm-bindgen executable.
     #[arg(long, value_name = "PATH")]
     wasm_bindgen: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum WebRenderer {
+    Cpu,
+    Gpu,
 }
 
 #[derive(Args)]
@@ -175,16 +184,21 @@ pub fn run_cli() -> Result<()> {
 }
 
 fn run(options: Run) -> Result<()> {
+    let platform = match (options.platform, options.renderer) {
+        (Some(Platform::Desktop), Some(_)) => bail!("--renderer requires the Web platform"),
+        (None, Some(_)) => Some(Platform::Web),
+        (platform, _) => platform,
+    };
     let metadata = options
         .project
         .metadata(None)
         .no_deps()
         .exec()
         .context("reading Cargo workspace")?;
-    let choices = discover(&metadata, &options.project, options.platform);
+    let choices = discover(&metadata, &options.project, platform);
     let choice = match choices.as_slice() {
         [] => bail!("no runnable Solor binary or example matches this project and platform"),
-        [choice] if options.platform.is_some() || !io::stdin().is_terminal() => choice,
+        [choice] if platform.is_some() || !io::stdin().is_terminal() => choice,
         _ if !io::stdin().is_terminal() => {
             bail!(
                 "multiple Solor targets are available; specify a platform, --package, --bin, or --example"

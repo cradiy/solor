@@ -86,6 +86,14 @@ fn mount_page<R: Render>(
             .get_element_by_id("solor-canvas")
             .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok())
             .ok_or_else(|| JsError::new("the page requires a canvas with id solor-canvas"))?;
+        let renderer = match canvas.get_attribute("data-solor-renderer").as_deref() {
+            Some("cpu") => Renderer::Cpu,
+            Some("gpu") => Renderer::Gpu,
+            None => renderer,
+            Some(_) => {
+                return Err(JsError::new("expected cpu or gpu for data-solor-renderer").into());
+            }
+        };
         let mounted = WebView::mount_with_renderer(canvas, ui, root(), background, renderer)?;
         if let Some(title) = title {
             document.set_title(title);
@@ -125,7 +133,11 @@ impl WebView {
             .and_then(|document| document.default_view())
             .ok_or_else(|| JsError::new("canvas has no browser window"))?;
         let presenter = match renderer {
-            Renderer::Cpu => CanvasRenderer::cpu(canvas.clone(), background)?,
+            Renderer::Cpu => {
+                let cpu = CanvasRenderer::cpu(canvas.clone(), background)?;
+                log::info!("Web renderer: CPU");
+                cpu
+            }
             #[cfg(feature = "gpu")]
             Renderer::Gpu => CanvasRenderer::Starting,
             #[cfg(not(feature = "gpu"))]

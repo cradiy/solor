@@ -75,6 +75,16 @@ Use `WindowOptions::renderer(Renderer::Cpu)` to select CPU explicitly. If the
 GPU device is lost after startup, reload the page to initialize it again.
 WebGPU requires a secure context, such as HTTPS or the runner's loopback URL.
 
+For a runner session, `--renderer` selects Web and overrides the application's
+renderer preference at startup. The GPU option requires the `solor-platform`
+`gpu` feature and still falls back if the browser cannot initialize WebGPU.
+Check DevTools Console for the renderer in use.
+
+```sh
+solor run web -p solor-gallery --renderer cpu
+solor run web -p solor-gallery --renderer gpu
+```
+
 The runner builds the target, generates JavaScript and a page with a
 full-viewport canvas, and serves them on `127.0.0.1`. The default port is 8000.
 If the preferred port is occupied, the kernel assigns a free one. `--port`
