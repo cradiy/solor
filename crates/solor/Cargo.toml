@@ -19,17 +19,17 @@ gif = ["image/gif", "dep:gif"]
 bmp = ["image/bmp"]
 ico = ["image/ico"]
 tiff = ["image/tiff"]
-network = ["url", "dep:ureq", "dep:event-listener", "image"]
+network = ["url", "dep:ureq", "solor-io/wait-for-capacity", "image"]
 layout-audit = []
 
 [dependencies]
 bytes.workspace = true
+solor-io.workspace = true
 solor-media-core.workspace = true
 resvg = { version = "=0.48.1", default-features = false, optional = true }
 swash = { version = "=0.2.10", default-features = false, features = ["std", "scale"], optional = true }
 zeno = { version = "0.3.3", optional = true }
 solor-shader = { workspace = true, optional = true }
-event-listener = { version = "5.4", optional = true }
 url = { version = "2.5", optional = true }
 ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 log.workspace = true

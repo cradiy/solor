@@ -16,6 +16,7 @@ shader = ["solor/shader", "solor-render-cpu/shader"]
 [dependencies]
 anyhow.workspace = true
 solor.workspace = true
+solor-io.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 solor-linux.workspace = true

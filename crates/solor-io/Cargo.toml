@@ -1,0 +1,49 @@
+[package]
+name = "solor-io"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Asynchronous file access and shared blocking workers for Solor applications"
+
+[lints]
+workspace = true
+
+[features]
+wait-for-capacity = ["dep:event-listener"]
+
+[dependencies]
+anyhow.workspace = true
+futures = "0.3"
+log.workspace = true
+serde = { version = "1", features = ["derive"] }
+event-listener = { version = "5.4", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+tempfile = "3"
+dirs = "6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+trash = { version = "5.3.0", default-features = false, features = ["chrono", "freedesktop"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSURL"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+async-channel = "2"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Blob", "Document", "Element", "Event", "EventTarget", "File", "FileList", "HtmlElement", "HtmlInputElement", "Node", "Url", "Window"] }
+
+[dev-dependencies]
+pollster.workspace = true
+tempfile = "3"

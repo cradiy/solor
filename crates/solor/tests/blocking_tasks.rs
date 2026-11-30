@@ -1,5 +1,6 @@
 //! Worker results, bounded admission, and cancellation with occupied workers.
 use solor::{Ui, component, div, sleep};
+use solor_io::FileHandle;
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -127,6 +128,17 @@ fn windows_share_capacity_and_unmount_releases_waiting_work() -> anyhow::Result<
         wakes.recv_timeout(WAIT)?;
         ui.poll_tasks(&waker)?;
     }
+
+    let file = FileHandle::from_path(std::env::current_exe()?);
+    let mut read = pin!(file.read_limited(1));
+    let Poll::Ready(Err(error)) = read.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+    else {
+        panic!("expected file reads to use the occupied blocking queue");
+    };
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        ErrorKind::WouldBlock
+    );
 
     let (notify, timer_wakes) = mpsc::channel();
     let timer_waker = Waker::from(Arc::new(Host(notify)));

@@ -1,6 +1,7 @@
 //! Selects the window system and rendering backend for mounted Solor views.
 use anyhow::Result;
 use solor::{Assets, Render, Ui};
+use solor_io::{FileHandle, IoExecutor, LocationHandle};
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -27,6 +28,51 @@ pub async fn pick_path(options: FilePickerOptions) -> Result<Option<std::path::P
 /// Opens the system file picker for multiple files or directories. Cancelling returns an empty list.
 pub async fn pick_paths(options: FilePickerOptions) -> Result<Vec<std::path::PathBuf>> {
     system::select_files(options, true).await
+}
+
+/// Chooses one file as a handle. Cancelling returns `None`.
+pub async fn pick_file(options: FilePickerOptions) -> Result<Option<FileHandle>> {
+    Ok(select_file_handles(options, false).await?.pop())
+}
+
+/// Chooses files as handles. Cancelling returns an empty list.
+pub async fn pick_files(options: FilePickerOptions) -> Result<Vec<FileHandle>> {
+    select_file_handles(options, true).await
+}
+
+async fn select_file_handles(
+    options: FilePickerOptions,
+    multiple: bool,
+) -> Result<Vec<FileHandle>> {
+    anyhow::ensure!(!options.directories, "file handles require a file picker");
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        options.validate()?;
+        let accept = options
+            .filters
+            .into_iter()
+            .flat_map(|filter| filter.extensions)
+            .map(|extension| format!(".{extension}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        solor_io::web::pick_files(multiple, &accept).await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        Ok(system::select_files(options, multiple)
+            .await?
+            .into_iter()
+            .map(FileHandle::from_path)
+            .collect())
+    }
+}
+
+/// Chooses one directory on a supported native host. Cancelling returns `None`.
+pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<LocationHandle>> {
+    options.directories = true;
+    Ok(pick_path(options)
+        .await?
+        .map(|path| LocationHandle::from_path(path, IoExecutor::default())))
 }
 
 fn default_renderer() -> Renderer {

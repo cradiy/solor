@@ -98,6 +98,8 @@ exit after 30 idle seconds. A full queue returns
 foreground future releases a queued closure and its captures. Work already
 claimed by a worker can finish independently and its result is discarded.
 
+See [File I/O](file-io.md) for local file handles and bounded reads.
+
 ## Composition
 
 Start with a general container and a text leaf. The container arranges children

@@ -1,0 +1,122 @@
+# File I/O
+
+`solor-io` provides file and directory handles, independent read and write
+sessions, transfers, and system storage locations. It can run without a window
+or renderer. In a Solor view, await operations in a `cx.spawn` task and handle
+I/O errors before updating signals.
+
+## Handles and reading
+
+```rust,ignore
+use solor_io::FileHandle;
+
+let file = FileHandle::from_path(path);
+let metadata = file.metadata().await?;
+let bytes = file.read_limited(4 * 1024 * 1024).await?;
+```
+
+Constructing or cloning a native handle performs no I/O. Relative paths resolve
+against the working directory at access time. Reads follow symbolic links and
+require a regular file. `name()` preserves the native name, `path()` is optional,
+and metadata fields describe what the provider can report. Paths and metadata
+can become stale as other actors modify the filesystem.
+
+`read_limited` returns the complete file or `ErrorKind::FileTooLarge`. It reads
+up to one byte beyond the requested limit to detect overflow. A zero limit
+accepts an empty file. The check uses the bytes read from the file. To stream a
+larger file, use `open_read()` and await `read_chunk()` until it returns `None`.
+The default chunk size is 64 KiB. `read_exact`, `read_to_end_limited`, and `seek`
+operate on the reader's own cursor. Seeking support depends on the provider.
+
+## Writing and transfers
+
+`open_write` selects a truncating, appending, or atomic replacement session.
+`write` is a convenience method for a truncating write followed by close.
+`write_stream` accepts a stream of byte chunks and requests each chunk after
+the previous write completes. Native and blocking adapters split writes into
+bounded chunks. `flush()` flushes the current output. `close()` finishes the
+session and reports writer completion errors. `abort()` releases an unfinished
+session. Ordinary writes can leave partial contents after errors or cancellation.
+
+```rust,ignore
+use solor_io::WriteOptions;
+
+let mut writer = file.open_write(WriteOptions::atomic_replace()).await?;
+writer.write_all(&contents).await?;
+writer.close().await?;
+```
+
+Native atomic replacement stages a temporary file in the destination directory,
+synchronizes the staged file and publishes it on successful close. The parent
+must exist and be writable. Existing symlinks, directories, and read-only files
+are rejected. Basic permissions are preserved. File identity, hard links,
+ACLs, extended attributes, and ownership may change. The parent directory is
+not synchronized as part of the operation. Concurrent saves publish in
+completion order. An unsupported atomic mode returns `ErrorKind::Unsupported`.
+
+`copy_to` creates a destination without replacing an existing file and streams
+the contents into it. `move_to` copies and commits the destination, closes the
+source reader, and then deletes the source. `TransferError` records which stage
+failed and whether a destination may remain. A failed source deletion leaves the
+completed destination available. Use `rename` for a same-directory native rename
+that refuses existing targets. It returns the new handle. `delete` removes a
+file permanently. `trash` uses the system trash on Linux, macOS and Windows.
+Use the corresponding capability queries and handle errors from the operation.
+
+## Directories and bookmarks
+
+```rust,ignore
+use solor_io::{FileSystem, IoExecutor, SystemLocation};
+
+let filesystem = FileSystem::desktop("dev.example.editor", IoExecutor::default())?;
+let data = filesystem.location(SystemLocation::AppData).await?;
+data.create_dir("Projects").await?;
+let entries = data.read_dir("Projects").await?;
+```
+
+A `LocationHandle` can wrap a native directory. `file` resolves a relative name
+without accessing it, `open_file` checks for an existing file, and `create_file`
+creates a file and missing parents without overwriting. `create_dir` creates
+missing directories and accepts an existing directory. `read_dir` lists immediate
+children in provider order and preserves native names. Lookup accepts an empty
+path for the current location. Creation rejects empty, absolute, dot, and parent
+components and uses `/` separators. Native symlinks are followed during lookup.
+
+Desktop locations include app data, config, cache, and the configured public
+folders for downloads, documents, pictures, music, and videos. Discovery uses
+XDG settings on Linux and the system's known folders on macOS and Windows.
+Application data, config, and cache paths are scoped by the stable application
+identifier. Folder discovery can fail when a location is unavailable.
+
+`persist` and `restore_location` can save and validate a native directory
+bookmark. The bookmark retains an absolute path, and each access still requires
+filesystem permissions. `FileBookmark` and provider directory bookmarks carry
+opaque, serializable references for providers with persistent access. A provider
+must explicitly support `persist`, restore and release. Release concerns access
+rights, and the stored data is not a copy of the file.
+
+## Workers and cancellation
+
+Native calls use the same process-wide queue as
+[`AsyncContext::spawn_blocking`](component-api.md#blocking-work). Queue saturation
+returns `ErrorKind::WouldBlock`. Dropping a future releases a queued operation
+that a worker has yet to claim. A claimed operation may finish after the caller
+exits. Discard a session after cancelling one of its in-progress operations.
+Dropping a session schedules cleanup independently of ordinary queue admission.
+`IoExecutor::new` lets a provider use a host dispatcher that outlives its sessions.
+
+## Platform integrations
+
+| Target | Storage support |
+| --- | --- |
+| Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
+| Browser | Open files via `solor_io::web::pick_files` or wrap a `web_sys::File` with `web::selected_file`. Browser files support metadata, bounded reads, independent cursors, and object URLs. |
+
+On the browser, poll the picker during user activation. Handles and readers keep
+the object URL alive. File operations use the creating browser thread. Browser
+writes, system locations, and persistent grants return `ErrorKind::Unsupported`.
+
+`solor-platform` provides `pick_file` and `pick_files` for Linux, macOS, and the
+browser. `pick_directory` uses the native Linux and macOS pickers. Gallery uses
+these handles for selections and wraps dropped native paths in the same type.
+Its summary reads the first file with a 4 MiB limit and follows the latest selection.
