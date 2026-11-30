@@ -2,6 +2,24 @@ use crate::pixels::{Clip, RasterScale, Surface};
 use solor::{RoundedClip, RoundedClips, style::Corners};
 use std::ops::Range;
 
+// Keep the arc calculation out of the hot loop for rectangular fills.
+#[inline(never)]
+pub(super) fn corner_insets(radii: Corners<f64>, top: f64, bottom: f64) -> (f64, f64) {
+    let inset = |radius: f64, distance: f64| {
+        if distance >= radius {
+            0.0
+        } else {
+            radius - (distance * (2.0 * radius - distance)).sqrt()
+        }
+    };
+    let top = top.max(0.0);
+    let bottom = bottom.max(0.0);
+    (
+        inset(radii.top_left, top).max(inset(radii.bottom_left, bottom)),
+        inset(radii.top_right, top).max(inset(radii.bottom_right, bottom)),
+    )
+}
+
 pub(super) struct CornerMask {
     left: f64,
     top: f64,
@@ -28,13 +46,9 @@ impl CornerMask {
         if top < 0. || bottom < 0. {
             return span.start..span.start;
         }
-        let inset = |a: f64, b: f64| {
-            let upper = if top < a { a } else { 0. };
-            upper.max(if bottom < b { b } else { 0. })
-        };
-        let r = self.radii;
-        let left = (self.left + inset(r.top_left, r.bottom_left)).ceil() as i64;
-        let right = (self.left + self.width - inset(r.top_right, r.bottom_right)).floor() as i64;
+        let (left_inset, right_inset) = corner_insets(self.radii, top, bottom);
+        let left = (self.left + left_inset).ceil() as i64;
+        let right = (self.left + self.width - right_inset).floor() as i64;
         let start = left.clamp(span.start, span.end);
         start..right.clamp(start, span.end)
     }

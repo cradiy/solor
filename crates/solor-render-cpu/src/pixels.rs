@@ -194,6 +194,7 @@ pub(super) fn blend_premultiplied(dst: &mut [u8; 4], src: [u8; 4]) {
 }
 
 // Solid spans share one effective alpha across all their destination pixels.
+#[inline(never)]
 pub(super) fn blend_solid_span(pixels: &mut [[u8; 4]], color: solor::Rgba, coverage: u8) {
     let alpha = (u16::from(coverage) * u16::from(color.alpha) + 127) / 255;
     if alpha == 0 {

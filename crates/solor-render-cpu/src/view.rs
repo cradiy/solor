@@ -5,7 +5,7 @@ use std::{
 
 use crate::glyph_masks::GlyphMasks;
 use crate::pixels::{Clip, DeviceSize, RasterScale, Surface, TextRaster, blend, blend_solid_span};
-use crate::rounded_clip::{CornerMask, SavedEdges};
+use crate::rounded_clip::{CornerMask, SavedEdges, corner_insets};
 use solor::{
     Draw, Fill, Pixels, ViewFrame,
     layout::{Origin, Size},
@@ -489,7 +489,7 @@ impl Surface {
             let (from, to) = if row_height == 1.0 || matches!(brush, Brush::Solid(_)) {
                 let (inset_left, inset_right) =
                     if row_has_arcs && row_height == 1.0 && matches!(brush, Brush::Solid(_)) {
-                        solid_corner_insets(radii, dy, height - dy - 1.0)
+                        corner_insets(radii, dy, height - dy - 1.0)
                     } else if row_has_arcs {
                         let inset = top_radius.max(bottom_radius);
                         (inset, inset)
@@ -918,24 +918,6 @@ fn include_changes(
 fn rectangle_coverage(x: f64, width: f64, row_height: f64) -> u8 {
     let w = ((x + 1.0).min(width) - x.max(0.0)).clamp(0.0, 1.0);
     (w * row_height * 255.0).round() as u8
-}
-
-// Keep the arc calculation out of the hot loop for rectangular fills.
-#[inline(never)]
-fn solid_corner_insets(radii: Corners<f64>, top: f64, bottom: f64) -> (f64, f64) {
-    let inset = |radius: f64, distance: f64| {
-        if distance >= radius {
-            0.0
-        } else {
-            radius - (distance * (2.0 * radius - distance)).sqrt()
-        }
-    };
-    let top = top.max(0.0);
-    let bottom = bottom.max(0.0);
-    (
-        inset(radii.top_left, top).max(inset(radii.bottom_left, bottom)),
-        inset(radii.top_right, top).max(inset(radii.bottom_right, bottom)),
-    )
 }
 
 // Sample only the corner regions.
