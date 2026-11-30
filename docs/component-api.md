@@ -69,6 +69,15 @@ unmounts. Tasks started with `Ui::context` belong to the UI. A custom host
 calls `Ui::poll_tasks` before checking redraw deadlines and supplies a waker
 that interrupts its event wait.
 
+### Timers
+
+Await `solor::sleep(duration)` to delay a task. The delay starts on its first
+poll. Native callers share one timer thread, started by the first pending timer.
+The thread waits for the earliest monotonic deadline and wakes the caller's
+executor, including when every blocking worker is busy. It parks when no timers
+are pending. The executor determines when the woken task resumes. Dropping a
+pending sleep removes its registration.
+
 ### Blocking work
 
 Use `spawn_blocking` inside a foreground task for synchronous operations such
@@ -81,8 +90,10 @@ cx.spawn(async move |cx| {
 });
 ```
 
-On native hosts, all windows share up to two workers and 64 waiting jobs.
-Workers start on demand and exit after 30 idle seconds. A full queue returns
+On native hosts, all windows share a pool with room for 64 waiting jobs. The
+worker limit is the available parallelism reported by the OS, with a minimum of
+two. If that count is unavailable, the limit is two. Workers start on demand and
+exit after 30 idle seconds. A full queue returns
 `std::io::ErrorKind::WouldBlock` through the awaited error. Cancelling the
 foreground future releases a queued closure and its captures. Work already
 claimed by a worker can finish independently and its result is discarded.

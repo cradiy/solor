@@ -1,15 +1,18 @@
 //! Worker results, bounded admission, and cancellation with occupied workers.
-use solor::{Ui, component, div};
+use solor::{Ui, component, div, sleep};
 use std::{
     cell::Cell,
+    collections::HashSet,
+    future::Future,
     io::ErrorKind,
+    pin::pin,
     rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    task::{Wake, Waker},
+    task::{Context, Poll, Wake, Waker},
     thread,
     time::Duration,
 };
@@ -62,9 +65,11 @@ fn windows_share_capacity_and_unmount_releases_waiting_work() -> anyhow::Result<
     let _serial = POOL_TEST.lock().unwrap();
     let (started, workers) = mpsc::channel();
     let (done, finished) = mpsc::channel();
+    let worker_limit = thread::available_parallelism().map_or(2, |count| count.get().max(2));
+    let mut worker_ids = HashSet::new();
     let mut gates = Vec::new();
     let mut windows = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..worker_limit {
         let mut ui = Ui::new();
         let resumed = Rc::new(Cell::new(false));
         let seen = resumed.clone();
@@ -75,7 +80,7 @@ fn windows_share_capacity_and_unmount_releases_waiting_work() -> anyhow::Result<
             cx.spawn(async move |cx| {
                 cx.spawn_blocking(move || {
                     started.send(thread::current().id())?;
-                    gate.recv_timeout(WAIT)?;
+                    gate.recv()?;
                     Ok(done.send(())?)
                 })
                 .await?;
@@ -85,10 +90,10 @@ fn windows_share_capacity_and_unmount_releases_waiting_work() -> anyhow::Result<
             div()
         }))?;
         ui.poll_tasks(Waker::noop())?;
+        assert!(worker_ids.insert(workers.recv_timeout(WAIT)?));
         gates.push(release);
         windows.push((ui, view, resumed));
     }
-    assert_ne!(workers.recv_timeout(WAIT)?, workers.recv_timeout(WAIT)?);
 
     let mut ui = Ui::new();
     let captures = Arc::new(AtomicBool::new(false));
@@ -122,6 +127,17 @@ fn windows_share_capacity_and_unmount_releases_waiting_work() -> anyhow::Result<
         wakes.recv_timeout(WAIT)?;
         ui.poll_tasks(&waker)?;
     }
+
+    let (notify, timer_wakes) = mpsc::channel();
+    let timer_waker = Waker::from(Arc::new(Host(notify)));
+    let mut timer_cx = Context::from_waker(&timer_waker);
+    let mut timer = pin!(sleep(Duration::from_millis(50)));
+    assert!(timer.as_mut().poll(&mut timer_cx).is_pending());
+    timer_wakes.recv_timeout(WAIT)?;
+    assert!(matches!(
+        timer.as_mut().poll(&mut timer_cx),
+        Poll::Ready(Ok(()))
+    ));
 
     ui.unmount(view)?;
     while Arc::strong_count(&captures) > 1 {

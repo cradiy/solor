@@ -28,7 +28,7 @@ macro_rules! impl_event_context {
 mod transition;
 pub use transition::{Transition, TransitionProperty};
 mod tasks;
-pub use tasks::AsyncContext;
+pub use tasks::{AsyncContext, sleep};
 use tasks::{TaskScope, Tasks};
 #[cfg(feature = "url")]
 pub use url::Url;

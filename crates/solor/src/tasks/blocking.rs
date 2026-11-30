@@ -7,7 +7,7 @@ use std::{
     future::poll_fn,
     io,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Condvar, Mutex, Weak},
+    sync::{Arc, Condvar, LazyLock, Mutex, Weak},
     task::{Poll, Waker},
     thread,
     time::Duration,
@@ -16,7 +16,7 @@ use std::{
 #[cfg(feature = "network")]
 static CAPACITY: event_listener::Event = event_listener::Event::new();
 
-const MAX_WORKERS: usize = 2;
+const MIN_WORKERS: usize = 2;
 const MAX_QUEUED: usize = 64;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -62,6 +62,7 @@ where
 }
 
 struct Pool {
+    worker_limit: usize,
     state: Mutex<State>,
     available: Condvar,
 }
@@ -72,14 +73,16 @@ struct State {
     busy: usize,
 }
 
-static POOL: Pool = Pool {
+static POOL: LazyLock<Pool> = LazyLock::new(|| Pool {
+    worker_limit: thread::available_parallelism()
+        .map_or(MIN_WORKERS, |count| count.get().max(MIN_WORKERS)),
     state: Mutex::new(State {
         queue: VecDeque::new(),
         workers: 0,
         busy: 0,
     }),
     available: Condvar::new(),
-};
+});
 
 impl Pool {
     fn try_submit(&'static self, job: Weak<dyn Job>) -> io::Result<bool> {
@@ -90,7 +93,7 @@ impl Pool {
                 return Ok(false);
             }
         }
-        if state.queue.len() >= state.workers - state.busy && state.workers < MAX_WORKERS {
+        if state.queue.len() >= state.workers - state.busy && state.workers < self.worker_limit {
             thread::Builder::new()
                 .name("solor-worker".into())
                 .spawn(|| self.worker())?;
