@@ -1,6 +1,7 @@
 use super::{EventResponse, Presentation, WindowBackground, WindowEvent, WindowHandler};
 use crate::{
-    Render, Ui, ViewFrame, ViewId, layout::Size, pointer::PointerFrame, raster::RasterScale,
+    Instant, Render, Ui, ViewFrame, ViewId, layout::Size, pointer::PointerFrame,
+    raster::RasterScale,
 };
 use anyhow::Result;
 
@@ -162,7 +163,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         }
         response.redraw |= self
             .next_redraw()
-            .is_some_and(|deadline| deadline <= web_time::Instant::now());
+            .is_some_and(|deadline| deadline <= Instant::now());
         Ok(response)
     }
 
@@ -170,7 +171,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         self.ui.pointer_cursor(self.view, pointer)
     }
 
-    fn next_redraw(&self) -> Option<web_time::Instant> {
+    fn next_redraw(&self) -> Option<Instant> {
         self.ui.next_redraw(self.view)
     }
 

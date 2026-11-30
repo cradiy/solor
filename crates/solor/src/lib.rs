@@ -28,10 +28,13 @@ macro_rules! impl_event_context {
 mod transition;
 pub use transition::{Transition, TransitionProperty};
 mod tasks;
-pub use tasks::{AsyncContext, sleep};
+pub use solor_io::sleep;
+pub use tasks::AsyncContext;
 use tasks::{TaskScope, Tasks};
 #[cfg(feature = "url")]
 pub use url::Url;
+/// A monotonic clock reading for desktop and Web. Use [`std::time::Duration`] for intervals.
+pub use web_time::Instant;
 mod assets;
 pub use assets::{AssetSource, Assets, ImageResource};
 mod clip;

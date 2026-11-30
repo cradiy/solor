@@ -53,11 +53,6 @@ required-features = ["gpu"]
 name = "animated_images"
 required-features = ["solor/gif", "solor/webp"]
 
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-js-sys = "0.3"
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-
 [[example]]
 name = "video"
 required-features = ["video"]

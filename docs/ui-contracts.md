@@ -1157,5 +1157,6 @@ scrollbar(&list).paint_with(move |cx, bar| {
 
 ## Browser canvas example
 
-The Web canvas example mounts a click counter through `solor_platform::WebView`.
+The Web canvas example runs a click counter through `solor_platform::run_window`
+and delays updates using `solor::sleep` on desktop and in the browser.
 See [Run a Solor application](running.md) for the browser host and `cargo solor run`.

@@ -14,7 +14,9 @@ use super::{
     frame::{HitGeometry, Recipients},
     hover::HoverChange,
 };
-use crate::{Context, Instance, NodeId, Result, Ui, ViewId, WindowControl, text::TextSystem};
+use crate::{
+    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl, text::TextSystem,
+};
 
 struct Press {
     owner: NodeId,
@@ -538,7 +540,7 @@ impl Ui {
 
     /// Earliest time an idle host should record this view for pending updates or pointer feedback.
     /// A host rechecks this after input and after accepting a frame.
-    pub fn next_redraw(&self, view: ViewId) -> Option<web_time::Instant> {
+    pub fn next_redraw(&self, view: ViewId) -> Option<Instant> {
         let instance = self.instances.get(&view)?;
         if self.has_pending_bindings()
             || !instance.repaints.borrow().dirty.is_empty()
@@ -549,7 +551,7 @@ impl Ui {
             || instance.pointer.scroll_pending
             || instance.lists.values().any(|list| list.dirty.get())
         {
-            return Some(web_time::Instant::now());
+            return Some(Instant::now());
         }
         let deadline = instance.pointer.tooltips.deadline();
         #[cfg(any(feature = "gif", feature = "webp"))]

@@ -106,7 +106,7 @@ fn file_element_repaints_at_webp_deadlines_and_rests_on_the_final_frame() -> Res
     assert_eq!(pixel(&ui)?, [255, 0, 0, 255]);
     let first_boundary = ui.next_redraw(view).expect("second frame scheduled");
     let last_boundary = first_boundary + Duration::from_millis(200);
-    std::thread::sleep(last_boundary.saturating_duration_since(std::time::Instant::now()));
+    std::thread::sleep(last_boundary.saturating_duration_since(solor::Instant::now()));
     assert_eq!(pixel(&ui)?, [0, 0, 255, 255]);
     assert!(ui.next_redraw(view).is_none());
     Ok(())

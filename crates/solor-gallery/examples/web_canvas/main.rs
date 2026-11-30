@@ -1,7 +1,8 @@
 //! A click counter for the browser canvas or a desktop window.
 
-use solor::{SharedString, Styled, Ui, component, div, px, rgb, text};
+use solor::{SharedString, Styled, Ui, component, div, px, rgb, sleep, text};
 use solor_platform::{WindowOptions, run_window};
+use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
     let root = component(|cx| {
@@ -22,12 +23,7 @@ fn main() -> anyhow::Result<()> {
                     .child(text(label).text_size(px(22.)))
                     .on_click(move |cx| {
                         cx.spawn(move |cx| async move {
-                            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                            wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(
-                                &wasm_bindgen::JsValue::UNDEFINED,
-                            ))
-                            .await
-                            .map_err(|error| anyhow::anyhow!("browser promise: {error:?}"))?;
+                            sleep(Duration::from_millis(150)).await?;
                             let next = cx.read(count, |value| value.wrapping_add(1))?;
                             cx.set(count, next)?;
                             cx.set(label, format!("Clicks: {next}").into())

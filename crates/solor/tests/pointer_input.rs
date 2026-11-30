@@ -978,7 +978,7 @@ fn hover_position_follows_accepted_padding_and_the_remaining_mouse() -> Result<(
 
 #[test]
 fn tooltip_without_a_callback_waits_cancels_and_draws_above_the_owner() -> Result<()> {
-    use solor::Draw;
+    use solor::{Draw, Instant};
     let mut ui = Ui::with_font(
         include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
     )?;
@@ -1007,7 +1007,7 @@ fn tooltip_without_a_callback_waits_cancels_and_draws_above_the_owner() -> Resul
     assert!(ui.next_redraw(view).is_none());
     ui.dispatch_pointer(view, Move(mouse))?;
     let due = ui.next_redraw(view).unwrap();
-    std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+    std::thread::sleep(due.saturating_duration_since(Instant::now()));
     let frame = ui.record_frame(view)?;
     let [
         Draw::Fill {
@@ -1033,7 +1033,7 @@ fn tooltip_without_a_callback_waits_cancels_and_draws_above_the_owner() -> Resul
     assert!(origin.y >= px(0.0) && origin.y + size.height <= px(30.0));
     assert!(ui.next_redraw(view).is_none());
     ui.dispatch_pointer(view, Down(mouse, Primary))?;
-    assert!(ui.next_redraw(view).unwrap() <= std::time::Instant::now());
+    assert!(ui.next_redraw(view).unwrap() <= Instant::now());
     assert!(ui.record_frame(view)?.draws().is_empty());
     ui.dispatch_pointer(view, Move(mouse))?;
     assert!(ui.next_redraw(view).is_none());
@@ -1041,7 +1041,7 @@ fn tooltip_without_a_callback_waits_cancels_and_draws_above_the_owner() -> Resul
     ui.dispatch_pointer(view, Move(mouse))?;
     ui.context().set(show, false)?;
     accept(&mut ui, view, 140.0)?;
-    assert!(ui.next_redraw(view).unwrap() > std::time::Instant::now());
+    assert!(ui.next_redraw(view).unwrap() > Instant::now());
     ui.dispatch_pointer(view, Cancel(mouse.id))?;
     assert!(ui.next_redraw(view).is_none());
     Ok(())

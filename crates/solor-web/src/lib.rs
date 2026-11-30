@@ -14,7 +14,7 @@ pub use font::register_web_font;
 pub use logging::init_web_logging;
 
 use solor::{
-    Render, Ui,
+    Instant, Render, Ui,
     layout::{Origin, Size},
     platform::{WindowEvent, WindowHandler},
     px,
@@ -31,7 +31,6 @@ use wasm_bindgen::{Clamped, JsCast, JsError, JsValue, closure::Closure};
 use web_sys::{
     CanvasRenderingContext2d, Event, EventTarget, HtmlCanvasElement, ImageData, ResizeObserver,
 };
-use web_time::Instant;
 
 type BrowserResult<T> = Result<T, JsValue>;
 

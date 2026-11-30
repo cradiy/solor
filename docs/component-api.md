@@ -71,12 +71,19 @@ that interrupts its event wait.
 
 ### Timers
 
+Use `solor::Instant::now()` to read a monotonic clock on desktop and Web.
+`elapsed()` returns a standard `std::time::Duration`.
+
 Await `solor::sleep(duration)` to delay a task. The delay starts on its first
 poll. Native callers share one timer thread, started by the first pending timer.
 The thread waits for the earliest monotonic deadline and wakes the caller's
 executor, including when every blocking worker is busy. It parks when no timers
 are pending. The executor determines when the woken task resumes. Dropping a
 pending sleep removes its registration.
+
+On the Web, foreground tasks use the same `solor::sleep` call. The browser
+window schedules the wakeup. It can delay timers in inactive tabs. Dropping a
+pending sleep clears its browser timeout.
 
 ### Blocking work
 

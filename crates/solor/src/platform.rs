@@ -5,7 +5,7 @@ pub use file_picker::{FileFilter, FilePickerOptions};
 pub use mounted::{UiWindow, ViewRenderer};
 
 use crate::{
-    Pixels,
+    Instant, Pixels,
     layout::{Origin, Size},
     pointer::PointerInput,
     px,
@@ -635,7 +635,7 @@ pub trait WindowHandler<T: Presentation> {
     }
 
     /// Earliest monotonic deadline for an on-demand redraw. Recheck after input or submission.
-    fn next_redraw(&self) -> Option<web_time::Instant> {
+    fn next_redraw(&self) -> Option<Instant> {
         None
     }
 
