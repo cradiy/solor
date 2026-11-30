@@ -47,6 +47,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSView",
     "NSVisualEffectView",
     "NSWindow",
+    "NSWorkspace",
     "block2",
     "objc2-core-foundation",
     "objc2-quartz-core",

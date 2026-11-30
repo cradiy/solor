@@ -9,10 +9,12 @@ mod font;
 mod ime;
 mod input;
 mod logging;
+mod open_url;
 mod text;
 
 pub use font::register_web_font;
 pub use logging::init_web_logging;
+pub use open_url::open_url;
 
 use solor::{
     Instant, Render, Ui,

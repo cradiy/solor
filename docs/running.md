@@ -99,6 +99,12 @@ canvas under the mouse and follow the presented content. Leaving the canvas
 restores its previous cursor style. Dropping an owned view detaches handlers,
 restores the canvas cursor, and cancels frames and redraw timers.
 
+Await `solor_platform::open_url` to open an absolute HTTP or HTTPS URL.
+Desktop delegates to the default browser through the Linux desktop portal or
+macOS AppKit. On Web, start the task from a click or key handler so that it
+can open a new tab during user activation. The method reports malformed URLs
+and launch failures, including a browser blocking the new tab.
+
 A default `Ui::new()` uses browser fonts on the Web. Text without an explicit
 family inherits the canvas's computed CSS font family when the view mounts.
 Use `Fonts::system()`, `Fonts::add_font`, and `Ui::with_fonts` to [mix browser

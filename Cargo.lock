@@ -3025,6 +3025,7 @@ dependencies = [
  "solor-macos",
  "solor-render-cpu",
  "solor-web",
+ "url",
 ]
 
 [[package]]

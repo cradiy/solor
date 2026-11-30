@@ -12,41 +12,56 @@ use solor::platform::FilePickerOptions;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
-const CHOOSER: &str = "org.freedesktop.portal.FileChooser";
-const REQUEST: &str = "org.freedesktop.portal.Request";
+const FILE_CHOOSER: &str = "org.freedesktop.portal.FileChooser";
+const OPEN_URI: &str = "org.freedesktop.portal.OpenURI";
+const PORTAL_REQUEST: &str = "org.freedesktop.portal.Request";
 const CALL_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Opens the desktop portal's file chooser. Cancelling returns an empty list.
 pub async fn select_files(options: FilePickerOptions, multiple: bool) -> Result<Vec<PathBuf>> {
     options.validate()?;
+    on_portal_thread(move |conn, cancelled| open_files(conn, options, multiple, cancelled)).await
+}
+
+/// Opens a URL with the default application through the desktop portal.
+pub async fn open_url(url: &str) -> Result<()> {
+    let url = url.to_owned();
+    on_portal_thread(move |conn, cancelled| {
+        let call = Message::new_method_call(PORTAL, DESKTOP_PATH, OPEN_URI, "OpenURI")
+            .map_err(anyhow::Error::msg)?
+            .append3("", url, PropMap::new());
+        request(conn, call, cancelled)?.context("opening the URL was cancelled")?;
+        Ok(())
+    })
+    .await
+}
+
+async fn on_portal_thread<T: Send + 'static>(
+    work: impl FnOnce(&Connection, &dyn Fn() -> bool) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let (tx, rx) = oneshot::channel();
     thread::Builder::new()
-        .name("solor-file-picker".into())
+        .name("solor-desktop-portal".into())
         .spawn(move || {
-            let result = open_files(options, multiple, || tx.is_canceled());
+            let result = Connection::new_session()
+                .context("connect to the desktop session bus")
+                .and_then(|conn| work(&conn, &|| tx.is_canceled()));
             let _ = tx.send(result);
         })?;
     rx.await?
 }
 
 fn open_files(
+    conn: &Connection,
     picker: FilePickerOptions,
     multiple: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<PathBuf>> {
-    let conn = Connection::new_session().context("connect to the desktop session bus")?;
-    // Subscribe before OpenFile: the portal may answer before its method reply is dispatched.
-    let response = MatchRule::new_signal(REQUEST, "Response").with_sender(PORTAL);
-    conn.add_match_no_cb(&response.match_str())?;
-    let owner_changed = MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged")
-        .with_strict_sender("org.freedesktop.DBus");
-    conn.add_match_no_cb(&format!("{},arg0='{PORTAL}'", owner_changed.match_str()))?;
-
     let mut options = PropMap::new();
     options.insert("multiple".into(), Variant(Box::new(multiple)));
     if picker.directories {
         let portal = conn.with_proxy(PORTAL, DESKTOP_PATH, CALL_TIMEOUT);
-        let version: u32 = portal.get(CHOOSER, "version")?;
+        let version: u32 = portal.get(FILE_CHOOSER, "version")?;
         ensure!(
             version >= 3,
             "the desktop portal does not support selecting folders"
@@ -88,13 +103,40 @@ fn open_files(
             (false, true) => "Open Files",
             (false, false) => "Open File",
         });
-    let call = Message::new_method_call(PORTAL, DESKTOP_PATH, CHOOSER, "OpenFile")
+    let call = Message::new_method_call(PORTAL, DESKTOP_PATH, FILE_CHOOSER, "OpenFile")
         .map_err(anyhow::Error::msg)?
         .append3("", title, options);
+    let Some(values) = request(conn, call, cancelled).context("open the system file chooser")?
+    else {
+        return Ok(Vec::new());
+    };
+    let uris =
+        prop_cast::<Vec<String>>(&values, "uris").context("file chooser returned no URI list")?;
+    ensure!(
+        !uris.is_empty() && (multiple || uris.len() == 1),
+        "unexpected file selection size"
+    );
+    uris.iter()
+        .map(|uri| {
+            crate::file_uri::local_path(uri)
+                .context("file chooser returned a non-local or invalid URI")
+        })
+        .collect()
+}
+
+fn request(
+    conn: &Connection,
+    call: Message,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<PropMap>> {
+    // Subscribe before sending the call. The portal may respond before the reply is dispatched.
+    let response = MatchRule::new_signal(PORTAL_REQUEST, "Response").with_sender(PORTAL);
+    conn.add_match_no_cb(&response.match_str())?;
+    let owner_changed = MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged")
+        .with_strict_sender("org.freedesktop.DBus");
+    conn.add_match_no_cb(&format!("{},arg0='{PORTAL}'", owner_changed.match_str()))?;
     let channel = conn.channel();
-    let reply = channel
-        .send_with_reply_and_block(call, CALL_TIMEOUT)
-        .context("open the system file chooser")?;
+    let reply = channel.send_with_reply_and_block(call, CALL_TIMEOUT)?;
     let path: Path = reply.read1()?;
     let owner = reply.sender().context("missing portal sender")?;
     let response = response
@@ -104,8 +146,8 @@ fn open_files(
     loop {
         if cancelled() {
             let proxy = conn.with_proxy(owner, path, CALL_TIMEOUT);
-            let _: () = proxy.method_call(REQUEST, "Close", ())?;
-            return Ok(Vec::new());
+            let _: () = proxy.method_call(PORTAL_REQUEST, "Close", ())?;
+            return Ok(None);
         }
         let Some(msg) = channel.blocking_pop_message(Duration::from_millis(500))? else {
             continue;
@@ -113,27 +155,15 @@ fn open_files(
         if response.matches(&msg) {
             let (status, values): (u32, PropMap) = msg.read2()?;
             if status == 1 {
-                return Ok(Vec::new());
+                return Ok(None);
             }
-            ensure!(status == 0, "file chooser ended with response {status}");
-            let uris = prop_cast::<Vec<String>>(&values, "uris")
-                .context("file chooser returned no URI list")?;
-            ensure!(
-                !uris.is_empty() && (multiple || uris.len() == 1),
-                "unexpected file selection size"
-            );
-            return uris
-                .iter()
-                .map(|uri| {
-                    crate::file_uri::local_path(uri)
-                        .context("file chooser returned a non-local or invalid URI")
-                })
-                .collect();
+            ensure!(status == 0, "desktop portal returned response {status}");
+            return Ok(Some(values));
         }
         if owner_changed.matches(&msg) {
             let (name, previous, _): (&str, &str, &str) = msg.read3()?;
             if name == PORTAL && previous == &*owner {
-                bail!("desktop portal disconnected while selecting files");
+                bail!("desktop portal disconnected before responding");
             }
         }
     }

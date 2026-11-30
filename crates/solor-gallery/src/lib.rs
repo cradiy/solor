@@ -176,12 +176,22 @@ fn brand() -> Div {
         .children(
             [8.0, 14.0, 8.0].map(|width| div().w(px(width)).h(px(2.5)).rounded(px(2.0)).bg(INK)),
         );
-    div()
-        .flex_row()
-        .gap(px(9.0))
-        .items_center()
-        .child(mark)
-        .child(label("Solor", 19.0, 24.0).text_color(PAPER))
+    activation_button(
+        div()
+            .flex_row()
+            .gap(px(9.0))
+            .items_center()
+            .tooltip("Open the Solor repository")
+            .child(mark)
+            .child(label("Solor", 19.0, 24.0).text_color(PAPER)),
+        Some(CITRON),
+        |cx| {
+            cx.spawn(|_| async {
+                solor_platform::open_url("https://github.com/cradiy/solor").await
+            });
+            Ok(())
+        },
+    )
 }
 
 fn header_button(title: &'static str, hint: &'static str, cx: &mut Context<'_>) -> Div {

@@ -20,3 +20,17 @@ mod window;
 pub use app::{MacApplication, MacOs};
 pub use channel::ApplicationSender;
 pub use font::system_ui_font;
+
+/// Opens a URL with the default application through AppKit.
+pub fn open_url(url: &str) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+
+    let url = NSURL::URLWithString(&NSString::from_str(url)).context("invalid URL")?;
+    anyhow::ensure!(
+        NSWorkspace::sharedWorkspace().openURL(&url),
+        "could not open URL"
+    );
+    Ok(())
+}
