@@ -931,6 +931,12 @@ impl Ui {
         self.engine.use_missing_glyph_placeholders();
     }
 
+    /// Uses host-managed text for a UI created with default fonts.
+    /// Install this before mounting views. A supplied font collection takes priority.
+    pub fn set_default_platform_text(&mut self, text: Rc<dyn text::PlatformText>) {
+        self.engine.set_platform_text(text);
+    }
+
     /// Renders once and attaches the declaration. Flush to initialize conditional children.
     pub fn mount(&mut self, item: impl Render) -> Result<ViewId> {
         self.mount_with_rem_size(item, px(16.0))

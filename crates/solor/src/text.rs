@@ -7,6 +7,7 @@ mod family;
 mod fonts;
 mod input;
 mod monospace;
+mod platform;
 mod surrounding;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
@@ -16,6 +17,10 @@ pub use family::{FontFamily, GenericFontFamily};
 use fonts::sans_query;
 pub use fonts::{FontFace, Fonts};
 pub use input::TextInputEvent;
+pub use platform::{
+    PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest, TextMaskSink,
+    TextMaskSource,
+};
 pub use surrounding::SurroundingText;
 
 use std::cell::RefCell;
@@ -23,7 +28,7 @@ use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::rc::{Rc, Weak};
 
-use crate::style::{FontFeature, TextAlign, TextAttributes, TextOverflow, WhiteSpace};
+use crate::style::{FontFeature, FontStyle, TextAlign, TextAttributes, TextOverflow, WhiteSpace};
 use crate::{Pixels, SharedString, px};
 use cosmic_text::{
     Align, Attrs, Buffer, BufferLine, Ellipsize, EllipsizeHeightLimit, FontSystem, LayoutGlyph,
@@ -149,6 +154,8 @@ pub struct Paragraph {
     pub content: Size,
     /// First line's baseline in logical pixels.
     pub baseline: Option<Pixels>,
+    /// Coverage source for text measured by the host.
+    pub platform_raster: Option<PlatformTextRaster>,
 }
 
 impl Paragraph {
@@ -275,6 +282,7 @@ pub struct Engine {
     faces: HashMap<(fontdb::ID, u16), FontFace>,
     ellipsis: &'static str,
     allow_missing_glyphs: bool,
+    platform: Option<Rc<dyn PlatformText>>,
     /// Cumulative request, cache and shaping counts.
     pub counts: Counts,
 }
@@ -288,27 +296,50 @@ pub(crate) struct TextSystem {
     collection: std::cell::Cell<Option<Box<Fonts>>>,
     pub(crate) platform_family: Option<fn() -> Option<String>>,
     allow_missing_glyphs: bool,
+    explicit_fonts: bool,
+    platform: Option<Rc<dyn PlatformText>>,
 }
 
 impl TextSystem {
     pub(crate) fn with_fonts(collection: Fonts) -> Self {
         Self {
             collection: Some(Box::new(collection)).into(),
+            explicit_fonts: true,
             ..Self::default()
         }
     }
 
     pub(crate) fn engine(&self) -> &SharedEngine {
         self.engine.get_or_init(|| {
-            let mut fonts = self
-                .collection
-                .take()
-                .map_or_else(Fonts::system, |fonts| *fonts);
+            let mut fonts = self.collection.take().map_or_else(
+                || {
+                    if self.platform.is_some() {
+                        Fonts::empty()
+                    } else {
+                        Fonts::system()
+                    }
+                },
+                |fonts| *fonts,
+            );
             fonts.apply_platform_family(self.platform_family);
             let engine = Engine::with_fonts(fonts);
-            engine.borrow_mut().allow_missing_glyphs = self.allow_missing_glyphs;
+            {
+                let mut engine = engine.borrow_mut();
+                engine.allow_missing_glyphs = self.allow_missing_glyphs;
+                engine.platform = self.platform.clone();
+            }
             engine
         })
+    }
+
+    pub(crate) fn set_platform_text(&mut self, platform: Rc<dyn PlatformText>) {
+        if self.explicit_fonts {
+            return;
+        }
+        if let Some(engine) = self.engine.get() {
+            engine.borrow_mut().platform = Some(platform.clone());
+        }
+        self.platform = Some(platform);
     }
 
     pub(crate) fn use_missing_glyph_placeholders(&mut self) {
@@ -353,6 +384,7 @@ impl Engine {
             faces: HashMap::new(),
             ellipsis: if ellipsis { "…" } else { "..." },
             allow_missing_glyphs: false,
+            platform: None,
             counts: Counts::default(),
         }))
     }
@@ -689,6 +721,7 @@ impl Engine {
                 lines,
                 content,
                 baseline,
+                platform_raster: None,
             }),
         })
     }
@@ -869,6 +902,18 @@ impl Text {
             engine.counts.hits += 1;
             return Ok(Rc::clone(&cached.paragraph));
         }
+        if let Some(platform) = &engine.platform {
+            let shaped = self.resolve_platform(platform.as_ref(), width)?;
+            engine.counts.shapes += 1;
+            let paragraph = Rc::clone(&shaped.paragraph);
+            if self.cache_enabled {
+                if cache.len() == CACHE_SLOTS {
+                    cache.pop_front();
+                }
+                cache.push_back(shaped);
+            }
+            return Ok(paragraph);
+        }
         let reusable = cache.back().and_then(|last| {
             let index = engine
                 .recent_shapes
@@ -910,6 +955,76 @@ impl Text {
         } else {
             Ok(shaped.paragraph)
         }
+    }
+
+    fn resolve_platform(
+        &self,
+        platform: &dyn PlatformText,
+        width: Option<Pixels>,
+    ) -> Result<Cached> {
+        let style = &self.paragraph;
+        let collapsed = matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap)
+            .then(|| CollapsedText::new(&self.content))
+            .flatten();
+        let text = collapsed
+            .as_ref()
+            .map_or(self.content.as_ref(), |c| c.display.as_str());
+        let PlatformTextLayout { mut lines, raster } = platform.layout(PlatformTextRequest {
+            text,
+            style: self.style,
+            width,
+            family: style.family.as_ref(),
+            fallbacks: style.fallbacks.as_deref().unwrap_or_default(),
+            weight: style.weight.0,
+            slant: match style.slant {
+                fontdb::Style::Normal => FontStyle::Normal,
+                fontdb::Style::Italic => FontStyle::Italic,
+                fontdb::Style::Oblique => FontStyle::Oblique,
+            },
+            features: style.features.as_deref().unwrap_or_default(),
+            letter_spacing: style.letter_spacing,
+            alignment: style.alignment,
+            line_clamp: style.line_clamp,
+            white_space: style.white_space,
+            overflow: style.overflow,
+            editable: self.input.is_some(),
+        })?;
+        let mut content = Size::default();
+        for line in &mut lines {
+            content.width = content.width.max(extent(line.width)?);
+            content.height = content.height.max(extent(line.top + line.height)?);
+            if let Some(c) = &collapsed {
+                let start = line.source_start;
+                let original_offset = |offset: usize| {
+                    start
+                        .checked_add(offset)
+                        .and_then(|index| c.offsets.get(index).copied())
+                        .ok_or(LayoutError::Node("invalid platform text source offset"))
+                };
+                line.source_start = original_offset(0)?;
+                for glyph in &mut line.glyphs {
+                    glyph.start = original_offset(glyph.start)? - line.source_start;
+                    glyph.end = original_offset(glyph.end)? - line.source_start;
+                }
+            }
+        }
+        let baseline = lines
+            .first()
+            .map(|line| extent(line.baseline))
+            .transpose()?;
+        Ok(Cached {
+            width,
+            width_independent: false,
+            paragraph: Rc::new(Paragraph {
+                faces: Vec::new(),
+                text: self.content.clone(),
+                style: self.style,
+                lines,
+                content,
+                baseline,
+                platform_raster: Some(raster),
+            }),
+        })
     }
 }
 

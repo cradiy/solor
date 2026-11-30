@@ -4,9 +4,6 @@ use solor::{SharedString, Styled, Ui, component, div, px, rgb, text};
 use solor_platform::{WindowOptions, run_window};
 
 fn main() -> anyhow::Result<()> {
-    let ui = Ui::with_font(
-        include_bytes!("../../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
-    )?;
     let root = component(|cx| {
         let count = cx.signal(0_u32);
         let label = cx.signal(SharedString::from("Clicks: 0"));
@@ -39,5 +36,5 @@ fn main() -> anyhow::Result<()> {
                     }),
             )
     });
-    run_window(WindowOptions::new("Click Counter"), ui, root)
+    run_window(WindowOptions::new("Click Counter"), Ui::new(), root)
 }

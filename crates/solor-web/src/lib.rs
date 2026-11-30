@@ -5,6 +5,7 @@
 mod clipboard;
 mod drop_files;
 mod input;
+mod text;
 
 use solor::{
     Render, Ui,
@@ -72,6 +73,7 @@ impl WebView {
             .and_then(|value| value.dyn_into().ok())
             .ok_or_else(|| JsError::new("canvas 2D context unavailable"))?;
         ui.use_missing_glyph_placeholders();
+        ui.set_default_platform_text(Rc::new(text::BrowserText::new(&canvas)?));
         let mounted = CpuWindow::mount(ui, root).map_err(js_error)?;
         let (wake, wakes) = async_channel::bounded(1);
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));

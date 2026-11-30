@@ -40,9 +40,6 @@ fn main() -> anyhow::Result<()> {
 fn main() -> anyhow::Result<()> {
     use solor_platform::{WindowOptions, run_window};
 
-    let ui = solor::Ui::with_font(
-        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
-    )?;
-    let (ui, root) = solor_gallery::gallery(ui)?;
+    let (ui, root) = solor_gallery::gallery(solor::Ui::new())?;
     run_window(WindowOptions::new("Solor Gallery"), ui, root)
 }

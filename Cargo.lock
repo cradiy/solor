@@ -3071,9 +3071,13 @@ name = "solor-web"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "js-sys",
  "solor",
  "solor-io",
  "solor-render-cpu",
+ "unicode-bidi",
+ "unicode-linebreak",
+ "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

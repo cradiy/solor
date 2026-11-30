@@ -67,9 +67,16 @@ to Solor while focused. Tab traverses Solor controls and returns to normal
 browser navigation at either end. Wheel and trackpad scrolling use Solor's
 scroll containers. The browser retains its default action for unconsumed
 scrolls and Control-modified zoom gestures. Dropping an owned view detaches
-handlers and cancels frames and redraw timers. Pass fonts through
-`Ui::with_font` or `Ui::with_fonts`. Characters outside the registered
-fonts' coverage use the font's missing glyph without failing the frame.
+handlers and cancels frames and redraw timers.
+
+A default `Ui::new()` uses browser fonts on the Web. Text without an explicit
+family inherits the canvas's computed CSS font family when the view mounts.
+Canvas measures and rasterizes text with browser font matching and fallback.
+Solor composites the resulting masks with its own clipping, fills, and layer
+ordering. Web fonts must be loaded before mounting the view. Custom OpenType
+feature tags beyond kerning require a byte-backed collection, supplied through
+`Ui::with_font` or `Ui::with_fonts`. Missing glyphs in those collections use the
+font's placeholder.
 
 Use `solor_platform::pick_files` and `on_drop_files` to receive the same
 file handle type on desktop and Web. Browser files are read-only and have

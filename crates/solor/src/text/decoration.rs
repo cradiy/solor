@@ -92,7 +92,8 @@ impl Text {
                             face.strikeout_metrics(),
                         ))
                     })?
-                });
+                })
+                .or_else(|| engine.platform.is_some().then_some((1.0, None, None)));
             Some(Box::new(Decorations {
                 background,
                 underline: underline.zip(metrics).map(|(kind, (em, line, _))| {
