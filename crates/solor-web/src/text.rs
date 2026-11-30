@@ -165,18 +165,20 @@ fn write_family(css: &mut String, family: &FontFamily) {
             GenericFontFamily::Cursive => "cursive",
             GenericFontFamily::Fantasy => "fantasy",
         }),
-        FontFamily::Named(name) => {
-            css.push('"');
-            for ch in name.chars() {
-                if ch.is_control() || matches!(ch, '"' | '\\') {
-                    let _ = write!(css, "\\{:x} ", u32::from(ch));
-                } else {
-                    css.push(ch);
-                }
-            }
-            css.push('"');
+        FontFamily::Named(name) => write_named_family(css, name),
+    }
+}
+
+pub(super) fn write_named_family(css: &mut String, name: &str) {
+    css.push('"');
+    for ch in name.chars() {
+        if ch.is_control() || matches!(ch, '"' | '\\') {
+            let _ = write!(css, "\\{:x} ", u32::from(ch));
+        } else {
+            css.push(ch);
         }
     }
+    css.push('"');
 }
 
 fn has_property(context: &CanvasRenderingContext2d, key: &str) -> bool {

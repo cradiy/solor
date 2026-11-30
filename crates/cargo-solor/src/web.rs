@@ -19,10 +19,13 @@ pub(crate) fn run(
     target: &Target,
     target_dir: &Path,
 ) -> Result<()> {
-    let version = bindgen_version(&options.project, package, target)?;
-    let binary =
-        toolchain::WebTools::inspect(&version, options.wasm_bindgen.as_deref()).require()?;
-    let wasm = build(options, package, target)?;
+    let dependencies = dependencies(&options.project, package, target)?;
+    let binary = toolchain::WebTools::inspect(
+        &dependencies.bindgen_version,
+        options.wasm_bindgen.as_deref(),
+    )
+    .require()?;
+    let wasm = build(options, package, target, &dependencies)?;
     let runs = target_dir.join("solor/web");
     fs::create_dir_all(&runs).with_context(|| format!("creating {}", runs.display()))?;
     let output = tempfile::Builder::new().prefix("run-").tempdir_in(runs)?;
@@ -75,11 +78,16 @@ fn page(package: &str) -> String {
     )
 }
 
-pub(crate) fn bindgen_version(
+pub(crate) struct WebDependencies {
+    pub(crate) bindgen_version: String,
+    cpu_renderer: bool,
+}
+
+pub(crate) fn dependencies(
     project: &Project,
     package: &Package,
     target: &Target,
-) -> Result<String> {
+) -> Result<WebDependencies> {
     let metadata = project
         .metadata(Some(TARGET))
         .manifest_path(&package.manifest_path)
@@ -122,11 +130,27 @@ pub(crate) fn bindgen_version(
         "{} must resolve one wasm-bindgen version for Web, found {versions:?}",
         package.name
     );
-    Ok(versions.into_iter().next().expect("one version"))
+    Ok(WebDependencies {
+        bindgen_version: versions.into_iter().next().expect("one version"),
+        cpu_renderer: metadata.packages.iter().any(|package| {
+            package.name.as_str() == "solor-render-cpu" && visited.contains(&package.id)
+        }),
+    })
 }
 
-fn build(options: &Run, package: &Package, target: &Target) -> Result<PathBuf> {
+fn build(
+    options: &Run,
+    package: &Package,
+    target: &Target,
+    dependencies: &WebDependencies,
+) -> Result<PathBuf> {
     let mut cargo = options.cargo("build", package);
+    if dependencies.cpu_renderer && !options.release && options.profile.is_none() {
+        cargo.args([
+            "--config",
+            "profile.dev.package.solor-render-cpu.opt-level=3",
+        ]);
+    }
     cargo
         .args([
             "--target",

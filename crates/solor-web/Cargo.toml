@@ -21,4 +21,4 @@ unicode-segmentation = "1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-time = "1"
-web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlElement", "ImageData", "KeyboardEvent", "MouseEvent", "Node", "PointerEvent", "Range", "ResizeObserver", "TextMetrics", "WheelEvent", "Window", "console"] }
+web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FontFace", "FontFaceSet", "HtmlCanvasElement", "HtmlElement", "ImageData", "KeyboardEvent", "MouseEvent", "Node", "PointerEvent", "Range", "ResizeObserver", "TextMetrics", "WheelEvent", "Window", "console"] }

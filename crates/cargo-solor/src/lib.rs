@@ -38,6 +38,9 @@ struct Run {
     /// Build with the Cargo release profile.
     #[arg(long)]
     release: bool,
+    /// Use a specific Cargo build profile with the project's settings.
+    #[arg(long, value_name = "PROFILE", conflicts_with = "release")]
+    profile: Option<String>,
     /// Preferred Web port (default 8000). Uses a free port if occupied.
     #[arg(long, value_name = "PORT")]
     port: Option<u16>,
@@ -113,7 +116,9 @@ impl Run {
         if self.project.locked {
             cargo.arg("--locked");
         }
-        if self.release {
+        if let Some(profile) = &self.profile {
+            cargo.args(["--profile", profile]);
+        } else if self.release {
             cargo.arg("--release");
         }
         if self.project.offline {
@@ -232,9 +237,12 @@ fn doctor(options: Doctor) -> Result<()> {
         }
         println!("{} ({})", choice.platform.label(), choice.package.name);
         if choice.platform == Platform::Web {
-            let version = web::bindgen_version(&options.project, choice.package, choice.target)?;
-            ready &=
-                toolchain::WebTools::inspect(&version, options.wasm_bindgen.as_deref()).report();
+            let dependencies = web::dependencies(&options.project, choice.package, choice.target)?;
+            ready &= toolchain::WebTools::inspect(
+                &dependencies.bindgen_version,
+                options.wasm_bindgen.as_deref(),
+            )
+            .report();
         } else {
             println!("  Ready: native desktop host");
         }

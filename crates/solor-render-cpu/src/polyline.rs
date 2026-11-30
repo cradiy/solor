@@ -67,7 +67,9 @@ impl Surface {
         let radius = f64::from(width) * scale.0 * 0.5;
         let reach = radius + 0.5;
         // A single mask composites joins, retraced segments and crossings exactly once.
-        let mut mask = vec![0u8; pitch * (clip.bottom - clip.top) as usize];
+        let rows = (clip.bottom - clip.top) as usize;
+        let mut mask = vec![0u8; pitch * rows];
+        let mut spans = vec![None::<std::ops::Range<usize>>; rows];
         let edges = rings.iter().flat_map(|points| {
             let closing_vertex = points.first().filter(|_| contours.closed);
             points
@@ -98,27 +100,39 @@ impl Surface {
                 };
                 let first = clip.left.max((left - reach).floor() as i64);
                 let end = clip.right.min((right + reach).ceil() as i64);
-                let row_start = (row - clip.top) as usize * pitch;
-                for col in first..end {
+                if first >= end {
+                    continue;
+                }
+                let row_index = (row - clip.top) as usize;
+                let first_offset = (first - clip.left) as usize;
+                let end_offset = (end - clip.left) as usize;
+                let span = spans[row_index].get_or_insert(first_offset..end_offset);
+                span.start = span.start.min(first_offset);
+                span.end = span.end.max(end_offset);
+                let row_start = row_index * pitch;
+                let covered = &mut mask[row_start + first_offset..row_start + end_offset];
+                for (col, cell) in (first..end).zip(covered) {
                     let x = col as f64 + 0.5 - ax;
                     let along = (x * ux + y * uy).clamp(0.0, length);
                     let (ex, ey) = (x - along * ux, y - along * uy);
                     let distance = (ex * ex + ey * ey).sqrt();
                     let coverage = ((reach - distance).clamp(0.0, (2.0 * radius).min(1.0)) * 255.0)
                         .round() as u8;
-                    let cell = &mut mask[row_start + (col - clip.left) as usize];
                     *cell = (*cell).max(coverage);
                 }
             }
         }
         let stride = self.size.width as usize * 4;
-        for (row, mask) in mask.chunks_exact(pitch).enumerate() {
-            let start = (clip.top as usize + row) * stride + clip.left as usize * 4;
-            let pixels = &mut self.rgba[start..start + pitch * 4];
+        for (row, span) in spans.into_iter().enumerate() {
+            let Some(span) = span else { continue };
+            let x = clip.left + span.start as i64;
+            let start = (clip.top as usize + row) * stride + x as usize * 4;
+            let pixels = &mut self.rgba[start..start + span.len() * 4];
+            let mask = &mask[row * pitch + span.start..row * pitch + span.end];
             painter.paint_row(
                 pixels.as_chunks_mut::<4>().0,
                 mask,
-                clip.left,
+                x,
                 clip.top + row as i64,
             )?;
         }

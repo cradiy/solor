@@ -48,6 +48,10 @@ full-viewport canvas, and serves them on `127.0.0.1`. The default port is 8000.
 If the preferred port is occupied, the kernel assigns a free one. `--port`
 changes the preferred port and `--no-open` keeps the browser closed. The
 runner prints the actual URL and cleans up the temporary site on Ctrl+C.
+The default Web development build optimizes `solor-render-cpu` at level 3
+while retaining the project's development settings for the rest of the
+build. Run with `--profile dev` to use the project's development profile as
+configured, or `--release` for a release build.
 
 Run `solor doctor web` to check the Rust `wasm32-unknown-unknown` target
 and the `wasm-bindgen` CLI version resolved by Cargo. The command prints the
@@ -77,6 +81,17 @@ ordering. Web fonts must be loaded before mounting the view. Custom OpenType
 feature tags beyond kerning require a byte-backed collection, supplied through
 `Ui::with_font` or `Ui::with_fonts`. Missing glyphs in those collections use the
 font's placeholder.
+
+From async browser startup, load an embedded face and select it only where
+needed. Await registration before mounting the `Ui::new()` view.
+
+```rust,ignore
+use solor::Styled;
+
+solor_platform::register_web_font("Brand", include_bytes!("Brand.otf")).await?;
+let heading = solor::text("Brand heading").font_family("Brand");
+let body = solor::text("Body text");
+```
 
 Use `solor_platform::pick_files` and `on_drop_files` to receive the same
 file handle type on desktop and Web. Browser files are read-only and have

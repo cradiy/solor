@@ -4,8 +4,11 @@
 
 mod clipboard;
 mod drop_files;
+mod font;
 mod input;
 mod text;
+
+pub use font::register_web_font;
 
 use solor::{
     Render, Ui,

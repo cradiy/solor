@@ -220,14 +220,27 @@ pub(super) fn blend_solid_span(pixels: &mut [[u8; 4]], color: solor::Rgba, cover
         return;
     }
 
+    const CHANNEL_PAIR: u32 = 0x00ff00ff;
+    let alpha = u32::from(alpha);
     let inverse = 255 - alpha;
-    // Source-over uses the same weights for premultiplied RGB and destination alpha.
-    let source = [color.red, color.green, color.blue, 255].map(|c| u16::from(c) * alpha + 127);
+    let source =
+        |low, high| (u32::from(low) * alpha + 127) | ((u32::from(high) * alpha + 127) << 16);
+    let red_blue = source(color.red, color.blue);
+    let green_alpha = source(color.green, 255);
     for pixel in pixels {
-        for (channel, source) in pixel.iter_mut().zip(source) {
-            *channel = ((source + u16::from(*channel) * inverse) / 255) as u8;
-        }
+        let rgba = u32::from_le_bytes(*pixel);
+        let even = (rgba & CHANNEL_PAIR) * inverse + red_blue;
+        let odd = ((rgba >> 8) & CHANNEL_PAIR) * inverse + green_alpha;
+        *pixel = (divide_channel_pair(even) | (divide_channel_pair(odd) << 8)).to_le_bytes();
     }
+}
+
+#[inline(always)]
+fn divide_channel_pair(value: u32) -> u32 {
+    // Each 16-bit lane is at most 255 * 255 + 127. Dividing by 255
+    // uses an exact bias and shift without a carry between lanes.
+    let biased = value + 0x00010001;
+    ((biased + ((biased >> 8) & 0x00ff00ff)) >> 8) & 0x00ff00ff
 }
 
 pub(super) struct TextRaster<'a> {

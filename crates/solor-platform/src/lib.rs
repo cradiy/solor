@@ -20,7 +20,7 @@ pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, s
 #[cfg(target_os = "macos")]
 pub use solor_macos::ApplicationSender;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use solor_web::{WebView, run_web};
+pub use solor_web::{WebView, register_web_font, run_web};
 
 /// Runs a single desktop window or mounts a view on the browser canvas.
 ///
