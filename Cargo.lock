@@ -3069,6 +3069,7 @@ dependencies = [
 name = "solor-web"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-channel",
  "js-sys",
  "log",

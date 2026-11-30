@@ -97,6 +97,25 @@ cx.spawn(async move |cx| {
 });
 ```
 
+### Clipboard
+
+Capture `ui.clipboard()` while preparing the UI. In a button or command
+handler, call `clipboard.read_text()` or `clipboard.write_text_async(...)`
+and await the returned future in a foreground task. Both methods start the
+request immediately, which lets the browser check the initiating user action.
+
+```rust
+let copy = div().child(text("Copy")).on_click(move |cx| {
+    let write = clipboard.write_text_async("Copied text");
+    cx.spawn(move |_| async move { write.await });
+    Ok(())
+});
+```
+
+The returned result reports transfer errors. `read_text()` returns `None`
+when the Web clipboard contains no text or returns an empty string. Use
+`set_text_limit` to bound the UTF-8 payload, with 16 MiB as the default.
+
 On native hosts, all windows share a pool with room for 64 waiting jobs. The
 worker limit is the available parallelism reported by the OS, with a minimum of
 two. If that count is unavailable, the limit is two. Workers start on demand and

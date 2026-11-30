@@ -117,6 +117,7 @@ impl WebView {
             .ok_or_else(|| JsError::new("canvas 2D context unavailable"))?;
         ui.use_missing_glyph_placeholders();
         ui.set_default_platform_text(Rc::new(text::BrowserText::new(&canvas)?));
+        ui.set_clipboard(Rc::new(clipboard::BrowserClipboard(window.clone())));
         let mounted = CpuWindow::mount_with_background(ui, root, background).map_err(js_error)?;
         let ime = ime::Ime::new(&canvas)?;
         let (wake, wakes) = async_channel::bounded(1);

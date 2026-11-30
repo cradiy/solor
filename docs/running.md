@@ -116,13 +116,15 @@ Use `solor_platform::pick_files` and `on_drop_files` to receive the same
 file handle type on desktop and Web. Browser files are read-only and have
 no local path.
 
-The browser routes plain-text copy, cut, and paste events to the focused
-Solor text field. Gallery's Typography specimen also handles typing and
-selection through its keyboard bindings. A native browser input anchored to
-the Solor caret delivers composition updates and commits to the currently
-focused editor. The view keeps one input proxy and clears its composition
-state when the editor session changes. Accessibility and GPU presentation
-require further host support.
+On a secure page, [the clipboard API](component-api.md#clipboard) supports
+plain-text reads and writes initiated by an application. The browser controls
+permission and may deny the request. The host also routes browser copy, cut,
+and paste events directly to the focused Solor text field. Gallery's Typography
+specimen handles typing and selection through its keyboard bindings. A native
+browser input anchored to the Solor caret delivers composition updates and
+commits to the currently focused editor. The view keeps one input proxy and
+clears its composition state when the editor session changes. Accessibility
+and GPU presentation require further host support.
 
 The Gallery `web_canvas` example exercises pointer input and an asynchronous
 signal update.

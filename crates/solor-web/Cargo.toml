@@ -10,6 +10,7 @@ description = "Browser canvas host for Solor views"
 workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+anyhow.workspace = true
 async-channel = "2"
 js-sys = "0.3"
 log.workspace = true
@@ -21,4 +22,4 @@ unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "ClipboardEvent", "CompositionEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FontFace", "FontFaceSet", "FocusEvent", "FocusOptions", "HtmlCanvasElement", "HtmlElement", "HtmlTextAreaElement", "ImageData", "InputEvent", "KeyboardEvent", "MouseEvent", "Node", "PointerEvent", "Range", "ResizeObserver", "TextMetrics", "WheelEvent", "Window", "console"] }
+web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "Clipboard", "ClipboardEvent", "CompositionEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomException", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FontFace", "FontFaceSet", "FocusEvent", "FocusOptions", "HtmlCanvasElement", "HtmlElement", "HtmlTextAreaElement", "ImageData", "InputEvent", "KeyboardEvent", "MouseEvent", "Navigator", "Node", "PointerEvent", "Range", "ResizeObserver", "TextMetrics", "WheelEvent", "Window", "console"] }
