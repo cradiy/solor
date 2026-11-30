@@ -107,6 +107,7 @@ impl VideoBackend for SystemVideoBackend {
                 updates(event);
             });
         let publish = notify.clone();
+        let native_element = solor_io::web::BrowserResource::new(video.clone());
         let frames = FrameCallback::new(move |time, width, height, data: JsValue| {
             let timestamp = Duration::try_from_secs_f64(time).ok();
             let event = match data.dyn_into::<Uint8ClampedArray>() {
@@ -117,7 +118,8 @@ impl VideoBackend for SystemVideoBackend {
                     rgba: rgba.to_vec().into(),
                 }),
                 Err(frame) => VideoEvent::BrowserFrame {
-                    frame: BrowserVideoFrame::new(frame.unchecked_into()),
+                    frame: BrowserVideoFrame::new(frame.unchecked_into())
+                        .with_element(native_element.clone()),
                     timestamp,
                 },
             };

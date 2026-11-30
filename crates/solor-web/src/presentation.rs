@@ -12,6 +12,8 @@ use solor_render_cpu::CpuRenderer;
 use wasm_bindgen::{Clamped, JsCast, JsError, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
+mod video;
+
 pub(super) enum CanvasRenderer {
     Cpu(Box<CpuCanvas>),
     #[cfg(feature = "gpu")]
@@ -46,7 +48,9 @@ impl CanvasRenderer {
         Ok(Self::Cpu(Box::new(CpuCanvas {
             canvas,
             context,
-            pixels: (background == WindowBackground::Transparent).then(Vec::new),
+            pixels: Vec::new(),
+            transparent: background == WindowBackground::Transparent,
+            video: video::Layers::default(),
             renderer: CpuRenderer::from(background),
         })))
     }
@@ -75,19 +79,25 @@ impl ViewRenderer for CanvasRenderer {
 pub(super) struct CpuCanvas {
     canvas: HtmlCanvasElement,
     context: CanvasRenderingContext2d,
-    pixels: Option<Vec<u8>>,
+    pixels: Vec<u8>,
+    transparent: bool,
+    video: video::Layers,
     renderer: CpuRenderer,
 }
 
 impl CpuCanvas {
     fn render(
         &mut self,
-        frame: ViewFrame,
+        mut frame: ViewFrame,
         size: Size,
         scale: RasterScale,
         reset: bool,
     ) -> Result<Frame> {
-        let frame = self.renderer.render(frame, size, scale, reset)?;
+        let video = self.video.apply(&self.canvas, &mut frame, size, scale);
+        let frame = self
+            .renderer
+            .render(frame, size, scale, reset)
+            .inspect_err(|_| self.video.clear())?;
         if self.canvas.width() != frame.size.width {
             self.canvas.set_width(frame.size.width);
         }
@@ -95,7 +105,9 @@ impl CpuCanvas {
             self.canvas.set_height(frame.size.height);
         }
         if let Some(area) = frame.damage.bounds() {
-            upload(&self.context, &mut self.pixels, &frame, area)
+            let pixels = (self.transparent || video).then_some(&mut self.pixels);
+            upload(&self.context, pixels, &frame, area)
+                .inspect_err(|_| self.video.clear())
                 .map_err(|error| anyhow::anyhow!("canvas pixel upload: {error:?}"))?;
         }
         Ok(Frame::Presented {
@@ -106,7 +118,7 @@ impl CpuCanvas {
 
 fn upload(
     context: &CanvasRenderingContext2d,
-    pixels: &mut Option<Vec<u8>>,
+    pixels: Option<&mut Vec<u8>>,
     frame: &RasterFrame<'_>,
     area: Clip,
 ) -> BrowserResult<()> {

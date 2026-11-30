@@ -83,7 +83,8 @@ thread.
 
 For a runner session, `--renderer` selects Web and overrides the application's
 renderer preference at startup. The GPU option requires the `solor-platform`
-`gpu` feature and still falls back if the browser cannot initialize WebGPU.
+`gpu` feature and falls back to CPU when WebGPU is unavailable or the browser
+provides a software-only adapter.
 Check DevTools Console for the renderer in use.
 
 ```sh
@@ -207,8 +208,11 @@ must allow CORS so Solor can read the decoded pixels.
 On Web, the browser decodes video and audio on its media clock. Solor retains
 browser video frames when WebCodecs is available. WebGPU uploads them without
 reading RGBA pixels into Wasm, with browser canvas conversion for YUV frames.
-The CPU renderer reads pixels at the displayed
-size when the video is scaled down. Frame stepping advances to the next frame
+On the CPU renderer, opaque rectangular `VideoPlayer` views can display the
+browser's video element behind the Solor canvas. Solor draws controls and
+overlays in paint order. Rounded clips, filtered composition and translucent
+video use the canvas pixel path, with readback at the displayed size when the
+video is scaled down. Frame stepping advances to the next frame
 presented to the player. Embedded subtitle and audio track selection are
 available through the Linux backend.
 

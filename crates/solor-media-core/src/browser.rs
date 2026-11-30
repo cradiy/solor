@@ -1,5 +1,5 @@
 use solor_io::web::BrowserResource;
-use web_sys::VideoFrame;
+use web_sys::{HtmlVideoElement, VideoFrame, VideoPixelFormat};
 
 struct OwnedFrame(VideoFrame);
 
@@ -13,6 +13,7 @@ impl Drop for OwnedFrame {
 #[derive(Clone, Debug)]
 pub struct BrowserVideoFrame {
     resource: BrowserResource<OwnedFrame>,
+    element: Option<BrowserResource<HtmlVideoElement>>,
     width: u32,
     height: u32,
 }
@@ -24,7 +25,41 @@ impl BrowserVideoFrame {
             width: frame.display_width(),
             height: frame.display_height(),
             resource: BrowserResource::new(OwnedFrame(frame)),
+            element: None,
         }
+    }
+
+    /// Associates this snapshot with the element that advances the same video.
+    pub fn with_element(mut self, element: BrowserResource<HtmlVideoElement>) -> Self {
+        self.element = Some(element);
+        self
+    }
+
+    /// Returns the live element for an opaque frame on the owning browser thread.
+    pub fn opaque_element(&self) -> Option<HtmlVideoElement> {
+        use VideoPixelFormat::*;
+        let opaque = self.with(|frame| {
+            matches!(
+                frame.format(),
+                Some(
+                    I420 | I420p10
+                        | I420p12
+                        | I422
+                        | I422p10
+                        | I422p12
+                        | I444
+                        | I444p10
+                        | I444p12
+                        | Nv12
+                        | Rgbx
+                        | Bgrx
+                )
+            )
+        })?;
+        if !opaque {
+            return None;
+        }
+        self.element.as_ref()?.with(Clone::clone)
     }
 
     /// Returns its display width and height in pixels.

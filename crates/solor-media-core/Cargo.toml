@@ -24,4 +24,4 @@ anyhow = { workspace = true, optional = true }
 url = { version = "2.5", optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-web-sys = { version = "0.3", optional = true, features = ["VideoFrame"] }
+web-sys = { version = "0.3", optional = true, features = ["HtmlVideoElement", "VideoFrame", "VideoPixelFormat"] }

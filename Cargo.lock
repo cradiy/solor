@@ -3092,6 +3092,7 @@ dependencies = [
  "log",
  "solor",
  "solor-io",
+ "solor-media-core",
  "solor-render-cpu",
  "solor-render-gpu",
  "unicode-bidi",

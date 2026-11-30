@@ -25,6 +25,8 @@ pub(super) struct BrowserUpload {
 }
 
 impl BrowserUpload {
+    // TODO: Sample browser frames as external textures once a released wgpu
+    // provides Device::import_external_texture on WebGPU.
     pub(super) fn upload(
         &mut self,
         queue: &wgpu::Queue,

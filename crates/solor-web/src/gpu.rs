@@ -28,6 +28,10 @@ impl Startup {
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
             .context("browser WebGPU adapter unavailable")?;
+        ensure!(
+            adapter.get_info().device_type != wgpu::DeviceType::Cpu,
+            "browser WebGPU adapter is software-only"
+        );
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
