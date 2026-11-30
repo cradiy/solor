@@ -108,6 +108,28 @@ installation command for a missing or incompatible tool. `--wasm-bindgen`
 checks or runs a CLI at a specific path. `--offline` uses cached Cargo packages
 and `--locked` requires the Cargo lockfile to stay unchanged.
 
+### Web distribution
+
+```sh
+solor build web -p solor-gallery --out-dir dist
+solor build web -p solor-gallery --example web_canvas
+```
+
+Build accepts the same Cargo targets, features, and Web renderer options as
+`run web`. It uses Cargo's release profile by default. Use `--profile` to
+select another profile. The default output is
+`target/solor/dist/<package>/<bin|example>/<target>` under Cargo's target
+directory. `--out-dir` sets a path relative to the current directory or an
+absolute path. Use a dedicated directory for generated files. Solor accepts
+an empty directory or a directory marked by a previous Solor build. A
+successful rebuild replaces the entire directory.
+
+Publish the entire output directory to a static web host. It contains the
+generated `index.html`, JavaScript bindings, WebAssembly, and any generated
+JavaScript snippets. Serve WebAssembly files as `application/wasm` and use
+HTTPS when publishing with WebGPU. The generated page uses relative URLs,
+so the site can be hosted at the domain root or in a subdirectory.
+
 ## Browser host
 
 `run_window` retains the mounted view for the lifetime of the page. For an existing
