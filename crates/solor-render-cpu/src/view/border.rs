@@ -337,10 +337,24 @@ impl Surface {
             inner,
             widths,
         };
+        // Beyond both horizontal borders and the corner arcs, the hole separates
+        // the two straight sides. Their coverage repeats until the bottom arcs.
+        let straight_rows = if ring.inner.bounds[0] < ring.inner.bounds[2]
+            && ring.patterns[1].is_none()
+            && ring.patterns[3].is_none()
+        {
+            let first = (top + t.max(radii[0]).max(radii[1])).ceil() as i64;
+            let end = (bottom - b.max(radii[2]).max(radii[3])).floor() as i64;
+            first..end.min(rows.bottom)
+        } else {
+            0..0
+        };
         for y in rows.top..rows.bottom {
-            events.clear();
-            ring.row_events(y, active, clip, &mut events);
-            events.sort_unstable_by_key(|e| e.x);
+            if y == rows.top || y <= straight_rows.start || y >= straight_rows.end {
+                events.clear();
+                ring.row_events(y, active, clip, &mut events);
+                events.sort_unstable_by_key(|e| e.x);
+            }
             let mut weights = [0.0_f64; 4];
             let mut from = clip.left;
             for event in &events {
