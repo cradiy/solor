@@ -1,5 +1,5 @@
 //! Interactive specimens of Solor typography, fills and layout.
-#[cfg(all(feature = "media", not(target_family = "wasm")))]
+#[cfg(feature = "media")]
 mod audio;
 mod files;
 mod lists;
@@ -223,7 +223,7 @@ struct TitlebarInsetState {
 
 /// Prepared gallery state ready to mount into a UI window.
 pub struct Gallery {
-    #[cfg(all(feature = "media", not(target_family = "wasm")))]
+    #[cfg(feature = "media")]
     player: solor_media::AudioPlayer,
     clipboard: Clipboard,
     ramp: Gradient,
@@ -258,7 +258,7 @@ impl Gallery {
         Ok((
             ui,
             Self {
-                #[cfg(all(feature = "media", not(target_family = "wasm")))]
+                #[cfg(feature = "media")]
                 player: solor_media::AudioPlayer::new(solor_media_backend::SystemAudioBackend)?,
                 clipboard,
                 ramp,
@@ -344,17 +344,20 @@ fn bind_traffic_light_inset(cx: &mut Context<'_>, window: &WindowHandle) -> Sign
 
 fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool) -> impl Render {
     let Gallery {
-        #[cfg(all(feature = "media", not(target_family = "wasm")))]
+        #[cfg(feature = "media")]
         player,
         clipboard,
         ramp,
         patterns,
     } = gallery;
     component(move |cx| {
-        #[cfg(all(feature = "media", not(target_family = "wasm")))]
-        if window.is_some() {
+        #[cfg(feature = "media")]
+        if window.is_some() || cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
             let player = player.clone();
             cx.spawn(move |_| async move {
+                #[cfg(target_family = "wasm")]
+                let session_id = "SolorGallery".to_owned();
+                #[cfg(not(target_family = "wasm"))]
                 let session_id = format!("SolorGallery.instance{}", std::process::id());
                 if let Err(error) =
                     solor_media::system_controls::publish(&player, &session_id, "Solor Gallery")
@@ -471,9 +474,9 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
             .child(header)
         };
 
-        #[cfg(all(feature = "media", not(target_family = "wasm")))]
+        #[cfg(feature = "media")]
         let audio_clipboard = clipboard.clone();
-        #[cfg(all(feature = "media", not(target_family = "wasm")))]
+        #[cfg(feature = "media")]
         let root = root.child_when(pages.choices[0].selected, move || {
             let audio_clipboard = audio_clipboard.clone();
             let player = player.clone();
@@ -494,7 +497,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                     })
             })
         });
-        #[cfg(not(all(feature = "media", not(target_family = "wasm"))))]
+        #[cfg(not(feature = "media"))]
         let root = root.child_when(pages.choices[0].selected, files::file_drop);
         root.child_when(pages.choices[1].selected, lists::palette)
             .child_when(pages.choices[2].selected, markets::market)

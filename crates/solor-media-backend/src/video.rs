@@ -99,12 +99,16 @@ impl SystemVideoBackend {
         present: Option<dma_buf::Presenter>,
     ) -> Result<Box<dyn VideoSession>> {
         gst::init()?;
+        let file_uri = |path: &std::path::Path| -> Result<_> {
+            let path = path
+                .canonicalize()
+                .with_context(|| format!("open {}", path.display()))?;
+            Ok(gst::glib::filename_to_uri(path, None)?)
+        };
         let uri = match source {
-            MediaSource::File(path) => {
-                let path = path
-                    .canonicalize()
-                    .with_context(|| format!("open {}", path.display()))?;
-                gst::glib::filename_to_uri(path, None)?
+            MediaSource::File(path) => file_uri(path)?,
+            MediaSource::Handle(file) => {
+                file_uri(file.path().context("video file has no native path")?)?
             }
             #[cfg(feature = "network")]
             MediaSource::Url(request) => {

@@ -86,6 +86,9 @@ struct Project {
     /// Path to the project's Cargo manifest.
     #[arg(long, value_name = "PATH")]
     manifest_path: Option<PathBuf>,
+    /// Enable Cargo features for the selected package.
+    #[arg(short = 'F', long, value_name = "FEATURES")]
+    features: Vec<String>,
     /// Use Cargo's offline mode.
     #[arg(long)]
     offline: bool,
@@ -109,6 +112,9 @@ impl Project {
         }
         if let Some(target) = target {
             flags.extend(["--filter-platform".into(), target.into()]);
+            for features in &self.features {
+                flags.extend(["--features".into(), features.clone()]);
+            }
         }
         command.other_options(flags);
         command
@@ -132,6 +138,9 @@ impl Run {
         }
         if self.project.offline {
             cargo.arg("--offline");
+        }
+        for features in &self.project.features {
+            cargo.args(["--features", features]);
         }
         cargo
     }
@@ -291,7 +300,7 @@ fn discover<'a>(
         for target in &package.targets {
             if !target.crate_types.contains(&CrateType::Bin)
                 || !selects_target(project, package, target)
-                || !has_required_features(package, target)
+                || !has_required_features(package, target, &project.features)
             {
                 continue;
             }
@@ -345,17 +354,26 @@ fn selects_target(project: &Project, package: &Package, target: &Target) -> bool
             .is_none_or(|bin| bin == &target.name)
 }
 
-fn has_required_features(package: &Package, target: &Target) -> bool {
+fn has_required_features(package: &Package, target: &Target, requested: &[String]) -> bool {
     if target.required_features.is_empty() {
         return true;
     }
-    let mut defaults = vec!["default"];
+    let mut features = vec!["default"];
+    features.extend(requested.iter().flat_map(|value| {
+        value
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|name| !name.is_empty())
+            .map(|name| match name.split_once('/') {
+                Some((qualifier, feature)) if qualifier == package.name.as_str() => feature,
+                _ => name,
+            })
+    }));
     let mut enabled = std::collections::HashSet::new();
-    while let Some(feature) = defaults.pop() {
+    while let Some(feature) = features.pop() {
         if enabled.insert(feature)
             && let Some(dependencies) = package.features.get(feature)
         {
-            defaults.extend(dependencies.iter().map(String::as_str));
+            features.extend(dependencies.iter().map(String::as_str));
         }
     }
     target

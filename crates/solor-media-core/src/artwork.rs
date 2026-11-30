@@ -1,10 +1,14 @@
 use crate::Url;
-use anyhow::{Result, anyhow, ensure};
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use anyhow::{Result, ensure};
+#[cfg(any(
+    unix,
+    windows,
+    target_os = "redox",
+    target_os = "wasi",
+    target_os = "hermit"
+))]
+use std::path::{Path, PathBuf};
+use std::{fmt, sync::Arc};
 
 /// Application cover for one opening of a media source.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -34,16 +38,30 @@ impl From<Url> for MediaArtwork {
     }
 }
 
+#[cfg(any(
+    unix,
+    windows,
+    target_os = "redox",
+    target_os = "wasi",
+    target_os = "hermit"
+))]
 impl TryFrom<&Path> for MediaArtwork {
     type Error = anyhow::Error;
 
     fn try_from(path: &Path) -> Result<Self> {
         Ok(Url::from_file_path(path)
-            .map_err(|()| anyhow!("cover path must be absolute"))?
+            .map_err(|()| anyhow::anyhow!("cover path must be absolute"))?
             .into())
     }
 }
 
+#[cfg(any(
+    unix,
+    windows,
+    target_os = "redox",
+    target_os = "wasi",
+    target_os = "hermit"
+))]
 impl TryFrom<PathBuf> for MediaArtwork {
     type Error = anyhow::Error;
 
@@ -52,6 +70,13 @@ impl TryFrom<PathBuf> for MediaArtwork {
     }
 }
 
+#[cfg(any(
+    unix,
+    windows,
+    target_os = "redox",
+    target_os = "wasi",
+    target_os = "hermit"
+))]
 impl TryFrom<&PathBuf> for MediaArtwork {
     type Error = anyhow::Error;
 

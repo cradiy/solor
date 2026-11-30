@@ -26,6 +26,7 @@ current package or the workspace's default members. It honors Cargo's
 offers available platform and target combinations. Desktop runs on macOS and
 Linux with Wayland. Web availability in the menu is based on Solor
 dependencies. The selected program must support the Web target.
+Use `--features` to enable optional Cargo features for the selected package.
 
 ## Logging
 
@@ -157,3 +158,36 @@ requires further host support.
 
 The Gallery `web_canvas` example exercises pointer input and an asynchronous
 signal update.
+
+## Audio
+
+```sh
+cargo solor run web -p solor-gallery --features media
+```
+
+Open **Files → Audio** to choose a local audio file or play an HTTP(S) URL
+from the clipboard. The same controls are available with
+`solor run desktop -p solor-gallery --features media`.
+
+Pass the `FileHandle` returned by `solor_platform::pick_file` directly to
+`solor_media::AudioPlayer::open`. Construct the player with
+`solor_media_backend::SystemAudioBackend` on both targets. The Web backend
+keeps the selected file available to the browser decoder for the session's
+lifetime. The browser controls supported formats, buffering, and network
+requests. Browser audio requests accept HTTP(S) URLs without custom headers.
+If automatic playback is blocked, click **Play**. Sample the current position
+with `AudioPlayer::timeline`.
+
+Pass encoded PNG or JPEG bytes or an image URL to
+`AudioPlayer::open_with_artwork` or `AudioPlayer::set_artwork` to publish a
+cover for the selected track.
+When loading a cover asynchronously, pass the opening's snapshot to
+`set_artwork_if_current` so the cover stays with the selected track.
+
+Enable `solor-media`'s `system-controls` feature and run
+`system_controls::publish` for the life of the player. Linux uses MPRIS and Web
+uses the browser's Media Session API. One Solor media session can publish per
+browser document. Web reads tags and embedded covers from local audio files.
+For M4A, the metadata reader locates the movie box by seeking over media
+data and works with the movie box at either end of the file. Pass artwork
+explicitly for streams.

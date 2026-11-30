@@ -19,9 +19,12 @@ system-controls = [
     "dep:anyhow",
     "dep:blocking",
     "dep:futures-lite",
+    "dep:js-sys",
     "dep:log",
     "dep:mpris-server",
     "dep:tempfile",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
 ]
 
 [dependencies]
@@ -39,6 +42,11 @@ blocking = { version = "1", optional = true }
 futures-lite = { version = "2", optional = true }
 mpris-server = { version = "0.11", optional = true }
 tempfile = { version = "3", optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [[test]]
 name = "playback"

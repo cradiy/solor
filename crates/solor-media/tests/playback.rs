@@ -3,28 +3,54 @@ use anyhow::Result;
 use solor::{Ui, component, div};
 use solor_media::{
     AudioBackend, AudioPlayer, AudioSession, MediaSource, PlaybackObserver, PlaybackState,
+    PlaybackTimeline,
 };
 use std::{cell::RefCell, rc::Rc, sync::mpsc, task::Waker, time::Duration};
 
-struct Backend(mpsc::Sender<(PlaybackObserver, mpsc::Receiver<()>)>);
-struct Session(mpsc::Sender<()>);
+type TimelineObserver = Box<dyn Fn(PlaybackTimeline) + Send + Sync>;
+
+struct Opening {
+    notify: PlaybackObserver,
+    timeline: mpsc::Receiver<TimelineObserver>,
+    released: mpsc::Receiver<()>,
+}
+
+struct Backend(mpsc::Sender<Opening>);
+struct Session {
+    closed: mpsc::Sender<()>,
+    timeline: mpsc::Sender<TimelineObserver>,
+}
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.0.send(());
+        let _ = self.closed.send(());
     }
 }
 
 impl AudioBackend for Backend {
     fn open(&mut self, _: &MediaSource, notify: PlaybackObserver) -> Result<Box<dyn AudioSession>> {
         let (closed, released) = mpsc::channel();
+        let (publish_timeline, timeline) = mpsc::channel();
         notify(PlaybackState::Paused);
-        self.0.send((notify, released)).unwrap();
-        Ok(Box::new(Session(closed)))
+        self.0
+            .send(Opening {
+                notify,
+                timeline,
+                released,
+            })
+            .unwrap();
+        Ok(Box::new(Session {
+            closed,
+            timeline: publish_timeline,
+        }))
     }
 }
 
 impl AudioSession for Session {
+    fn observe_timeline(&mut self, notify: TimelineObserver) {
+        let _ = self.timeline.send(notify);
+    }
+
     fn set_volume(&mut self, _: f32) {}
     fn play(&mut self) -> Result<()> {
         Ok(())
@@ -60,15 +86,27 @@ fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<(
     };
     let view = mount(&mut ui)?;
     player.open("first.wav")?;
-    let (old, released) = sessions.recv_timeout(timeout)?;
+    let old = sessions.recv_timeout(timeout)?;
+    let old_timeline = old.timeline.recv_timeout(timeout)?;
     ui.poll_tasks(Waker::noop())?;
     assert_eq!(*shown.borrow(), Some(PlaybackState::Paused));
     ui.unmount(view)?;
     player.open("second.wav")?;
-    let (current, closed) = sessions.recv_timeout(timeout)?;
-    released.recv_timeout(timeout)?;
-    current(PlaybackState::Playing);
-    old(PlaybackState::Ended);
+    let current = sessions.recv_timeout(timeout)?;
+    let current_timeline = current.timeline.recv_timeout(timeout)?;
+    old.released.recv_timeout(timeout)?;
+    (current.notify)(PlaybackState::Playing);
+    (old.notify)(PlaybackState::Ended);
+    let timeline = PlaybackTimeline {
+        position: Duration::ZERO,
+        seekable: true,
+        duration: Some(Duration::from_secs(10)),
+    };
+    old_timeline(timeline);
+    assert!(!player.playback().capabilities.seek);
+    current_timeline(timeline);
+    assert!(player.playback().capabilities.seek);
+    assert_eq!(player.playback().timeline, Some(timeline));
     ui.poll_tasks(Waker::noop())?;
     assert_eq!(*shown.borrow(), Some(PlaybackState::Paused));
     let view = mount(&mut ui)?;
@@ -77,7 +115,7 @@ fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<(
     ui.unmount(view)?;
     assert_eq!(player.playback().state, PlaybackState::Playing);
     drop(player);
-    closed.recv_timeout(timeout)?;
+    current.released.recv_timeout(timeout)?;
     Ok(())
 }
 

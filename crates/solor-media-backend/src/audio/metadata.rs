@@ -1,7 +1,7 @@
 use solor_media_core::TrackMetadata;
 use symphonia::core::meta::{Metadata, StandardTag, StandardVisualKey};
 
-pub(super) fn read(mut log: Metadata<'_>, track: u32, metadata: &mut TrackMetadata) {
+pub(crate) fn read(mut log: Metadata<'_>, track: u32, metadata: &mut TrackMetadata) {
     let previous: Vec<_> = std::iter::from_fn(|| log.pop()).collect();
     let containers = previous.iter().chain(log.current()).flat_map(|revision| {
         revision

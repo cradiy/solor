@@ -1,16 +1,19 @@
 //! App-owned playback with component-scoped observation.
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 use event_listener::Event;
 use futures_channel::oneshot;
 
 use solor::{AsyncContext, Context};
 use solor_media_core::{
     AudioBackend, AudioSession, MediaArtwork, MediaCommand, MediaControls, MediaSource, Playback,
-    PlaybackState, PlaybackTimeline, TransportCapabilities,
+    PlaybackState, PlaybackTimeline, TrackMetadata, TransportCapabilities,
 };
+#[cfg(target_family = "wasm")]
+use std::{cell::RefCell, rc::Rc as PlayerRef};
+#[cfg(not(target_family = "wasm"))]
+use std::{sync::Arc as PlayerRef, sync::mpsc, thread};
 use std::{
-    sync::{Arc, Mutex, mpsc},
-    thread,
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -45,6 +48,39 @@ impl Shared {
             self.changed.notify(usize::MAX);
         }
     }
+
+    fn report_timeline(&self, source: u64, timeline: PlaybackTimeline) {
+        let mut status = self.status.lock().unwrap();
+        if status.source != source
+            || status.closed
+            || matches!(status.playback.state, PlaybackState::Failed(_))
+            || status.playback.timeline.is_some_and(|current| {
+                current.duration == timeline.duration && current.seekable == timeline.seekable
+            })
+        {
+            return;
+        }
+        status.playback.timeline = Some(timeline);
+        status.playback.capabilities =
+            TransportCapabilities::for_player(&status.playback.state, Some(timeline));
+        status.revision += 1;
+        drop(status);
+        self.changed.notify(usize::MAX);
+    }
+
+    fn report_metadata(&self, source: u64, metadata: Arc<TrackMetadata>) {
+        let mut status = self.status.lock().unwrap();
+        if status.source != source
+            || status.closed
+            || matches!(status.playback.state, PlaybackState::Failed(_))
+        {
+            return;
+        }
+        status.playback.metadata = metadata;
+        status.revision += 1;
+        drop(status);
+        self.changed.notify(usize::MAX);
+    }
 }
 
 enum Command {
@@ -60,25 +96,90 @@ enum Command {
 }
 
 struct Controller {
+    #[cfg(not(target_family = "wasm"))]
     commands: mpsc::SyncSender<(u64, Command)>,
+    #[cfg(target_family = "wasm")]
+    worker: RefCell<Worker>,
     shared: Arc<Shared>,
+}
+
+impl Controller {
+    fn submit(
+        &self,
+        mut status: MutexGuard<'_, Status>,
+        source: u64,
+        command: Command,
+        update: impl FnOnce(&mut Status) -> bool,
+    ) -> Result<()> {
+        #[cfg(not(target_family = "wasm"))]
+        self.commands
+            .try_send((source, command))
+            .map_err(|err| anyhow::anyhow!("playback command: {err}"))?;
+        let changed = update(&mut status);
+        status.revision += u64::from(changed);
+        drop(status);
+        if changed {
+            self.shared.changed.notify(usize::MAX);
+        }
+        // Invoke browser transport on the caller's stack to preserve user activation.
+        #[cfg(target_family = "wasm")]
+        self.worker
+            .borrow_mut()
+            .process(source, command, &self.shared);
+        Ok(())
+    }
 }
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        self.shared.status.lock().unwrap().closed = true;
+        let mut status = self.shared.status.lock().unwrap();
+        status.closed = true;
+        let source = status.playback.source.take();
+        drop(status);
         self.shared.changed.notify(usize::MAX);
+        drop(source);
     }
 }
 
-/// A shared audio player. The last handle releases its session on the playback thread.
+/// A shared audio player. The last handle releases its playback session.
 #[derive(Clone)]
-pub struct AudioPlayer(Arc<Controller>);
+pub struct AudioPlayer(PlayerRef<Controller>);
 
 impl AudioPlayer {
     /// Creates a player using an application-selected backend.
+    #[cfg(not(target_family = "wasm"))]
     pub fn new(backend: impl AudioBackend + Send + 'static) -> Result<Self> {
-        let shared = Arc::new(Shared {
+        let shared = Self::initial_state();
+        let (commands, receiver) = mpsc::sync_channel(32);
+        let state = shared.clone();
+        thread::Builder::new()
+            .name("solor-playback".into())
+            .spawn(move || {
+                let mut worker = Worker {
+                    backend: Box::new(backend),
+                    session: None,
+                };
+                for (source, command) in receiver {
+                    worker.process(source, command, &state);
+                }
+            })?;
+        Ok(Self(PlayerRef::new(Controller { commands, shared })))
+    }
+
+    /// Creates a player using an application-selected UI-thread backend.
+    #[cfg(target_family = "wasm")]
+    pub fn new(backend: impl AudioBackend + 'static) -> Result<Self> {
+        Ok(Self(PlayerRef::new(Controller {
+            worker: RefCell::new(Worker {
+                backend: Box::new(backend),
+                session: None,
+            }),
+            shared: Self::initial_state(),
+        })))
+    }
+
+    fn initial_state() -> Arc<Shared> {
+        Arc::new(Shared {
             status: Mutex::new(Status {
                 source: 0,
                 revision: 0,
@@ -89,13 +190,7 @@ impl AudioPlayer {
                 },
             }),
             changed: Event::new(),
-        });
-        let (commands, receiver) = mpsc::sync_channel(32);
-        let worker = shared.clone();
-        thread::Builder::new()
-            .name("solor-playback".into())
-            .spawn(move || run(backend, receiver, worker))?;
-        Ok(Self(Arc::new(Controller { commands, shared })))
+        })
     }
 
     /// Replaces the current source and prepares it paused.
@@ -152,27 +247,22 @@ impl AudioPlayer {
             );
         }
         let media = Arc::new(media);
-        let mut status = self.0.shared.status.lock().unwrap();
+        let status = self.0.shared.status.lock().unwrap();
         let source = status.source + 1;
-        self.send(source, Command::Open(media.clone()))?;
-        status.source = source;
-        status.revision += 1;
-        status.playback = Playback {
-            capabilities: TransportCapabilities::for_player(&PlaybackState::Loading, None),
-            source: Some(media),
-            metadata: Default::default(),
-            rate: 1.0,
-            rate_range: 1.0..=1.0,
-            volume: status.playback.volume,
-            muted: status.playback.muted,
-            artwork,
-            timeline: None,
-            timeline_revision: 0,
-            state: PlaybackState::Loading,
-        };
-        drop(status);
-        self.0.shared.changed.notify(usize::MAX);
-        Ok(())
+        self.0
+            .submit(status, source, Command::Open(media.clone()), |status| {
+                status.source = source;
+                status.playback = Playback {
+                    capabilities: TransportCapabilities::for_player(&PlaybackState::Loading, None),
+                    source: Some(media),
+                    volume: status.playback.volume,
+                    muted: status.playback.muted,
+                    artwork,
+                    state: PlaybackState::Loading,
+                    ..Playback::default()
+                };
+                true
+            })
     }
 
     /// Changes speed in the current opening. Returns when the backend accepts the change.
@@ -216,11 +306,16 @@ impl AudioPlayer {
         if (volume, muted) == (status.playback.volume, status.playback.muted) {
             return Ok(());
         }
+        let update = |status: &mut Status| {
+            status.playback.volume = volume;
+            status.playback.muted = muted;
+            true
+        };
         if status.playback.source.is_some() {
-            self.send(status.source, Command::Volume)?;
+            let source = status.source;
+            return self.0.submit(status, source, Command::Volume, update);
         }
-        status.playback.volume = volume;
-        status.playback.muted = muted;
+        update(&mut status);
         status.revision += 1;
         drop(status);
         self.0.shared.changed.notify(usize::MAX);
@@ -258,7 +353,9 @@ impl AudioPlayer {
             status.playback.timeline.is_none_or(|t| t.seekable),
             "source is not seekable"
         );
-        self.send(status.source, Command::Seek(position))
+        let source = status.source;
+        self.0
+            .submit(status, source, Command::Seek(position), |_| false)
     }
 
     /// Applies a seek only while the source from the supplied snapshot is still open.
@@ -278,7 +375,9 @@ impl AudioPlayer {
             .is_some_and(|current| Arc::ptr_eq(source, current))
             && !matches!(status.playback.state, PlaybackState::Failed(_))
         {
-            self.send(status.source, Command::Seek(position))?;
+            let source = status.source;
+            self.0
+                .submit(status, source, Command::Seek(position), |_| false)?;
         }
         Ok(())
     }
@@ -289,15 +388,9 @@ impl AudioPlayer {
         if let PlaybackState::Failed(error) = &status.playback.state {
             anyhow::bail!("{error}");
         }
-        self.send(status.source, command)?;
-        Ok(status.source)
-    }
-
-    fn send(&self, source: u64, command: Command) -> Result<()> {
-        self.0
-            .commands
-            .try_send((source, command))
-            .map_err(|err| anyhow!("playback command: {err}"))
+        let source = status.source;
+        self.0.submit(status, source, command, |_| false)?;
+        Ok(source)
     }
 
     /// Samples the backend clock after previously queued commands. Returns
@@ -311,8 +404,10 @@ impl AudioPlayer {
             {
                 return Ok(None);
             }
-            self.send(status.source, Command::Timeline(reply))?;
-            status.source
+            let source = status.source;
+            self.0
+                .submit(status, source, Command::Timeline(reply), |_| false)?;
+            source
         };
         let sample = answer.await;
         let status = self.0.shared.status.lock().unwrap();
@@ -378,21 +473,20 @@ impl AudioUpdates {
     }
 }
 
-fn run(
-    mut backend: impl AudioBackend,
-    commands: mpsc::Receiver<(u64, Command)>,
-    shared: Arc<Shared>,
-) {
-    let mut session: Option<Box<dyn AudioSession>> = None;
-    for (source, command) in commands {
+struct Worker {
+    backend: Box<dyn AudioBackend>,
+    session: Option<Box<dyn AudioSession>>,
+}
+
+impl Worker {
+    fn process(&mut self, source: u64, command: Command, shared: &Arc<Shared>) {
         let (playing, ended, volume) = {
             let status = shared.status.lock().unwrap();
-            if status.closed {
-                break;
-            }
-            if source != status.source || matches!(status.playback.state, PlaybackState::Failed(_))
+            if status.closed
+                || source != status.source
+                || matches!(status.playback.state, PlaybackState::Failed(_))
             {
-                continue;
+                return;
             }
             (
                 status.playback.state == PlaybackState::Playing,
@@ -403,18 +497,26 @@ fn run(
         let opening = matches!(command, Command::Open(_));
         let clock_reset = matches!(command, Command::Seek(_) | Command::Stop)
             || ended && matches!(command, Command::Play | Command::Toggle);
-        let result = match (command, session.as_mut()) {
+        let result = match (command, self.session.as_mut()) {
             (Command::Open(path), _) => {
-                drop(session.take());
+                drop(self.session.take());
                 let publisher = shared.clone();
-                backend
+                self.backend
                     .open(
                         &path,
                         Box::new(move |state| publisher.report(source, state)),
                     )
                     .map(|mut opened| {
                         opened.set_volume(volume);
-                        session = Some(opened);
+                        let publisher = shared.clone();
+                        opened.observe_timeline(Box::new(move |timeline| {
+                            publisher.report_timeline(source, timeline);
+                        }));
+                        let publisher = shared.clone();
+                        opened.observe_metadata(Box::new(move |metadata| {
+                            publisher.report_metadata(source, metadata);
+                        }));
+                        self.session = Some(opened);
                     })
             }
             (Command::Rate(rate, reply), Some(active)) => {
@@ -433,14 +535,14 @@ fn run(
                 } else if let Err(error) = result {
                     log::warn!("Could not set audio playback rate: {error:#}");
                 }
-                continue;
+                return;
             }
             (Command::Volume, Some(active)) => {
                 active.set_volume(volume);
                 Ok(())
             }
             (Command::Seek(_), Some(active)) if active.timeline().is_some_and(|t| !t.seekable) => {
-                continue;
+                return;
             }
             (Command::Timeline(reply), active) => {
                 let _ = reply.send(active.and_then(|session| session.timeline()));
@@ -448,24 +550,29 @@ fn run(
             }
             (Command::Play, Some(active)) => active.play(),
             (Command::Stop, Some(active)) => active.stop(),
-            (Command::Toggle, Some(active)) if playing => active.pause(),
-            (Command::Toggle, Some(active)) => active.play(),
+            (Command::Toggle, Some(active)) => active.toggle_playback(playing),
             (Command::Pause, Some(active)) => active.pause(),
             (Command::Seek(time), Some(active)) => active.seek(time),
-            (_, None) => continue,
+            (_, None) => return,
         };
         if let Err(err) = result {
             shared.report(source, PlaybackState::Failed(format!("{err:#}")));
-            drop(session.take());
+            drop(self.session.take());
         } else if opening || clock_reset {
-            let sample = session.as_ref().and_then(|s| s.timeline());
+            let sample = self.session.as_ref().and_then(|s| s.timeline());
             let mut status = shared.status.lock().unwrap();
             if status.source == source && !matches!(status.playback.state, PlaybackState::Failed(_))
             {
-                status.playback.timeline = sample;
-                status.playback.capabilities =
-                    TransportCapabilities::for_player(&status.playback.state, sample);
-                if opening && let Some(active) = &session {
+                status.playback.timeline = if opening {
+                    status.playback.timeline.or(sample)
+                } else {
+                    sample
+                };
+                status.playback.capabilities = TransportCapabilities::for_player(
+                    &status.playback.state,
+                    status.playback.timeline,
+                );
+                if opening && let Some(active) = &self.session {
                     status.playback.rate_range = active.playback_rate_range();
                     if let Some(metadata) = active.metadata() {
                         status.playback.metadata = metadata;

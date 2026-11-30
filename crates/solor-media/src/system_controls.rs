@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web;
 
 type Clock = Box<dyn Fn() -> LocalBoxFuture<'static, Result<Option<PlaybackTimeline>>>>;
 
@@ -60,7 +62,14 @@ impl MediaSession {
         {
             linux::publish(self, updates, on_command, is_current).await
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            web::publish(self, updates, on_command, is_current).await
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            all(target_arch = "wasm32", target_os = "unknown")
+        )))]
         {
             let _ = (
                 self.id, self.name, self.clock, updates, on_command, is_current,

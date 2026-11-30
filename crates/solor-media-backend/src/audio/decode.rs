@@ -1,4 +1,4 @@
-use super::metadata;
+use crate::audio_metadata;
 use anyhow::{Context, Result};
 use rodio::{ChannelCount, SampleRate, Source};
 use solor_media_core::TrackMetadata;
@@ -99,7 +99,7 @@ impl DecodedAudio {
             Some(ts)
         };
         if let Some(tags) = tags {
-            metadata::read(format.metadata(), id, tags);
+            audio_metadata::read(format.metadata(), id, tags);
         }
         let mut packets = Packets {
             format,

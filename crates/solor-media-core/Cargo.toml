@@ -11,12 +11,13 @@ workspace = true
 
 [features]
 default = []
-controls = ["dep:anyhow", "dep:futures-core", "dep:url"]
+controls = ["dep:anyhow", "dep:futures-core", "dep:solor-io", "dep:url"]
 audio = ["controls"]
 video = ["controls", "dep:bytes"]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
+solor-io = { workspace = true, optional = true }
 futures-core = { version = "0.3", optional = true }
 anyhow = { workspace = true, optional = true }
 url = { version = "2.5", optional = true }

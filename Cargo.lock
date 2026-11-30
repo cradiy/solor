@@ -2977,11 +2977,14 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "image",
+ "js-sys",
  "log",
  "mpris-server",
  "solor",
  "solor-media-core",
  "tempfile",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -2990,16 +2993,23 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "futures-util",
  "gstreamer",
  "gstreamer-allocators",
  "gstreamer-app",
  "gstreamer-video",
  "h264-reader",
+ "js-sys",
+ "log",
  "rodio",
  "roxmltree 0.21.2",
+ "solor-io",
  "solor-media-core",
  "symphonia",
  "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -3009,6 +3019,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "futures-core",
+ "solor-io",
  "url",
 ]
 

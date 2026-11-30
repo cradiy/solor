@@ -22,6 +22,8 @@ log.workspace = true
 solor = { workspace = true, default-features = true }
 solor-io.workspace = true
 solor-platform.workspace = true
+solor-media = { workspace = true, optional = true }
+solor-media-backend = { workspace = true, optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 solor-platform = { workspace = true, features = ["gpu"] }
@@ -32,10 +34,6 @@ solor-media-backend.workspace = true
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-solor-media = { workspace = true, optional = true }
-solor-media-backend = { workspace = true, optional = true }
 
 [dev-dependencies]
 solor-render-cpu.workspace = true
