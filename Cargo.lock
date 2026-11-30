@@ -2985,6 +2985,7 @@ dependencies = [
  "tempfile",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -3021,6 +3022,7 @@ dependencies = [
  "futures-core",
  "solor-io",
  "url",
+ "web-sys",
 ]
 
 [[package]]
@@ -3059,6 +3061,7 @@ dependencies = [
  "ash",
  "bytemuck",
  "color",
+ "js-sys",
  "naga",
  "pollster",
  "rustix",
@@ -3066,6 +3069,8 @@ dependencies = [
  "solor-media-core",
  "solor-render-cpu",
  "solor-shader",
+ "wasm-bindgen",
+ "web-sys",
  "wgpu",
 ]
 

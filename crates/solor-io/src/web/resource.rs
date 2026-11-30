@@ -85,6 +85,7 @@ impl<T> std::fmt::Debug for BrowserResource<T> {
 }
 
 impl<T> BrowserResource<T> {
+    /// Retains a resource on this browser thread.
     pub fn new(value: T) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -98,6 +99,7 @@ impl<T> BrowserResource<T> {
         }
     }
 
+    /// Borrows the resource on its owner thread.
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
         let resource =
             RESOURCES.with(|resources| resources.borrow().get(&self.lease.id).cloned())?;

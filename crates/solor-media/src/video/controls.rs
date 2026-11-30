@@ -50,6 +50,7 @@ impl VideoPlayer {
             self.send(&mut status, id, Command::Timeline(reply))?;
             id
         };
+        self.0.dispatch();
         let result = answer.await;
         let status = self.0.shared.status.lock().unwrap();
         if status.playback.source_id != Some(id)

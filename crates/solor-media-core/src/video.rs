@@ -1,4 +1,4 @@
-use crate::{MediaSource, PlaybackState, TrackMetadata};
+use crate::{MediaSource, PlaybackState, PlaybackTimeline, TrackMetadata};
 use anyhow::Result;
 use std::{
     sync::{Arc, Mutex},
@@ -32,10 +32,22 @@ pub struct SubtitleCue {
 pub enum VideoEvent {
     /// A frame due for presentation on the backend's playback clock.
     Frame(VideoFrame),
+    /// A frame retained in the browser's decoder or GPU memory.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    BrowserFrame {
+        /// The immutable source frame.
+        frame: crate::BrowserVideoFrame,
+        /// Presentation timestamp on the source timeline.
+        timestamp: Option<Duration>,
+    },
     /// A timed text cue for application composition, or a reset on a discontinuity.
     Subtitle(Option<SubtitleCue>),
     /// On-demand playback should wait below 100 percent and may resume at 100.
     Buffering(u8),
+    /// Duration and seekability became available or changed.
+    Timeline(PlaybackTimeline),
+    /// Track tags that became available after opening.
+    Metadata(Arc<TrackMetadata>),
     /// The session changed playback state.
     State(PlaybackState),
 }
@@ -127,6 +139,11 @@ pub struct StreamInfo {
 
 /// Controls one video source and its accompanying audio on a common clock.
 pub trait VideoSession {
+    /// Whether the session can report its initial timeline immediately.
+    fn timeline_ready(&self) -> bool {
+        true
+    }
+
     /// Whether this source accepts time-based seeks.
     fn is_seekable(&self) -> bool {
         true

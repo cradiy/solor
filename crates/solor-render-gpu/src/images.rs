@@ -6,10 +6,15 @@ use solor::{
 use std::borrow::Cow;
 use std::collections::{HashMap, hash_map::Entry};
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod browser_upload;
+
 pub(super) struct Images {
     bindings: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     resident: HashMap<TextureSource, Texture>,
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    browser_upload: browser_upload::BrowserUpload,
 }
 
 struct Texture {
@@ -47,6 +52,7 @@ impl Texture {
         bindings: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
         extent: wgpu::Extent3d,
+        usage: wgpu::TextureUsages,
     ) -> Self {
         let pixels = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Solor image"),
@@ -55,7 +61,7 @@ impl Texture {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage,
             view_formats: &[],
         });
         let group = bind_texture(device, bindings, sampler, &pixels);
@@ -82,6 +88,23 @@ impl TextureSource {
             Self::Bitmap(asset) => Cow::Borrowed(bytemuck::cast_slice(asset.readback()?.pixels())),
             Self::Svg(region) => Cow::Owned(region.rgba()?),
         })
+    }
+
+    fn texture_usage(&self) -> wgpu::TextureUsages {
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if self.browser_frame().is_some() {
+            return usage | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        }
+        usage
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    fn browser_frame(&self) -> Option<&solor_media_core::BrowserVideoFrame> {
+        let Self::Bitmap(DisplayImage::Surface(surface)) = self else {
+            return None;
+        };
+        surface.backing()?.downcast_ref()
     }
 }
 
@@ -135,6 +158,8 @@ impl Images {
             bindings,
             sampler,
             resident: HashMap::new(),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            browser_upload: Default::default(),
         }
     }
 
@@ -153,14 +178,14 @@ impl Images {
         frame: FrameImages,
     ) -> Result<Vec<wgpu::BindGroup>> {
         // Only recycle textures whose old pixels are unused by every draw in this submission.
-        let mut reusable = HashMap::<(u32, u32), Vec<Texture>>::new();
+        let mut reusable = HashMap::<(u32, u32, wgpu::TextureUsages), Vec<Texture>>::new();
         for (asset, texture) in self
             .resident
             .extract_if(|asset, _| !frame.indices.contains_key(asset))
         {
             let size = asset.dimensions();
             reusable
-                .entry((size.width, size.height))
+                .entry((size.width, size.height, texture.pixels.usage()))
                 .or_default()
                 .push(texture);
         }
@@ -188,12 +213,20 @@ impl Images {
                         height: size.height,
                         depth_or_array_layers: 1,
                     };
+                    let usage = entry.key().texture_usage();
                     let texture = reusable
-                        .get_mut(&(size.width, size.height))
+                        .get_mut(&(size.width, size.height, usage))
                         .and_then(Vec::pop)
                         .unwrap_or_else(|| {
-                            Texture::new(device, &self.bindings, &self.sampler, extent)
+                            Texture::new(device, &self.bindings, &self.sampler, extent, usage)
                         });
+                    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                    if let Some(frame) = entry.key().browser_frame()
+                        && self.browser_upload.upload(queue, &texture.pixels, frame)
+                    {
+                        groups.push(entry.insert(texture).group.clone());
+                        continue;
+                    }
                     queue.write_texture(
                         texture.pixels.as_image_copy(),
                         &entry.key().pixels()?,

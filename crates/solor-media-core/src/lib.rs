@@ -1,9 +1,21 @@
 //! Playback contracts for Solor media backends.
 #[cfg(feature = "controls")]
 mod artwork;
+#[cfg(all(
+    feature = "browser-frame",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+mod browser;
 pub mod frame;
 #[cfg(feature = "controls")]
 pub use artwork::MediaArtwork;
+#[cfg(all(
+    feature = "browser-frame",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+pub use browser::BrowserVideoFrame;
 #[cfg(feature = "controls")]
 mod controls;
 #[cfg(feature = "controls")]

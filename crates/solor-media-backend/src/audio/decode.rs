@@ -99,7 +99,7 @@ impl DecodedAudio {
             Some(ts)
         };
         if let Some(tags) = tags {
-            audio_metadata::read(format.metadata(), id, tags);
+            audio_metadata::read(format.metadata(), Some(id), tags);
         }
         let mut packets = Packets {
             format,

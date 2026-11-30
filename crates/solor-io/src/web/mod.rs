@@ -12,3 +12,4 @@ pub use download::download_file;
 pub use fetch::fetch_bytes;
 pub use file::selected_file;
 pub use picker::pick_files;
+pub use resource::BrowserResource;

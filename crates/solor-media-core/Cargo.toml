@@ -13,7 +13,8 @@ workspace = true
 default = []
 controls = ["dep:anyhow", "dep:futures-core", "dep:solor-io", "dep:url"]
 audio = ["controls"]
-video = ["controls", "dep:bytes"]
+video = ["controls", "dep:bytes", "browser-frame"]
+browser-frame = ["dep:solor-io", "dep:web-sys"]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
@@ -21,3 +22,6 @@ solor-io = { workspace = true, optional = true }
 futures-core = { version = "0.3", optional = true }
 anyhow = { workspace = true, optional = true }
 url = { version = "2.5", optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+web-sys = { version = "0.3", optional = true, features = ["VideoFrame"] }

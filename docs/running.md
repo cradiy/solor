@@ -187,7 +187,31 @@ When loading a cover asynchronously, pass the opening's snapshot to
 Enable `solor-media`'s `system-controls` feature and run
 `system_controls::publish` for the life of the player. Linux uses MPRIS and Web
 uses the browser's Media Session API. One Solor media session can publish per
-browser document. Web reads tags and embedded covers from local audio files.
-For M4A, the metadata reader locates the movie box by seeking over media
-data and works with the movie box at either end of the file. Pass artwork
-explicitly for streams.
+browser document. Web uses the same Symphonia tag parser as desktop for
+local audio files, fetching file blocks requested by the parser. For M4A it
+seeks over media data to locate the movie box. WAV tags are read from RIFF
+INFO and ID3 chunks. Pass artwork explicitly for streams.
+
+## Video
+
+```sh
+cargo solor run web -p solor-gallery --example video --features video
+```
+
+Open a local video from the player toolbar. The player displays a frame while
+paused and supports playback, volume and timeline scrubbing. Applications use
+the same `VideoPlayer` and `SystemVideoBackend` interfaces as on Linux. Use
+`FileHandle` for selected files, or pass an HTTP(S) URL. Cross-origin servers
+must allow CORS so Solor can read the decoded pixels.
+
+On Web, the browser decodes video and audio on its media clock. Solor retains
+browser video frames when WebCodecs is available. WebGPU uploads them without
+reading RGBA pixels into Wasm, with browser canvas conversion for YUV frames.
+The CPU renderer reads pixels at the displayed
+size when the video is scaled down. Frame stepping advances to the next frame
+presented to the player. Embedded subtitle and audio track selection are
+available through the Linux backend.
+
+With system controls enabled, a local file's embedded cover is used when the
+metadata reader exposes one. Automatic artwork falls back to a thumbnail
+from the first decoded frame, including for HTTP(S) video.

@@ -21,6 +21,11 @@ pub trait ImageSurface: Any + Send + Sync {
     fn readback_thumbnail(&self, _size: DeviceSize) -> Result<Option<ImageAsset>> {
         Ok(None)
     }
+
+    /// Optional native backing that a compatible renderer can consume without CPU readback.
+    fn backing(&self) -> Option<&dyn Any> {
+        None
+    }
 }
 
 /// A shared drawable image in host or renderer memory.

@@ -1,5 +1,3 @@
-mod metadata;
-
 use anyhow::{Context, Result, ensure};
 use futures_util::future::{AbortHandle, Abortable};
 use solor_media_core::{
@@ -13,6 +11,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use symphonia::core::formats::TrackType;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{DomException, Event, HtmlAudioElement, HtmlMediaElement};
@@ -174,7 +173,12 @@ impl AudioSession for Session {
             previous.abort();
         }
         spawn_local(async move {
-            if let Ok(Ok(Some(tags))) = Abortable::new(metadata::read(file), registration).await {
+            if let Ok(Ok(Some(tags))) = Abortable::new(
+                crate::browser_metadata::read(file, TrackType::Audio),
+                registration,
+            )
+            .await
+            {
                 notify(Arc::new(tags));
             }
         });

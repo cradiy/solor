@@ -1,10 +1,13 @@
 //! Sampling in the fitted image viewport, independent of the current damage rectangle.
 use solor::{
-    ImageFill, ImageSampling, Pixels,
+    ImageAsset, ImageFill, ImageSampling, Pixels,
     layout::Size,
     raster::{Clip, DeviceSize, RasterScale},
 };
-use std::io::{Error, Result};
+use std::{
+    borrow::Cow,
+    io::{Error, Result},
+};
 
 struct Axis {
     start: f64,
@@ -101,7 +104,8 @@ pub(super) struct ImageSampler<'a> {
     rows: RowSampling,
     upscale: Option<Box<[HorizontalRow; 2]>>,
     sampling: ImageSampling,
-    pixels: &'a [[u8; 4]],
+    image: Cow<'a, ImageAsset>,
+    first: usize,
     stride: usize,
     x: Axis,
     y: Axis,
@@ -112,13 +116,18 @@ impl<'a> ImageSampler<'a> {
     pub(super) fn new(fill: &'a ImageFill, target: Size, scale: RasterScale) -> Result<Self> {
         let (offset, size) = fill.bounds(target).map_err(Error::other)?;
         let source = fill.source_bounds();
-        let stride = fill.asset().dimensions().width as usize;
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let (image, source) = sample_image(fill, source, size, scale)?;
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let image = Cow::Borrowed(fill.asset().readback().map_err(Error::other)?);
+        let stride = image.dimensions().width as usize;
         let first = source.top as usize * stride + source.left as usize;
         Ok(Self {
             rows: RowSampling::Scalar,
             upscale: None,
             sampling: fill.sampling(),
-            pixels: &fill.asset().readback().map_err(Error::other)?.pixels()[first..],
+            image,
+            first,
             stride,
             x: Axis::new(
                 offset.x,
@@ -224,7 +233,8 @@ impl<'a> ImageSampler<'a> {
                         let start = index * self.stride;
                         rows[index % 2].prepare(
                             index,
-                            &self.pixels[start..start + self.x.texels],
+                            &self.image.pixels()
+                                [self.first + start..self.first + start + self.x.texels],
                             columns,
                         );
                     }
@@ -264,12 +274,10 @@ impl<'a> ImageSampler<'a> {
 
     fn source_rows(&self, top: usize, bottom: usize) -> (&[[u8; 4]], &[[u8; 4]]) {
         let width = self.x.texels;
-        let top = top * self.stride;
-        let bottom = bottom * self.stride;
-        (
-            &self.pixels[top..top + width],
-            &self.pixels[bottom..bottom + width],
-        )
+        let top = self.first + top * self.stride;
+        let bottom = self.first + bottom * self.stride;
+        let pixels = self.image.pixels();
+        (&pixels[top..top + width], &pixels[bottom..bottom + width])
     }
 
     /// Composites the visible part of a fully covered row without filtering.
@@ -279,10 +287,14 @@ impl<'a> ImageSampler<'a> {
         if left >= right || !(image.top..image.bottom).contains(&y) {
             return;
         }
-        let source = (y - image.top) as usize * self.stride + (left - image.left) as usize;
+        let source =
+            self.first + (y - image.top) as usize * self.stride + (left - image.left) as usize;
         let count = (right - left) as usize;
         let output = &mut dst[(left - x) as usize..(right - x) as usize];
-        for (pixel, &texel) in output.iter_mut().zip(&self.pixels[source..source + count]) {
+        for (pixel, &texel) in output
+            .iter_mut()
+            .zip(&self.image.pixels()[source..source + count])
+        {
             crate::pixels::blend_premultiplied(pixel, texel);
         }
     }
@@ -302,6 +314,54 @@ impl<'a> ImageSampler<'a> {
         let src = bilinear(upper, lower, left, right, wx, wy);
         blend_sample(dst, src, coverage);
     }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn sample_image(
+    fill: &ImageFill,
+    source: Clip,
+    fitted: Size,
+    scale: RasterScale,
+) -> Result<(Cow<'_, ImageAsset>, Clip)> {
+    let full = fill.asset().dimensions();
+    if let solor::DisplayImage::Surface(surface) = fill.asset()
+        && source.left == 0
+        && source.top == 0
+        && source.right == i64::from(full.width)
+        && source.bottom == i64::from(full.height)
+        && fill.sampling() == ImageSampling::Linear
+    {
+        let extent = |size: Pixels, maximum: u32| {
+            (f64::from(size) * scale.0)
+                .ceil()
+                .clamp(1.0, f64::from(maximum)) as u32
+        };
+        let preferred = DeviceSize {
+            width: extent(fitted.width, full.width),
+            height: extent(fitted.height, full.height),
+        };
+        if preferred != full
+            && let Some(image) = surface
+                .readback_thumbnail(preferred)
+                .map_err(Error::other)?
+        {
+            let size = image.dimensions();
+            if size != preferred {
+                return Err(Error::other("surface returned incorrect sample dimensions"));
+            }
+            let source = Clip {
+                left: 0,
+                top: 0,
+                right: i64::from(size.width),
+                bottom: i64::from(size.height),
+            };
+            return Ok((Cow::Owned(image), source));
+        }
+    }
+    Ok((
+        Cow::Borrowed(fill.asset().readback().map_err(Error::other)?),
+        source,
+    ))
 }
 
 #[inline]
