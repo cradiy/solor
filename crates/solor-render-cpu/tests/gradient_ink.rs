@@ -1,13 +1,20 @@
 //! Foreground colors and mask coverage at fractional device scale.
 use anyhow::Result;
 use solor::{
-    Draw, Ink, Styled, SvgAsset, Ui, color_stop, component, div, gradient_left_to_right,
-    layout::Size, px, raster::RasterScale, rgb, rgba, svg, text,
+    Draw, Ink, Styled, SvgAsset, Ui, color_stop, component, div, layout::Size, linear_gradient, px,
+    raster::RasterScale, rgb, rgba, svg, text,
 };
 use solor_render_cpu::pixels::Surface;
 
 #[test]
 fn clipped_glyphs_and_svg_sample_the_full_box_through_the_original_mask() -> Result<()> {
+    for angle in [0.0, 90.0, 180.0] {
+        check_clipped_ink(angle)?;
+    }
+    Ok(())
+}
+
+fn check_clipped_ink(angle: f32) -> Result<()> {
     let mut ui = Ui::with_font(
         include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
     )?;
@@ -30,11 +37,14 @@ fn clipped_glyphs_and_svg_sample_the_full_box_through_the_original_mask() -> Res
     let scale = RasterScale(1.5);
     ui.layout(view, size)?;
     let black = ui.record_frame(view)?;
-    let ramp = gradient_left_to_right([
-        color_stop(rgba(0xb13112cc), 0.0),
-        color_stop(rgb(0x246195), 0.45),
-        color_stop(rgba(0xe4af2855), 1.0),
-    ])?;
+    let ramp = linear_gradient(
+        angle,
+        [
+            color_stop(rgba(0xb13112cc), 0.0),
+            color_stop(rgb(0x246195), 0.45),
+            color_stop(rgba(0xe4af2855), 1.0),
+        ],
+    )?;
     ui.context().set(ink, ramp.clone().into())?;
     ui.flush()?;
     let colored = ui.record_frame(view)?;

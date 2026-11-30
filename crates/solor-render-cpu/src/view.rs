@@ -114,6 +114,11 @@ impl<F: SampleGradient> Brush<'_, F> {
     }
 }
 
+pub(super) fn is_vertical_gradient(gradient: &solor::Gradient) -> bool {
+    gradient.kind() == solor::GradientKind::Linear
+        && matches!(gradient.angle_degrees(), 0.0 | 180.0 | 360.0)
+}
+
 fn brush(
     fill: &Fill,
     origin: Origin,
@@ -154,9 +159,7 @@ fn brush(
             Brush::Image(sampler)
         }
         Fill::Gradient(gradient) => {
-            let spans = if gradient.kind() == solor::GradientKind::Linear
-                && matches!(gradient.angle_degrees(), 0.0 | 180.0 | 360.0)
-            {
+            let spans = if is_vertical_gradient(gradient) {
                 GradientSpan::Vertical
             } else if gradient.stops().len() <= (clip.right - clip.left) as usize {
                 OpaqueLinearGradient::new(gradient, origin, size, scale)

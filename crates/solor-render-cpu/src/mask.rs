@@ -12,7 +12,10 @@ pub(super) trait MaskPainter {
 
 enum Brush<F> {
     Solid(Rgba),
-    Gradient(F),
+    Gradient {
+        sample: F,
+        vertical: bool,
+    },
     #[cfg(feature = "shader")]
     Shader(Option<crate::bitmap::RegionSampler>),
 }
@@ -27,10 +30,15 @@ impl<F: FnMut(i64, i64) -> Result<Rgba>> MaskPainter for Brush<F> {
                     shader.blend_shader_mask(pixels, mask, x, y);
                 }
             }
-            Self::Gradient(sample) => {
-                for (i, (dst, &coverage)) in pixels.iter_mut().zip(mask).enumerate() {
+            Self::Gradient { sample, vertical } => {
+                for (i, &coverage) in mask.iter().enumerate() {
                     if coverage != 0 {
-                        blend(dst, sample(x + i as i64, y)?, coverage);
+                        let color = sample(x + i as i64, y)?;
+                        if *vertical {
+                            tint_row(&mut pixels[i..], &mask[i..], color);
+                            break;
+                        }
+                        blend(&mut pixels[i], color, coverage);
                     }
                 }
             }
@@ -65,9 +73,12 @@ pub(super) fn painter(
             let local = move |device: i64, crop: i64, origin: solor::Pixels| {
                 ((device as f64 + crop as f64 + 0.5) / scale.0 - f64::from(origin)) as f32
             };
-            Ok(Brush::Gradient(move |x, y| {
-                sample(local(x, offset.0, at.x), local(y, offset.1, at.y)).map_err(Error::other)
-            }))
+            Ok(Brush::Gradient {
+                vertical: crate::view::is_vertical_gradient(g),
+                sample: move |x, y| {
+                    sample(local(x, offset.0, at.x), local(y, offset.1, at.y)).map_err(Error::other)
+                },
+            })
         }
         _ => Err(Error::other("unsupported CPU foreground")),
     }
