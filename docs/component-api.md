@@ -97,6 +97,16 @@ cx.spawn(async move |cx| {
 });
 ```
 
+On native hosts, all windows share a pool with room for 64 waiting jobs. The
+worker limit is the available parallelism reported by the OS, with a minimum of
+two. If that count is unavailable, the limit is two. Workers start on demand and
+exit after 30 idle seconds. A full queue returns
+`std::io::ErrorKind::WouldBlock` through the awaited error. Cancelling the
+foreground future releases a queued closure and its captures. Work already
+claimed by a worker can finish independently and its result is discarded.
+
+See [File I/O](file-io.md) for local file handles and bounded reads.
+
 ### Clipboard
 
 Capture `ui.clipboard()` while preparing the UI. In a button or command
@@ -115,16 +125,6 @@ let copy = div().child(text("Copy")).on_click(move |cx| {
 The returned result reports transfer errors. `read_text()` returns `None`
 when the Web clipboard contains no text or returns an empty string. Use
 `set_text_limit` to bound the UTF-8 payload, with 16 MiB as the default.
-
-On native hosts, all windows share a pool with room for 64 waiting jobs. The
-worker limit is the available parallelism reported by the OS, with a minimum of
-two. If that count is unavailable, the limit is two. Workers start on demand and
-exit after 30 idle seconds. A full queue returns
-`std::io::ErrorKind::WouldBlock` through the awaited error. Cancelling the
-foreground future releases a queued closure and its captures. Work already
-claimed by a worker can finish independently and its result is discarded.
-
-See [File I/O](file-io.md) for local file handles and bounded reads.
 
 ## Composition
 

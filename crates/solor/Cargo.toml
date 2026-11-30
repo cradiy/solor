@@ -19,7 +19,7 @@ gif = ["image/gif", "dep:gif"]
 bmp = ["image/bmp"]
 ico = ["image/ico"]
 tiff = ["image/tiff"]
-network = ["url", "dep:ureq", "solor-io/wait-for-capacity", "image"]
+network = ["url", "dep:ureq", "solor-io/wait-for-capacity", "solor-io/web-fetch", "image"]
 layout-audit = []
 
 [dependencies]
@@ -30,7 +30,6 @@ swash = { version = "=0.2.10", default-features = false, features = ["std", "sca
 zeno = { version = "0.3.3", optional = true }
 solor-shader = { workspace = true, optional = true }
 url = { version = "2.5", optional = true }
-ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 log.workspace = true
 async-task = "4.7.1"
 zune-jpeg = { version = "0.5", optional = true, default-features = false, features = ["std"] }
@@ -56,6 +55,9 @@ cosmic-text = { version = "=0.19.0", default-features = false, features = ["std"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 solor-media-core.workspace = true
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 
 [lints]
 workspace = true

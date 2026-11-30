@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 wait-for-capacity = ["dep:event-listener"]
+web-fetch = ["web-sys/AbortController", "web-sys/AbortSignal", "web-sys/Headers", "web-sys/ReadableStream", "web-sys/ReadableStreamDefaultReader", "web-sys/RequestCredentials", "web-sys/RequestInit", "web-sys/Response"]
 
 [dependencies]
 anyhow.workspace = true

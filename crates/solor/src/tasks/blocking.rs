@@ -13,7 +13,10 @@ impl AsyncContext {
         solor_io::run_blocking(function).await?
     }
 
-    #[cfg(feature = "network")]
+    #[cfg(all(
+        feature = "network",
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     pub(crate) async fn blocking_when_ready<T: Send + 'static>(
         &self,
         function: impl FnOnce() -> Result<T> + Send + 'static,
