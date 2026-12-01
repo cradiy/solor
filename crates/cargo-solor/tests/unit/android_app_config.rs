@@ -85,12 +85,38 @@ icon = "icon.png"
     );
 
     let config = AppConfig::read(&package(root, "")).unwrap();
-    assert_eq!(config.activity, DEFAULT_ACTIVITY);
+    assert_eq!(config.activity(), DEFAULT_ACTIVITY);
     let mut command = Command::new("gradle");
     config.configure(&project, &mut command).unwrap();
     let expected = format!("-PsolorActivity={DEFAULT_ACTIVITY}");
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
         [std::ffi::OsStr::new(&expected)]
+    );
+}
+
+#[test]
+fn an_app_owned_project_is_opted_in_without_managed_resources() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let package_metadata = r#"
+[package.metadata.solor.android.gradle]
+project = "native"
+debug-apk = ":client:exportDebug"
+min-sdk = 24
+"#;
+    let config = AppConfig::read(&package(root, package_metadata)).unwrap();
+    let gradle = config.gradle.unwrap();
+    assert_eq!(gradle.project, root.join("native"));
+    assert_eq!(gradle.min_sdk, Some(24));
+    assert_eq!(gradle.debug_apk.as_deref(), Some(":client:exportDebug"));
+    assert!(
+        AppConfig::read(&package(
+            root,
+            &format!(
+                "[package.metadata.solor.android]\nicon = \"@mipmap/my_icon\"\n{package_metadata}"
+            )
+        ))
+        .is_err()
     );
 }

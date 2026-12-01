@@ -1,6 +1,6 @@
 use super::{
-    KEY_PASSWORD, STORE_PASSWORD, Tools, app_config::AppConfig, manifest, signing::Signing,
-    toolchain, tools::executable,
+    KEY_PASSWORD, STORE_PASSWORD, Tools, app_config::AppConfig, app_project, manifest,
+    signing::Signing, toolchain, tools::executable,
 };
 use crate::{AndroidAppOptions, BuildOptions, Choice, Project};
 use anyhow::{Context, Result, ensure};
@@ -87,10 +87,26 @@ pub(super) struct Packaging<'a> {
 
 pub(super) struct Artifact {
     pub(super) path: PathBuf,
-    pub(super) application_id: String,
-    pub(super) activity: String,
+    application_id: Option<String>,
+    activity: Option<String>,
     pub(super) file_name: String,
+    pub(super) unsigned: bool,
     _lock: File,
+}
+
+impl Artifact {
+    pub(super) fn component(&self, tools: &Tools) -> Result<String> {
+        let component = if let Some(application_id) = &self.application_id {
+            let activity = self
+                .activity
+                .as_deref()
+                .context("missing launcher Activity")?;
+            format!("{application_id}/{activity}")
+        } else {
+            app_project::apk_component(tools.sdk()?, &self.path, self.activity.as_deref())?
+        };
+        Ok(format!("'{}'", component.replace('\'', "'\\''")))
+    }
 }
 
 pub(super) fn build(
@@ -101,6 +117,11 @@ pub(super) fn build(
     metadata: &Metadata,
     app_config: AppConfig,
 ) -> Result<Artifact> {
+    let owned = if let Some(project) = &app_config.gradle {
+        Some(project.command(packaging.format, options.release)?)
+    } else {
+        None
+    };
     let mut hosts = packaging
         .abis
         .iter()
@@ -114,15 +135,30 @@ pub(super) fn build(
         );
     }
     let sdk = tools.sdk()?;
-    let (min_sdk, target_sdk) = sdk_levels(packaging.app);
-    let compile_sdk = toolchain::compile_sdk(sdk, target_sdk, packaging.app.compile_sdk)?;
+    let (managed_min_sdk, target_sdk) = sdk_levels(packaging.app);
+    let min_sdk = packaging
+        .app
+        .min_sdk
+        .or_else(|| {
+            app_config
+                .gradle
+                .as_ref()
+                .and_then(|project| project.min_sdk)
+        })
+        .unwrap_or(managed_min_sdk);
     let (ndk, llvm) = toolchain::ndk(sdk, packaging.abis, min_sdk)?;
-    let java = toolchain::jdk()?;
-    let gradle = toolchain::gradle(&java)?;
-    let signer = packaging
-        .signing
-        .map(|_| super::signing::tool(packaging.format, sdk, &java))
-        .transpose()?;
+    let managed = if owned.is_none() {
+        let compile_sdk = toolchain::compile_sdk(sdk, target_sdk, packaging.app.compile_sdk)?;
+        let java = toolchain::jdk()?;
+        let gradle = toolchain::gradle(&java)?;
+        let signer = packaging
+            .signing
+            .map(|_| super::signing::tool(packaging.format, sdk, &java))
+            .transpose()?;
+        Some((compile_sdk, java, gradle, signer))
+    } else {
+        None
+    };
     let target_dir = metadata.target_directory.as_std_path();
     let kind = if choice.target.is_example() {
         "example"
@@ -167,6 +203,40 @@ pub(super) fn build(
         stage_library(&llvm, &library, &native.join("libsolor_app.so"))?;
     }
 
+    if let Some(mut command) = owned {
+        command.arg("--no-daemon");
+        if options.project.offline {
+            command.arg("--offline");
+        }
+        command
+            .env("ANDROID_HOME", sdk)
+            .env_remove("ANDROID_SDK_ROOT");
+        property(&mut command, "solorHost", &host);
+        property(&mut command, "solorLibraries", &libraries);
+        property(&mut command, "solorNdk", &ndk);
+        command.args([
+            format!("-PsolorAbis={}", abi_names.join(",")),
+            format!("-PsolorMinSdk={min_sdk}"),
+        ]);
+        let output = root.join("app-artifacts");
+        fs::create_dir_all(&output)?;
+        let file_name = format!(
+            "{}-{architectures}-{variant}.{}",
+            choice.target.name,
+            packaging.format.extension()
+        );
+        let path = app_project::export(command, &output, &file_name)?;
+        return Ok(Artifact {
+            path,
+            application_id: None,
+            activity: app_config.activity,
+            file_name,
+            unsigned: false,
+            _lock: lock,
+        });
+    }
+
+    let (compile_sdk, java, gradle, signer) = managed.context("missing managed Android tools")?;
     let project = root.join("gradle");
     fs::create_dir_all(&project)?;
     for name in ["settings.gradle.kts", "build.gradle.kts"] {
@@ -245,9 +315,10 @@ pub(super) fn build(
     };
     Ok(Artifact {
         path,
-        application_id,
-        activity: app_config.activity,
+        application_id: Some(application_id),
+        activity: Some(app_config.activity().into()),
         file_name,
+        unsigned: options.release && packaging.signing.is_none(),
         _lock: lock,
     })
 }

@@ -166,6 +166,73 @@ belong to the callback passed to `with_activity`.
 An ordinary Cargo package can omit the Android configuration and source
 directories to use the default host.
 
+#### App-owned Gradle projects
+
+Opt in from the application package's `Cargo.toml` when the app owns its
+Gradle project, Manifest, SDK settings, Kotlin code, dependencies, and signing.
+
+```toml
+[package.metadata.solor.android.gradle]
+project = "android"
+min-sdk = 26
+debug-apk = ":app:exportSolorDebug"
+release-apk = ":app:exportSolorReleaseApk"
+release-aab = ":app:exportSolorReleaseBundle"
+```
+
+Paths are relative to the Cargo package. `project` defaults to `android`.
+Set the tasks for the formats your project exports. In this mode,
+`run android` requests the debug APK by default and `run android --release`
+requests the release APK. Supply an installable, signed APK for either
+command. Solor runs the project's Gradle Wrapper when present and otherwise
+uses `GRADLE_HOME` or `PATH`.
+
+Solor compiles the selected Rust target and passes these Gradle properties.
+
+| Property | Value |
+| --- | --- |
+| `solorLibraries` | JNI directory containing each ABI's `libsolor_app.so` |
+| `solorAbis` | Comma-separated list of the compiled ABIs |
+| `solorMinSdk` | Minimum API level used by the Rust linker |
+| `solorNdk` | NDK used to build the Rust library |
+| `solorHost` | Android host directory with the Solor Kotlin sources |
+| `solorArtifact` | Fresh absolute path where the task writes one APK or AAB |
+
+Add `solorLibraries` to the application's `jniLibs` source set. Match the
+variant's minimum SDK to `solorMinSdk`. The optional CLI `--min-sdk`
+overrides the configured Rust minimum. To use Solor's Activity and JNI bridge,
+include the Kotlin directory at `solorHost/src/main/kotlin` and reference
+`dev.solor.android.SolorActivity` or a subclass in the app's Manifest.
+
+For example, a module with a standard debug APK output can define:
+
+```kotlin
+val solorLibraries = providers.gradleProperty("solorLibraries")
+val solorHost = providers.gradleProperty("solorHost")
+val solorArtifact = providers.gradleProperty("solorArtifact")
+
+android {
+    sourceSets.getByName("main") {
+        solorLibraries.orNull?.let { jniLibs.directories.add(it) }
+        solorHost.orNull?.let { kotlin.directories.add(file(it).resolve("src/main/kotlin").path) }
+    }
+}
+
+tasks.register("exportSolorDebug") {
+    dependsOn("assembleDebug")
+    val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
+    doLast {
+        apk.get().asFile.copyTo(file(solorArtifact.get()), overwrite = true)
+    }
+}
+```
+
+The export task must write its artifact on each invocation. For split APK
+builds, export an APK that can be installed on its own. Solor reads the app
+ID and launcher Activity from the exported APK before installing it.
+`package.metadata.solor.android.activity` can select an explicit launch
+component. The Gradle project controls its own signing and packaging.
+
 #### Android distribution builds
 
 ```sh

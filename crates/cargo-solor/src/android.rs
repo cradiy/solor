@@ -1,4 +1,5 @@
 mod app_config;
+mod app_project;
 mod build;
 mod manifest;
 mod signing;
@@ -390,7 +391,18 @@ fn avd_name(adb: &Path, serial: &str, deadline: Instant) -> Option<String> {
     (ack.trim() == "OK" && !name.trim().is_empty()).then(|| name.trim().to_owned())
 }
 
-fn validate_app(options: &AndroidAppOptions) -> Result<()> {
+fn validate_app(options: &AndroidAppOptions, config: &app_config::AppConfig) -> Result<()> {
+    if config.gradle.is_some() {
+        ensure!(
+            options.application_id.is_none()
+                && options.app_name.is_none()
+                && options.version_code.is_none()
+                && options.target_sdk.is_none()
+                && options.compile_sdk.is_none(),
+            "set application ID, label, version, target SDK and compile SDK in the app-owned Gradle project"
+        );
+        return Ok(());
+    }
     if let Some(id) = &options.application_id {
         ensure!(
             id.contains('.')
@@ -423,8 +435,12 @@ pub(crate) fn export_app(
     choice: crate::Choice<'_>,
     metadata: &cargo_metadata::Metadata,
 ) -> Result<()> {
-    validate_app(&options.app)?;
     let app_config = app_config::AppConfig::read(choice.package)?;
+    validate_app(&options.app, &app_config)?;
+    ensure!(
+        app_config.gradle.is_none() || options.keystore.is_none(),
+        "configure signing in the app-owned Gradle project"
+    );
     let tools = Tools::discover();
     let mut abis = options.abi.clone();
     if abis.is_empty() {
@@ -466,11 +482,7 @@ pub(crate) fn export_app(
     } else {
         artifact.path.clone()
     };
-    let unsigned = if options.options.release && signing.is_none() {
-        "unsigned "
-    } else {
-        ""
-    };
+    let unsigned = if artifact.unsigned { "unsigned " } else { "" };
     println!(
         "Android {unsigned}{} built at {}",
         options.format.extension().to_ascii_uppercase(),
@@ -484,12 +496,12 @@ pub(crate) fn run_app(
     choice: crate::Choice<'_>,
     metadata: &cargo_metadata::Metadata,
 ) -> Result<()> {
-    anyhow::ensure!(
-        !options.build.release,
-        "Android run currently uses debug APKs; omit --release"
-    );
-    validate_app(&options.android)?;
     let app_config = app_config::AppConfig::read(choice.package)?;
+    anyhow::ensure!(
+        app_config.gradle.is_some() || !options.build.release,
+        "Solor-managed Android run uses debug APKs; omit --release"
+    );
+    validate_app(&options.android, &app_config)?;
     let tools = Tools::discover();
     let adb = tools.adb()?;
     let devices = attached(adb, probe_deadline())?;
@@ -535,6 +547,7 @@ pub(crate) fn run_app(
         metadata,
         app_config,
     )?;
+    let component = apk.component(&tools)?;
     let mut install = Command::new(adb);
     install
         .args(["-s", &serial, "install", "-r"])
@@ -544,7 +557,6 @@ pub(crate) fn run_app(
         status.success(),
         "Android APK installation failed ({status})"
     );
-    let component = format!("'{}/{}'", apk.application_id, apk.activity);
     let reply = output(
         Command::new(adb).args([
             "-s", &serial, "shell", "am", "start", "-W", "-n", &component,

@@ -130,6 +130,25 @@ pub(super) fn executable(directory: &Path, name: &str) -> Option<PathBuf> {
         .and_then(|path| std::path::absolute(path).ok())
 }
 
+pub(super) fn build_tool(sdk: &Path, name: &str) -> Result<PathBuf> {
+    std::fs::read_dir(sdk.join("build-tools"))
+        .with_context(|| format!("locating Android SDK Build-Tools for {name}"))?
+        .flatten()
+        .filter_map(|entry| {
+            let version = entry
+                .file_name()
+                .to_str()?
+                .split('.')
+                .map(str::parse::<u32>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            Some((version, executable(&entry.path(), name)?))
+        })
+        .max()
+        .map(|(_, path)| path)
+        .with_context(|| format!("{name} is missing; install Android SDK Build-Tools"))
+}
+
 fn sdk_tool(root: Option<&Path>, directory: &str, name: &str) -> Option<PathBuf> {
     executable(&root?.join(directory), name)
 }

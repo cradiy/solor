@@ -1,4 +1,4 @@
-use super::{build::property, manifest::write_changed};
+use super::{app_project::GradleProject, build::property, manifest::write_changed};
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::Package;
 use std::{
@@ -14,7 +14,8 @@ const PNG_ICON: &str = "@mipmap/solor_app_icon";
 
 pub(super) struct AppConfig {
     root: PathBuf,
-    pub(super) activity: String,
+    pub(super) activity: Option<String>,
+    pub(super) gradle: Option<GradleProject>,
     icon: Option<Icon>,
     permissions: BTreeMap<String, Option<i32>>,
 }
@@ -33,7 +34,8 @@ impl AppConfig {
             .context("Android package has no source directory")?;
         let mut app = Self {
             root: root.into(),
-            activity: DEFAULT_ACTIVITY.into(),
+            activity: None,
+            gradle: None,
             icon: None,
             permissions: BTreeMap::new(),
         };
@@ -57,7 +59,7 @@ impl AppConfig {
                         qualified_name(activity),
                         "Android activity must be a fully qualified class name"
                     );
-                    app.activity = activity.into();
+                    app.activity = Some(activity.into());
                 }
                 "icon" => {
                     let icon = value
@@ -124,14 +126,54 @@ impl AppConfig {
                         );
                     }
                 }
+                "gradle" => {
+                    let fields = value
+                        .as_object()
+                        .context("Android gradle must be a table")?;
+                    let mut gradle = GradleProject::new(root);
+                    for (key, value) in fields {
+                        if key == "min-sdk" {
+                            let api = value
+                                .as_u64()
+                                .and_then(|api| u32::try_from(api).ok())
+                                .filter(|api| *api > 0)
+                                .context("Android Gradle min-sdk must be a positive API level")?;
+                            gradle.min_sdk = Some(api);
+                            continue;
+                        }
+                        let value = value
+                            .as_str()
+                            .with_context(|| format!("Android Gradle {key} must be a string"))?;
+                        ensure!(
+                            !value.trim().is_empty(),
+                            "Android Gradle {key} cannot be empty"
+                        );
+                        match key.as_str() {
+                            "project" => gradle.project = root.join(value),
+                            "debug-apk" => gradle.debug_apk = Some(value.into()),
+                            "release-apk" => gradle.release_apk = Some(value.into()),
+                            "release-aab" => gradle.release_aab = Some(value.into()),
+                            _ => anyhow::bail!("unknown Solor Android Gradle setting {key:?}"),
+                        }
+                    }
+                    app.gradle = Some(gradle);
+                }
                 _ => anyhow::bail!("unknown Solor Android setting {key:?}"),
             }
         }
+        ensure!(
+            app.gradle.is_none() || (app.icon.is_none() && app.permissions.is_empty()),
+            "declare icons and permissions in the app-owned Gradle project"
+        );
         Ok(app)
     }
 
+    pub(super) fn activity(&self) -> &str {
+        self.activity.as_deref().unwrap_or(DEFAULT_ACTIVITY)
+    }
+
     pub(super) fn configure(&self, project: &Path, gradle: &mut Command) -> Result<()> {
-        gradle.arg(format!("-PsolorActivity={}", self.activity));
+        gradle.arg(format!("-PsolorActivity={}", self.activity()));
         for (directory, key) in [
             ("android/kotlin", "solorAppKotlin"),
             ("android/res", "solorAppResources"),

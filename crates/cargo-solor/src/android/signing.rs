@@ -1,4 +1,7 @@
-use super::{build::Format, tools::executable};
+use super::{
+    build::Format,
+    tools::{build_tool, executable},
+};
 use anyhow::{Context, Result, ensure};
 use std::{
     env,
@@ -99,22 +102,7 @@ impl Signing {
 
 pub(super) fn tool(format: Format, sdk: &Path, java: &Path) -> Result<PathBuf> {
     match format {
-        Format::Apk => fs::read_dir(sdk.join("build-tools"))
-            .context("locating Android SDK Build-Tools for APK signing")?
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let version = entry
-                    .file_name()
-                    .to_str()?
-                    .split('.')
-                    .map(str::parse::<u32>)
-                    .collect::<Result<Vec<_>, _>>()
-                    .ok()?;
-                Some((version, executable(&entry.path(), "apksigner")?))
-            })
-            .max()
-            .map(|(_, path)| path)
-            .context("apksigner is missing; install Android SDK Build-Tools"),
+        Format::Apk => build_tool(sdk, "apksigner"),
         Format::Aab => executable(&java.join("bin"), "jarsigner")
             .context("jarsigner is missing from the selected JDK"),
     }
