@@ -256,6 +256,22 @@ impl FileSystem {
         self.0.location(kind).await
     }
 
+    /// Uses the current platform's storage with a stable application identifier.
+    ///
+    /// On Web, app data, config, and cache live in the browser's origin-private
+    /// filesystem. Access requires a secure context and may fail when storage is blocked.
+    pub fn current(app_id: &str) -> Result<Self> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            validate_app_id(app_id)?;
+            Ok(crate::web::app_storage(app_id))
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            Self::desktop(app_id, IoExecutor::default())
+        }
+    }
+
     /// Desktop directory discovery through `dirs`; `app_id` is a stable directory component.
     pub fn desktop(app_id: &str, executor: impl Into<IoExecutor>) -> Result<Self> {
         validate_app_id(app_id)?;

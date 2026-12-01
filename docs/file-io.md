@@ -66,9 +66,9 @@ Use the corresponding capability queries and handle errors from the operation.
 ## Directories and bookmarks
 
 ```rust,ignore
-use solor_io::{FileSystem, IoExecutor, SystemLocation};
+use solor_io::{FileSystem, SystemLocation};
 
-let filesystem = FileSystem::desktop("dev.example.editor", IoExecutor::default())?;
+let filesystem = FileSystem::current("dev.example.editor")?;
 let data = filesystem.location(SystemLocation::AppData).await?;
 data.create_dir("Projects").await?;
 let entries = data.read_dir("Projects").await?;
@@ -88,6 +88,22 @@ folders for downloads, documents, pictures, music, and videos. Discovery uses
 XDG settings on Linux and the system's known folders on macOS and Windows.
 Application data, config, and cache paths are scoped by the stable application
 identifier. Folder discovery can fail when a location is unavailable.
+
+On Web, `FileSystem::current` uses the origin-private filesystem (OPFS) in a
+secure context such as HTTPS or localhost. App data, config, and cache are
+separate directories scoped by origin and application identifier. Their
+contents survive page reloads and remain subject to browser quotas and site
+data clearing. A different scheme, host, or port uses a different origin and
+storage. The Web provider does not resolve public system directories.
+
+Origin-private files support streaming reads and writes, append, permanent
+deletion, and atomic replacement of existing files. Use `create_file` to
+create an empty file without overwriting, or `file` followed by `write` to
+create or replace a file in an existing directory. Web writers stage changes
+until `close`. Aborting or dropping a writer before closing discards its staged
+contents. The provider uses Web Locks to serialize mutations to each path
+across cooperating Solor contexts on the same origin. Gallery's Files page
+can save, read on load, and delete a sample in app data using this API.
 
 `persist` and `restore_location` can save and validate a native directory
 bookmark. The bookmark retains an absolute path, and each access still requires
@@ -111,11 +127,12 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | Target | Storage support |
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
-| Browser | Read-only file and directory selection. File handles support metadata, bounded reads, independent cursors, and object URLs. |
+| Browser | Origin-private app storage and read-only file and directory selection |
 
 On the browser, poll the picker during user activation. Handles and readers keep
-the object URL alive. File operations use the creating browser thread. Browser
-writes, system locations, and persistent grants return `ErrorKind::Unsupported`.
+the object URL for selected files alive. File operations use the creating
+browser thread. Keep an origin-private file's relative path to reopen it.
+Private storage handles expose no native paths, object URLs, or persistent grants.
 
 `solor-platform` provides `pick_file`, `pick_files`, and `pick_directory`
 for Linux, macOS, and the browser. Use `read_dir` to list a selected directory

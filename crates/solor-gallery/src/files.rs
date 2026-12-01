@@ -4,7 +4,7 @@ use solor::{
     AsyncContext, Div, IntoElement, ListScrollHandle, ScrollAlignment, SharedString, Signal,
     Styled, component, div, layout::Origin, px, rgb, scrollbar, style::Cursor, text, uniform_list,
 };
-use solor_io::{DirectoryEntryKind, FileHandle, LocationHandle};
+use solor_io::{DirectoryEntryKind, FileHandle, FileSystem, LocationHandle, SystemLocation};
 use solor_platform::{FilePickerOptions, export_file, pick_directory, pick_files};
 use std::{
     cell::Cell,
@@ -19,6 +19,94 @@ use std::{
 mod tests;
 
 const READ_LIMIT: usize = 4 * 1024 * 1024;
+const STORAGE_SAMPLE: &str = "Saved in app storage";
+
+#[derive(Clone, Copy)]
+enum StorageAction {
+    Load,
+    Save,
+    Delete,
+}
+
+async fn storage_sample(action: StorageAction) -> Result<SharedString> {
+    let data = FileSystem::current("dev.solor.gallery")?
+        .location(SystemLocation::AppData)
+        .await?;
+    let file = data.file("files/sample.txt")?;
+    let result = match action {
+        StorageAction::Load => file.read().await,
+        StorageAction::Save => {
+            data.create_dir("files").await?;
+            file.write(STORAGE_SAMPLE.as_bytes().to_vec()).await?;
+            file.read().await
+        }
+        StorageAction::Delete => file.delete().await.map(|()| Vec::new()),
+    };
+    match result {
+        Ok(bytes) if !bytes.is_empty() => Ok(String::from_utf8(bytes)?.into()),
+        Ok(_) => Ok("No saved sample".into()),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == ErrorKind::NotFound) =>
+        {
+            Ok("No saved sample".into())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn update_storage(
+    action: StorageAction,
+    status: Signal<SharedString>,
+    busy: Signal<bool>,
+    cx: AsyncContext,
+) -> Result<()> {
+    let message = match storage_sample(action).await {
+        Ok(message) => message,
+        Err(error) => {
+            log::warn!("Gallery app storage: {error:#}");
+            "App storage operation failed".into()
+        }
+    };
+    cx.set(status, message)?;
+    cx.set(busy, false)
+}
+
+fn app_storage() -> impl IntoElement {
+    component(|cx| {
+        let status = cx.signal(SharedString::from("Checking app storage…"));
+        let busy = cx.signal(true);
+        cx.spawn(move |cx| update_storage(StorageAction::Load, status, busy, cx));
+        let button = move |title, action| {
+            activation_button(
+                div()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .rounded_md()
+                    .bg(rgb(0xe9ede3))
+                    .child(label(title, 14., 20.)),
+                None,
+                move |cx| {
+                    if !*cx.read(busy)? {
+                        cx.set(busy, true)?;
+                        cx.spawn(move |cx| update_storage(action, status, busy, cx));
+                    }
+                    Ok(())
+                },
+            )
+        };
+        div()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .child(label("App storage", 17., 26.))
+            .child(button("Save sample", StorageAction::Save))
+            .child(button("Delete sample", StorageAction::Delete))
+            .child(text(status).text_size(px(13.)).text_color(MUTED))
+    })
+}
 
 #[derive(Clone)]
 struct FileSelection {
@@ -368,6 +456,7 @@ pub(super) fn file_drop() -> impl IntoElement {
                     ),
             )
             .child(target)
+            .child(app_storage())
             .child(
                 div()
                     .flex_row()

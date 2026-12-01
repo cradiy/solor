@@ -9,6 +9,9 @@ mod file;
 mod pages;
 mod picker;
 mod resource;
+mod storage;
+
+pub(crate) use storage::app_storage;
 
 pub use directory::pick_directory;
 pub use download::download_file;

@@ -24,7 +24,7 @@ use web_sys::{
 pub async fn pick_directory() -> Result<Option<LocationHandle>> {
     let window = web_sys::window().context("no browser window")?;
     let picker = js_sys::Reflect::get(&window, &"showDirectoryPicker".into())
-        .map_err(|error| directory_error(error, ErrorKind::Other))?;
+        .map_err(|error| storage_error(error, ErrorKind::Other))?;
     if let Ok(picker) = picker.dyn_into::<js_sys::Function>() {
         // The browser's default picker mode grants read access.
         let result = match picker.call0(&window) {
@@ -43,7 +43,7 @@ pub async fn pick_directory() -> Result<Option<LocationHandle>> {
                     .map_err(|_| invalid_data("expected a browser directory handle"))?,
             )))),
             Err(error) if exception_named(&error, "AbortError") => Ok(None),
-            Err(error) => Err(directory_error(error, ErrorKind::Other).into()),
+            Err(error) => Err(storage_error(error, ErrorKind::Other).into()),
         };
     }
 
@@ -92,7 +92,7 @@ impl PlatformLocation for BrowserDirectory {
                 .context("browser directory must be accessed on its owning thread")?;
             match directory {
                 Directory::Handle(root) => {
-                    list_directory(directory_at(root, &relative_path).await?).await
+                    list_directory(directory_at(root, &relative_path, false).await?).await
                 }
                 Directory::Snapshot(snapshot) => snapshot.list(&relative_path),
             }
@@ -108,17 +108,20 @@ impl PlatformLocation for BrowserDirectory {
     }
 }
 
-async fn directory_at(
+pub(super) async fn directory_at(
     mut directory: FileSystemDirectoryHandle,
     path: &Path,
+    create: bool,
 ) -> Result<FileSystemDirectoryHandle> {
+    let options = web_sys::FileSystemGetDirectoryOptions::new();
+    options.set_create(create);
     for name in path {
         let name = name
             .to_str()
             .context("browser directory names require Unicode")?;
-        directory = JsFuture::from(directory.get_directory_handle(name))
+        directory = JsFuture::from(directory.get_directory_handle_with_options(name, &options))
             .await
-            .map_err(|error| directory_error(error, ErrorKind::NotADirectory))?
+            .map_err(|error| storage_error(error, ErrorKind::NotADirectory))?
             .dyn_into()
             .map_err(|_| invalid_data("expected a browser directory handle"))?;
     }
@@ -127,33 +130,39 @@ async fn directory_at(
 
 async fn file_at(directory: FileSystemDirectoryHandle, path: &Path) -> Result<File> {
     let parent = path.parent().context("expected a file path")?;
-    let directory = directory_at(directory, parent).await?;
+    let directory = directory_at(directory, parent, false).await?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .context("browser file names require Unicode")?;
     let handle: FileSystemFileHandle = JsFuture::from(directory.get_file_handle(name))
         .await
-        .map_err(|error| directory_error(error, ErrorKind::IsADirectory))?
+        .map_err(|error| storage_error(error, ErrorKind::IsADirectory))?
         .dyn_into()
         .map_err(|_| invalid_data("expected a browser file handle"))?;
+    snapshot(&handle).await
+}
+
+pub(super) async fn snapshot(handle: &FileSystemFileHandle) -> Result<File> {
     JsFuture::from(handle.get_file())
         .await
-        .map_err(|error| directory_error(error, ErrorKind::Other))?
+        .map_err(|error| storage_error(error, ErrorKind::Other))?
         .dyn_into()
         .map_err(|_| invalid_data("expected a browser file").into())
 }
 
-async fn list_directory(directory: FileSystemDirectoryHandle) -> Result<Vec<DirectoryEntry>> {
+pub(super) async fn list_directory(
+    directory: FileSystemDirectoryHandle,
+) -> Result<Vec<DirectoryEntry>> {
     let iterator = directory.values();
     let mut entries = Vec::new();
     loop {
         let next = iterator
             .next()
-            .map_err(|error| directory_error(error, ErrorKind::Other))?;
+            .map_err(|error| storage_error(error, ErrorKind::Other))?;
         let next: js_sys::IteratorNext = JsFuture::from(next)
             .await
-            .map_err(|error| directory_error(error, ErrorKind::Other))?
+            .map_err(|error| storage_error(error, ErrorKind::Other))?
             .unchecked_into();
         if next.done() {
             return Ok(entries);
@@ -191,7 +200,7 @@ impl Snapshot {
                 .get(index)
                 .context("file missing from browser directory selection")?;
             let selected_path = js_sys::Reflect::get(&file, &"webkitRelativePath".into())
-                .map_err(|error| directory_error(error, ErrorKind::Other))?
+                .map_err(|error| storage_error(error, ErrorKind::Other))?
                 .as_string()
                 .context("browser did not expose selected file paths")?;
             let (selected_root, relative) = selected_path
@@ -270,17 +279,20 @@ fn exception_named(error: &JsValue, name: &str) -> bool {
         .is_some_and(|error| error.name() == name)
 }
 
-fn directory_error(error: JsValue, mismatch: ErrorKind) -> io::Error {
+pub(super) fn storage_error(error: JsValue, mismatch: ErrorKind) -> io::Error {
     let name = error.dyn_ref::<DomException>().map(DomException::name);
     let kind = match name.as_deref() {
         Some("NotFoundError") => ErrorKind::NotFound,
         Some("NotAllowedError" | "SecurityError") => ErrorKind::PermissionDenied,
         Some("TypeMismatchError") => mismatch,
+        Some("AlreadyExistsError") => ErrorKind::AlreadyExists,
+        Some("NotSupportedError") => ErrorKind::Unsupported,
+        Some("QuotaExceededError") => ErrorKind::StorageFull,
         _ => ErrorKind::Other,
     };
-    io::Error::new(kind, format!("browser directory: {error:?}"))
+    io::Error::new(kind, format!("browser filesystem: {error:?}"))
 }
 
-fn invalid_data(message: &str) -> io::Error {
+pub(super) fn invalid_data(message: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
 }
