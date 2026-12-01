@@ -6,6 +6,9 @@ license.workspace = true
 publish.workspace = true
 description = "Platform-independent Solor GUI framework"
 
+[package.metadata.solor]
+web-image-worker = true
+
 [features]
 svg-raster = ["dep:resvg"]
 glyph-raster = ["dep:swash", "dep:zeno"]
@@ -19,7 +22,7 @@ gif = ["image/gif", "dep:gif"]
 bmp = ["image/bmp"]
 ico = ["image/ico"]
 tiff = ["image/tiff"]
-network = ["url", "dep:ureq", "solor-io/wait-for-capacity", "solor-io/web-fetch", "image"]
+network = ["url", "dep:ureq", "solor-io/wait-for-capacity", "solor-io/web-fetch", "image", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
 layout-audit = []
 web-split = ["solor-macros/web-split", "solor-io/web-split", "dep:wasm-bindgen"]
 
@@ -63,7 +66,9 @@ solor-media-core.workspace = true
 ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [lints]
 workspace = true

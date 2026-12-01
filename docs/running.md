@@ -229,6 +229,14 @@ file handle type on desktop and Web. Use `solor_platform::pick_directory`
 to list and open files relative to a user-selected directory. Browser
 handles are read-only and have no local path. See [File I/O](file-io.md).
 
+With Solor's `network` feature, `solor build web` and `solor run web` package
+a decoder for remote images. The first remote image starts a Web Worker and
+the existing `image(url)` API shares it across requests. The Worker preserves
+the enabled image formats, orientation, alpha and animation. The browser
+loads the decoder on demand from the exported site. Custom hosts without the
+decoder assets and browsers that cannot start the Worker decode on the main
+thread.
+
 On a secure page, [the clipboard API](component-api.md#clipboard) supports
 plain-text reads and writes initiated by an application. The browser controls
 permission and may deny the request. The host also routes browser copy, cut,

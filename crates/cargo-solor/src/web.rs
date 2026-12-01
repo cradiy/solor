@@ -9,6 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod image_worker;
 mod split;
 
 pub(crate) const TARGET: &str = "wasm32-unknown-unknown";
@@ -116,7 +117,17 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
         options.wasm_bindgen.as_deref(),
     )
     .require()?;
-    let wasm = build(&options, package, target, &dependencies)?;
+    // Cargo releases its own lock before the generated artifact is packaged.
+    let lock_dir = dependencies.target_directory.join("solor/web");
+    fs::create_dir_all(&lock_dir)?;
+    let build_lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_dir.join("build.lock"))?;
+    build_lock.lock().context("locking Solor Web packaging")?;
+    let artifacts = build(&options, package, target, &dependencies)?;
     let bundle = if options.split_pages {
         let bundle = output.join("bundle");
         fs::create_dir(&bundle)?;
@@ -124,11 +135,11 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
     } else {
         output.to_owned()
     };
-    let mut bindgen = Command::new(binary);
+    let mut bindgen = Command::new(&binary);
     bindgen
         .args(["--target", "web", "--out-name", BINDINGS, "--out-dir"])
         .arg(&bundle)
-        .arg(&wasm);
+        .arg(&artifacts.app);
     if options.split_pages {
         bindgen.arg("--no-demangle");
     }
@@ -139,26 +150,47 @@ fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &P
             && bundle.join(format!("{BINDINGS}_bg.wasm")).is_file(),
         "wasm-bindgen produced incomplete Web output"
     );
-    let entry = if options.split_pages {
-        let directory = split::emit(&wasm, &bundle)?;
-        fs::rename(bundle, output.join(&directory))?;
-        format!("{directory}/{BINDINGS}.js")
-    } else {
-        format!("{BINDINGS}.js")
+    let image_worker = match artifacts.decoder {
+        Some(libraries) => libraries.emit(&bundle, &binary)?,
+        None => None,
     };
+    let directory = if options.split_pages {
+        let directory = split::emit(&artifacts.app, &bundle)?;
+        fs::rename(bundle, output.join(&directory))?;
+        format!("{directory}/")
+    } else {
+        String::new()
+    };
+    let entry = format!("{directory}{BINDINGS}.js");
+    let image_worker = image_worker.map(|name| format!("{directory}{name}"));
     fs::write(
         output.join("index.html"),
-        page(package.name.as_str(), &entry, options.renderer),
+        page(
+            package.name.as_str(),
+            &entry,
+            options.renderer,
+            image_worker.as_deref(),
+        ),
     )?;
     Ok(())
 }
 
-fn page(package: &str, entry: &str, renderer: Option<WebRenderer>) -> String {
+fn page(
+    package: &str,
+    entry: &str,
+    renderer: Option<WebRenderer>,
+    image_worker: Option<&str>,
+) -> String {
     let renderer = match renderer {
         Some(WebRenderer::Cpu) => r#" data-solor-renderer="cpu""#,
         Some(WebRenderer::Gpu) => r#" data-solor-renderer="gpu""#,
         None => "",
     };
+    let image_worker = image_worker.map_or_else(String::new, |entry| {
+        format!(
+            "  globalThis.__solorImageWorkerUrl = new URL(\"./{entry}\", import.meta.url).href;\n"
+        )
+    });
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -172,7 +204,7 @@ fn page(package: &str, entry: &str, renderer: Option<WebRenderer>) -> String {
 <canvas id="solor-canvas" aria-label="{package}"{renderer}></canvas>
 <script type="module">
   import init from "./{entry}";
-  try {{
+{image_worker}  try {{
     await init();
   }} catch (error) {{
     console.error(error);
@@ -188,6 +220,8 @@ pub(crate) struct WebDependencies {
     pub(crate) bindgen_version: String,
     cpu_renderer: bool,
     split_pages: bool,
+    decoder: Option<image_worker::DecoderPackages>,
+    target_directory: PathBuf,
 }
 
 pub(crate) fn dependencies(
@@ -237,6 +271,31 @@ pub(crate) fn dependencies(
         "{} must resolve one wasm-bindgen version for Web, found {versions:?}",
         package.name
     );
+    let decoder = metadata.packages.iter().find_map(|package| {
+        if package.name.as_str() != "solor"
+            || !visited.contains(&package.id)
+            || package
+                .metadata
+                .pointer("/solor/web-image-worker")
+                .and_then(|value| value.as_bool())
+                != Some(true)
+        {
+            return None;
+        }
+        let node = nodes.get(&package.id)?;
+        if !node
+            .features
+            .iter()
+            .any(|feature| feature.as_str() == "network")
+        {
+            return None;
+        }
+        let bindgen = node.deps.iter().find(|dep| dep.name == "wasm_bindgen")?;
+        Some(image_worker::DecoderPackages {
+            solor: package.id.clone(),
+            bindgen: bindgen.pkg.clone(),
+        })
+    });
     Ok(WebDependencies {
         bindgen_version: versions.into_iter().next().expect("one version"),
         cpu_renderer: metadata.packages.iter().any(|package| {
@@ -251,7 +310,14 @@ pub(crate) fn dependencies(
                         .any(|feature| feature.as_str() == "web-split")
                 })
         }),
+        decoder,
+        target_directory: metadata.target_directory.into_std_path_buf(),
     })
+}
+
+struct WebArtifacts {
+    app: PathBuf,
+    decoder: Option<image_worker::DecoderLibraries>,
 }
 
 fn build(
@@ -259,7 +325,7 @@ fn build(
     package: &Package,
     target: &Target,
     dependencies: &WebDependencies,
-) -> Result<PathBuf> {
+) -> Result<WebArtifacts> {
     let command = if options.split_pages {
         "rustc"
     } else {
@@ -288,21 +354,29 @@ fn build(
         .context("building Solor Web application")?;
     let output = child.stdout.take().expect("piped Cargo stdout");
     let mut artifacts = BTreeSet::new();
+    let mut decoder = dependencies
+        .decoder
+        .as_ref()
+        .map(|packages| (packages, image_worker::DecoderLibraries::default()));
     let messages =
         Message::parse_stream(BufReader::new(output)).try_for_each(|message| -> io::Result<()> {
             match message? {
-                Message::CompilerArtifact(artifact)
+                Message::CompilerArtifact(artifact) => {
+                    if let Some((packages, libraries)) = &mut decoder {
+                        libraries.observe(packages, &artifact);
+                    }
                     if artifact.package_id == package.id
                         && artifact.target.name == target.name
-                        && artifact.target.kind == target.kind =>
-                {
-                    artifacts.extend(
-                        artifact
-                            .filenames
-                            .into_iter()
-                            .filter(|file| file.extension() == Some("wasm"))
-                            .map(|file| file.into_std_path_buf()),
-                    );
+                        && artifact.target.kind == target.kind
+                    {
+                        artifacts.extend(
+                            artifact
+                                .filenames
+                                .into_iter()
+                                .filter(|file| file.extension() == Some("wasm"))
+                                .map(|file| file.into_std_path_buf()),
+                        );
+                    }
                 }
                 Message::CompilerMessage(message) => {
                     if let Some(rendered) = message.message.rendered {
@@ -322,7 +396,10 @@ fn build(
         "Cargo did not report one WebAssembly file for {}",
         target.name
     );
-    Ok(artifacts.into_iter().next().expect("one artifact"))
+    Ok(WebArtifacts {
+        app: artifacts.into_iter().next().expect("one artifact"),
+        decoder: decoder.map(|(_, libraries)| libraries),
+    })
 }
 
 #[cfg(test)]

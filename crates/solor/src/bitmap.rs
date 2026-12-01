@@ -3,6 +3,8 @@
 mod animation;
 mod custom;
 mod surface;
+#[cfg(all(feature = "network", target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) mod web_decode;
 pub use surface::{DisplayImage, ImageSurface};
 #[cfg(feature = "network")]
 pub(crate) mod remote;

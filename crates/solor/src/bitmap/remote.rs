@@ -126,5 +126,8 @@ async fn download(url: Url) -> Result<ImageAsset> {
         DOWNLOAD_TIMEOUT,
     )
     .await?;
-    ImageAsset::from_download(&bytes)
+    match super::web_decode::decode(&bytes).await? {
+        Some(asset) => Ok(asset),
+        None => ImageAsset::from_download(&bytes),
+    }
 }

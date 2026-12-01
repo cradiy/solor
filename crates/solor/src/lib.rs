@@ -107,6 +107,9 @@ pub use crate::{
 mod bitmap;
 #[cfg(feature = "image")]
 pub use bitmap::ImageFile;
+#[cfg(all(feature = "network", target_arch = "wasm32", target_os = "unknown"))]
+#[doc(hidden)]
+pub use bitmap::web_decode::decode_in_worker as __decode_image_worker;
 pub use bitmap::{
     CustomImage, DisplayImage, ImageAsset, ImageCache, ImageFill, ImageRegion, ImageRenderer,
     ImageSampling, ImageSurface,
