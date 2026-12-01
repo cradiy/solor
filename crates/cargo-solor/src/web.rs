@@ -9,6 +9,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod split;
+
 pub(crate) const TARGET: &str = "wasm32-unknown-unknown";
 
 const BINDINGS: &str = "solor_app";
@@ -96,33 +98,62 @@ fn is_export(output: &Path) -> bool {
 }
 
 fn bundle(options: &BuildOptions, package: &Package, target: &Target, output: &Path) -> Result<()> {
+    let mut options = options.clone();
+    if options.split_pages {
+        let dependency = package.dependencies.iter().find(|dependency| {
+            dependency.name == "solor"
+                && (dependency.kind == DependencyKind::Normal
+                    || (target.is_example() && dependency.kind == DependencyKind::Development))
+        });
+        let dependency = dependency.context("--split-pages requires a direct Solor dependency")?;
+        let name = dependency.rename.as_deref().unwrap_or("solor");
+        options.project.features.push(format!("{name}/web-split"));
+    }
     let dependencies = dependencies(&options.project, package, target)?;
+    options.split_pages |= dependencies.split_pages;
     let binary = toolchain::WebTools::inspect(
         &dependencies.bindgen_version,
         options.wasm_bindgen.as_deref(),
     )
     .require()?;
-    let wasm = build(options, package, target, &dependencies)?;
-    let status = Command::new(binary)
+    let wasm = build(&options, package, target, &dependencies)?;
+    let bundle = if options.split_pages {
+        let bundle = output.join("bundle");
+        fs::create_dir(&bundle)?;
+        bundle
+    } else {
+        output.to_owned()
+    };
+    let mut bindgen = Command::new(binary);
+    bindgen
         .args(["--target", "web", "--out-name", BINDINGS, "--out-dir"])
-        .arg(output)
-        .arg(&wasm)
-        .status()
-        .context("running wasm-bindgen")?;
+        .arg(&bundle)
+        .arg(&wasm);
+    if options.split_pages {
+        bindgen.arg("--no-demangle");
+    }
+    let status = bindgen.status().context("running wasm-bindgen")?;
     ensure!(status.success(), "wasm-bindgen exited with {status}");
     ensure!(
-        output.join(format!("{BINDINGS}.js")).is_file()
-            && output.join(format!("{BINDINGS}_bg.wasm")).is_file(),
+        bundle.join(format!("{BINDINGS}.js")).is_file()
+            && bundle.join(format!("{BINDINGS}_bg.wasm")).is_file(),
         "wasm-bindgen produced incomplete Web output"
     );
+    let entry = if options.split_pages {
+        let directory = split::emit(&wasm, &bundle)?;
+        fs::rename(bundle, output.join(&directory))?;
+        format!("{directory}/{BINDINGS}.js")
+    } else {
+        format!("{BINDINGS}.js")
+    };
     fs::write(
         output.join("index.html"),
-        page(package.name.as_str(), options.renderer),
+        page(package.name.as_str(), &entry, options.renderer),
     )?;
     Ok(())
 }
 
-fn page(package: &str, renderer: Option<WebRenderer>) -> String {
+fn page(package: &str, entry: &str, renderer: Option<WebRenderer>) -> String {
     let renderer = match renderer {
         Some(WebRenderer::Cpu) => r#" data-solor-renderer="cpu""#,
         Some(WebRenderer::Gpu) => r#" data-solor-renderer="gpu""#,
@@ -140,7 +171,7 @@ fn page(package: &str, renderer: Option<WebRenderer>) -> String {
 </style>
 <canvas id="solor-canvas" aria-label="{package}"{renderer}></canvas>
 <script type="module">
-  import init from "./{BINDINGS}.js";
+  import init from "./{entry}";
   try {{
     await init();
   }} catch (error) {{
@@ -156,6 +187,7 @@ fn page(package: &str, renderer: Option<WebRenderer>) -> String {
 pub(crate) struct WebDependencies {
     pub(crate) bindgen_version: String,
     cpu_renderer: bool,
+    split_pages: bool,
 }
 
 pub(crate) fn dependencies(
@@ -210,6 +242,15 @@ pub(crate) fn dependencies(
         cpu_renderer: metadata.packages.iter().any(|package| {
             package.name.as_str() == "solor-render-cpu" && visited.contains(&package.id)
         }),
+        split_pages: metadata.packages.iter().any(|package| {
+            package.name.as_str() == "solor"
+                && visited.contains(&package.id)
+                && nodes.get(&package.id).is_some_and(|node| {
+                    node.features
+                        .iter()
+                        .any(|feature| feature.as_str() == "web-split")
+                })
+        }),
     })
 }
 
@@ -219,7 +260,12 @@ fn build(
     target: &Target,
     dependencies: &WebDependencies,
 ) -> Result<PathBuf> {
-    let mut cargo = options.cargo("build", package);
+    let command = if options.split_pages {
+        "rustc"
+    } else {
+        "build"
+    };
+    let mut cargo = options.cargo(command, package);
     if dependencies.cpu_renderer && !options.release && options.profile.is_none() {
         cargo.args([
             "--config",
@@ -233,6 +279,9 @@ fn build(
             "--message-format=json-render-diagnostics",
         ])
         .args(cargo_target_args(target));
+    if options.split_pages {
+        cargo.args(["--", "-C", "link-arg=--emit-relocs", "-C", "strip=none"]);
+    }
     let mut child = cargo
         .stdout(Stdio::piped())
         .spawn()

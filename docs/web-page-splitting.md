@@ -1,60 +1,41 @@
 # Web Page Splitting
 
-A temporary Gallery copy kept Typography in the startup module and marked
-the Markets page factory for [Dioxus wasm-split]. The factory returned an
-`AnyElement` that contained the existing Markets page. The application
-passed its Typography input signal to the factory. A component scoped to
-the selected page awaited the factory and mounted the element in the
-existing Solor view.
+The experimental [Web distribution command](running.md#split-pages) can
+emit marked page factories as separately loaded WebAssembly modules.
+Desktop and standard Web builds run the same factories from the linked
+application.
 
-```rust,ignore
-#[wasm_split::wasm_split(markets)]
-async fn load_markets(sample: Signal<TextInputState>) -> AnyElement {
-    component(move |cx| {
-        // Instrument the shared signal and create the existing Markets component.
-        log::info!("Typography sample: {}", cx.read(sample).unwrap().text());
-        markets::market()
-    })
-    .into_element()
-}
-```
+## Building the modules
 
-The experiment linked with `cargo rustc --release --target
-wasm32-unknown-unknown -- -C link-arg=--emit-relocs`. It ran `wasm-bindgen
---target web --no-demangle` and passed the original and bound modules to
-`wasm-split-cli split`. It installed the resulting main module at the
-bindings' default Wasm URL and adapted the tool's generated JavaScript to
-resolve chunks relative to its own URL. The module shares the application's
-WebAssembly memory and function table, so Solor receives the page element
-and signal handle directly.
+The `#[solor::lazy_page]` macro emits an internal Wasm export for the page.
+Solor links the application with relocation information, then compares the
+linked symbol references with the function references in wasm-bindgen's
+output. Startup code and ordinary exports stay in the primary module.
+Code reached only from a single deferred page goes into that page's
+module. Code reached by several deferred pages goes into a shared module
+that loads before those pages.
 
-In headless Chrome 158, a static server served the experiment from a
-subdirectory. Startup requested only the main Wasm. Opening Markets fetched
-one page module and rendered the chart on the original canvas. The page
-read the Typography sample `Aa` and changed it. Returning to Markets
-observed the updated sample without another page module request. When the
-server returned HTTP 404 for the page module, the loader logged the error
-and left the page waiting.
+The primary module initializes static data, globals, memory, and the
+original tables. The page and shared modules import those resources.
+They install their function bodies in a separate dispatch table while
+preserving the original table's indices for Rust function pointers.
+Solor validates each emitted module before publishing the bundle.
+Static data remains in the primary module in this experiment.
 
-The release comparison used the same Gallery copy with the annotation
-disabled as the baseline. Measurements exclude Wasm names, relocation and
-debug sections and count Wasm bytes only. Brotli quality 11 was applied
-to each module separately.
+## Loading a page
 
-| Wasm artifact | Uncompressed bytes | Brotli bytes |
-| --- | ---: | ---: |
-| Single module | 6,815,278 | 1,460,495 |
-| Split startup module | 6,685,242 | 1,447,765 |
-| Markets module | 147,744 | 38,969 |
+The async factory waits for the browser to load the page and its shared
+dependencies. The same browser document shares a pending load and reuses
+the loaded module. A rejection clears the pending load and returns an
+error to Rust so the application can retry.
 
-The split reduced compressed startup Wasm by 12,730 bytes. After visiting
-Markets, the two downloads totaled 26,239 bytes more than the single module.
-The splitter also emitted a 249-byte compressed shared chunk that this
-page did not request.
+After loading, Solor calls the page entry synchronously. The entry takes
+the factory's arguments from the application and returns the constructed
+`AnyElement` to the caller. Both remain in the same Rust heap throughout
+the call. A page's UI task belongs to its mounted loading component.
+Removing that component drops its task while the download can finish
+for reuse.
 
-Solor's distribution command currently emits one application Wasm. Integrating
-page splitting requires a loader that reports failures to Rust and lets the
-application retry. The prototype used Rust 1.100.0, wasm-bindgen 0.2.130, and
-Dioxus commit `d1d883956cb9d762e1f14d1429b03e3ccb4234ac` with Walrus 0.27.3.
-
-[Dioxus wasm-split]: https://github.com/DioxusLabs/dioxus/tree/d1d883956cb9d762e1f14d1429b03e3ccb4234ac/packages/wasm-split
+The Gallery's Markets page exercises the loading and retry states. The
+splitter tests also verify that a function used by two deferred pages
+has one implementation in the shared module.

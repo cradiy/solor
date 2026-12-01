@@ -66,7 +66,7 @@ struct WebBuild {
     out_dir: Option<PathBuf>,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct BuildOptions {
     #[command(flatten)]
     project: Project,
@@ -82,6 +82,9 @@ struct BuildOptions {
     /// Path to the matching wasm-bindgen executable.
     #[arg(long, value_name = "PATH")]
     wasm_bindgen: Option<PathBuf>,
+    /// Emit annotated pages as WebAssembly modules loaded on first use.
+    #[arg(long)]
+    split_pages: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -101,7 +104,7 @@ struct Doctor {
     wasm_bindgen: Option<PathBuf>,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct Project {
     /// Select a workspace package.
     #[arg(short, long)]
@@ -230,6 +233,15 @@ fn run(options: Run) -> Result<()> {
         (Some(Platform::Desktop), Some(_)) => bail!("--renderer requires the Web platform"),
         (None, Some(_)) => Some(Platform::Web),
         (platform, _) => platform,
+    };
+    let platform = if options.build.split_pages {
+        ensure!(
+            platform != Some(Platform::Desktop),
+            "--split-pages requires the Web platform"
+        );
+        Some(Platform::Web)
+    } else {
+        platform
     };
     let metadata = options
         .build

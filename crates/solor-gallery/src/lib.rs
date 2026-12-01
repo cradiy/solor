@@ -499,17 +499,84 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
         });
         #[cfg(not(feature = "media"))]
         let root = root.child_when(pages.choices[0].selected, files::file_drop);
-        root.child_when(pages.choices[1].selected, lists::palette)
-            .child_when(pages.choices[2].selected, markets::market)
-            .child_when(pages.choices[3].selected, move || {
-                specimens::typography(spacing, sample_text, &clipboard)
+        let root = root.child_when(pages.choices[1].selected, lists::palette);
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let root = root.child_when(pages.choices[2].selected, lazy_markets);
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let root = root.child_when(pages.choices[2].selected, markets::market);
+        root.child_when(pages.choices[3].selected, move || {
+            specimens::typography(spacing, sample_text, &clipboard)
+        })
+        .child_when(pages.choices[4].selected, move || {
+            specimens::paint(geometry, overlay, preview, ramp, &patterns, map.clone())
+        })
+        .child_when(pages.choices[5].selected, move || {
+            specimens::layout(alignment)
+        })
+    })
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[solor::lazy_page(markets)]
+fn load_markets() -> impl IntoElement {
+    markets::market()
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn lazy_markets() -> impl IntoElement {
+    component(|cx| {
+        let loading = cx.signal(true);
+        let failed = cx.signal(false);
+        let ready = cx.signal(false);
+        let page = Rc::new(std::cell::Cell::new(None));
+        let loading_page = {
+            let page = page.clone();
+            move || {
+                let page = page.clone();
+                component(move |cx| {
+                    cx.spawn(move |cx| async move {
+                        match load_markets().await {
+                            Ok(element) => {
+                                page.set(Some(element));
+                                cx.set(ready, true)?;
+                            }
+                            Err(error) => {
+                                log::warn!("Could not load Markets: {error:#}");
+                                cx.set(failed, true)?;
+                            }
+                        }
+                        cx.set(loading, false)
+                    });
+                    div().p(px(22.0)).child(text("Loading Markets…"))
+                })
+            }
+        };
+        div()
+            .flex_1()
+            .items_stretch()
+            .child_when(loading, loading_page)
+            .child_when(failed, move || {
+                div()
+                    .p(px(22.0))
+                    .items_start()
+                    .gap(px(12.0))
+                    .child(text("Could not load Markets"))
+                    .child(activation_button(
+                        div()
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(INK)
+                            .text_color(PAPER)
+                            .child(text("Retry")),
+                        Some(CITRON),
+                        move |cx| {
+                            cx.set(failed, false)?;
+                            cx.set(loading, true)
+                        },
+                    ))
             })
-            .child_when(pages.choices[4].selected, move || {
-                specimens::paint(geometry, overlay, preview, ramp, &patterns, map.clone())
-            })
-            .child_when(pages.choices[5].selected, move || {
-                specimens::layout(alignment)
-            })
+            .child_when(ready, move || page.take().expect("the loaded Markets page"))
     })
 }
 

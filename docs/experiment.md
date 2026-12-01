@@ -164,8 +164,8 @@ source identity across nodes and widths and measures short-label construction.
 The [Web page splitting experiment](web-page-splitting.md) checks whether
 marking a Gallery page can defer its WebAssembly download while keeping the
 same Solor view and application state. Acceptance covers first access, repeated
-access, and signal writes across the module boundary. It uses a temporary
-Gallery copy and leaves the distribution command's module format unchanged.
+access, and signal writes across the module boundary. See the
+[distribution guide](running.md#split-pages) for the current opt-in build.
 
 The following are outside this milestone:
 

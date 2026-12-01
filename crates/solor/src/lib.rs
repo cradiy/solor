@@ -27,6 +27,28 @@ macro_rules! impl_event_context {
 
 mod transition;
 pub use transition::{Transition, TransitionProperty};
+extern crate self as solor;
+
+pub use solor_macros::lazy_page;
+
+#[cfg(any(
+    test,
+    all(feature = "web-split", target_arch = "wasm32", target_os = "unknown")
+))]
+mod web_pages;
+
+#[doc(hidden)]
+pub mod __private {
+    //! Implementation details for Solor's source annotations.
+
+    /// Result of an annotated page factory.
+    pub type PageResult = anyhow::Result<crate::AnyElement>;
+    #[cfg(all(feature = "web-split", target_arch = "wasm32", target_os = "unknown"))]
+    pub use crate::web_pages::{complete_page, load_page};
+    #[cfg(all(feature = "web-split", target_arch = "wasm32", target_os = "unknown"))]
+    pub use wasm_bindgen;
+}
+
 mod tasks;
 pub use solor_io::sleep;
 pub use tasks::AsyncContext;
