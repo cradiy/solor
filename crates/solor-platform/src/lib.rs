@@ -340,13 +340,12 @@ impl SystemPlatform {
         self.run_window_with(options, ui, |_| root)
     }
 
-    /// Builds the root once the host is ready. The factory receives the native
-    /// window handle on desktop or `None` for the browser canvas.
+    /// Builds the root with a handle to the desktop window or browser view.
     pub fn run_window_with<R: Render>(
         &self,
         options: WindowOptions<'_>,
         ui: Ui,
-        root: impl FnOnce(Option<WindowHandle>) -> R,
+        root: impl FnOnce(WindowHandle) -> R,
     ) -> Result<()> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         {
@@ -357,16 +356,13 @@ impl SystemPlatform {
             solor_web::run_web_with_options(
                 options.renderer(options.renderer.unwrap_or(self.renderer)),
                 configured_ui(ui, &self.assets),
-                || root(None),
+                root,
             )
             .map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
         }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         {
-            self.run(|app| {
-                app.open_window_with(options, ui, |window| root(Some(window)))
-                    .map(drop)
-            })
+            self.run(|app| app.open_window_with(options, ui, root).map(drop))
         }
     }
 

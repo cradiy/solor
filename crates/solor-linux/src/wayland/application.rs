@@ -39,6 +39,7 @@ use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_manager_v1,
     presentation_time::client::wp_presentation, viewporter::client::wp_viewporter,
 };
+use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 
 #[derive(Default)]
 pub(super) struct Desktop {
@@ -331,6 +332,7 @@ impl<T: Copy + 'static> WindowListeners<T> {
 }
 
 pub(super) struct WindowLife {
+    toplevel: std::cell::OnceCell<XdgToplevel>,
     #[cfg(feature = "gpu")]
     video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     blur: BlurRequests,
@@ -357,6 +359,7 @@ impl WindowLife {
         control: Option<&Binding>,
     ) -> Rc<Self> {
         Rc::new(Self {
+            toplevel: Default::default(),
             #[cfg(feature = "gpu")]
             video_output: Default::default(),
             blur: match control {
@@ -483,6 +486,12 @@ impl WaylandWindowExt for WindowHandle {
 }
 
 impl PlatformWindow for WindowLife {
+    fn set_title(&self, title: &str) -> io::Result<()> {
+        let toplevel = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
+        toplevel.set_title(title.to_owned());
+        Ok(())
+    }
+
     #[cfg(feature = "gpu")]
     fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
         self.video_output.get().cloned()
@@ -890,6 +899,7 @@ impl WindowFactory {
         }
         let registration = match &role {
             Role::Toplevel { top, .. } => {
+                life.toplevel.get_or_init(|| top.clone());
                 Some(self.toplevels.register(handle.clone(), &life, top, parent))
             }
             Role::Layer(..) | Role::Popup { .. } | Role::Menu(_) | Role::Lock { .. } => None,

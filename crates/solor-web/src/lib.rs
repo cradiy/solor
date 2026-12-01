@@ -23,12 +23,16 @@ use presentation::{CanvasRenderer, Frame};
 use solor::{
     Instant, Render, Ui,
     layout::{Origin, Size},
-    platform::{Renderer, UiWindow, WindowBackground, WindowEvent, WindowHandler, WindowOptions},
+    platform::{
+        PlatformWindow, Renderer, UiWindow, WindowBackground, WindowEvent, WindowHandle,
+        WindowHandler, WindowOptions,
+    },
     px,
     raster::RasterScale,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    io,
     rc::{Rc, Weak},
     sync::Arc,
     task::{Wake, Waker},
@@ -45,16 +49,16 @@ thread_local! {
 /// Mounts and retains the application's view on the canvas provided by `cargo solor run`.
 /// Call this from the application's entry point.
 pub fn run_web(ui: Ui, root: impl Render) -> BrowserResult<()> {
-    mount_page(None, WindowBackground::Opaque, Renderer::Cpu, ui, || root)
+    mount_page(None, WindowBackground::Opaque, Renderer::Cpu, ui, |_| root)
 }
 
-/// Mounts the page view with the application's title and background.
+/// Builds the root with its browser window handle, then mounts the page view.
 /// A WebGPU request starts asynchronous initialization and falls back to CPU
 /// if initialization fails before the visible canvas binds a GPU context.
 pub fn run_web_with_options<R: Render>(
     options: WindowOptions<'_>,
     ui: Ui,
-    root: impl FnOnce() -> R,
+    root: impl FnOnce(WindowHandle) -> R,
 ) -> BrowserResult<()> {
     mount_page(
         Some(options.title),
@@ -70,7 +74,7 @@ fn mount_page<R: Render>(
     background: WindowBackground,
     renderer: Renderer,
     ui: Ui,
-    root: impl FnOnce() -> R,
+    root: impl FnOnce(WindowHandle) -> R,
 ) -> BrowserResult<()> {
     PAGE_VIEW.with(|view| {
         let mut view = view
@@ -94,19 +98,49 @@ fn mount_page<R: Render>(
                 return Err(JsError::new("expected cpu or gpu for data-solor-renderer").into());
             }
         };
-        let mounted = WebView::mount_with_renderer(canvas, ui, root(), background, renderer)?;
-        if let Some(title) = title {
-            document.set_title(title);
-        }
+        let mounted = WebView::mount_with_renderer(canvas, ui, root, title, background, renderer)?;
         *view = Some(mounted);
         Ok(())
     })
 }
 
+struct WindowLife {
+    // Window operations can run while an input or frame callback borrows the view.
+    open: Cell<bool>,
+    pending_title: Cell<Option<String>>,
+    wake: async_channel::Sender<()>,
+}
+
+impl WindowLife {
+    fn apply_title(&self, document: &web_sys::Document) {
+        if let Some(title) = self.pending_title.take() {
+            document.set_title(&title);
+        }
+    }
+}
+
+impl PlatformWindow for WindowLife {
+    fn is_open(&self) -> bool {
+        self.open.get()
+    }
+
+    fn set_title(&self, title: &str) -> io::Result<()> {
+        self.pending_title.set(Some(title.to_owned()));
+        let _ = self.wake.try_send(());
+        Ok(())
+    }
+
+    fn set_close_guard(&self, _handler: Rc<dyn Fn() -> bool>) {}
+
+    fn close(&self) {
+        self.open.set(false);
+        self.wake.close();
+    }
+}
+
 /// A mounted view and its browser event loop. Dropping it detaches the view.
 pub struct WebView {
     state: Rc<RefCell<State>>,
-    wake: async_channel::Sender<()>,
     observer: ResizeObserver,
     _resize_callback: Closure<dyn FnMut()>,
     listeners: Vec<Listener>,
@@ -117,20 +151,28 @@ impl WebView {
     /// Mounts `root` in an existing canvas. Set the canvas size through CSS.
     /// Retain the returned value for as long as the view should receive events.
     pub fn mount(canvas: HtmlCanvasElement, ui: Ui, root: impl Render) -> BrowserResult<Self> {
-        Self::mount_with_renderer(canvas, ui, root, WindowBackground::Opaque, Renderer::Cpu)
+        Self::mount_with_renderer(
+            canvas,
+            ui,
+            |_| root,
+            None,
+            WindowBackground::Opaque,
+            Renderer::Cpu,
+        )
     }
 
-    fn mount_with_renderer(
+    fn mount_with_renderer<R: Render>(
         canvas: HtmlCanvasElement,
         mut ui: Ui,
-        root: impl Render,
+        root: impl FnOnce(WindowHandle) -> R,
+        title: Option<&str>,
         background: WindowBackground,
         renderer: Renderer,
     ) -> BrowserResult<Self> {
         logging::install_default_logger();
-        let window = canvas
+        let (document, window) = canvas
             .owner_document()
-            .and_then(|document| document.default_view())
+            .and_then(|document| document.default_view().map(|window| (document, window)))
             .ok_or_else(|| JsError::new("canvas has no browser window"))?;
         let presenter = match renderer {
             Renderer::Cpu => {
@@ -146,10 +188,17 @@ impl WebView {
         ui.use_missing_glyph_placeholders();
         ui.set_default_platform_text(Rc::new(text::BrowserText::new(&canvas)?));
         ui.set_clipboard(Rc::new(clipboard::BrowserClipboard(window.clone())));
-        let mounted = UiWindow::with_renderer(ui, root, presenter).map_err(js_error)?;
-        let ime = ime::Ime::new(&canvas)?;
         let (wake, wakes) = async_channel::bounded(1);
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));
+        let life = Rc::new(WindowLife {
+            open: Cell::new(true),
+            pending_title: Cell::new(title.map(str::to_owned)),
+            wake,
+        });
+        let target = Rc::downgrade(&life);
+        let handle = WindowHandle::new(target);
+        let mounted = UiWindow::with_renderer(ui, root(handle), presenter).map_err(js_error)?;
+        let ime = ime::Ime::new(&canvas)?;
         let state = Rc::new_cyclic(|state: &Weak<RefCell<State>>| {
             let frame_state = state.clone();
             let frame_callback = Closure::new(move || dispatch(&frame_state, State::on_frame));
@@ -163,6 +212,7 @@ impl WebView {
             RefCell::new(State {
                 window,
                 canvas: canvas.clone(),
+                life: life.clone(),
                 mounted,
                 ime,
                 cursor: cursor::MouseCursor::new(canvas.style()),
@@ -174,7 +224,6 @@ impl WebView {
                 timer: None,
                 start: Instant::now(),
                 dirty: true,
-                stopped: false,
                 file_drag: None,
                 file_drop_hover: None,
             })
@@ -199,7 +248,6 @@ impl WebView {
         observer.observe(&canvas);
         let mut view = Self {
             state,
-            wake,
             observer,
             _resize_callback: resize_callback,
             listeners,
@@ -209,17 +257,20 @@ impl WebView {
             canvas.set_tab_index(0);
             view.added_tab_index = true;
         }
-        let focus = {
-            let mut state = view.state.borrow_mut();
-            state.sync_keyboard_focus()?;
-            state.request_frame()?;
-            state.sync_ime()
-        };
-        if let Some(focus) = focus {
-            focus.apply();
+        if life.is_open() {
+            let focus = {
+                let mut state = view.state.borrow_mut();
+                state.sync_keyboard_focus()?;
+                state.request_frame()?;
+                state.sync_ime()
+            };
+            if let Some(focus) = focus {
+                focus.apply();
+            }
+            life.apply_title(&document);
         }
         #[cfg(feature = "gpu")]
-        if renderer == Renderer::Gpu {
+        if life.is_open() && renderer == Renderer::Gpu {
             let weak = Rc::downgrade(&view.state);
             wasm_bindgen_futures::spawn_local(async move {
                 let startup = gpu::Startup::new().await;
@@ -227,10 +278,22 @@ impl WebView {
             });
         }
         let state = Rc::downgrade(&view.state);
+        let life = Rc::downgrade(&life);
         wasm_bindgen_futures::spawn_local(async move {
             while wakes.recv().await.is_ok() {
+                let Some(life) = life.upgrade().filter(|life| life.is_open()) else {
+                    break;
+                };
+                life.apply_title(&document);
                 dispatch(&state, State::request_frame);
             }
+            PAGE_VIEW.with(|page| {
+                let closed = {
+                    let mut page = page.borrow_mut();
+                    page.take_if(|view| std::ptr::eq(state.as_ptr(), Rc::as_ptr(&view.state)))
+                };
+                drop(closed);
+            });
         });
         Ok(view)
     }
@@ -238,7 +301,6 @@ impl WebView {
 
 impl Drop for WebView {
     fn drop(&mut self) {
-        self.wake.close();
         self.observer.disconnect();
         self.listeners.clear();
         let mut state = self.state.borrow_mut();
@@ -300,7 +362,7 @@ fn dispatch(state: &Weak<RefCell<State>>, action: impl FnOnce(&mut State) -> Bro
     };
     let focus = {
         let mut state = state.borrow_mut();
-        if state.stopped {
+        if !state.life.is_open() {
             return;
         }
         if let Err(error) = action(&mut state) {
@@ -308,7 +370,11 @@ fn dispatch(state: &Weak<RefCell<State>>, action: impl FnOnce(&mut State) -> Bro
             web_sys::console::error_1(&error);
             return;
         }
-        state.sync_ime()
+        if state.life.is_open() {
+            state.sync_ime()
+        } else {
+            None
+        }
     };
     if let Some(focus) = focus {
         focus.apply();
@@ -318,6 +384,7 @@ fn dispatch(state: &Weak<RefCell<State>>, action: impl FnOnce(&mut State) -> Bro
 struct State {
     window: web_sys::Window,
     canvas: HtmlCanvasElement,
+    life: Rc<WindowLife>,
     mounted: UiWindow<CanvasRenderer>,
     ime: ime::Ime,
     cursor: cursor::MouseCursor,
@@ -329,7 +396,6 @@ struct State {
     timer: Option<(Instant, i32)>,
     start: Instant,
     dirty: bool,
-    stopped: bool,
     file_drag: Option<Origin>,
     file_drop_hover: Option<solor::NodeId>,
 }
@@ -375,7 +441,7 @@ impl State {
     }
 
     fn stop(&mut self) {
-        self.stopped = true;
+        self.life.close();
         let _ = self.cursor.apply(None);
         if let Some(frame) = self.frame.take() {
             let _ = self.window.cancel_animation_frame(frame);
@@ -416,6 +482,9 @@ impl State {
     fn on_frame(&mut self) -> BrowserResult<()> {
         self.frame = None;
         self.mounted.poll_tasks(&self.waker).map_err(js_error)?;
+        if !self.life.is_open() {
+            return Ok(());
+        }
         let response = self
             .mounted
             .event(WindowEvent::FrameReady(self.start.elapsed()))

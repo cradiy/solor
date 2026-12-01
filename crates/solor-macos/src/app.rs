@@ -205,6 +205,7 @@ impl AppState {
                     closed.push(Rc::as_ptr(record));
                     continue;
                 }
+                WindowRecord::apply_title_request(record);
                 if !WindowRecord::ready_to_show(record, &waker, mtm) {
                     continue;
                 }

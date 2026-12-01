@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
         .app_id("solor.gallery")
         .size(px(800.0), px(560.0));
     let (ui, gallery) = solor_gallery::Gallery::prepare(solor::Ui::new())?;
-    platform.run_window_with(window, ui, |handle| gallery.into_root(handle))
+    platform.run_window_with(window, ui, |handle| gallery.into_root(Some(handle)))
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

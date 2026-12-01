@@ -368,7 +368,19 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                 Ok(())
             });
         }
-        let pages = Selection::new(cx, 3, true);
+        let initial_page = 3;
+        let pages = Selection::new(cx, initial_page, true);
+        let title_window = window.clone();
+        let set_page_title = move |index| -> Result<()> {
+            if let Some(window) = &title_window {
+                window.set_title(&format!("Solor Gallery — {}", PAGES[index]))?;
+            }
+            Ok(())
+        };
+        if let Err(error) = set_page_title(initial_page) {
+            log::warn!("Could not set the gallery title: {error:#}");
+        }
+        let page_buttons = pages.buttons_with(PAGES, move |index, _| set_page_title(index));
         let spacing = Selection::new(cx, 1, false);
         let sample_text = cx.signal(solor::text::TextInputState::new("Aa"));
         let geometry = Selection::new(cx, 0, false);
@@ -389,7 +401,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                     .px(px(18.0))
                     .h(px(58.0))
                     .child(brand())
-                    .child(pages.buttons(PAGES)),
+                    .child(page_buttons),
             )
         } else if mac_titlebar {
             let traffic_light_inset = window
@@ -425,7 +437,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                                 ),
                         ),
                 )
-                .child(pages.buttons(PAGES));
+                .child(page_buttons);
             root.child(header)
         } else {
             let header = div()
@@ -456,7 +468,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                         .flex_row()
                         .items_center()
                         .gap(px(14.0))
-                        .child(pages.buttons(PAGES))
+                        .child(page_buttons)
                         .child(
                             header_button("Close", "Close this window", cx).window_close_button(),
                         ),

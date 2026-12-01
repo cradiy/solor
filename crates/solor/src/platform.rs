@@ -100,6 +100,10 @@ pub trait PlatformWindow: std::any::Any {
     }
     /// Asks the host to activate this window if supported.
     fn activate(&self) {}
+    /// Requests a title update on the host.
+    fn set_title(&self, _title: &str) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Requests compositor blur behind the given surface-local rectangles when supported.
     fn set_background_blur_region(&self, _rects: &[SurfaceRect]) -> std::io::Result<()> {
         Ok(())
@@ -160,7 +164,25 @@ impl WindowHandle {
         }
     }
 
-    /// Borrows the open native host for a platform-specific window extension.
+    /// Updates the native window title or the browser tab title.
+    /// Returns `InvalidInput` for a title containing a null byte and `BrokenPipe`
+    /// if the window has closed.
+    pub fn set_title(&self, title: &str) -> std::io::Result<()> {
+        let window = self
+            .0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        if title.contains('\0') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "window title contains a null byte",
+            ));
+        }
+        window.set_title(title)
+    }
+
+    /// Borrows the open host for a platform-specific window extension.
     /// Returns `None` for a closed window or a different host implementation.
     pub fn with_platform_window<W: PlatformWindow, R>(&self, f: impl FnOnce(&W) -> R) -> Option<R> {
         let window = self.0.upgrade().filter(|window| window.is_open())?;
@@ -228,7 +250,7 @@ impl WindowHandle {
         }
     }
 
-    /// Closes the window directly, including after application confirmation.
+    /// Closes the window or unmounts the browser view, including after application confirmation.
     /// All clones immediately observe it as closed.
     /// Repeated requests and requests after the window is gone have no effect.
     pub fn close(&self) {

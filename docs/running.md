@@ -62,11 +62,13 @@ fn main() -> anyhow::Result<()> {
 ```
 
 `current_platform()` and its `run_window` method also work on both targets.
-Use `SystemPlatform::run_window_with` to construct the root with an optional
-window handle. The factory receives `Some(handle)` on desktop and `None`
-in the browser. The browser uses the title and background from `WindowOptions`.
-CSS controls the size of the single canvas. Parented and modal windows require
-a desktop host.
+Use `SystemPlatform::run_window_with` to construct the root with a
+`WindowHandle` on desktop and Web. `WindowOptions` sets the initial title.
+Call `handle.set_title("My App — Settings")?` from the root factory or an
+event handler to update the desktop window title or browser tab title.
+Closing the handle on Web unmounts the view and leaves the tab open.
+The browser uses the background from `WindowOptions` and CSS controls the size
+of the single canvas. Parented and modal windows require a desktop host.
 
 Enable `solor-platform`'s `gpu` feature to prefer WebGPU in the browser.
 The Gallery enables this feature for Web. `run_window` initializes WebGPU
