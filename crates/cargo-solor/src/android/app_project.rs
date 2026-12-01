@@ -1,4 +1,5 @@
 use super::{
+    Launcher,
     build::{Format, property},
     tools::{self, executable},
 };
@@ -118,17 +119,17 @@ pub(super) fn export(mut command: Command, root: &Path, file_name: &str) -> Resu
     Ok(destination)
 }
 
-pub(super) fn apk_component(sdk: &Path, apk: &Path, activity: Option<&str>) -> Result<String> {
+pub(super) fn apk_launcher(sdk: &Path, apk: &Path, activity: Option<&str>) -> Result<Launcher> {
     let aapt = tools::build_tool(sdk, "aapt2")?;
     let output = tools::output(
         Command::new(aapt).args(["dump", "badging"]).arg(apk),
         tools::probe_deadline(),
     )
     .context("reading the exported APK's launcher")?;
-    component(&output, activity)
+    launcher(&output, activity)
 }
 
-fn component(badging: &str, activity: Option<&str>) -> Result<String> {
+fn launcher(badging: &str, activity: Option<&str>) -> Result<Launcher> {
     let entry = |prefix: &str| {
         badging
             .lines()
@@ -140,7 +141,10 @@ fn component(badging: &str, activity: Option<&str>) -> Result<String> {
         entry("package: name='").context("the exported APK has no application ID")?;
     let activity = activity.or_else(|| entry("launchable-activity: name='"))
         .context("the exported APK has no launcher Activity; set package.metadata.solor.android.activity for an explicit entry point")?;
-    Ok(format!("{application_id}/{activity}"))
+    Ok(Launcher {
+        application_id: application_id.to_owned(),
+        activity: activity.to_owned(),
+    })
 }
 
 #[cfg(test)]

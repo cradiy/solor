@@ -1,4 +1,4 @@
-use super::component;
+use super::launcher;
 
 #[test]
 fn uses_the_built_apks_package_and_launcher() {
@@ -7,16 +7,14 @@ fn uses_the_built_apks_package_and_launcher() {
         "sdkVersion:'26'\n",
         "launchable-activity: name='dev.example.MainActivity' label='Example' icon=''\n",
     );
-    assert_eq!(
-        component(output, None).unwrap(),
-        "dev.example.client.debug/dev.example.MainActivity"
-    );
-    assert_eq!(
-        component(output, Some("dev.example.EntryAlias")).unwrap(),
-        "dev.example.client.debug/dev.example.EntryAlias"
-    );
-    assert!(component("package: name='dev.example.client.debug'\n", None).is_err());
-    assert!(component("launchable-activity: name='dev.example.EntryAlias'\n", None).is_err());
+    let detected = launcher(output, None).unwrap();
+    assert_eq!(detected.application_id, "dev.example.client.debug");
+    assert_eq!(detected.activity, "dev.example.MainActivity");
+    let explicit = launcher(output, Some("dev.example.EntryAlias")).unwrap();
+    assert_eq!(explicit.application_id, detected.application_id);
+    assert_eq!(explicit.activity, "dev.example.EntryAlias");
+    assert!(launcher("package: name='dev.example.client.debug'\n", None).is_err());
+    assert!(launcher("launchable-activity: name='dev.example.EntryAlias'\n", None).is_err());
 }
 
 #[cfg(unix)]

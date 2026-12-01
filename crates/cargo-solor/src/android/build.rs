@@ -1,5 +1,5 @@
 use super::{
-    KEY_PASSWORD, STORE_PASSWORD, Tools, app_config::AppConfig, app_project, manifest,
+    KEY_PASSWORD, Launcher, STORE_PASSWORD, Tools, app_config::AppConfig, app_project, manifest,
     signing::Signing, toolchain, tools::executable,
 };
 use crate::{AndroidAppOptions, BuildOptions, Choice, Project};
@@ -95,17 +95,14 @@ pub(super) struct Artifact {
 }
 
 impl Artifact {
-    pub(super) fn component(&self, tools: &Tools) -> Result<String> {
-        let component = if let Some(application_id) = &self.application_id {
-            let activity = self
-                .activity
-                .as_deref()
-                .context("missing launcher Activity")?;
-            format!("{application_id}/{activity}")
-        } else {
-            app_project::apk_component(tools.sdk()?, &self.path, self.activity.as_deref())?
-        };
-        Ok(format!("'{}'", component.replace('\'', "'\\''")))
+    pub(super) fn launcher(&self, tools: &Tools) -> Result<Launcher> {
+        if let Some(application_id) = &self.application_id {
+            return Ok(Launcher {
+                application_id: application_id.clone(),
+                activity: self.activity.clone().context("missing launcher Activity")?,
+            });
+        }
+        app_project::apk_launcher(tools.sdk()?, &self.path, self.activity.as_deref())
     }
 }
 

@@ -10,9 +10,11 @@ description = "Android Activity and Surface hosting for Solor"
 workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false }
 anyhow.workspace = true
 futures = "0.3"
 jni = { version = "0.21.1", default-features = false }
+log = { workspace = true, features = ["std"] }
 ndk-sys = "0.6"
 solor.workspace = true
 solor-io.workspace = true

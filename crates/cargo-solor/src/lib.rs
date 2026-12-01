@@ -63,6 +63,9 @@ struct Run {
     /// Start an Android Virtual Device without a window.
     #[arg(long, conflicts_with = "device")]
     headless: bool,
+    /// Follow logcat for the launched Android app's main process.
+    #[arg(long)]
+    log: bool,
 }
 
 #[derive(Args)]
@@ -323,6 +326,7 @@ fn run(options: Run) -> Result<()> {
     let android_flags = options.device.is_some()
         || options.avd.is_some()
         || options.headless
+        || options.log
         || options.android.is_specified();
     let web_flags = options.build.renderer.is_some()
         || options.build.split_pages

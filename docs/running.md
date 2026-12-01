@@ -63,6 +63,7 @@ desktop and Web.
 ```sh
 cargo solor build android -p solor-gallery --example web_canvas --abi x86_64
 cargo solor run android -p solor-gallery --example web_canvas
+solor run android -p solor-gallery --example web_canvas --log
 ```
 
 `build android` produces a debug APK without a device by default. Use
@@ -71,6 +72,10 @@ cargo solor run android -p solor-gallery --example web_canvas
 launches the app.
 Use `--device SERIAL` to select a connected device, or `--avd NAME` to start
 or reuse an emulator.
+
+Pass `--log` to stream logcat for the launched app's main process, including
+startup records still in the device log buffer. This follows the process
+selected at launch. Press `Ctrl+C` to stop streaming and leave the app open.
 
 The build requires JDK 17 or newer, Gradle 9.4.1 or newer, an Android NDK,
 the matching Rust target, and an installed compile SDK supported by the
@@ -259,8 +264,8 @@ Bundle signing uses the selected JDK.
 ## Logging
 
 Call `solor_platform::init_logging` before starting the UI to choose a log
-level and capture startup records. The same code writes to stderr on desktop
-and to DevTools Console on Web.
+level and capture startup records. The same code writes to stderr on desktop,
+to DevTools Console on Web, and to Android logcat under the `Solor` tag.
 
 ```rust
 solor_platform::init_logging(log::LevelFilter::Debug)?;

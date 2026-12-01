@@ -25,6 +25,17 @@ pub use bridge::{initialize, jni};
 pub use documents::pick_files;
 pub use services::{open_url, with_activity};
 
+/// Installs a Rust logger that writes to Android logcat with the `Solor` tag.
+pub fn init_logging(level: log::LevelFilter) -> Result<(), log::SetLoggerError> {
+    let config = android_logger::Config::default()
+        .with_max_level(level)
+        .with_tag("Solor")
+        .format(|writer, record| write!(writer, "{}: {}", record.target(), record.args()));
+    log::set_boxed_logger(Box::new(android_logger::AndroidLogger::new(config)))?;
+    log::set_max_level(level);
+    Ok(())
+}
+
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local, reason = "Android TLS expansion creates additional non-const initializers")]
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };

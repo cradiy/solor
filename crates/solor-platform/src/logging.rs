@@ -1,6 +1,6 @@
 use log::{LevelFilter, SetLoggerError};
 
-/// Installs a logger that writes to stderr on desktop and to the browser console on Web.
+/// Installs a logger that writes to desktop stderr, the browser console or Android logcat.
 /// Call before starting the UI to select a filter and capture startup records.
 /// Returns an error without changing the filter if a logger is already installed.
 pub fn init_logging(level: LevelFilter) -> Result<(), SetLoggerError> {
@@ -8,7 +8,14 @@ pub fn init_logging(level: LevelFilter) -> Result<(), SetLoggerError> {
     {
         solor_web::init_web_logging(level)
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        solor_android::init_logging(level)
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         log::set_logger(&terminal::Logger)?;
         log::set_max_level(level);
@@ -16,7 +23,10 @@ pub fn init_logging(level: LevelFilter) -> Result<(), SetLoggerError> {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(not(any(
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 mod terminal {
     use log::{Log, Metadata, Record};
     use std::io::{self, Write};
