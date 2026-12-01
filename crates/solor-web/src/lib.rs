@@ -39,7 +39,7 @@ use std::{
     task::{Wake, Waker},
 };
 use wasm_bindgen::{JsCast, JsError, JsValue, closure::Closure};
-use web_sys::{Event, EventTarget, HtmlCanvasElement, ResizeObserver};
+use web_sys::{Event, EventTarget, HtmlCanvasElement, MessageChannel, MessagePort, ResizeObserver};
 
 type BrowserResult<T> = Result<T, JsValue>;
 
@@ -155,6 +155,7 @@ impl PlatformWindow for WindowLife {
 /// A mounted view and its browser event loop. Dropping it detaches the view.
 pub struct WebView {
     state: Rc<RefCell<State>>,
+    task_port: MessagePort,
     observer: ResizeObserver,
     _resize_callback: Closure<dyn FnMut()>,
     listeners: Vec<Listener>,
@@ -249,6 +250,19 @@ impl WebView {
         clipboard::listen(&canvas, &state, &mut listeners)?;
         drop_files::listen(&canvas, &state, &mut listeners)?;
 
+        let channel = MessageChannel::new()?;
+        let task_port = channel.port1();
+        let task_sender = channel.port2();
+        let task_pending = Rc::new(Cell::new(false));
+        let task_state = Rc::downgrade(&state);
+        let pending = task_pending.clone();
+        let poll_tasks = Closure::new(move |_: Event| {
+            pending.set(false);
+            dispatch(&task_state, State::poll_tasks);
+        });
+        listeners.push(Listener::new(task_port.as_ref(), "message", poll_tasks)?);
+        task_port.start();
+
         let resize_state = Rc::downgrade(&state);
         let window_resize = Closure::new(move |_: Event| dispatch(&resize_state, State::redraw));
         listeners.push(Listener::new(
@@ -263,6 +277,7 @@ impl WebView {
         observer.observe(&canvas);
         let mut view = Self {
             state,
+            task_port,
             observer,
             _resize_callback: resize_callback,
             listeners,
@@ -283,6 +298,8 @@ impl WebView {
                 focus.apply();
             }
             life.apply_title(&document);
+            // The mounted root may already have tasks, before its waker is installed.
+            let _ = life.wake.try_send(());
         }
         #[cfg(feature = "gpu")]
         if life.is_open() && renderer == Renderer::Gpu {
@@ -300,8 +317,14 @@ impl WebView {
                     break;
                 };
                 life.apply_title(&document);
-                dispatch(&state, State::request_frame);
+                // Each batch gets a browser task turn, even if a future wakes itself.
+                if !task_pending.replace(true)
+                    && let Err(error) = task_sender.post_message(&JsValue::UNDEFINED)
+                {
+                    dispatch(&state, |_| Err(error));
+                }
             }
+            task_sender.close();
             PAGE_VIEW.with(|page| {
                 let closed = {
                     let mut page = page.borrow_mut();
@@ -316,6 +339,7 @@ impl WebView {
 
 impl Drop for WebView {
     fn drop(&mut self) {
+        self.task_port.close();
         self.observer.disconnect();
         self.listeners.clear();
         let mut state = self.state.borrow_mut();
@@ -494,12 +518,16 @@ impl State {
         Ok(())
     }
 
+    fn poll_tasks(&mut self) -> BrowserResult<()> {
+        self.mounted.poll_tasks(&self.waker).map_err(js_error)?;
+        if self.life.is_open() {
+            self.schedule_redraw()?;
+        }
+        Ok(())
+    }
+
     fn on_frame(&mut self) -> BrowserResult<()> {
         self.frame = None;
-        self.mounted.poll_tasks(&self.waker).map_err(js_error)?;
-        if !self.life.is_open() {
-            return Ok(());
-        }
         let response = self
             .mounted
             .event(WindowEvent::FrameReady(self.start.elapsed()))

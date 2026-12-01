@@ -193,12 +193,14 @@ without deferred Wasm page modules.
 web page with its own canvas, use `solor_platform::WebView::mount(canvas, ui,
 root)` and keep the returned handle while the view is active. Set the canvas
 size through CSS. The host renders at the browser device scale,
-forwards mouse, pen and touch events, responds to canvas resizing, and wakes
-foreground tasks. The canvas participates in browser focus and forwards keys
-to Solor while focused. Tab traverses Solor controls and returns to normal
-browser navigation at either end. Wheel and trackpad scrolling use Solor's
-scroll containers. The browser retains its default action for unconsumed
-scrolls and Control-modified zoom gestures. Solor cursor styles apply to the
+forwards mouse, pen and touch events, and responds to canvas resizing. Ready
+foreground tasks run on the browser's main thread independently of animation
+frames. Changes that require drawing request a frame. The canvas participates
+in browser focus and forwards keys to Solor while focused. Tab traverses Solor
+controls and returns to normal browser navigation at either end. Wheel and
+trackpad scrolling use Solor's scroll containers. The browser retains its
+default action for unconsumed scrolls and Control-modified zoom gestures.
+Solor cursor styles apply to the
 canvas under the mouse and follow the presented content. Leaving the canvas
 restores its previous cursor style. Dropping an owned view detaches handlers,
 restores the canvas cursor, and cancels frames and redraw timers.
