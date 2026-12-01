@@ -18,7 +18,11 @@ anyhow.workspace = true
 log.workspace = true
 solor.workspace = true
 solor-io.workspace = true
+solor-macros.workspace = true
 url = "2.5"
+
+[target.'cfg(target_os = "android")'.dependencies]
+solor-android.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 solor-linux.workspace = true

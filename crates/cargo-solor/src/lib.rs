@@ -52,6 +52,15 @@ struct Run {
     /// Serve the Web application without opening the default browser.
     #[arg(long)]
     no_open: bool,
+    /// Use this connected Android device by ADB serial.
+    #[arg(long, conflicts_with = "avd")]
+    device: Option<String>,
+    /// Start or reuse this Android Virtual Device.
+    #[arg(long)]
+    avd: Option<String>,
+    /// Start an Android Virtual Device without a window.
+    #[arg(long, conflicts_with = "device")]
+    headless: bool,
 }
 
 #[derive(Args)]
@@ -64,6 +73,20 @@ struct Build {
 enum BuildPlatform {
     /// Export a static Web site using the release profile by default.
     Web(WebBuild),
+    /// Build an Android debug APK without connecting a device.
+    Android(AndroidBuild),
+}
+
+#[derive(Args)]
+struct AndroidBuild {
+    #[command(flatten)]
+    options: BuildOptions,
+    /// Android ABI to package (defaults to the host ABI).
+    #[arg(long, value_enum)]
+    abi: Option<android::Abi>,
+    /// Destination directory for the APK.
+    #[arg(long, value_name = "PATH")]
+    out_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -198,6 +221,7 @@ impl BuildOptions {
 enum Platform {
     Web,
     Desktop,
+    Android,
 }
 
 impl Platform {
@@ -205,6 +229,7 @@ impl Platform {
         match self {
             Self::Web => "Web",
             Self::Desktop => "Desktop",
+            Self::Android => "Android",
         }
     }
 }
@@ -240,26 +265,37 @@ pub fn run_cli() -> Result<()> {
         Action::Build(Build {
             platform: BuildPlatform::Web(options),
         }) => build_web(options),
+        Action::Build(Build {
+            platform: BuildPlatform::Android(options),
+        }) => build_android(options),
         Action::Doctor(options) => doctor(options),
         Action::Android(options) => android::run(options.action),
     }
 }
 
 fn run(options: Run) -> Result<()> {
-    let platform = match (options.platform, options.build.renderer) {
-        (Some(Platform::Desktop), Some(_)) => bail!("--renderer requires the Web platform"),
-        (None, Some(_)) => Some(Platform::Web),
-        (platform, _) => platform,
-    };
-    let platform = if options.build.split_pages {
-        ensure!(
-            platform != Some(Platform::Desktop),
-            "--split-pages requires the Web platform"
-        );
+    let android_flags = options.device.is_some() || options.avd.is_some() || options.headless;
+    let web_flags = options.build.renderer.is_some()
+        || options.build.split_pages
+        || options.port.is_some()
+        || options.no_open
+        || options.build.wasm_bindgen.is_some();
+    ensure!(
+        !(android_flags && web_flags),
+        "Android flags cannot be combined with Web flags"
+    );
+    let implied = if android_flags {
+        Some(Platform::Android)
+    } else if web_flags {
         Some(Platform::Web)
     } else {
-        platform
+        None
     };
+    ensure!(
+        !matches!((implied, options.platform), (Some(implied), Some(platform)) if implied != platform),
+        "the chosen platform does not support the specified platform options"
+    );
+    let platform = options.platform.or(implied);
     let metadata = options
         .build
         .project
@@ -275,11 +311,8 @@ fn run(options: Run) -> Result<()> {
             choice.target,
             metadata.target_directory.as_std_path(),
         ),
+        Platform::Android => android::run_app(&options, choice, &metadata),
         Platform::Desktop => {
-            ensure!(
-                options.port.is_none() && !options.no_open && options.build.wasm_bindgen.is_none(),
-                "browser flags require the Web platform"
-            );
             let status = options
                 .build
                 .cargo("run", choice.package)
@@ -320,6 +353,24 @@ fn build_web(mut options: WebBuild) -> Result<()> {
     web::export(&options.options, choice.package, choice.target, &output)?;
     println!("Web site built at {}", output.display());
     Ok(())
+}
+
+fn build_android(options: AndroidBuild) -> Result<()> {
+    anyhow::ensure!(
+        options.options.renderer.is_none()
+            && options.options.wasm_bindgen.is_none()
+            && !options.options.split_pages,
+        "Android builds do not accept Web options"
+    );
+    let metadata = options
+        .options
+        .project
+        .metadata(None)
+        .no_deps()
+        .exec()
+        .context("reading Cargo workspace")?;
+    let choice = select(&metadata, &options.options.project, Some(Platform::Android))?;
+    android::export_app(&options, choice, &metadata)
 }
 
 fn select<'a>(
@@ -427,7 +478,14 @@ fn discover<'a>(
                         "solor" | "solor-platform" | "solor-linux" | "solor-macos"
                     )
                 });
-            for (platform, available) in [(Platform::Web, web), (Platform::Desktop, desktop)] {
+            let android = dependencies
+                .clone()
+                .any(|dependency| dependency.name.as_str() == "solor-platform");
+            for (platform, available) in [
+                (Platform::Web, web),
+                (Platform::Desktop, desktop),
+                (Platform::Android, android),
+            ] {
                 if available && selected.is_none_or(|selected| selected == platform) {
                     choices.push(Choice {
                         package,
@@ -441,7 +499,7 @@ fn discover<'a>(
     choices.sort_by_key(|choice| {
         (
             choice.package.name.as_str(),
-            choice.platform != Platform::Web,
+            choice.platform as u8,
             &choice.target.name,
         )
     });
@@ -498,19 +556,14 @@ fn cargo_target_args(target: &Target) -> [&str; 2] {
 }
 
 fn choose<'a>(choices: &[Choice<'a>]) -> Result<Choice<'a>> {
-    let web_count = choices
-        .iter()
-        .filter(|choice| choice.platform == Platform::Web)
-        .count();
-    let desktop_count = choices.len() - web_count;
     eprintln!("Select a Solor target");
     for (index, choice) in choices.iter().enumerate() {
         let number = index + 1;
         let label = choice.platform.label();
-        let count = match choice.platform {
-            Platform::Web => web_count,
-            Platform::Desktop => desktop_count,
-        };
+        let count = choices
+            .iter()
+            .filter(|candidate| candidate.platform == choice.platform)
+            .count();
         if count > 1 {
             eprintln!(
                 "  {number}. {label} ({} / {})",

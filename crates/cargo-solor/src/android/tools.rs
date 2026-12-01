@@ -45,6 +45,12 @@ impl Tools {
         }
     }
 
+    pub(super) fn sdk(&self) -> Result<&Path> {
+        self.sdk
+            .as_deref()
+            .context("set ANDROID_HOME to an Android SDK installation")
+    }
+
     pub(super) fn adb(&self) -> Result<&Path> {
         self.adb.as_deref().context(
             "adb was not found. Install Android SDK Platform-Tools and set ANDROID_HOME or add adb to PATH",
@@ -86,7 +92,7 @@ impl Tools {
     }
 }
 
-fn home() -> Option<PathBuf> {
+pub(super) fn home() -> Option<PathBuf> {
     env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
@@ -120,7 +126,7 @@ fn sdk_tool(root: Option<&Path>, directory: &str, name: &str) -> Option<PathBuf>
     executable(&root?.join(directory), name)
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(super) fn on_path(name: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).find_map(|dir| executable(&dir, name))
 }
 

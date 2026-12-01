@@ -5,8 +5,13 @@ use solor_io::{FileHandle, LocationHandle};
 
 mod file_export;
 mod logging;
+
 pub use file_export::{export_file, pick_save_file};
 pub use logging::init_logging;
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+pub use solor_android as __android;
+pub use solor_macros::main;
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -432,7 +437,22 @@ impl SystemPlatform {
             )
             .map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(target_os = "android")]
+        {
+            anyhow::ensure!(
+                options.parent.is_none() && !options.modal,
+                "Android windows cannot have a native parent or be modal"
+            );
+            anyhow::ensure!(
+                options.renderer.unwrap_or(self.renderer) == Renderer::Cpu,
+                "the Android host currently supports the CPU renderer"
+            );
+            solor_android::run_window(options, configured_ui(ui, &self.assets), root)
+        }
+        #[cfg(not(any(
+            target_os = "android",
+            all(target_arch = "wasm32", target_os = "unknown")
+        )))]
         {
             self.run(|app| app.open_window_with(options, ui, root).map(drop))
         }

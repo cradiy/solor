@@ -32,7 +32,7 @@ solor-platform = { workspace = true, features = ["gpu"] }
 solor-media.workspace = true
 solor-media-backend.workspace = true
 
-[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
 
 [dev-dependencies]

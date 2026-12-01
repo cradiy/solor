@@ -21,12 +21,18 @@ pub(super) async fn open_url(_: &str) -> Result<()> {
     .into())
 }
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(any(
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
 pub(super) fn select() -> Result<Host> {
     Ok(Host)
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(not(any(
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 pub(super) fn select() -> Result<Host> {
     Err(Error::new(
         ErrorKind::Unsupported,

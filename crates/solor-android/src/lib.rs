@@ -1,0 +1,125 @@
+//! Mounts Solor UI on the Android main Looper and presents it to a SurfaceView.
+#![cfg(target_os = "android")]
+
+mod bridge;
+mod surface;
+
+use anyhow::{Context, Result, ensure};
+use solor::{
+    Render, Ui,
+    layout::Size,
+    platform::{PlatformWindow, WindowHandle, WindowOptions, WindowState},
+    raster::RasterScale,
+};
+use solor_render_cpu::{CpuRenderer, CpuWindow};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+pub use bridge::{initialize, jni};
+
+thread_local! {
+    #[allow(clippy::missing_const_for_thread_local, reason = "Android TLS expansion creates additional non-const initializers")]
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+struct Session {
+    ui: Option<CpuWindow>,
+    life: Rc<WindowLife>,
+    surface: Option<surface::Surface>,
+    needs_present: bool,
+    size: Size,
+    scale: RasterScale,
+    animation_origin: Option<i64>,
+}
+
+impl Session {
+    fn attach(
+        &mut self,
+        surface: surface::Surface,
+        width: i32,
+        height: i32,
+        density: f32,
+    ) -> Result<()> {
+        ensure!(
+            width > 0 && height > 0 && density.is_finite() && density > 0.0,
+            "invalid Android surface extent or density"
+        );
+        self.surface = Some(surface);
+        self.needs_present = true;
+        self.size = Size {
+            width: solor::px(width as f32 / density),
+            height: solor::px(height as f32 / density),
+        };
+        self.scale = RasterScale(f64::from(density));
+        Ok(())
+    }
+}
+
+struct WindowLife {
+    open: Cell<bool>,
+    active: Cell<bool>,
+    close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
+    wake: Arc<bridge::WakeHost>,
+}
+
+impl PlatformWindow for WindowLife {
+    fn is_open(&self) -> bool {
+        self.open.get()
+    }
+    fn state(&self) -> Option<WindowState> {
+        self.is_open().then(|| WindowState {
+            active: self.active.get(),
+            ..WindowState::default()
+        })
+    }
+    fn set_title(&self, title: &str) -> std::io::Result<()> {
+        self.wake.title(title).map_err(std::io::Error::other)
+    }
+    fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
+        *self.close_guard.borrow_mut() = Some(handler);
+    }
+    fn close(&self) {
+        if self.open.replace(false) {
+            self.wake.request();
+        }
+    }
+}
+
+/// Mounts the single rooted view for the current Android Activity.
+pub fn run_window<R: Render>(
+    options: WindowOptions<'_>,
+    ui: Ui,
+    root: impl FnOnce(WindowHandle) -> R,
+) -> Result<()> {
+    let life = SESSION
+        .with_borrow(|session| session.as_ref().map(|session| session.life.clone()))
+        .context("Android window creation requires an active Solor Activity")?;
+    life.wake
+        .title(options.title)
+        .context("setting Android Activity title")?;
+    let platform: Rc<dyn PlatformWindow> = life.clone();
+    let view = CpuWindow::with_renderer(
+        ui,
+        root(WindowHandle::new(Rc::downgrade(&platform))),
+        CpuRenderer::from(options.background),
+    )?;
+    SESSION.with_borrow_mut(|session| {
+        let session = session
+            .as_mut()
+            .context("Solor Activity was closed during window setup")?;
+        ensure!(
+            session.ui.is_none(),
+            "one Solor window is supported per Android Activity"
+        );
+        session.ui = Some(view);
+        Ok(())
+    })
+}
+
+fn elapsed(origin: &mut Option<i64>, time: i64) -> Duration {
+    Duration::from_nanos(time.saturating_sub(*origin.get_or_insert(time)).max(0) as u64)
+}

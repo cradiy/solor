@@ -274,7 +274,7 @@ fn view(materials: Materials, scene_only: bool) -> impl Render {
 }
 
 fn main() -> Result<()> {
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let scene_only = clap::Command::new("pool")
         .arg(
             clap::Arg::new("scene-only")
@@ -284,7 +284,7 @@ fn main() -> Result<()> {
         )
         .get_matches()
         .get_flag("scene-only");
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let scene_only = false;
     current_platform()?.run_window(
         WindowOptions::new("Stillwater")

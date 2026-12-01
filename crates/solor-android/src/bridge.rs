@@ -1,0 +1,294 @@
+pub use jni;
+
+use super::{SESSION, Session, WindowLife, elapsed, surface::Surface};
+use anyhow::{Context, Result, ensure};
+use jni::{
+    JNIEnv, JavaVM, NativeMethod,
+    objects::{GlobalRef, JClass, JObject, JValue},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
+};
+use solor::{
+    layout::Origin,
+    platform::{WindowEvent, WindowHandler, WindowState},
+    pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+    raster::RasterScale,
+};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
+    process::ExitCode,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+    task::{Wake, Waker},
+};
+
+static ENTRY: OnceLock<fn() -> ExitCode> = OnceLock::new();
+
+pub(crate) struct WakeHost {
+    vm: JavaVM,
+    view: GlobalRef,
+}
+
+impl WakeHost {
+    pub(crate) fn request(&self) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            let _ = env.call_method(self.view.as_obj(), "wake", "()V", &[]);
+        }
+    }
+
+    pub(crate) fn title(&self, title: &str) -> jni::errors::Result<()> {
+        let mut env = self.vm.get_env()?;
+        let title = env.new_string(title)?;
+        env.call_method(
+            self.view.as_obj(),
+            "updateTitle",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&title)],
+        )?;
+        Ok(())
+    }
+}
+
+impl Wake for WakeHost {
+    fn wake(self: Arc<Self>) {
+        self.request();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.request();
+    }
+}
+
+/// Registers the Android host entry and JNI callbacks on library load.
+pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
+    let mut env = vm.get_env()?;
+    let methods = [
+        method(
+            "attach",
+            "(Ldev/solor/android/SolorView;Landroid/view/Surface;IIF)V",
+            attach as *mut c_void,
+        ),
+        method("detachSurface", "()V", detach_surface as *mut c_void),
+        method("destroy", "()V", destroy as *mut c_void),
+        method("active", "(Z)V", active as *mut c_void),
+        method("poll", "()Z", poll as *mut c_void),
+        method("draw", "(J)J", draw as *mut c_void),
+        method("touch", "(IIFF)V", touch as *mut c_void),
+        method("back", "()Z", back as *mut c_void),
+    ];
+    env.register_native_methods("dev/solor/android/Bridge", &methods)
+        .context("registering the Solor Android host")?;
+    ENTRY
+        .set(entry)
+        .map_err(|_| anyhow::anyhow!("Solor Android entry already registered"))
+}
+
+fn method(name: &str, sig: &str, fn_ptr: *mut c_void) -> NativeMethod {
+    NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    }
+}
+
+fn call<T: Default>(env: &mut JNIEnv<'_>, action: impl FnOnce(&mut JNIEnv<'_>) -> Result<T>) -> T {
+    let error = match catch_unwind(AssertUnwindSafe(|| action(env))) {
+        Ok(Ok(value)) => return value,
+        Ok(Err(error)) => format!("{error:#}"),
+        Err(_) => "Solor Android callback panicked".to_owned(),
+    };
+    if !env.exception_check().unwrap_or(true) {
+        let _ = env.throw_new("java/lang/IllegalStateException", error);
+    }
+    T::default()
+}
+
+extern "system" fn attach(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    view: JObject<'_>,
+    surface: JObject<'_>,
+    width: jint,
+    height: jint,
+    density: jfloat,
+) {
+    call(&mut env, |env| {
+        let surface = Surface::new(env, &surface)?;
+        let first = SESSION.with_borrow_mut(|current| {
+            let first = current.is_none();
+            if first {
+                *current = Some(Session {
+                    ui: None,
+                    life: Rc::new(WindowLife {
+                        open: Cell::new(true),
+                        active: Cell::new(false),
+                        close_guard: RefCell::default(),
+                        wake: Arc::new(WakeHost {
+                            vm: env.get_java_vm()?,
+                            view: env.new_global_ref(&view)?,
+                        }),
+                    }),
+                    surface: None,
+                    needs_present: true,
+                    size: Default::default(),
+                    scale: RasterScale::ONE,
+                    animation_origin: None,
+                });
+            }
+            current
+                .as_mut()
+                .context("missing Android session")?
+                .attach(surface, width, height, density)?;
+            Ok::<_, anyhow::Error>(first)
+        })?;
+        if first {
+            let entry = ENTRY.get().context("missing Solor Android entry")?;
+            let result = entry();
+            let mounted = SESSION.with_borrow(|session| {
+                session.as_ref().is_some_and(|session| session.ui.is_some())
+            });
+            ensure!(
+                result == ExitCode::SUCCESS && mounted,
+                "Solor Android entry did not mount a window"
+            );
+        }
+        Ok(())
+    });
+}
+
+extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
+    SESSION.with_borrow_mut(|session| {
+        if let Some(session) = session {
+            session.surface = None;
+        }
+    });
+}
+
+extern "system" fn destroy(_: JNIEnv<'_>, _: JClass<'_>) {
+    SESSION.with_borrow_mut(|session| {
+        session.take();
+    });
+}
+
+extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(session) = session
+                && let Some(ui) = &mut session.ui
+            {
+                let active = active != JNI_FALSE;
+                if session.life.active.replace(active) != active {
+                    ui.event(WindowEvent::KeyboardFocus(active))?;
+                    ui.event(WindowEvent::StateChanged(WindowState {
+                        active,
+                        ..WindowState::default()
+                    }))?;
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
+extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session else {
+                return Ok(JNI_TRUE);
+            };
+            if let Some(ui) = &mut session.ui {
+                ui.poll_tasks(&Waker::from(session.life.wake.clone()))?;
+            }
+            Ok(if session.life.open.get() {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            })
+        })
+    })
+}
+
+extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) -> jlong {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session else {
+                return Ok(-1);
+            };
+            let (Some(ui), Some(surface)) = (&mut session.ui, &session.surface) else {
+                return Ok(-1);
+            };
+            if !session.life.open.get() {
+                return Ok(-1);
+            }
+            ui.event(WindowEvent::FrameReady(elapsed(
+                &mut session.animation_origin,
+                timestamp,
+            )))?;
+            let frame = ui.frame(session.size, session.scale)?;
+            let animate = frame.request_callback;
+            if (session.needs_present || !frame.damage.is_empty()) && !surface.submit(&frame)? {
+                return Ok(0);
+            }
+            session.needs_present = false;
+            ui.frame_submitted()?;
+            if animate {
+                return Ok(0);
+            }
+            Ok(ui.next_redraw().map_or(-1, |deadline| {
+                let delay = deadline.saturating_duration_since(solor::Instant::now());
+                i64::try_from(delay.as_millis()).unwrap_or(i64::MAX)
+            }))
+        })
+    })
+}
+
+extern "system" fn touch(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    action: jint,
+    id: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(session) = session
+                && session.surface.is_some()
+                && let Some(ui) = &mut session.ui
+            {
+                let pointer = PointerSample {
+                    id: PointerId(id as u32 as u64),
+                    kind: PointerKind::Touch,
+                    position: Origin {
+                        x: solor::px(x / session.scale.0 as f32),
+                        y: solor::px(y / session.scale.0 as f32),
+                    },
+                    modifiers: Default::default(),
+                };
+                let event = match action {
+                    0 => PointerInput::Down(pointer, PointerButton::Primary),
+                    1 => PointerInput::Up(pointer, PointerButton::Primary),
+                    2 => PointerInput::Move(pointer),
+                    _ => PointerInput::Cancel(pointer.id),
+                };
+                ui.event(WindowEvent::Pointer(event))?;
+            }
+            Ok(())
+        })
+    })
+}
+
+extern "system" fn back(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    call(&mut env, |_| {
+        let guard = SESSION.with_borrow(|session| {
+            session
+                .as_ref()
+                .and_then(|session| session.life.close_guard.borrow().clone())
+        });
+        Ok(if guard.is_none_or(|guard| guard()) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+}

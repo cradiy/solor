@@ -20,6 +20,7 @@ open = "5"
 percent-encoding = "2"
 sha2 = "0.10"
 tempfile = "3"
+toml = "1"
 walrus = "0.27.3"
 wasmparser = "0.245.1"
 

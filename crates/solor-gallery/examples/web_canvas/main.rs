@@ -1,9 +1,10 @@
-//! A click counter for the browser canvas or a desktop window.
+//! A click counter for desktop, browser, and Android hosts.
 
 use solor::{SharedString, Styled, Ui, component, div, px, rgb, sleep, text};
 use solor_platform::{WindowOptions, run_window};
 use std::time::Duration;
 
+#[solor_platform::main]
 fn main() -> anyhow::Result<()> {
     let root = component(|cx| {
         let count = cx.signal(0_u32);

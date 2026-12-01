@@ -54,6 +54,33 @@ Solor uses an installed Android CLI when available and falls back to the SDK
 Emulator. Explicit emulator home settings such as `ANDROID_AVD_HOME` use the
 SDK Emulator directly. These commands prepare devices for development.
 
+### Build and run Android apps
+
+Use a normal Cargo binary or example with `#[solor_platform::main]` on its
+`main` function. Mount the root with `solor_platform::run_window` just as on
+desktop and Web.
+
+```sh
+cargo solor build android -p solor-gallery --example web_canvas --abi x86_64
+cargo solor run android -p solor-gallery --example web_canvas
+```
+
+`build android` produces a debug APK without a device. Use `--out-dir` to
+export it. It supports `x86_64` and `arm64-v8a`. `run android` builds for the
+selected device's ABI and installs and launches the APK on that device.
+Use `--device SERIAL` to select a connected device, or `--avd NAME` to start
+or reuse an emulator.
+
+The build requires a JDK, Gradle 9.4.1, an Android SDK platform at API 36 or
+newer, an NDK, and the matching Rust target. Gradle can resolve build
+dependencies on the first build. Use `--offline` after they are cached.
+`ANDROID_NDK_HOME` and `GRADLE_HOME` can select a tool installation.
+
+Solor generates the Cargo and Gradle builds under Cargo's target directory.
+Gradle reads the Kotlin host directly from the resolved `solor-android` crate.
+The Android host renders a single Solor window on the CPU, sends touch events,
+and keeps the mounted UI when its rendering surface is recreated.
+
 ## Logging
 
 Call `solor_platform::init_logging` before starting the UI to choose a log

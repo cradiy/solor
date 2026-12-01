@@ -31,6 +31,11 @@ impl Fonts {
     pub fn system() -> Self {
         let mut fonts = Self::empty();
         fonts.db.load_system_fonts();
+        #[cfg(target_os = "android")]
+        {
+            fonts.db.load_fonts_dir("/system/fonts");
+            fonts.db.set_sans_serif_family("Roboto");
+        }
         fonts.system_fonts = true;
         fonts
     }

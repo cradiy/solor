@@ -1,7 +1,11 @@
+mod build;
+mod manifest;
 mod tools;
 
+pub(crate) use build::Abi;
+
 use anyhow::{Context, Result, bail, ensure};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
@@ -67,7 +71,11 @@ pub(crate) fn run(action: Action) -> Result<()> {
             }
             Ok(())
         }
-        Action::Start { avd, headless } => start(&tools, adb, avd.as_deref(), headless),
+        Action::Start { avd, headless } => {
+            let (id, serial, abis) = start(&tools, adb, avd.as_deref(), headless)?;
+            println!("{id} | {serial} | {abis}");
+            Ok(())
+        }
     }
 }
 
@@ -171,7 +179,12 @@ fn getprop(adb: &Path, serial: &str, property: &str, deadline: Instant) -> Resul
     )
 }
 
-fn start(tools: &Tools, adb: &Path, requested: Option<&str>, headless: bool) -> Result<()> {
+fn start(
+    tools: &Tools,
+    adb: &Path,
+    requested: Option<&str>,
+    headless: bool,
+) -> Result<(String, String, String)> {
     let (backend, avds) = tools.inventory()?;
     let avd = choose_avd(&avds, requested)?;
     let devices = attached(adb, probe_deadline())?;
@@ -249,8 +262,7 @@ fn start(tools: &Tools, adb: &Path, requested: Option<&str>, headless: bool) -> 
                         "emulator {} reported no Android ABI",
                         device.serial
                     );
-                    println!("{} | {} | {abis}", avd.id, device.serial);
-                    return Ok(());
+                    return Ok((avd.id.clone(), device.serial.clone(), abis));
                 }
                 _ => {}
             }
@@ -370,4 +382,97 @@ fn avd_name(adb: &Path, serial: &str, deadline: Instant) -> Option<String> {
     .ok()?;
     let (name, ack) = result.trim().split_once('\n')?;
     (ack.trim() == "OK" && !name.trim().is_empty()).then(|| name.trim().to_owned())
+}
+
+pub(crate) fn export_app(
+    options: &crate::AndroidBuild,
+    choice: crate::Choice<'_>,
+    metadata: &cargo_metadata::Metadata,
+) -> Result<()> {
+    let tools = Tools::discover();
+    let abi = options.abi.unwrap_or_else(Abi::default_for_host);
+    let apk = build::build(&tools, &options.options, choice, abi, metadata)?;
+    let output = if let Some(dir) = &options.out_dir {
+        std::fs::create_dir_all(dir)?;
+        let file = dir.join(format!(
+            "{}-{}-debug.apk",
+            choice.target.name,
+            abi.to_possible_value()
+                .context("missing Android ABI")?
+                .get_name()
+        ));
+        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+        io::copy(&mut std::fs::File::open(&apk.path)?, &mut staged)?;
+        staged.persist(&file)?;
+        file
+    } else {
+        apk.path.clone()
+    };
+    println!("Android APK built at {}", output.display());
+    Ok(())
+}
+
+pub(crate) fn run_app(
+    options: &crate::Run,
+    choice: crate::Choice<'_>,
+    metadata: &cargo_metadata::Metadata,
+) -> Result<()> {
+    anyhow::ensure!(
+        !options.build.release,
+        "Android run currently uses debug APKs; omit --release"
+    );
+    let tools = Tools::discover();
+    let adb = tools.adb()?;
+    let devices = attached(adb, probe_deadline())?;
+    let (serial, abis) = if let Some(serial) = &options.device {
+        let device = devices
+            .iter()
+            .find(|device| &device.serial == serial)
+            .with_context(|| format!("Android device {serial} is not connected"))?;
+        ensure!(device.state == "device", "{serial}: {}", device.status());
+        (serial.clone(), device.abis(adb, probe_deadline())?)
+    } else if options.avd.is_some() || options.headless {
+        let (_, serial, abis) = start(&tools, adb, options.avd.as_deref(), options.headless)?;
+        (serial, abis)
+    } else {
+        let ready: Vec<_> = devices
+            .iter()
+            .filter(|device| device.state == "device")
+            .collect();
+        match ready.as_slice() {
+            [] => {
+                let (_, serial, abis) = start(&tools, adb, None, false)?;
+                (serial, abis)
+            }
+            [device] => (device.serial.clone(), device.abis(adb, probe_deadline())?),
+            _ => {
+                bail!("multiple Android devices are connected; pass --device SERIAL or --avd NAME")
+            }
+        }
+    };
+    let abi = Abi::from_device(&abis)?;
+    eprintln!("Using Android device {serial}");
+    let apk = build::build(&tools, &options.build, choice, abi, metadata)?;
+    let mut install = Command::new(adb);
+    install
+        .args(["-s", &serial, "install", "-r"])
+        .arg(&apk.path);
+    let status = install.status().context("installing the Android APK")?;
+    ensure!(
+        status.success(),
+        "Android APK installation failed ({status})"
+    );
+    let component = format!("{}/dev.solor.android.SolorActivity", apk.application_id);
+    let reply = output(
+        Command::new(adb).args([
+            "-s", &serial, "shell", "am", "start", "-W", "-n", &component,
+        ]),
+        Instant::now() + Duration::from_secs(30),
+    )?;
+    ensure!(
+        reply.lines().any(|line| line.trim() == "Status: ok"),
+        "Android activity did not start:\n{reply}"
+    );
+    println!("{reply}");
+    Ok(())
 }
