@@ -38,6 +38,32 @@ impl Sdk {
 }
 
 #[test]
+fn android_build_rejects_incomplete_distribution_options_before_tool_discovery() {
+    let sdk = Sdk::new();
+    for (args, expected) in [
+        (
+            &["--format", "aab"][..],
+            "Android App Bundles require --release",
+        ),
+        (
+            &["--keystore", "upload.p12", "--key-alias", "upload"][..],
+            "--release",
+        ),
+        (
+            &["--release", "--keystore", "upload.p12"][..],
+            "--key-alias",
+        ),
+    ] {
+        let mut command = vec!["build", "android"];
+        command.extend_from_slice(args);
+        let output = sdk.run(&command);
+        assert!(!output.status.success());
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+}
+
+#[test]
 fn android_cli_starts_and_reuses_the_requested_avd() {
     let sdk = Sdk::new();
     sdk.tool(

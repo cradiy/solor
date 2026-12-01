@@ -1,11 +1,16 @@
 mod build;
 mod manifest;
+mod signing;
+mod toolchain;
 mod tools;
 
-pub(crate) use build::Abi;
+pub(crate) use build::{Abi, Format};
+pub(crate) use signing::{KEY_PASSWORD, STORE_PASSWORD};
+pub(crate) use toolchain::SdkVersion;
 
+use crate::AndroidAppOptions;
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
@@ -384,31 +389,84 @@ fn avd_name(adb: &Path, serial: &str, deadline: Instant) -> Option<String> {
     (ack.trim() == "OK" && !name.trim().is_empty()).then(|| name.trim().to_owned())
 }
 
+fn validate_app(options: &AndroidAppOptions) -> Result<()> {
+    if let Some(id) = &options.application_id {
+        ensure!(
+            id.contains('.')
+                && id.split('.').all(|segment| {
+                    segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                        && segment
+                            .chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                }),
+            "Android application ID must contain at least two dot-separated identifiers starting with ASCII letters"
+        );
+    }
+    let (min_sdk, target_sdk) = build::sdk_levels(options);
+    ensure!(
+        min_sdk <= target_sdk,
+        "min SDK {min_sdk} exceeds target SDK {target_sdk}"
+    );
+    ensure!(
+        options
+            .app_name
+            .as_ref()
+            .is_none_or(|name| !name.trim().is_empty()),
+        "Android app name cannot be empty"
+    );
+    Ok(())
+}
+
 pub(crate) fn export_app(
     options: &crate::AndroidBuild,
     choice: crate::Choice<'_>,
     metadata: &cargo_metadata::Metadata,
 ) -> Result<()> {
+    validate_app(&options.app)?;
     let tools = Tools::discover();
-    let abi = options.abi.unwrap_or_else(Abi::default_for_host);
-    let apk = build::build(&tools, &options.options, choice, abi, metadata)?;
+    let mut abis = options.abi.clone();
+    if abis.is_empty() {
+        if options.options.release {
+            abis.extend([Abi::Arm64, Abi::X86_64]);
+        } else {
+            abis.push(Abi::default_for_host());
+        }
+    }
+    abis.sort_unstable();
+    abis.dedup();
+    let signing = options
+        .keystore
+        .as_deref()
+        .zip(options.key_alias.as_deref())
+        .map(|(keystore, alias)| signing::Signing::read(keystore, alias))
+        .transpose()?;
+    let packaging = build::Packaging {
+        abis: &abis,
+        format: options.format,
+        app: &options.app,
+        signing: signing.as_ref(),
+    };
+    let artifact = build::build(&tools, &options.options, choice, packaging, metadata)?;
     let output = if let Some(dir) = &options.out_dir {
         std::fs::create_dir_all(dir)?;
-        let file = dir.join(format!(
-            "{}-{}-debug.apk",
-            choice.target.name,
-            abi.to_possible_value()
-                .context("missing Android ABI")?
-                .get_name()
-        ));
+        let file = dir.join(&artifact.file_name);
         let mut staged = tempfile::NamedTempFile::new_in(dir)?;
-        io::copy(&mut std::fs::File::open(&apk.path)?, &mut staged)?;
+        io::copy(&mut std::fs::File::open(&artifact.path)?, &mut staged)?;
         staged.persist(&file)?;
         file
     } else {
-        apk.path.clone()
+        artifact.path.clone()
     };
-    println!("Android APK built at {}", output.display());
+    let unsigned = if options.options.release && signing.is_none() {
+        "unsigned "
+    } else {
+        ""
+    };
+    println!(
+        "Android {unsigned}{} built at {}",
+        options.format.extension().to_ascii_uppercase(),
+        output.display()
+    );
     Ok(())
 }
 
@@ -421,6 +479,7 @@ pub(crate) fn run_app(
         !options.build.release,
         "Android run currently uses debug APKs; omit --release"
     );
+    validate_app(&options.android)?;
     let tools = Tools::discover();
     let adb = tools.adb()?;
     let devices = attached(adb, probe_deadline())?;
@@ -452,7 +511,13 @@ pub(crate) fn run_app(
     };
     let abi = Abi::from_device(&abis)?;
     eprintln!("Using Android device {serial}");
-    let apk = build::build(&tools, &options.build, choice, abi, metadata)?;
+    let packaging = build::Packaging {
+        abis: &[abi],
+        format: Format::Apk,
+        app: &options.android,
+        signing: None,
+    };
+    let apk = build::build(&tools, &options.build, choice, packaging, metadata)?;
     let mut install = Command::new(adb);
     install
         .args(["-s", &serial, "install", "-r"])

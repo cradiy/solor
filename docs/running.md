@@ -65,21 +65,59 @@ cargo solor build android -p solor-gallery --example web_canvas --abi x86_64
 cargo solor run android -p solor-gallery --example web_canvas
 ```
 
-`build android` produces a debug APK without a device. Use `--out-dir` to
-export it. It supports `x86_64` and `arm64-v8a`. `run android` builds for the
-selected device's ABI and installs and launches the APK on that device.
+`build android` produces a debug APK without a device by default. Use
+`--out-dir` to export it. Supported ABIs are `x86_64` and `arm64-v8a`.
+`run android` builds for the selected device's ABI, installs the APK, and
+launches the app.
 Use `--device SERIAL` to select a connected device, or `--avd NAME` to start
 or reuse an emulator.
 
-The build requires a JDK, Gradle 9.4.1, an Android SDK platform at API 36 or
-newer, an NDK, and the matching Rust target. Gradle can resolve build
-dependencies on the first build. Use `--offline` after they are cached.
-`ANDROID_NDK_HOME` and `GRADLE_HOME` can select a tool installation.
+The build requires JDK 17 or newer, Gradle 9.4.1 or newer, an Android NDK,
+the matching Rust target, and an installed compile SDK supported by the
+Android Gradle plugin. Gradle can resolve build dependencies on the first
+build. Use `--offline` after they are cached. `ANDROID_NDK_HOME`,
+`JAVA_HOME`, and `GRADLE_HOME` select tool installations.
+
+Both `build android` and `run android` accept `--application-id`,
+`--version-code`, `--app-name`, `--min-sdk`, `--target-sdk`, and
+`--compile-sdk`. The default minimum API is 26 and the default target API is
+36. The compile SDK defaults to the lowest installed SDK that satisfies the
+target API, the host's API 31 compile-time minimum, and the host plugin's
+compatibility range. The NDK linker uses the same minimum API as the Android
+manifest.
 
 Solor generates the Cargo and Gradle builds under Cargo's target directory.
 Gradle reads the Kotlin host directly from the resolved `solor-android` crate.
 The Android host renders a single Solor window on the CPU, sends touch events,
 and keeps the mounted UI when its rendering surface is recreated.
+On API 29 and newer it reads the device's system font catalog. On API 31 and
+newer the default sans-serif face comes from Android's text shaper. Earlier
+versions resolve the default from the legacy system font configuration when
+available. Solor's text engine selects fallback glyphs from the available
+fonts.
+
+#### Android distribution builds
+
+```sh
+cargo solor build android --release -p solor-gallery --out-dir dist
+cargo solor build android --release --format aab -p solor-gallery \
+  --application-id com.example.solorgallery --version-code 2 \
+  --keystore /path/to/upload-key.jks --key-alias upload --out-dir dist
+```
+
+`--release` uses Cargo's release profile and Android's release variant. It
+packages both `arm64-v8a` and `x86_64` by default. Use `--abi` for a subset.
+`--format aab` builds an Android App Bundle. APK is the default format.
+
+Set `--application-id` to your app's permanent Android identifier for
+distribution. Increase `--version-code` with each release. The user-visible
+version comes from the Cargo package version.
+
+Without a keystore, release artifacts are unsigned. To sign, pass `--keystore`
+and `--key-alias`. Supply the keystore password through
+`SOLOR_ANDROID_STORE_PASSWORD` and, if different, the key password through
+`SOLOR_ANDROID_KEY_PASSWORD`. APK signing requires SDK Build-Tools. App
+Bundle signing uses the selected JDK.
 
 ## Logging
 

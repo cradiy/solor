@@ -1,6 +1,8 @@
-use super::{Tools, manifest};
-use crate::{BuildOptions, Choice, Project};
-use anyhow::{Context, Result, bail, ensure};
+use super::{
+    KEY_PASSWORD, STORE_PASSWORD, Tools, manifest, signing::Signing, toolchain, tools::executable,
+};
+use crate::{AndroidAppOptions, BuildOptions, Choice, Project};
+use anyhow::{Context, Result, ensure};
 use cargo_metadata::{Message, Metadata, Package, PackageId};
 use clap::ValueEnum;
 use std::{
@@ -12,9 +14,17 @@ use std::{
     process::{Command, Stdio},
 };
 
-const ANDROID_API: u32 = 36;
+const DEFAULT_MIN_SDK: u32 = 26;
+const DEFAULT_TARGET_SDK: u32 = 36;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(super) fn sdk_levels(app: &AndroidAppOptions) -> (u32, u32) {
+    (
+        app.min_sdk.unwrap_or(DEFAULT_MIN_SDK),
+        app.target_sdk.unwrap_or(DEFAULT_TARGET_SDK),
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, ValueEnum)]
 pub(crate) enum Abi {
     #[value(name = "arm64-v8a")]
     Arm64,
@@ -37,14 +47,14 @@ impl Abi {
             .with_context(|| format!("no supported Android ABI in {list:?}"))
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Arm64 => "arm64-v8a",
             Self::X86_64 => "x86_64",
         }
     }
 
-    fn target(self) -> &'static str {
+    pub(super) fn target(self) -> &'static str {
         match self {
             Self::Arm64 => "aarch64-linux-android",
             Self::X86_64 => "x86_64-linux-android",
@@ -52,9 +62,32 @@ impl Abi {
     }
 }
 
-pub(super) struct Apk {
+#[derive(Clone, Copy, Eq, PartialEq, ValueEnum)]
+pub(crate) enum Format {
+    Apk,
+    Aab,
+}
+
+impl Format {
+    pub(super) fn extension(self) -> &'static str {
+        match self {
+            Self::Apk => "apk",
+            Self::Aab => "aab",
+        }
+    }
+}
+
+pub(super) struct Packaging<'a> {
+    pub(super) abis: &'a [Abi],
+    pub(super) format: Format,
+    pub(super) app: &'a AndroidAppOptions,
+    pub(super) signing: Option<&'a Signing>,
+}
+
+pub(super) struct Artifact {
     pub(super) path: PathBuf,
     pub(super) application_id: String,
+    pub(super) file_name: String,
     _lock: File,
 }
 
@@ -62,94 +95,154 @@ pub(super) fn build(
     tools: &Tools,
     options: &BuildOptions,
     choice: Choice<'_>,
-    abi: Abi,
+    packaging: Packaging<'_>,
     metadata: &Metadata,
-) -> Result<Apk> {
-    ensure!(
-        !options.release,
-        "Android builds currently produce debug APKs; omit --release"
-    );
+) -> Result<Artifact> {
+    let mut hosts = packaging
+        .abis
+        .iter()
+        .copied()
+        .map(|abi| resolve_host(&options.project, choice.package, abi));
+    let host = hosts.next().context("select an Android ABI")??;
+    for candidate in hosts {
+        ensure!(
+            candidate? == host,
+            "the selected Android ABIs must resolve the same solor-android host"
+        );
+    }
     let sdk = tools.sdk()?;
-    let (sdk_major, sdk_minor) = compile_sdk(sdk)?;
-    let (ndk, toolchain) = ndk_tools(sdk, abi)?;
-    let java = jdk()?;
-    let gradle = gradle()?;
-    let host = resolve_host(&options.project, choice.package, abi)?;
+    let (min_sdk, target_sdk) = sdk_levels(packaging.app);
+    let compile_sdk = toolchain::compile_sdk(sdk, target_sdk, packaging.app.compile_sdk)?;
+    let (ndk, llvm) = toolchain::ndk(sdk, packaging.abis, min_sdk)?;
+    let java = toolchain::jdk()?;
+    let gradle = toolchain::gradle(&java)?;
+    let signer = packaging
+        .signing
+        .map(|_| super::signing::tool(packaging.format, sdk, &java))
+        .transpose()?;
     let target_dir = metadata.target_directory.as_std_path();
     let kind = if choice.target.is_example() {
         "example"
     } else {
         "bin"
     };
-    let root = target_dir
+    let app = target_dir
         .join("solor/android")
         .join(choice.package.name.as_str())
         .join(kind)
-        .join(&choice.target.name)
-        .join(abi.name());
-    fs::create_dir_all(&root)?;
+        .join(&choice.target.name);
+    fs::create_dir_all(&app)?;
     let lock = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(root.join("build.lock"))?;
+        .open(app.join("build.lock"))?;
     lock.lock()?;
-    let rust = root.join("rust");
-    manifest::prepare(metadata, choice.package, choice.target, &rust)?;
+
+    let abi_names = packaging
+        .abis
+        .iter()
+        .map(|abi| abi.name())
+        .collect::<Vec<_>>();
+    let architectures = abi_names.join("-");
+    let variant = if options.release { "release" } else { "debug" };
+    let root = app.join(&architectures);
+    let libraries = root.join("jni").join(variant);
     let workspace = metadata.workspace_root.as_std_path();
-    let library = compile(options, choice, abi, &root, workspace, &toolchain, sdk)?;
-    if options.project.locked {
-        manifest::check_locked(&workspace.join("Cargo.lock"), &rust.join("Cargo.lock"))?;
+    for &abi in packaging.abis {
+        let abi_root = app.join(abi.name());
+        let rust = abi_root.join("rust");
+        manifest::prepare(metadata, choice.package, choice.target, &rust)?;
+        let linker =
+            toolchain::linker(&llvm, abi, min_sdk).context("NDK clang launcher is missing")?;
+        let library = compile(options, choice, abi, &abi_root, workspace, &linker, sdk)?;
+        if options.project.locked {
+            manifest::check_locked(&workspace.join("Cargo.lock"), &rust.join("Cargo.lock"))?;
+        }
+        let native = libraries.join(abi.name());
+        fs::create_dir_all(&native)?;
+        stage_library(&llvm, &library, &native.join("libsolor_app.so"))?;
     }
-    let libraries = root.join("jni");
-    let native = libraries.join(abi.name());
-    fs::create_dir_all(&native)?;
-    stage_library(&toolchain, &library, &native.join("libsolor_app.so"))?;
+
     let project = root.join("gradle");
     fs::create_dir_all(&project)?;
     for name in ["settings.gradle.kts", "build.gradle.kts"] {
         manifest::write_changed(&project.join(name), &fs::read(host.join(name))?)?;
     }
-    let application_id = application_id(choice.package, choice.target, kind);
+    let application_id = packaging.app.application_id.as_deref().map_or_else(
+        || application_id(choice.package, choice.target, kind, options.release),
+        str::to_owned,
+    );
+    let task = match (packaging.format, options.release) {
+        (Format::Apk, false) => "assembleDebug",
+        (Format::Apk, true) => "assembleRelease",
+        (Format::Aab, _) => "bundleRelease",
+    };
     let mut command = Command::new(gradle);
-    command
-        .current_dir(&project)
-        .arg("assembleDebug")
-        .arg("--no-daemon");
+    command.current_dir(&project).arg(task).arg("--no-daemon");
     if options.project.offline {
         command.arg("--offline");
     }
     command
-        .env("JAVA_HOME", java)
+        .env("JAVA_HOME", &java)
         .env("ANDROID_HOME", sdk)
-        .env_remove("ANDROID_SDK_ROOT");
+        .env_remove("ANDROID_SDK_ROOT")
+        .env_remove(STORE_PASSWORD)
+        .env_remove(KEY_PASSWORD);
     property(&mut command, "solorHost", &host);
     property(&mut command, "solorLibraries", &libraries);
     property(&mut command, "solorNdk", &ndk);
+    let app_name = packaging
+        .app
+        .app_name
+        .as_deref()
+        .unwrap_or(&choice.target.name);
+    let version_code = packaging.app.version_code.unwrap_or(1);
     command.args([
-        format!("-PsolorAbi={}", abi.name()),
-        format!("-PsolorSdkMajor={sdk_major}"),
-        format!("-PsolorSdkMinor={sdk_minor}"),
+        format!("-PsolorAbis={}", abi_names.join(",")),
+        format!("-PsolorSdkMajor={}", compile_sdk.major),
+        format!("-PsolorSdkMinor={}", compile_sdk.minor),
+        format!("-PsolorMinSdk={min_sdk}"),
+        format!("-PsolorTargetSdk={target_sdk}"),
         format!("-PsolorApplicationId={application_id}"),
         format!("-PsolorVersionName={}", choice.package.version),
-        format!("-PsolorAppName={}", choice.target.name),
+        format!("-PsolorVersionCode={version_code}"),
+        format!("-PsolorAppName={app_name}"),
     ]);
     let status = command.status().context("running Android Gradle build")?;
     ensure!(status.success(), "Android Gradle build failed ({status})");
-    let outputs = project.join("build/outputs/apk/debug");
-    let matches = fs::read_dir(&outputs)?.collect::<std::io::Result<Vec<_>>>()?;
-    let mut apks = matches
-        .into_iter()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "apk"));
-    let path = apks.next().context("Gradle did not produce a debug APK")?;
+    let outputs = project.join("build/outputs");
+    let unsigned = match (packaging.format, options.release) {
+        (Format::Apk, false) => outputs.join("apk/debug/SolorAndroid-debug.apk"),
+        (Format::Apk, true) => outputs.join("apk/release/SolorAndroid-release-unsigned.apk"),
+        (Format::Aab, _) => outputs.join("bundle/release/SolorAndroid-release.aab"),
+    };
     ensure!(
-        apks.next().is_none(),
-        "Gradle produced more than one debug APK"
+        unsigned.is_file(),
+        "Gradle did not produce {}",
+        unsigned.display()
     );
-    Ok(Apk {
+    let suffix = if options.release && packaging.signing.is_none() {
+        "-unsigned"
+    } else {
+        ""
+    };
+    let file_name = format!(
+        "{}-{architectures}-{variant}{suffix}.{}",
+        choice.target.name,
+        packaging.format.extension()
+    );
+    let path = if let (Some(signing), Some(signer)) = (packaging.signing, signer) {
+        let signed = root.join("signed").join(&file_name);
+        signing.sign(&signer, packaging.format, &java, &unsigned, &signed)?;
+        signed
+    } else {
+        unsigned
+    };
+    Ok(Artifact {
         path,
         application_id,
+        file_name,
         _lock: lock,
     })
 }
@@ -160,11 +253,9 @@ fn compile(
     abi: Abi,
     root: &Path,
     workspace: &Path,
-    ndk: &Path,
+    linker: &Path,
     sdk: &Path,
 ) -> Result<PathBuf> {
-    let linker = executable(ndk, &format!("{}26-clang", abi.target()))
-        .context("NDK clang launcher is missing")?;
     let cargo_key = abi.target().replace('-', "_").to_ascii_uppercase();
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command
@@ -180,14 +271,18 @@ fn compile(
         ])
         .arg("--target-dir")
         .arg(root.join("cargo"))
-        .env(format!("CARGO_TARGET_{cargo_key}_LINKER"), &linker)
+        .env(format!("CARGO_TARGET_{cargo_key}_LINKER"), linker)
         .env(format!("CC_{}", abi.target().replace('-', "_")), linker)
-        .env("ANDROID_HOME", sdk);
+        .env("ANDROID_HOME", sdk)
+        .env_remove(STORE_PASSWORD)
+        .env_remove(KEY_PASSWORD);
     if options.project.offline {
         command.arg("--offline");
     }
     if let Some(profile) = &options.profile {
         command.args(["--profile", profile]);
+    } else if options.release {
+        command.arg("--release");
     }
     for feature in &options.project.features {
         command.args([
@@ -234,7 +329,8 @@ fn compile(
         .next()
         .context("missing Android shared library")?
         .into_std_path_buf();
-    let nm = executable(ndk, "llvm-nm").context("NDK llvm-nm is missing")?;
+    let bin = linker.parent().context("missing NDK binary directory")?;
+    let nm = executable(bin, "llvm-nm").context("NDK llvm-nm is missing")?;
     let symbols = Command::new(nm)
         .args(["--dynamic", "--defined-only"])
         .arg(&library)
@@ -255,6 +351,8 @@ fn compile(
 fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<PathBuf> {
     let metadata = project
         .metadata(Some(abi.target()))
+        .env_remove(STORE_PASSWORD)
+        .env_remove(KEY_PASSWORD)
         .exec()
         .context("resolving the selected application's Android dependencies")?;
     let graph = metadata
@@ -292,7 +390,12 @@ fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<PathBu
     hosts.into_iter().next().context("missing Android host")
 }
 
-fn application_id(package: &Package, target: &cargo_metadata::Target, kind: &str) -> String {
+fn application_id(
+    package: &Package,
+    target: &cargo_metadata::Target,
+    kind: &str,
+    release: bool,
+) -> String {
     let identifier = |name: &str| {
         let value: String = name
             .chars()
@@ -306,8 +409,13 @@ fn application_id(package: &Package, target: &cargo_metadata::Target, kind: &str
             .collect();
         format!("a{value}")
     };
+    let namespace = if release {
+        "dev.solor"
+    } else {
+        "dev.solor.debug"
+    };
     format!(
-        "dev.solor.debug.{}.{kind}.{}",
+        "{namespace}.{}.{kind}.{}",
         identifier(package.name.as_str()),
         identifier(&target.name)
     )
@@ -317,25 +425,6 @@ fn property(command: &mut Command, key: &str, path: &Path) {
     let mut argument = std::ffi::OsString::from(format!("-P{key}="));
     argument.push(path);
     command.arg(argument);
-}
-
-fn compile_sdk(sdk: &Path) -> Result<(u32, u32)> {
-    let missing = || "Install Android SDK platform 36 or newer with Android Studio's SDK Manager";
-    fs::read_dir(sdk.join("platforms"))
-        .with_context(missing)?
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            if !entry.path().join("android.jar").is_file() {
-                return None;
-            }
-            let name = entry.file_name();
-            let version = name.to_str()?.strip_prefix("android-")?;
-            let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
-            let major = major.parse().ok()?;
-            (major >= ANDROID_API).then_some((major, minor.parse().ok()?))
-        })
-        .min()
-        .context(missing())
 }
 
 fn stage_library(toolchain: &Path, source: &Path, destination: &Path) -> Result<()> {
@@ -363,90 +452,4 @@ fn stage_library(toolchain: &Path, source: &Path, destination: &Path) -> Result<
         staged.persist(destination)?;
     }
     Ok(())
-}
-
-fn ndk_tools(sdk: &Path, abi: Abi) -> Result<(PathBuf, PathBuf)> {
-    let ndk = env::var_os("ANDROID_NDK_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let roots = fs::read_dir(sdk.join("ndk")).ok()?;
-            roots
-                .filter_map(|entry| entry.ok())
-                .filter(|entry| entry.path().is_dir())
-                .max_by_key(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .split('.')
-                        .map(|part| part.parse::<u32>().unwrap_or_default())
-                        .collect::<Vec<_>>()
-                })
-                .map(|entry| entry.path())
-        })
-        .context("Install Android NDK (Side by side) and set ANDROID_NDK_HOME if needed")?;
-    let linker = format!("{}26-clang", abi.target());
-    let host = match env::consts::OS {
-        "linux" => "linux",
-        "macos" => "darwin",
-        "windows" => "windows",
-        host => bail!("Android NDK tool discovery is unavailable on {host}"),
-    };
-    for result in fs::read_dir(ndk.join("toolchains/llvm/prebuilt"))
-        .context("finding the NDK LLVM toolchain")?
-    {
-        let entry = result?;
-        if entry.file_name().to_string_lossy().starts_with(host) {
-            let bin = entry.path().join("bin");
-            if executable(&bin, &linker).is_some() {
-                return Ok((ndk, bin));
-            }
-        }
-    }
-    bail!("Android NDK does not contain {linker} for {host}")
-}
-
-fn jdk() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("JAVA_HOME").map(PathBuf::from)
-        && executable(&path.join("bin"), "javac").is_some()
-    {
-        return Ok(path);
-    }
-    super::tools::on_path("javac")
-        .and_then(|path| path.canonicalize().ok())
-        .and_then(|path| path.parent()?.parent().map(Path::to_owned))
-        .context("Install a JDK (17 or newer) and set JAVA_HOME")
-}
-
-fn gradle() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("GRADLE_HOME")
-        .and_then(|home| executable(&PathBuf::from(home).join("bin"), "gradle"))
-        .or_else(|| super::tools::on_path("gradle"))
-    {
-        return Ok(path);
-    }
-    let user_home = env::var_os("GRADLE_USER_HOME")
-        .map(PathBuf::from)
-        .or_else(|| super::tools::home().map(|home| home.join(".gradle")));
-    if let Some(user_home) = user_home
-        && let Ok(entries) = fs::read_dir(user_home.join("wrapper/dists/gradle-9.4.1-bin"))
-    {
-        for entry in entries.flatten() {
-            if let Some(path) = executable(&entry.path().join("gradle-9.4.1/bin"), "gradle") {
-                return Ok(path);
-            }
-        }
-    }
-    bail!("Gradle 9.4.1 was not found. Set GRADLE_HOME or add Gradle to PATH")
-}
-
-fn executable(dir: &Path, name: &str) -> Option<PathBuf> {
-    let suffixes: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
-    };
-    suffixes
-        .iter()
-        .map(|suffix| dir.join(format!("{name}{suffix}")))
-        .find(|path| path.is_file())
 }

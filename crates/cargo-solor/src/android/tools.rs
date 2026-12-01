@@ -24,7 +24,7 @@ impl Tools {
         let sdk = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
             .into_iter()
             .filter_map(env::var_os)
-            .map(PathBuf::from)
+            .filter_map(|path| std::path::absolute(path).ok())
             .find(|path| path.is_dir())
             .or_else(|| path_adb.as_deref().and_then(sdk_for_adb))
             .or_else(default_sdk);
@@ -108,18 +108,26 @@ fn default_sdk() -> Option<PathBuf> {
 }
 
 fn sdk_for_adb(adb: &Path) -> Option<PathBuf> {
-    let tools = adb.parent()?;
-    if tools.file_name()? == "platform-tools" {
+    let parent_sdk = |adb: &Path| {
+        let tools = adb
+            .parent()
+            .filter(|path| path.ends_with("platform-tools"))?;
         tools.parent().map(Path::to_owned)
-    } else {
-        None
-    }
+    };
+    parent_sdk(adb).or_else(|| parent_sdk(&adb.canonicalize().ok()?))
 }
 
-fn executable(directory: &Path, name: &str) -> Option<PathBuf> {
-    let path = directory.join(format!("{name}{}", env::consts::EXE_SUFFIX));
-    path.is_file()
-        .then(|| std::path::absolute(&path).unwrap_or(path))
+pub(super) fn executable(directory: &Path, name: &str) -> Option<PathBuf> {
+    let suffixes: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    suffixes
+        .iter()
+        .map(|suffix| directory.join(format!("{name}{suffix}")))
+        .find(|path| path.is_file())
+        .and_then(|path| std::path::absolute(path).ok())
 }
 
 fn sdk_tool(root: Option<&Path>, directory: &str, name: &str) -> Option<PathBuf> {
@@ -127,7 +135,16 @@ fn sdk_tool(root: Option<&Path>, directory: &str, name: &str) -> Option<PathBuf>
 }
 
 pub(super) fn on_path(name: &str) -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH")?).find_map(|dir| executable(&dir, name))
+    on_paths(name).next()
+}
+
+pub(super) fn on_paths(name: &str) -> impl Iterator<Item = PathBuf> {
+    let entries = env::var_os("PATH")
+        .map(|path| env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .filter_map(move |dir| executable(&dir, name))
 }
 
 #[derive(Clone, Copy)]

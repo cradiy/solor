@@ -21,11 +21,11 @@ android {
     defaultConfig {
         applicationId = providers.gradleProperty("solorApplicationId").get()
         versionName = providers.gradleProperty("solorVersionName").get()
-        versionCode = 1
-        minSdk = 26
-        targetSdk = 36
+        versionCode = providers.gradleProperty("solorVersionCode").get().toInt()
+        minSdk = providers.gradleProperty("solorMinSdk").get().toInt()
+        targetSdk = providers.gradleProperty("solorTargetSdk").get().toInt()
         manifestPlaceholders["solorAppName"] = providers.gradleProperty("solorAppName").get()
-        ndk { abiFilters += providers.gradleProperty("solorAbi").get() }
+        ndk { abiFilters += providers.gradleProperty("solorAbis").get().split(",") }
     }
     sourceSets.getByName("main") {
         manifest.srcFile(host.resolve("src/main/AndroidManifest.xml"))

@@ -1,11 +1,17 @@
 package dev.solor.android
 
 import android.app.Activity
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.fonts.SystemFonts
+import android.graphics.text.TextRunShaper
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.util.Xml
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.Surface
@@ -14,7 +20,9 @@ import android.view.SurfaceView
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import org.xmlpull.v1.XmlPullParser
 
 internal object Bridge {
     init { System.loadLibrary("solor_app") }
@@ -37,11 +45,9 @@ class SolorActivity : Activity() {
         view = SolorView(this)
         val container = FrameLayout(this)
         container.addView(view, FrameLayout.LayoutParams(-1, -1))
-        if (Build.VERSION.SDK_INT in 30..34) {
+        if (Build.VERSION.SDK_INT >= 30) {
             @Suppress("DEPRECATION")
             window.setDecorFitsSystemWindows(false)
-        }
-        if (Build.VERSION.SDK_INT >= 30) {
             val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             container.setOnApplyWindowInsetsListener { host, insets ->
@@ -113,6 +119,51 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun updateTitle(title: String) { activity.title = title }
+
+    fun systemFontFiles(): Array<String> {
+        if (Build.VERSION.SDK_INT < 29) return emptyArray()
+        return SystemFonts.getAvailableFonts()
+            .mapNotNull { it.file?.absolutePath }.distinct().sorted().toTypedArray()
+    }
+
+    fun systemDefaultFont(): Pair<String, Int>? {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val paint = Paint().apply { typeface = Typeface.DEFAULT }
+            val glyphs = TextRunShaper.shapeTextRun("A", 0, 1, 0, 1, 0f, 0f, false, paint)
+            if (glyphs.glyphCount() == 0) return null
+            val face = glyphs.getFont(0)
+            return face.file?.absolutePath?.let { it to face.ttcIndex }
+        }
+        return legacyDefaultFont()
+    }
+
+    private fun legacyDefaultFont(): Pair<String, Int>? = runCatching {
+        val root = Environment.getRootDirectory()
+        File(root, "etc/fonts.xml").inputStream().use { stream ->
+            val parser = Xml.newPullParser()
+            parser.setInput(stream, null)
+            var sansSerif = false
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType == XmlPullParser.END_TAG && parser.name == "family") {
+                    sansSerif = false
+                }
+                if (parser.eventType != XmlPullParser.START_TAG) continue
+                if (parser.name == "family") {
+                    sansSerif = parser.getAttributeValue(null, "name") == "sans-serif"
+                }
+                if (sansSerif && parser.name == "font" &&
+                    parser.getAttributeValue(null, "weight") == "400" &&
+                    parser.getAttributeValue(null, "style") == "normal") {
+                    val index = parser.getAttributeValue(null, "index")?.toIntOrNull() ?: 0
+                    if (parser.next() == XmlPullParser.TEXT) {
+                        val name = parser.text.trim()
+                        if (name.isNotEmpty()) return@use File(root, "fonts/" + name).absolutePath to index
+                    }
+                }
+            }
+            null
+        }
+    }.getOrNull()
 
     private fun requestFrame() {
         handler.removeCallbacks(delayedFrame)

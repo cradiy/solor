@@ -4,7 +4,7 @@ use super::{SESSION, Session, WindowLife, elapsed, surface::Surface};
 use anyhow::{Context, Result, ensure};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
-    objects::{GlobalRef, JClass, JObject, JValue},
+    objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue},
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
 };
 use solor::{
@@ -17,6 +17,7 @@ use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
     process::ExitCode,
     rc::Rc,
     sync::{Arc, OnceLock},
@@ -142,6 +143,7 @@ extern "system" fn attach(
             Ok::<_, anyhow::Error>(first)
         })?;
         if first {
+            load_system_fonts(env, &view)?;
             let entry = ENTRY.get().context("missing Solor Android entry")?;
             let result = entry();
             let mounted = SESSION.with_borrow(|session| {
@@ -154,6 +156,38 @@ extern "system" fn attach(
         }
         Ok(())
     });
+}
+
+fn load_system_fonts(env: &mut JNIEnv<'_>, view: &JObject<'_>) -> Result<()> {
+    let paths = env.call_method(view, "systemFontFiles", "()[Ljava/lang/String;", &[])?;
+    let paths = JObjectArray::from(paths.l()?);
+    let mut files = Vec::new();
+    for index in 0..env.get_array_length(&paths)? {
+        let path = env.get_object_array_element(&paths, index)?;
+        let path = env.auto_local(JString::from(path));
+        let value = env.get_string(&path)?;
+        files.push(PathBuf::from(String::from(value)));
+    }
+
+    let default = env
+        .call_method(view, "systemDefaultFont", "()Lkotlin/Pair;", &[])?
+        .l()?;
+    let face = if default.is_null() {
+        None
+    } else {
+        let file = env
+            .call_method(&default, "getFirst", "()Ljava/lang/Object;", &[])?
+            .l()?;
+        let file = JString::from(file);
+        let path = PathBuf::from(String::from(env.get_string(&file)?));
+        let index = env
+            .call_method(&default, "getSecond", "()Ljava/lang/Object;", &[])?
+            .l()?;
+        let index = env.call_method(index, "intValue", "()I", &[])?.i()?;
+        Some((path, u32::try_from(index)?))
+    };
+    solor::text::Fonts::install_android_system_fonts(files, face);
+    Ok(())
 }
 
 extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {

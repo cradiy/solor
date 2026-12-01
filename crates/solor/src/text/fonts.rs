@@ -17,6 +17,15 @@ use crate::{
 
 use super::{FontFamily, GenericFontFamily, family::FamilyPreferences};
 
+#[cfg(target_os = "android")]
+struct AndroidSystemFonts {
+    files: Vec<std::path::PathBuf>,
+    default: Option<(std::path::PathBuf, u32)>,
+}
+
+#[cfg(target_os = "android")]
+static ANDROID_SYSTEM_FONTS: std::sync::OnceLock<AndroidSystemFonts> = std::sync::OnceLock::new();
+
 /// Font sources and preferences used when creating a UI or text engine.
 pub struct Fonts {
     pub(super) db: fontdb::Database,
@@ -32,12 +41,54 @@ impl Fonts {
         let mut fonts = Self::empty();
         fonts.db.load_system_fonts();
         #[cfg(target_os = "android")]
-        {
-            fonts.db.load_fonts_dir("/system/fonts");
-            fonts.db.set_sans_serif_family("Roboto");
-        }
+        fonts.load_android_system_fonts();
         fonts.system_fonts = true;
         fonts
+    }
+
+    /// Installs the Android host's system font catalog before the application entry runs.
+    #[cfg(target_os = "android")]
+    #[doc(hidden)]
+    pub fn install_android_system_fonts(
+        files: Vec<std::path::PathBuf>,
+        default: Option<(std::path::PathBuf, u32)>,
+    ) {
+        let _ = ANDROID_SYSTEM_FONTS.set(AndroidSystemFonts { files, default });
+    }
+
+    #[cfg(target_os = "android")]
+    fn load_android_system_fonts(&mut self) {
+        let catalog = ANDROID_SYSTEM_FONTS.get();
+        if let Some(catalog) = catalog {
+            for path in &catalog.files {
+                let _ = self.db.load_font_file(path);
+            }
+        }
+        if self.db.is_empty() {
+            self.db.load_fonts_dir("/system/fonts");
+        }
+        if let Some((path, index)) = catalog.and_then(|catalog| catalog.default.as_ref()) {
+            let mut family = self.android_font_family(path, *index);
+            if family.is_none() && self.db.load_font_file(path).is_ok() {
+                family = self.android_font_family(path, *index);
+            }
+            if let Some(family) = family {
+                self.db.set_sans_serif_family(family);
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn android_font_family(&self, path: &Path, index: u32) -> Option<String> {
+        self.db
+            .faces()
+            .find(|face| {
+                matches!(&face.source, fontdb::Source::File(file) if file == path)
+                    && face.index == index
+            })?
+            .families
+            .first()
+            .map(|(name, _)| name.clone())
     }
 
     /// Creates an isolated collection for application-supplied fonts.

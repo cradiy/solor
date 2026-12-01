@@ -46,6 +46,8 @@ struct Run {
     platform: Option<Platform>,
     #[command(flatten)]
     build: BuildOptions,
+    #[command(flatten)]
+    android: AndroidAppOptions,
     /// Preferred Web port (default 8000). Uses a free port if occupied.
     #[arg(long, value_name = "PORT")]
     port: Option<u16>,
@@ -73,7 +75,7 @@ struct Build {
 enum BuildPlatform {
     /// Export a static Web site using the release profile by default.
     Web(WebBuild),
-    /// Build an Android debug APK without connecting a device.
+    /// Build an Android APK or App Bundle without connecting a device.
     Android(AndroidBuild),
 }
 
@@ -81,12 +83,56 @@ enum BuildPlatform {
 struct AndroidBuild {
     #[command(flatten)]
     options: BuildOptions,
-    /// Android ABI to package (defaults to the host ABI).
-    #[arg(long, value_enum)]
-    abi: Option<android::Abi>,
-    /// Destination directory for the APK.
+    /// Android ABIs to package (defaults to the host ABI for debug, both for release).
+    #[arg(long, value_enum, value_delimiter = ',')]
+    abi: Vec<android::Abi>,
+    /// Output format. App Bundles require --release.
+    #[arg(long, value_enum, default_value = "apk")]
+    format: android::Format,
+    #[command(flatten)]
+    app: AndroidAppOptions,
+    /// Keystore for signing a release artifact.
+    #[arg(long, value_name = "PATH", requires_all = ["key_alias", "release"])]
+    keystore: Option<PathBuf>,
+    /// Signing key alias in the release keystore.
+    #[arg(long, requires = "keystore")]
+    key_alias: Option<String>,
+    /// Destination directory for the built artifact.
     #[arg(long, value_name = "PATH")]
     out_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct AndroidAppOptions {
+    /// Override the generated Android application ID.
+    #[arg(long)]
+    application_id: Option<String>,
+    /// Android version code (defaults to 1).
+    #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
+    version_code: Option<i32>,
+    /// Android launcher label (defaults to the Cargo target name).
+    #[arg(long)]
+    app_name: Option<String>,
+    /// Minimum Android API level (defaults to 26).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    min_sdk: Option<u32>,
+    /// Target Android API level (defaults to 36).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    target_sdk: Option<u32>,
+    /// Compile SDK, for example 36.1 (defaults to a compatible installed SDK).
+    #[arg(long)]
+    compile_sdk: Option<android::SdkVersion>,
+}
+
+impl AndroidAppOptions {
+    fn is_specified(&self) -> bool {
+        self.application_id.is_some()
+            || self.version_code.is_some()
+            || self.app_name.is_some()
+            || self.min_sdk.is_some()
+            || self.target_sdk.is_some()
+            || self.compile_sdk.is_some()
+    }
 }
 
 #[derive(Args)]
@@ -274,7 +320,10 @@ pub fn run_cli() -> Result<()> {
 }
 
 fn run(options: Run) -> Result<()> {
-    let android_flags = options.device.is_some() || options.avd.is_some() || options.headless;
+    let android_flags = options.device.is_some()
+        || options.avd.is_some()
+        || options.headless
+        || options.android.is_specified();
     let web_flags = options.build.renderer.is_some()
         || options.build.split_pages
         || options.port.is_some()
@@ -362,10 +411,16 @@ fn build_android(options: AndroidBuild) -> Result<()> {
             && !options.options.split_pages,
         "Android builds do not accept Web options"
     );
+    ensure!(
+        options.format != android::Format::Aab || options.options.release,
+        "Android App Bundles require --release"
+    );
     let metadata = options
         .options
         .project
         .metadata(None)
+        .env_remove(android::STORE_PASSWORD)
+        .env_remove(android::KEY_PASSWORD)
         .no_deps()
         .exec()
         .context("reading Cargo workspace")?;
