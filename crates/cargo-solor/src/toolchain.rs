@@ -16,7 +16,7 @@ impl WebTools {
     pub(crate) fn inspect(version: &str, binary: Option<&Path>) -> Self {
         let binary = binary.unwrap_or(Path::new("wasm-bindgen"));
         Self {
-            target: check_target(),
+            target: check_rust_target(TARGET),
             bindgen: check_bindgen(binary, version).map(|()| binary.to_owned()),
             version: version.to_owned(),
         }
@@ -40,14 +40,14 @@ impl WebTools {
     }
 }
 
-fn check_target() -> Result<()> {
+pub(crate) fn check_rust_target(target: &str) -> Result<()> {
     let output = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
-        .args(["--print", "target-libdir", "--target", TARGET])
+        .args(["--print", "target-libdir", "--target", target])
         .output()
-        .context("checking the Rust WebAssembly target")?;
+        .with_context(|| format!("checking Rust target {target}"))?;
     ensure!(
         output.status.success(),
-        "rustc could not resolve {TARGET}: {}",
+        "rustc could not resolve {target}: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
     let libdir = String::from_utf8_lossy(&output.stdout);
@@ -62,7 +62,7 @@ fn check_target() -> Result<()> {
     });
     ensure!(
         installed,
-        "Rust target {TARGET} is not installed. Install it with\n    rustup target add {TARGET}"
+        "Rust target {target} is not installed. Install it with\n    rustup target add {target}"
     );
     Ok(())
 }

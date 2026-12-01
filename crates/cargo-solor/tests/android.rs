@@ -137,11 +137,7 @@ esac
     );
     sdk.tool("emulator/emulator", r#"if [ "$*" = '-list-avds' ]; then printf 'Pixel\nTablet\n'; else : > launched; exit 1; fi"#);
     let doctor = sdk.run(&["doctor", "android"]);
-    assert!(
-        doctor.status.success(),
-        "{}",
-        String::from_utf8_lossy(&doctor.stderr)
-    );
+    assert!(!doctor.status.success());
     assert!(String::from_utf8_lossy(&doctor.stdout).contains("AVDs  Pixel, Tablet"));
     let devices = sdk.run(&["android", "devices"]);
     assert!(devices.status.success());
@@ -157,6 +153,79 @@ esac
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("before Pixel connected"));
     assert!(sdk.0.path().join("launched").exists());
+}
+
+#[test]
+fn doctor_checks_the_requested_build_targets_without_requiring_device_tools() {
+    let host = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "linux-x86_64",
+        ("linux", "aarch64") => "linux-arm64",
+        ("macos", "x86_64" | "aarch64") => "darwin-x86_64",
+        _ => return,
+    };
+    let sdk = Sdk::new();
+    sdk.tool("jdk/bin/java", "exit 0");
+    sdk.tool("jdk/bin/javac", "printf 'javac 21.0.4\\n'");
+    sdk.tool("gradle", "printf 'Gradle 9.5.0\\n'");
+    sdk.tool("rustc", "printf 'rust-libs/%s\\n' \"$4\"");
+    sdk.tool("platforms/android-36/android.jar", "");
+    let ndk = "ndk/30.0.0";
+    let llvm = format!("{ndk}/toolchains/llvm/prebuilt/{host}");
+    for tool in ["clang", "ld.lld", "llvm-nm", "llvm-strip"] {
+        sdk.tool(&format!("{llvm}/bin/{tool}"), "");
+    }
+    fs::write(
+        sdk.0.path().join(ndk).join("source.properties"),
+        "Pkg.Revision = 30.0.0",
+    )
+    .unwrap();
+    for target in ["x86_64-linux-android", "aarch64-linux-android"] {
+        sdk.tool(&format!("{llvm}/bin/{target}26-clang"), "");
+        fs::create_dir_all(
+            sdk.0
+                .path()
+                .join(format!("{llvm}/sysroot/usr/lib/{target}")),
+        )
+        .unwrap();
+    }
+    sdk.tool("rust-libs/x86_64-linux-android/libstd-test.rlib", "");
+    let doctor = || {
+        sdk.command()
+            .env("JAVA_HOME", sdk.0.path().join("jdk"))
+            .args(["doctor", "android", "--abi", "x86_64,arm64-v8a"])
+            .output()
+            .unwrap()
+    };
+    let missing = doctor();
+    assert!(!missing.status.success());
+    let stdout = String::from_utf8_lossy(&missing.stdout);
+    assert!(
+        stdout.contains("Ready  Rust target x86_64-linux-android"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("rustup target add aarch64-linux-android"),
+        "{stdout}"
+    );
+
+    sdk.tool("rust-libs/aarch64-linux-android/libstd-test.rlib", "");
+    let ready = doctor();
+    let stdout = String::from_utf8_lossy(&ready.stdout);
+    assert!(ready.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("Ready  NDK for x86_64, arm64-v8a"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Unavailable  adb"), "{stdout}");
+
+    sdk.tool(
+        "gradle",
+        "printf 'Gradle cache is read-only\\n' >&2; exit 1",
+    );
+    let failed_probe = doctor();
+    assert!(!failed_probe.status.success());
+    let stdout = String::from_utf8_lossy(&failed_probe.stdout);
+    assert!(stdout.contains("Gradle cache is read-only"), "{stdout}");
 }
 
 #[test]

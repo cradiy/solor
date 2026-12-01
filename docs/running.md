@@ -32,6 +32,7 @@ Use `--features` to enable optional Cargo features for the selected package.
 
 ```sh
 solor doctor android
+solor doctor android --abi arm64-v8a,x86_64
 solor android devices
 solor android start
 solor android start --headless Pixel_API_37
@@ -42,6 +43,13 @@ them outside a Cargo project. SDK discovery uses `ANDROID_HOME`, the former
 `ANDROID_SDK_ROOT`, the tools on `PATH`, and the default SDK location for the
 host. Install the Android SDK Platform-Tools and Emulator through Android
 Studio's SDK Manager, then configure an AVD in Device Manager.
+
+`doctor android` checks the SDK platform, NDK, JDK, Gradle, and installed Rust
+targets for a Solor-managed build at the default API levels. It checks the
+host ABI by default. Use `--abi` to check the ABIs needed for your devices or
+distribution build. ADB and AVD availability are reported separately, so a
+build-only machine can pass without device tools. App-owned Gradle projects
+set their own Gradle and SDK requirements.
 
 The device list shows ADB connections and configured AVDs. Start selects the
 only configured AVD automatically. If there are multiple, pass its name or

@@ -183,6 +183,9 @@ struct Doctor {
     /// Path to the wasm-bindgen executable to check.
     #[arg(long, value_name = "PATH")]
     wasm_bindgen: Option<PathBuf>,
+    /// Android ABIs to check (defaults to the host ABI).
+    #[arg(long, value_enum, value_delimiter = ',')]
+    abi: Vec<android::Abi>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -454,8 +457,9 @@ fn doctor(options: Doctor) -> Result<()> {
     let platform = match options.platform {
         DoctorPlatform::Web => Platform::Web,
         DoctorPlatform::Desktop => Platform::Desktop,
-        DoctorPlatform::Android => return android::doctor(),
+        DoctorPlatform::Android => return android::doctor(&options.abi),
     };
+    ensure!(options.abi.is_empty(), "--abi requires doctor android");
     let metadata = options
         .project
         .metadata(None)

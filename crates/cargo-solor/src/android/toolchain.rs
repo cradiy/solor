@@ -207,15 +207,44 @@ pub(super) fn gradle(java: &Path) -> Result<PathBuf> {
         .map(|home| cached_gradles(&home.join("wrapper/dists")))
         .unwrap_or_default();
     let (major, minor, patch) = MINIMUM_GRADLE;
-    home_gradle.into_iter().chain(tools::on_paths("gradle")).chain(cache)
-        .find(|gradle| {
-            output(probe(gradle).args(["--version", "--no-daemon"]).env("JAVA_HOME", java), probe_deadline())
-                .ok().and_then(|output| {
-                    output.lines().find_map(|line| line.trim().strip_prefix("Gradle "))
-                        .and_then(gradle_version)
-                }).is_some_and(|version| version >= MINIMUM_GRADLE)
-        })
-        .with_context(|| format!("Gradle {major}.{minor}.{patch} or newer was not found. Set GRADLE_HOME or add Gradle to PATH"))
+    let mut first_failure = None;
+    for gradle in home_gradle
+        .into_iter()
+        .chain(tools::on_paths("gradle"))
+        .chain(cache)
+    {
+        let version = output(
+            probe(&gradle)
+                .args(["--version", "--no-daemon"])
+                .env("JAVA_HOME", java),
+            probe_deadline(),
+        )
+        .and_then(|output| {
+            let version = output
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("Gradle "))
+                .context("Gradle did not report a version")?;
+            ensure!(
+                gradle_version(version).is_some_and(|version| version >= MINIMUM_GRADLE),
+                "expected Gradle {major}.{minor}.{patch} or newer, found {version}"
+            );
+            Ok(())
+        });
+        match version {
+            Ok(()) => return Ok(gradle),
+            Err(error) => {
+                first_failure.get_or_insert_with(|| {
+                    error.context(format!("checking Gradle at {}", gradle.display()))
+                });
+            }
+        }
+    }
+    match first_failure {
+        Some(error) => Err(error),
+        None => bail!(
+            "Gradle {major}.{minor}.{patch} or newer was not found. Set GRADLE_HOME or add Gradle to PATH"
+        ),
+    }
 }
 
 fn probe(program: &Path) -> Command {

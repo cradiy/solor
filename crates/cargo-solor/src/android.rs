@@ -86,18 +86,63 @@ pub(crate) fn run(action: Action) -> Result<()> {
     }
 }
 
-pub(crate) fn doctor() -> Result<()> {
+pub(crate) fn doctor(abis: &[Abi]) -> Result<()> {
+    let default = [Abi::default_for_host()];
+    let abis = if abis.is_empty() { &default } else { abis };
     let tools = Tools::discover();
-    println!("Android");
-    let adb = tools
-        .adb()
-        .and_then(|adb| output(Command::new(adb).arg("version"), probe_deadline()).map(|_| adb));
-    match &adb {
-        Ok(path) => println!("  Ready  adb ({})", path.display()),
-        Err(error) => println!("  Unavailable  {error:#}"),
+    println!("Android (Solor-managed build)");
+    let mut ready = true;
+    match tools.sdk() {
+        Ok(sdk) => {
+            println!("  Ready  Android SDK ({})", sdk.display());
+            ready &= report_check(
+                "Compile SDK",
+                toolchain::compile_sdk(sdk, build::DEFAULT_TARGET_SDK, None),
+            );
+            let abi_names = abis.iter().map(|abi| abi.name()).collect::<Vec<_>>();
+            ready &= report_check(
+                &format!(
+                    "NDK for {} at API {}",
+                    abi_names.join(", "),
+                    build::DEFAULT_MIN_SDK
+                ),
+                toolchain::ndk(sdk, abis, build::DEFAULT_MIN_SDK)
+                    .map(|(ndk, _)| ndk.display().to_string()),
+            );
+        }
+        Err(error) => {
+            println!("  Unavailable  Android SDK: {error:#}");
+            ready = false;
+        }
     }
-    let inventory = tools.inventory();
-    match &inventory {
+    match toolchain::jdk() {
+        Ok(java) => {
+            println!("  Ready  JDK ({})", java.display());
+            ready &= report_check(
+                "Gradle",
+                toolchain::gradle(&java).map(|path| path.display().to_string()),
+            );
+        }
+        Err(error) => {
+            println!("  Unavailable  JDK: {error:#}");
+            ready = false;
+        }
+    }
+    for abi in abis {
+        ready &= report_check(
+            "Rust target",
+            crate::toolchain::check_rust_target(abi.target()).map(|()| abi.target()),
+        );
+    }
+    println!("Android device tools (optional for builds)");
+    report_check(
+        "adb",
+        tools.adb().and_then(|adb| {
+            output(Command::new(adb).arg("version"), probe_deadline())
+                .map(|_| adb.display().to_string())
+        }),
+    );
+    match tools.inventory() {
         Ok((backend, avds)) => {
             println!(
                 "  Ready  {} ({})",
@@ -118,11 +163,21 @@ pub(crate) fn doctor() -> Result<()> {
         }
         Err(error) => println!("  Unavailable  {error:#}"),
     }
-    ensure!(
-        adb.is_ok() && inventory.is_ok(),
-        "some Android development tools are unavailable"
-    );
+    ensure!(ready, "some Android build requirements are unavailable");
     Ok(())
+}
+
+fn report_check(label: &str, result: Result<impl std::fmt::Display>) -> bool {
+    match result {
+        Ok(value) => {
+            println!("  Ready  {label} {value}");
+            true
+        }
+        Err(error) => {
+            println!("  Unavailable  {label}: {error:#}");
+            false
+        }
+    }
 }
 
 struct Device {

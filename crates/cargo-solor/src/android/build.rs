@@ -15,8 +15,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-const DEFAULT_MIN_SDK: u32 = 26;
-const DEFAULT_TARGET_SDK: u32 = 36;
+pub(super) const DEFAULT_MIN_SDK: u32 = 26;
+pub(super) const DEFAULT_TARGET_SDK: u32 = 36;
 
 pub(super) fn sdk_levels(app: &AndroidAppOptions) -> (u32, u32) {
     (
