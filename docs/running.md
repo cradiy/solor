@@ -223,8 +223,9 @@ available to the page and to browser-shaped paragraphs' `.font_fallbacks(...)`.
 Load CSS web fonts before mounting the view.
 
 Use `solor_platform::pick_files` and `on_drop_files` to receive the same
-file handle type on desktop and Web. Browser files are read-only and have
-no local path.
+file handle type on desktop and Web. Use `solor_platform::pick_directory`
+to list and open files relative to a user-selected directory. Browser
+handles are read-only and have no local path. See [File I/O](file-io.md).
 
 On a secure page, [the clipboard API](component-api.md#clipboard) supports
 plain-text reads and writes initiated by an application. The browser controls

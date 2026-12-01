@@ -313,13 +313,14 @@ fn validate_lookup_path(path: &Path, allow_empty: bool) -> Result<()> {
         return Ok(());
     }
     for part in bytes.split(|byte| *byte == b'/' || (cfg!(windows) && *byte == b'\\')) {
+        let invalid_windows_name =
+            cfg!(windows) && (part.ends_with(b".") || part.ends_with(b" ") || part.contains(&b':'));
         ensure!(
             !part.is_empty()
                 && part != b"."
                 && part != b".."
-                && !part.ends_with(b".")
-                && !part.ends_with(b" ")
-                && !part.iter().any(|b| matches!(b, b'\\' | b':' | 0)),
+                && !part.contains(&0)
+                && !invalid_windows_name,
             "expected a relative path without empty, dot or parent components"
         );
     }

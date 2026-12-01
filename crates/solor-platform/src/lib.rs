@@ -1,7 +1,7 @@
 //! Selects the window system and rendering backend for mounted Solor views.
 use anyhow::Result;
 use solor::{Assets, Render, Ui};
-use solor_io::{FileHandle, IoExecutor, LocationHandle};
+use solor_io::{FileHandle, LocationHandle};
 
 mod file_export;
 mod logging;
@@ -95,12 +95,21 @@ async fn select_file_handles(
     }
 }
 
-/// Chooses one directory on a supported native host. Cancelling returns `None`.
+/// Chooses one directory. Cancelling returns `None`.
+/// On Web, first poll during user activation. The handle is read-only.
 pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<LocationHandle>> {
     options.directories = true;
-    Ok(pick_path(options)
-        .await?
-        .map(|path| LocationHandle::from_path(path, IoExecutor::default())))
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        options.validate()?;
+        solor_io::web::pick_directory().await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        Ok(pick_path(options)
+            .await?
+            .map(|path| LocationHandle::from_path(path, solor_io::IoExecutor::default())))
+    }
 }
 
 fn default_renderer() -> Renderer {

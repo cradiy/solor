@@ -74,13 +74,14 @@ data.create_dir("Projects").await?;
 let entries = data.read_dir("Projects").await?;
 ```
 
-A `LocationHandle` can wrap a native directory. `file` resolves a relative name
+A `LocationHandle` can wrap a native or browser directory. `file` resolves a relative name
 without accessing it, `open_file` checks for an existing file, and `create_file`
 creates a file and missing parents without overwriting. `create_dir` creates
 missing directories and accepts an existing directory. `read_dir` lists immediate
-children in provider order and preserves native names. Lookup accepts an empty
-path for the current location. Creation rejects empty, absolute, dot, and parent
-components and uses `/` separators. Native symlinks are followed during lookup.
+children in provider order and preserves native names. Pass an empty path to
+`read_dir` to list the current location. Creation rejects empty, absolute, dot,
+and parent components and uses `/` separators. Native symlinks are followed
+during lookup.
 
 Desktop locations include app data, config, cache, and the configured public
 folders for downloads, documents, pictures, music, and videos. Discovery uses
@@ -110,16 +111,23 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | Target | Storage support |
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
-| Browser | Open files via `solor_io::web::pick_files` or wrap a `web_sys::File` with `web::selected_file`. Browser files support metadata, bounded reads, independent cursors, and object URLs. |
+| Browser | Read-only file and directory selection. File handles support metadata, bounded reads, independent cursors, and object URLs. |
 
 On the browser, poll the picker during user activation. Handles and readers keep
 the object URL alive. File operations use the creating browser thread. Browser
 writes, system locations, and persistent grants return `ErrorKind::Unsupported`.
 
-`solor-platform` provides `pick_file` and `pick_files` for Linux, macOS, and the
-browser. `pick_directory` uses the native Linux and macOS pickers. Gallery uses
-these handles for selections and wraps dropped native paths in the same type.
-Its summary reads the first file with a 4 MiB limit and follows the latest selection.
+`solor-platform` provides `pick_file`, `pick_files`, and `pick_directory`
+for Linux, macOS, and the browser. Use `read_dir` to list a selected directory
+and `open_file` to read a file by its relative path. The browser supports
+read-only directory handles, including empty subdirectories, through
+`showDirectoryPicker`. When that API is unavailable, the browser file input
+supplies a snapshot of files with relative paths. Empty subdirectories are
+omitted from that snapshot. Browser handles have no native path.
+
+Gallery lists files in a selected folder recursively and preserves their
+relative paths in the exported list. The summary reads the first selected
+file with a 4 MiB limit and follows the latest selection.
 
 Use `solor_platform::export_file("report.txt", bytes).await` with an owned
 `Vec<u8>` and a suggested file name. The desktop save dialog chooses the
@@ -128,5 +136,5 @@ destination. `true` means the file has been saved by atomic replacement and
 
 On Web, poll the future with the bytes ready during user activation. `true`
 means a browser download was requested. The browser controls the destination,
-completion and cancellation. Gallery's Files specimen exports the selected file
-names as a UTF-8 text file.
+completion and cancellation. Gallery's Files specimen exports a UTF-8 text
+file listing the selection.

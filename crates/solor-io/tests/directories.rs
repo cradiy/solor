@@ -101,6 +101,14 @@ fn listings_and_lookup_preserve_names_and_reject_missing_or_wrong_kind() {
                     .unwrap(),
                 b"raw"
             );
+            let unusual = std::path::Path::new("docs: 2026").join("draft\\final. ");
+            std::fs::create_dir(temp.path().join("docs: 2026")).unwrap();
+            std::fs::write(temp.path().join(&unusual), b"literal name").unwrap();
+            assert_eq!(root.read_dir("docs: 2026").await.unwrap().len(), 1);
+            assert_eq!(
+                root.open_file(unusual).await.unwrap().read().await.unwrap(),
+                b"literal name"
+            );
         }
         #[cfg(unix)]
         {

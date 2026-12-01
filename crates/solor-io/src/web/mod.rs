@@ -1,5 +1,6 @@
-//! Browser file handles, file selection, downloads, and bounded HTTP reads.
+//! Browser file and directory handles, selection, downloads, and bounded HTTP reads.
 
+mod directory;
 mod download;
 #[cfg(feature = "web-fetch")]
 mod fetch;
@@ -9,6 +10,7 @@ mod pages;
 mod picker;
 mod resource;
 
+pub use directory::pick_directory;
 pub use download::download_file;
 #[cfg(feature = "web-fetch")]
 pub use fetch::fetch_bytes;
