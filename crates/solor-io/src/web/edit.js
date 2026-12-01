@@ -21,6 +21,19 @@ export async function pickFileForEdit(filters) {
     return file;
 }
 
+export async function pickSaveFile(suggestedName) {
+    if (typeof window.showSaveFilePicker !== "function"
+        || typeof globalThis.FileSystemFileHandle?.prototype.createWritable !== "function") {
+        throw new DOMException("Browser save selection is unavailable", "NotSupportedError");
+    }
+    try {
+        return await window.showSaveFilePicker({ suggestedName });
+    } catch (error) {
+        if (error.name === "AbortError") return null;
+        throw error;
+    }
+}
+
 export async function openPickedWriter(file, append, signal) {
     signal.throwIfAborted();
     let exclusive = false;

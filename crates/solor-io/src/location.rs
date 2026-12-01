@@ -235,15 +235,15 @@ impl FileSystem {
     ) -> LocalBoxFuture<'static, Result<()>> {
         self.0.release_location(bookmark.clone())
     }
-    /// Restore a file without opening a picker. Missing files or lost grants return errors.
+    /// Restore a file without opening a picker. The provider may request renewed permission.
     pub fn restore_file(
         &self,
         bookmark: &FileBookmark,
     ) -> LocalBoxFuture<'static, Result<FileHandle>> {
         self.0.restore_file(bookmark.clone())
     }
-    /// Release the bookmark's persistent permissions without deleting the file.
-    /// Grants can be shared by other handles or bookmarks within the application.
+    /// Release the provider's bookmark without deleting the file.
+    /// Open handles and grants shared by other bookmarks may remain valid.
     pub fn release_file(&self, bookmark: &FileBookmark) -> LocalBoxFuture<'static, Result<()>> {
         self.0.release_file(bookmark.clone())
     }
@@ -351,6 +351,21 @@ struct DesktopLocations {
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 impl PlatformLocations for DesktopLocations {
+    fn restore_file(&self, bookmark: FileBookmark) -> LocalBoxFuture<'static, Result<FileHandle>> {
+        let executor = self.executor.clone();
+        self.executor.run(move || {
+            let (path, writable) = crate::native::bookmark::path(&bookmark)?;
+            crate::native::require_regular_file(std::fs::metadata(&path)?)?;
+            Ok(FileHandle::from_path_with_executor(
+                path, executor, writable,
+            ))
+        })
+    }
+
+    fn release_file(&self, bookmark: FileBookmark) -> LocalBoxFuture<'static, Result<()>> {
+        Box::pin(async move { crate::native::bookmark::path(&bookmark).map(drop) })
+    }
+
     fn restore_location(
         &self,
         bookmark: LocationBookmark,

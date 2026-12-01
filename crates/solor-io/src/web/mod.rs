@@ -1,5 +1,6 @@
 //! Browser file and directory handles, selection, downloads, and bounded HTTP reads.
 
+mod bookmark;
 mod directory;
 mod download;
 mod edit;
@@ -17,7 +18,7 @@ pub(crate) use storage::app_storage;
 
 pub use directory::pick_directory;
 pub use download::download_file;
-pub use edit::pick_file_for_edit;
+pub use edit::{pick_file_for_edit, pick_save_file};
 #[cfg(feature = "web-fetch")]
 pub use fetch::fetch_bytes;
 pub use file::selected_file;
@@ -26,3 +27,4 @@ pub use file::selected_file;
 pub use pages::prepare_page;
 pub use picker::pick_files;
 pub use resource::BrowserResource;
+pub use storage::pick_directory_for_edit;

@@ -1,13 +1,14 @@
 use super::{
-    BrowserResource,
+    BrowserResource, bookmark,
     directory::{directory_at, invalid_data, list_directory, snapshot, storage_error},
+    edit::open_editable_writer,
     file::{metadata, snapshot_reader},
     writer::open_writer,
 };
 use crate::{
-    CreateOptions, DirectoryEntry, FileHandle, FileMetadata, FileReader, FileSystem, FileWriter,
-    LocationHandle, PlatformFile, PlatformLocation, PlatformLocations, SystemLocation, WriteMode,
-    WriteOptions, unsupported,
+    CreateOptions, DirectoryEntry, FileBookmark, FileHandle, FileMetadata, FileReader, FileSystem,
+    FileWriter, LocationHandle, PlatformFile, PlatformLocation, PlatformLocations, SystemLocation,
+    WriteMode, WriteOptions, unsupported,
 };
 use anyhow::{Context as _, Result};
 use futures::future::LocalBoxFuture;
@@ -29,6 +30,15 @@ extern "C" {
     fn storage_can_mutate() -> bool;
     #[wasm_bindgen(js_name = storageCanWrite)]
     fn storage_can_write() -> bool;
+    #[wasm_bindgen(js_name = pickDirectoryForEdit)]
+    fn pick_edit_directory() -> js_sys::Promise;
+    #[wasm_bindgen(js_name = prepareSelectedFile)]
+    fn prepare_selected_file(
+        directory: &FileSystemDirectoryHandle,
+        name: &str,
+        key: &str,
+        create: bool,
+    ) -> js_sys::Promise;
     #[wasm_bindgen(js_name = createStorageFile)]
     fn create_storage_file(
         directory: &FileSystemDirectoryHandle,
@@ -53,6 +63,25 @@ extern "C" {
 }
 
 const STORAGE_ROOT: &str = "solor";
+// Selected roots can overlap, so structural mutations use the same short lock.
+const SELECTED_ENTRIES: &str = "solor:selected-directory-entries";
+
+/// Chooses a directory with read/write permission. First poll during user activation.
+pub async fn pick_directory_for_edit() -> Result<Option<LocationHandle>> {
+    let picked = browser_result(pick_edit_directory()).await?;
+    if picked.is_null() {
+        return Ok(None);
+    }
+    let directory = picked
+        .dyn_into::<FileSystemDirectoryHandle>()
+        .map_err(|_| invalid_data("expected a writable browser directory handle"))?;
+    Ok(Some(LocationHandle::new(StorageDirectory {
+        root: BrowserResource::new(directory),
+        prefix: None,
+        can_mutate: true,
+        can_write: true,
+    })))
+}
 
 pub(crate) fn app_storage(app_id: &str) -> FileSystem {
     FileSystem::new(AppStorage(app_id.into()))
@@ -61,6 +90,14 @@ pub(crate) fn app_storage(app_id: &str) -> FileSystem {
 struct AppStorage(String);
 
 impl PlatformLocations for AppStorage {
+    fn restore_file(&self, reference: FileBookmark) -> LocalBoxFuture<'static, Result<FileHandle>> {
+        Box::pin(bookmark::restore_file(reference))
+    }
+
+    fn release_file(&self, reference: FileBookmark) -> LocalBoxFuture<'static, Result<()>> {
+        Box::pin(bookmark::release_file(reference))
+    }
+
     fn location(&self, kind: SystemLocation) -> LocalBoxFuture<'static, Result<LocationHandle>> {
         let app_id = self.0.clone();
         Box::pin(async move {
@@ -78,7 +115,7 @@ impl PlatformLocations for AppStorage {
             let directory = directory_at(root, Path::new(&prefix), true).await?;
             Ok(LocationHandle::new(StorageDirectory {
                 root: BrowserResource::new(directory),
-                prefix: prefix.into(),
+                prefix: Some(prefix.into()),
                 can_mutate: storage_can_mutate(),
                 can_write: storage_can_write(),
             }))
@@ -89,7 +126,7 @@ impl PlatformLocations for AppStorage {
 #[derive(Clone, Debug)]
 struct StorageDirectory {
     root: BrowserResource<FileSystemDirectoryHandle>,
-    prefix: Arc<str>,
+    prefix: Option<Arc<str>>,
     can_mutate: bool,
     can_write: bool,
 }
@@ -109,12 +146,13 @@ impl StorageDirectory {
 
     fn file(&self, path: PathBuf) -> Result<StorageFile> {
         let name = path.file_name().context("expected a file path")?.to_owned();
-        let key = format!(
-            "{}/{}",
-            self.prefix,
-            path.to_str()
-                .context("browser file paths require Unicode")?
-        );
+        let relative = path
+            .to_str()
+            .context("browser file paths require Unicode")?;
+        let key = self
+            .prefix
+            .as_ref()
+            .map(|prefix| format!("{prefix}/{relative}"));
         Ok(StorageFile {
             directory: self.clone(),
             name,
@@ -167,7 +205,12 @@ impl PlatformLocation for StorageDirectory {
         Box::pin(async move {
             let file = file?;
             let parent = file.parent(true).await?;
-            browser_result(create_storage_file(&parent, file.name_str()?, &file.key)).await?;
+            browser_result(create_storage_file(
+                &parent,
+                file.name_str()?,
+                file.lock_key(),
+            ))
+            .await?;
             Ok(file.into_handle())
         })
     }
@@ -178,10 +221,14 @@ struct StorageFile {
     directory: StorageDirectory,
     name: OsString,
     path: PathBuf,
-    key: String,
+    key: Option<String>,
 }
 
 impl StorageFile {
+    fn lock_key(&self) -> &str {
+        self.key.as_deref().unwrap_or(SELECTED_ENTRIES)
+    }
+
     fn into_handle(self) -> FileHandle {
         FileHandle::new(Arc::new(self))
     }
@@ -230,6 +277,18 @@ impl PlatformFile for StorageFile {
         Box::pin(async move { Ok(metadata(&snapshot(&file.handle().await?).await?)) })
     }
 
+    fn persist(&self) -> LocalBoxFuture<'static, Result<FileBookmark>> {
+        let file = self.clone();
+        Box::pin(async move {
+            if file.key.is_some() {
+                return Err(unsupported(
+                    "reopen application storage by its relative path",
+                ));
+            }
+            bookmark::persist_file(file.handle().await?).await
+        })
+    }
+
     fn open_read(&self) -> LocalBoxFuture<'static, Result<FileReader>> {
         let file = self.clone();
         Box::pin(async move { snapshot_reader(snapshot(&file.handle().await?).await?) })
@@ -239,7 +298,12 @@ impl PlatformFile for StorageFile {
         let file = self.clone();
         Box::pin(async move {
             let parent = file.parent(false).await?;
-            browser_result(delete_storage_file(&parent, file.name_str()?, &file.key)).await?;
+            browser_result(delete_storage_file(
+                &parent,
+                file.name_str()?,
+                file.lock_key(),
+            ))
+            .await?;
             Ok(())
         })
     }
@@ -254,11 +318,23 @@ impl PlatformFile for StorageFile {
             }
             let parent = file.parent(false).await?;
             let name = file.name_str()?;
+            let Some(key) = &file.key else {
+                let handle = browser_result(prepare_selected_file(
+                    &parent,
+                    name,
+                    file.lock_key(),
+                    options.mode != WriteMode::AtomicReplace,
+                ))
+                .await?
+                .dyn_into::<FileSystemFileHandle>()
+                .map_err(|_| invalid_data("expected a browser file handle"))?;
+                return open_editable_writer(&handle, options.mode).await;
+            };
             open_writer(|signal| {
                 open_storage_writer(
                     &parent,
                     name,
-                    &file.key,
+                    key,
                     options.mode == WriteMode::Append,
                     options.mode == WriteMode::AtomicReplace,
                     signal,

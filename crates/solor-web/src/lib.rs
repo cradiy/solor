@@ -15,6 +15,7 @@ mod navigation;
 mod open_url;
 mod presentation;
 mod text;
+mod window_state;
 
 pub use font::register_web_font;
 pub use logging::init_web_logging;
@@ -26,7 +27,7 @@ use solor::{
     layout::{Origin, Size},
     platform::{
         PlatformWindow, Renderer, UiWindow, WindowBackground, WindowEvent, WindowHandle,
-        WindowHandler, WindowOptions, WindowSubscription,
+        WindowHandler, WindowOptions, WindowState, WindowSubscription,
     },
     px,
     raster::RasterScale,
@@ -110,6 +111,7 @@ struct WindowLife {
     // Window operations can run while an input or frame callback borrows the view.
     open: Cell<bool>,
     pending_title: Cell<Option<String>>,
+    state: window_state::State,
     wake: async_channel::Sender<()>,
 }
 
@@ -142,6 +144,18 @@ impl PlatformWindow for WindowLife {
 
     fn observe_route(&self, changed: Box<dyn FnMut()>) -> io::Result<Option<WindowSubscription>> {
         navigation::observe(&self.window, changed).map(Some)
+    }
+
+    fn state(&self) -> Option<WindowState> {
+        self.open.get().then(|| self.state.get())
+    }
+
+    fn observe_state(&self, listener: Box<dyn FnMut(WindowState)>) -> WindowSubscription {
+        if self.open.get() {
+            self.state.observe(listener)
+        } else {
+            WindowSubscription::default()
+        }
     }
 
     fn set_close_guard(&self, _handler: Rc<dyn Fn() -> bool>) {}
@@ -209,6 +223,7 @@ impl WebView {
             window: window.clone(),
             open: Cell::new(true),
             pending_title: Cell::new(title.map(str::to_owned)),
+            state: window_state::State::new(&document),
             wake,
         });
         let target = Rc::downgrade(&life);
@@ -249,6 +264,7 @@ impl WebView {
         ime::listen(&state, &mut listeners)?;
         clipboard::listen(&canvas, &state, &mut listeners)?;
         drop_files::listen(&canvas, &state, &mut listeners)?;
+        window_state::listen(&document, &life, &mut listeners)?;
 
         let channel = MessageChannel::new()?;
         let task_port = channel.port1();

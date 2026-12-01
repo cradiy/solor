@@ -5,7 +5,7 @@ use solor_io::{FileHandle, LocationHandle};
 
 mod file_export;
 mod logging;
-pub use file_export::export_file;
+pub use file_export::{export_file, pick_save_file};
 pub use logging::init_logging;
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
@@ -26,6 +26,28 @@ pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, s
 pub use solor_macos::ApplicationSender;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use solor_web::{WebView, register_web_font};
+
+/// Registers an embedded font before creating a UI and returns its first family.
+/// On Web, also loads a regular face into the document for browser fallbacks.
+pub async fn register_font(
+    fonts: &mut solor::text::Fonts,
+    bytes: Vec<u8>,
+) -> Result<solor::SharedString> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        fonts
+            .add_font_with_host(bytes, async |family, bytes| {
+                solor_web::register_web_font(family, bytes)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("register browser font: {error:?}"))
+            })
+            .await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        Ok(fonts.add_font(bytes)?)
+    }
+}
 
 /// Runs a single desktop window or mounts a view on the browser canvas.
 ///
@@ -131,6 +153,25 @@ pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<Loc
         Ok(pick_path(options)
             .await?
             .map(|path| LocationHandle::from_path(path, solor_io::IoExecutor::default())))
+    }
+}
+
+/// Chooses a directory for in-place editing. Cancelling returns `None`.
+///
+/// On Web, first poll during user activation and grant read/write access in the
+/// browser picker. A subsequent operation can still fail if permission changes.
+pub async fn pick_directory_for_edit(
+    mut options: FilePickerOptions,
+) -> Result<Option<LocationHandle>> {
+    options.directories = true;
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        options.validate()?;
+        solor_io::web::pick_directory_for_edit().await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        pick_directory(options).await
     }
 }
 

@@ -14,6 +14,18 @@ export function storageCanWrite() {
         && typeof globalThis.FileSystemFileHandle?.prototype.createWritable === "function";
 }
 
+export async function pickDirectoryForEdit() {
+    if (typeof window.showDirectoryPicker !== "function" || !storageCanWrite()) {
+        throw new DOMException("Browser writable directory selection is unavailable", "NotSupportedError");
+    }
+    try {
+        return await window.showDirectoryPicker({ mode: "readwrite" });
+    } catch (error) {
+        if (error.name === "AbortError") return null;
+        throw error;
+    }
+}
+
 function lockManager() {
     if (!storageCanMutate()) {
         throw new DOMException("Browser storage mutations require Web Locks", "NotSupportedError");
@@ -41,6 +53,11 @@ export async function deleteStorageFile(directory, name, key) {
         await directory.getFileHandle(name);
         await directory.removeEntry(name);
     });
+}
+
+export function prepareSelectedFile(directory, name, key, create) {
+    if (!create) return directory.getFileHandle(name);
+    return lockManager().request(key, () => directory.getFileHandle(name, { create: true }));
 }
 
 export async function openStorageWriter(directory, name, key, append, existingOnly, signal) {

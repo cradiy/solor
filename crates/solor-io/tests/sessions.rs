@@ -362,3 +362,34 @@ fn outputs_close_explicitly_and_abort_on_failure_or_drop() {
         ));
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[test]
+fn file_bookmark_preserves_access_and_requires_a_file() {
+    pollster::block_on(async {
+        let temp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let path = {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+            temp.path().join(OsStr::from_bytes(b"file-\xff"))
+        };
+        #[cfg(windows)]
+        let path = temp.path().join("file");
+        std::fs::write(&path, b"contents").unwrap();
+        let file = solor_io::FileHandle::from_path_with_executor(&path, executor(), false);
+        let bookmark = file.persist().await.unwrap();
+        let fs = solor_io::FileSystem::current("solor.io.test").unwrap();
+        fs.release_file(&bookmark).await.unwrap();
+        let restored = fs.restore_file(&bookmark).await.unwrap();
+        assert_eq!(restored.path(), Some(path.as_path()));
+        assert!(!restored.can_write());
+        assert_eq!(restored.read().await.unwrap(), b"contents");
+
+        std::fs::remove_file(path).unwrap();
+        let error = fs.restore_file(&bookmark).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    });
+}

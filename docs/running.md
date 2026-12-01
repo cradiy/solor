@@ -219,15 +219,21 @@ selects a registered family uses byte-backed shaping, including custom OpenType
 features. Its glyph fallbacks come from the byte-backed collection. Paragraphs
 that use browser fonts use the browser's font matching and fallbacks.
 
-To make embedded bytes available as a browser font, await
-`solor_platform::register_web_font` before mounting. This makes the family
-available to the page and to browser-shaped paragraphs' `.font_fallbacks(...)`.
+To make embedded bytes available to both shaping paths, await
+`solor_platform::register_font(&mut fonts, bytes)` before creating the UI.
+It registers the bytes in the collection and, on Web, loads a regular face
+into the document for browser-shaped paragraphs' `.font_fallbacks(...)`.
 Load CSS web fonts before mounting the view.
 
 Use `solor_platform::pick_files` and `on_drop_files` to receive the same
 file handle type on desktop and Web. Use `solor_platform::pick_directory`
-to list and open files relative to a user-selected directory. Browser
-handles are read-only and have no local path. See [File I/O](file-io.md).
+to list and open files relative to a user-selected directory. Use
+`pick_file_for_edit`, `pick_directory_for_edit`, or `pick_save_file` when
+the application needs a writable selection. See [File I/O](file-io.md).
+
+On Web, `WindowHandle::state` reports whether the document is visible and
+focused and whether it has a Fullscreen API element. Subscribe with
+`observe_state` to follow changes. Browser window maximization is unavailable.
 
 With Solor's `network` feature, `solor build web` and `solor run web` package
 a decoder for remote images. The first remote image starts a Web Worker and

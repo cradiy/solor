@@ -107,10 +107,14 @@ can save, read on load, and delete a sample in app data using this API.
 
 `persist` and `restore_location` can save and validate a native directory
 bookmark. The bookmark retains an absolute path, and each access still requires
-filesystem permissions. `FileBookmark` and provider directory bookmarks carry
-opaque, serializable references for providers with persistent access. A provider
-must explicitly support `persist`, restore and release. Release concerns access
-rights, and the stored data is not a copy of the file.
+filesystem permissions. File bookmarks carry opaque, serializable references.
+Use `file.persist().await` to obtain a bookmark and store it in application
+settings. Use `FileSystem::current(app_id)?.restore_file(&bookmark).await` to
+reopen it. Native bookmarks retain the absolute path and the handle's access
+mode. On Web, writable selections store the browser file handle in IndexedDB.
+Restore from a user action so the browser can request permission when needed.
+Clearing site data discards stored handles. `release_file` removes the browser
+bookmark record without deleting the file or closing open handles.
 
 ## Workers and cancellation
 
@@ -127,7 +131,7 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | Target | Storage support |
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
-| Browser | Origin-private app storage, read-only file and directory import, and writable file selection where available |
+| Browser | Origin-private app storage, read-only imports, writable file and directory selection, and file bookmarks where available |
 
 On the browser, poll the picker during user activation. Handles and readers keep
 the object URL for imported files alive. File operations use the creating
@@ -168,8 +172,19 @@ Each read of an editable browser file takes a fresh snapshot. Writes publish
 on `close`. Browser support for exclusive writers enables append and rejects a
 competing writer with `ErrorKind::WouldBlock`. Append returns
 `ErrorKind::Unsupported` without changing the file where exclusive writers
-are unavailable. The handle gives access to the file's contents and does not
-expose a native path. Solor does not persist the handle across reloads.
+are unavailable. The handle gives access to the file's contents.
+
+Use `pick_directory_for_edit(FilePickerOptions::folders())` to select a
+directory with read/write access. Its `LocationHandle` supports listing,
+creating subdirectories and files, opening files for editing, and deleting
+files through their handles. `create_file` refuses to replace an existing
+entry. The browser must support writable directory selection and Web Locks.
+
+Use `pick_save_file("report.txt")` to choose a destination for Save As.
+It returns a reusable `FileHandle`, or `None` if the picker is cancelled.
+Open a writer and close it to publish the contents. The browser picker can
+create or truncate the destination during selection, so prepare the data
+before invoking it. Browsers without a save picker return `ErrorKind::Unsupported`.
 
 Gallery lists files in a selected folder recursively and preserves their
 relative paths in the exported list. The summary reads the first selected

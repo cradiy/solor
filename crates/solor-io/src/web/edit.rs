@@ -1,11 +1,12 @@
 use super::{
-    BrowserResource,
+    BrowserResource, bookmark,
     directory::{invalid_data, snapshot, storage_error},
     file::{metadata, snapshot_reader},
     writer::open_writer,
 };
 use crate::{
-    FileHandle, FileMetadata, FileReader, FileWriter, PlatformFile, WriteMode, WriteOptions,
+    FileBookmark, FileHandle, FileMetadata, FileReader, FileWriter, PlatformFile, WriteMode,
+    WriteOptions,
 };
 use anyhow::{Context as _, Result};
 use futures::future::LocalBoxFuture;
@@ -19,6 +20,8 @@ use web_sys::{AbortSignal, FileSystemFileHandle};
 extern "C" {
     #[wasm_bindgen(js_name = pickFileForEdit)]
     fn pick_file(filters: &Array) -> Promise;
+    #[wasm_bindgen(js_name = pickSaveFile)]
+    fn pick_save(suggested_name: &str) -> Promise;
     #[wasm_bindgen(js_name = openPickedWriter)]
     fn open_picked_writer(
         file: &FileSystemFileHandle,
@@ -43,7 +46,16 @@ pub async fn pick_file_for_edit(filters: &[(String, Vec<String>)]) -> Result<Opt
             JsValue::from(pair)
         })
         .collect();
-    let picked = JsFuture::from(pick_file(&filters)).await.map_err(|err| {
+    picked_file(pick_file(&filters)).await
+}
+
+/// Chooses a browser save destination. First poll during user activation.
+pub async fn pick_save_file(suggested_name: &str) -> Result<Option<FileHandle>> {
+    picked_file(pick_save(suggested_name)).await
+}
+
+async fn picked_file(pending: Promise) -> Result<Option<FileHandle>> {
+    let picked = JsFuture::from(pending).await.map_err(|err| {
         if err.is_instance_of::<js_sys::TypeError>() {
             std::io::Error::new(
                 ErrorKind::InvalidInput,
@@ -59,10 +71,14 @@ pub async fn pick_file_for_edit(filters: &[(String, Vec<String>)]) -> Result<Opt
     let handle: FileSystemFileHandle = picked
         .dyn_into()
         .map_err(|_| invalid_data("expected a browser file handle"))?;
-    Ok(Some(FileHandle::new(Arc::new(EditableFile {
+    Ok(Some(editable_file(handle)))
+}
+
+pub(super) fn editable_file(handle: FileSystemFileHandle) -> FileHandle {
+    FileHandle::new(Arc::new(EditableFile {
         name: handle.name(),
         handle: BrowserResource::new(handle),
-    }))))
+    }))
 }
 
 #[derive(Debug)]
@@ -84,6 +100,11 @@ impl PlatformFile for EditableFile {
         true
     }
 
+    fn persist(&self) -> LocalBoxFuture<'static, Result<FileBookmark>> {
+        let handle = self.handle.clone();
+        Box::pin(async move { bookmark::persist_file(local_handle(&handle)?).await })
+    }
+
     fn metadata(&self) -> LocalBoxFuture<'static, Result<FileMetadata>> {
         let handle = self.handle.clone();
         Box::pin(async move { Ok(metadata(&snapshot(&local_handle(&handle)?).await?)) })
@@ -98,12 +119,16 @@ impl PlatformFile for EditableFile {
         let handle = self.handle.clone();
         Box::pin(async move {
             let handle = local_handle(&handle)?;
-            open_writer(|signal| {
-                open_picked_writer(&handle, options.mode == WriteMode::Append, signal)
-            })
-            .await
+            open_editable_writer(&handle, options.mode).await
         })
     }
+}
+
+pub(super) async fn open_editable_writer(
+    handle: &FileSystemFileHandle,
+    mode: WriteMode,
+) -> Result<FileWriter> {
+    open_writer(|signal| open_picked_writer(handle, mode == WriteMode::Append, signal)).await
 }
 
 fn local_handle(resource: &BrowserResource<FileSystemFileHandle>) -> Result<FileSystemFileHandle> {
