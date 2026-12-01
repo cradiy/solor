@@ -107,7 +107,8 @@ a content URI, optional metadata, and sequential reads through `solor-io`.
 One picker can be open at a time. Cancelling returns no selection. Android
 filters using MIME types when it can map every requested extension and
 controls the picker labels and starting location. Use the handle while the
-temporary document grant is valid.
+temporary document grant is valid, or persist the selected document with
+`FileHandle::persist` if the provider offers persistent access.
 
 #### Android distribution builds
 

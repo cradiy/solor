@@ -138,6 +138,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         activity.filePicker.request(token, multiple, extensions)
     }
 
+    fun documentStore(): AndroidDocumentStore = AndroidDocumentStore(activity.applicationContext)
+
     private val clipboard: ClipboardManager
         get() = checkNotNull(activity.getSystemService(ClipboardManager::class.java))
 

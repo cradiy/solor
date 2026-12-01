@@ -25,6 +25,7 @@ internal class FilePicker(private val activity: Activity) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             type = mimeTypes.singleOrNull() ?: "*/*"
             if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
             if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
@@ -59,7 +60,10 @@ internal class FilePicker(private val activity: Activity) {
                 "Android file picker returned no readable document URIs"
             }
             val resolver = activity.applicationContext.contentResolver
-            files.map { AndroidDocument(resolver, it) }.toTypedArray()
+            val flags = data?.flags ?: 0
+            val required = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            val persistableRead = (flags and required) == required
+            files.map { AndroidDocument(resolver, it, persistableRead) }.toTypedArray()
         } catch (error: RuntimeException) {
             Bridge.filePickerResult(picked, null, error.message ?: "Invalid Android file selection")
             return true
@@ -69,8 +73,14 @@ internal class FilePicker(private val activity: Activity) {
     }
 }
 
-internal class AndroidDocument(private val resolver: ContentResolver, private val uri: Uri) {
+internal class AndroidDocument(
+    private val resolver: ContentResolver,
+    private val uri: Uri,
+    private val offeredPersistentRead: Boolean,
+) {
     fun providerUrl(): String = uri.toString()
+
+    fun persistRead() = DocumentGrants.persistRead(resolver, uri, offeredPersistentRead)
 
     fun metadata(): AndroidDocumentMetadata {
         var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotEmpty() } ?: "Document"

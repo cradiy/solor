@@ -74,10 +74,41 @@ pub(super) fn scoped_jni<T>(
     operation: &'static str,
     action: impl FnOnce(&mut JNIEnv<'_>) -> Result<T>,
 ) -> Result<T> {
-    let result = env.with_local_frame(16, action);
+    let result = env.with_local_frame(16, |env| {
+        let result = action(env);
+        if !env.exception_check()? {
+            return result;
+        }
+        let exception = env.exception_occurred()?;
+        env.exception_clear()?;
+        let mut kind = std::io::ErrorKind::Other;
+        for (class, candidate) in [
+            (
+                "java/lang/SecurityException",
+                std::io::ErrorKind::PermissionDenied,
+            ),
+            (
+                "java/io/FileNotFoundException",
+                std::io::ErrorKind::NotFound,
+            ),
+            (
+                "java/lang/UnsupportedOperationException",
+                std::io::ErrorKind::Unsupported,
+            ),
+            (
+                "java/lang/IllegalArgumentException",
+                std::io::ErrorKind::InvalidInput,
+            ),
+        ] {
+            if env.is_instance_of(&exception, class)? {
+                kind = candidate;
+                break;
+            }
+        }
+        Err(std::io::Error::new(kind, "Android rejected the request").into())
+    });
     if env.exception_check()? {
         env.exception_clear()?;
-        anyhow::bail!("{operation}: Android rejected the request");
     }
     result.context(operation)
 }
@@ -169,6 +200,7 @@ extern "system" fn attach(
         })?;
         if let Some(life) = opened {
             services::bind(&life);
+            documents::install_filesystem(env, &view)?;
             load_system_fonts(env, &view)?;
             let entry = ENTRY.get().context("missing Solor Android entry")?;
             let result = entry();

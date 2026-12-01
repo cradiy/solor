@@ -1,4 +1,5 @@
 use super::{bridge::scoped_jni, services};
+mod storage;
 use anyhow::{Context, Result, anyhow, ensure};
 use futures::{channel::oneshot, future::LocalBoxFuture};
 use jni::{
@@ -15,6 +16,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
+pub(super) use storage::install_filesystem;
 
 type Selection = Result<Vec<JavaResource>>;
 
@@ -217,6 +219,18 @@ impl PlatformFile for Document {
 
     fn url(&self) -> Option<&str> {
         Some(&self.url)
+    }
+
+    fn persist(&self) -> LocalBoxFuture<'static, Result<solor_io::FileBookmark>> {
+        let document = self.resource.clone();
+        let bookmark = storage::bookmark(&self.url);
+        IoExecutor::default().run(move || {
+            document.call("retaining Android document access", |env, object| {
+                env.call_method(object, "persistRead", "()V", &[])?;
+                Ok(())
+            })?;
+            Ok(bookmark)
+        })
     }
 
     fn metadata(&self) -> LocalBoxFuture<'static, Result<FileMetadata>> {
