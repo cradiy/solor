@@ -110,6 +110,62 @@ controls the picker labels and starting location. Use the handle while the
 temporary document grant is valid, or persist the selected document with
 `FileHandle::persist` if the provider offers persistent access.
 
+#### App-owned Android code and resources
+
+The selected Cargo package can contain `android/kotlin/` and `android/res/`.
+Gradle compiles the package's Kotlin alongside the Solor host and packages
+its Android resources. The package can configure its launcher and
+permissions in its own `Cargo.toml`.
+
+```toml
+[package.metadata.solor.android]
+icon = "@mipmap/ic_launcher"
+activity = "com.example.app.MainActivity"
+permissions = ["android.permission.INTERNET"]
+```
+
+`icon` can also be a PNG path relative to the package, such as
+`"assets/icon.png"`. Resource references can use adaptive launcher icons in
+`android/res/mipmap-anydpi-v26/`. Permissions go into the application
+Manifest. A permission can include an API ceiling, for example
+`{ name = "android.permission.READ_EXTERNAL_STORAGE", max-sdk = 28 }`.
+Request runtime permissions when the user invokes the corresponding
+capability.
+
+An app can add native behaviors in an Activity subclass. Keep the superclass
+lifecycle calls so Solor can mount and release the Rust window.
+
+```kotlin
+package com.example.app
+
+import android.view.HapticFeedbackConstants
+import dev.solor.android.SolorActivity
+
+class MainActivity : SolorActivity() {
+    fun hapticTick(): Boolean =
+        window.decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+}
+```
+
+Call the application-owned method through the Activity's JNI context on the
+Solor UI thread.
+
+```rust
+#[cfg(target_os = "android")]
+fn haptic_tick() -> anyhow::Result<bool> {
+    solor_platform::android::with_activity(|env, activity| {
+        Ok(env.call_method(activity, "hapticTick", "()Z", &[])?.z()?)
+    })
+}
+```
+
+For Kotlin-to-Rust callbacks, declare an `external` method on an
+application-owned Kotlin class and register its Rust implementation with
+JNI inside `with_activity` before Kotlin invokes it. JNI local references
+belong to the callback passed to `with_activity`.
+An ordinary Cargo package can omit the Android configuration and source
+directories to use the default host.
+
 #### Android distribution builds
 
 ```sh

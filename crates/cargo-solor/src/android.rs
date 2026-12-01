@@ -1,3 +1,4 @@
+mod app_config;
 mod build;
 mod manifest;
 mod signing;
@@ -423,6 +424,7 @@ pub(crate) fn export_app(
     metadata: &cargo_metadata::Metadata,
 ) -> Result<()> {
     validate_app(&options.app)?;
+    let app_config = app_config::AppConfig::read(choice.package)?;
     let tools = Tools::discover();
     let mut abis = options.abi.clone();
     if abis.is_empty() {
@@ -446,7 +448,14 @@ pub(crate) fn export_app(
         app: &options.app,
         signing: signing.as_ref(),
     };
-    let artifact = build::build(&tools, &options.options, choice, packaging, metadata)?;
+    let artifact = build::build(
+        &tools,
+        &options.options,
+        choice,
+        packaging,
+        metadata,
+        app_config,
+    )?;
     let output = if let Some(dir) = &options.out_dir {
         std::fs::create_dir_all(dir)?;
         let file = dir.join(&artifact.file_name);
@@ -480,6 +489,7 @@ pub(crate) fn run_app(
         "Android run currently uses debug APKs; omit --release"
     );
     validate_app(&options.android)?;
+    let app_config = app_config::AppConfig::read(choice.package)?;
     let tools = Tools::discover();
     let adb = tools.adb()?;
     let devices = attached(adb, probe_deadline())?;
@@ -517,7 +527,14 @@ pub(crate) fn run_app(
         app: &options.android,
         signing: None,
     };
-    let apk = build::build(&tools, &options.build, choice, packaging, metadata)?;
+    let apk = build::build(
+        &tools,
+        &options.build,
+        choice,
+        packaging,
+        metadata,
+        app_config,
+    )?;
     let mut install = Command::new(adb);
     install
         .args(["-s", &serial, "install", "-r"])
@@ -527,7 +544,7 @@ pub(crate) fn run_app(
         status.success(),
         "Android APK installation failed ({status})"
     );
-    let component = format!("{}/dev.solor.android.SolorActivity", apk.application_id);
+    let component = format!("'{}/{}'", apk.application_id, apk.activity);
     let reply = output(
         Command::new(adb).args([
             "-s", &serial, "shell", "am", "start", "-W", "-n", &component,

@@ -1,0 +1,202 @@
+use super::{build::property, manifest::write_changed};
+use anyhow::{Context, Result, ensure};
+use cargo_metadata::Package;
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const DEFAULT_ACTIVITY: &str = "dev.solor.android.SolorActivity";
+const PNG_ICON: &str = "@mipmap/solor_app_icon";
+
+pub(super) struct AppConfig {
+    root: PathBuf,
+    pub(super) activity: String,
+    icon: Option<Icon>,
+    permissions: BTreeMap<String, Option<i32>>,
+}
+
+enum Icon {
+    Resource(String),
+    Png(Vec<u8>),
+}
+
+impl AppConfig {
+    pub(super) fn read(package: &Package) -> Result<Self> {
+        let root = package
+            .manifest_path
+            .as_std_path()
+            .parent()
+            .context("Android package has no source directory")?;
+        let mut app = Self {
+            root: root.into(),
+            activity: DEFAULT_ACTIVITY.into(),
+            icon: None,
+            permissions: BTreeMap::new(),
+        };
+        let Some(config) = package
+            .metadata
+            .get("solor")
+            .and_then(|metadata| metadata.get("android"))
+        else {
+            return Ok(app);
+        };
+        let fields = config
+            .as_object()
+            .context("package.metadata.solor.android must be a table")?;
+        for (key, value) in fields {
+            match key.as_str() {
+                "activity" => {
+                    let activity = value
+                        .as_str()
+                        .context("Android activity must be a class name")?;
+                    ensure!(
+                        qualified_name(activity),
+                        "Android activity must be a fully qualified class name"
+                    );
+                    app.activity = activity.into();
+                }
+                "icon" => {
+                    let icon = value
+                        .as_str()
+                        .context("Android icon must be a PNG path or resource reference")?;
+                    app.icon = Some(if let Some(reference) = icon.strip_prefix('@') {
+                        let (kind, name) = reference
+                            .split_once('/')
+                            .context("invalid Android icon resource reference")?;
+                        let kind = kind.rsplit(':').next().unwrap_or(kind);
+                        ensure!(
+                            matches!(kind, "mipmap" | "drawable") && !name.is_empty(),
+                            "Android icon must reference a mipmap or drawable resource"
+                        );
+                        Icon::Resource(icon.into())
+                    } else {
+                        let path = root.join(icon);
+                        let bytes = fs::read(&path).with_context(|| {
+                            format!("reading Android launcher icon {}", path.display())
+                        })?;
+                        ensure!(
+                            bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                            "Android launcher icon {} is not a PNG",
+                            path.display()
+                        );
+                        Icon::Png(bytes)
+                    });
+                }
+                "permissions" => {
+                    let permissions = value
+                        .as_array()
+                        .context("Android permissions must be an array")?;
+                    for permission in permissions {
+                        let (name, max_sdk) = if let Some(name) = permission.as_str() {
+                            (name, None)
+                        } else {
+                            let fields = permission
+                                .as_object()
+                                .context("Android permissions require a name or a table")?;
+                            ensure!(
+                                fields
+                                    .keys()
+                                    .all(|key| matches!(key.as_str(), "name" | "max-sdk")),
+                                "Android permission tables accept name and max-sdk"
+                            );
+                            let name = fields
+                                .get("name")
+                                .and_then(|value| value.as_str())
+                                .context("Android permission requires a name")?;
+                            let max_sdk = fields.get("max-sdk").map(|value| {
+                                value.as_i64().and_then(|level| i32::try_from(level).ok()).filter(|level| *level > 0)
+                                    .context("Android permission max-sdk must be a positive API level")
+                            }).transpose()?;
+                            (name, max_sdk)
+                        };
+                        ensure!(
+                            qualified_name(name),
+                            "invalid Android permission name {name:?}"
+                        );
+                        let previous = app.permissions.insert(name.into(), max_sdk);
+                        ensure!(
+                            previous.is_none_or(|previous| previous == max_sdk),
+                            "conflicting declarations for Android permission {name}"
+                        );
+                    }
+                }
+                _ => anyhow::bail!("unknown Solor Android setting {key:?}"),
+            }
+        }
+        Ok(app)
+    }
+
+    pub(super) fn configure(&self, project: &Path, gradle: &mut Command) -> Result<()> {
+        gradle.arg(format!("-PsolorActivity={}", self.activity));
+        for (directory, key) in [
+            ("android/kotlin", "solorAppKotlin"),
+            ("android/res", "solorAppResources"),
+        ] {
+            let path = self.root.join(directory);
+            if path.is_dir() {
+                property(gradle, key, &path);
+            }
+        }
+        let generated = project.join("solor-app");
+        let icon = match &self.icon {
+            Some(Icon::Png(bytes)) => {
+                let resources = generated.join("res");
+                let mipmap = resources.join("mipmap-nodpi");
+                fs::create_dir_all(&mipmap)?;
+                write_changed(&mipmap.join("solor_app_icon.png"), bytes)?;
+                property(gradle, "solorIconResources", &resources);
+                Some(PNG_ICON)
+            }
+            Some(Icon::Resource(resource)) => Some(resource.as_str()),
+            None => None,
+        };
+        if icon.is_some() || !self.permissions.is_empty() {
+            fs::create_dir_all(&generated)?;
+            let overlay = generated.join("AndroidManifest.xml");
+            write_changed(&overlay, self.manifest_overlay(icon)?.as_bytes())?;
+            property(gradle, "solorAppManifest", &overlay);
+        }
+        Ok(())
+    }
+
+    fn manifest_overlay(&self, icon: Option<&str>) -> Result<String> {
+        let mut xml = String::from(
+            "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
+        );
+        for (name, max_sdk) in &self.permissions {
+            write!(xml, "    <uses-permission android:name=\"{name}\"")?;
+            if let Some(max_sdk) = max_sdk {
+                write!(xml, " android:maxSdkVersion=\"{max_sdk}\"")?;
+            }
+            xml.push_str(" />\n");
+        }
+        if let Some(icon) = icon {
+            let icon = icon
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+                .replace('<', "&lt;");
+            writeln!(xml, "    <application android:icon=\"{icon}\" />")?;
+        }
+        xml.push_str("</manifest>\n");
+        Ok(xml)
+    }
+}
+
+fn qualified_name(value: &str) -> bool {
+    value.contains('.')
+        && value.split('.').all(|part| {
+            let mut characters = part.chars();
+            characters
+                .next()
+                .is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | '$'))
+                && characters.all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+        })
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/android_app_config.rs"]
+mod tests;

@@ -43,7 +43,7 @@ internal object Bridge {
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<AndroidDocument>?, error: String?)
 }
 
-class SolorActivity : Activity() {
+open class SolorActivity : Activity() {
     private lateinit var view: SolorView
     internal val filePicker = FilePicker(this)
 
@@ -133,6 +133,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun updateTitle(title: String) { activity.title = title }
+
+    fun hostActivity(): SolorActivity = activity
 
     fun requestFiles(token: Long, multiple: Boolean, extensions: Array<String>) {
         activity.filePicker.request(token, multiple, extensions)

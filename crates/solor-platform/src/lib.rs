@@ -13,6 +13,12 @@ pub use logging::init_logging;
 pub use solor_android as __android;
 pub use solor_macros::main;
 
+/// Access to application-owned Android APIs and callbacks.
+#[cfg(target_os = "android")]
+pub mod android {
+    pub use solor_android::{jni, with_activity};
+}
+
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(

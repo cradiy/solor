@@ -1,6 +1,9 @@
 use super::WindowLife;
 use anyhow::{Context, Result, ensure};
-use jni::objects::{JString, JValue};
+use jni::{
+    JNIEnv,
+    objects::{JObject, JString, JValue},
+};
 use solor::clipboard::{ClipboardRead, PlatformClipboard};
 use std::{
     cell::RefCell,
@@ -32,6 +35,29 @@ fn find_window(window: Weak<WindowLife>) -> Result<Rc<WindowLife>> {
 
 pub(super) fn current_window() -> Result<Rc<WindowLife>> {
     find_window(WINDOW.with_borrow(Weak::clone))
+}
+
+/// Calls an Android API with the current Activity on the Solor UI thread.
+///
+/// The object is the application's actual Activity instance, including a configured
+/// subclass. JNI local references are valid during the callback.
+pub fn with_activity<T>(
+    action: impl for<'local> FnOnce(&mut JNIEnv<'local>, &JObject<'local>) -> Result<T>,
+) -> Result<T> {
+    let window = current_window()?;
+    window
+        .wake
+        .with_view("calling Android Activity", |env, view| {
+            let activity = env
+                .call_method(
+                    view,
+                    "hostActivity",
+                    "()Ldev/solor/android/SolorActivity;",
+                    &[],
+                )?
+                .l()?;
+            action(env, &activity)
+        })
 }
 
 /// Asks Android to open a URL with an installed handler.

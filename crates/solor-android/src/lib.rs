@@ -23,7 +23,7 @@ use std::{
 
 pub use bridge::{initialize, jni};
 pub use documents::pick_files;
-pub use services::open_url;
+pub use services::{open_url, with_activity};
 
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local, reason = "Android TLS expansion creates additional non-const initializers")]

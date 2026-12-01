@@ -1,5 +1,6 @@
 use super::{
-    KEY_PASSWORD, STORE_PASSWORD, Tools, manifest, signing::Signing, toolchain, tools::executable,
+    KEY_PASSWORD, STORE_PASSWORD, Tools, app_config::AppConfig, manifest, signing::Signing,
+    toolchain, tools::executable,
 };
 use crate::{AndroidAppOptions, BuildOptions, Choice, Project};
 use anyhow::{Context, Result, ensure};
@@ -87,6 +88,7 @@ pub(super) struct Packaging<'a> {
 pub(super) struct Artifact {
     pub(super) path: PathBuf,
     pub(super) application_id: String,
+    pub(super) activity: String,
     pub(super) file_name: String,
     _lock: File,
 }
@@ -97,6 +99,7 @@ pub(super) fn build(
     choice: Choice<'_>,
     packaging: Packaging<'_>,
     metadata: &Metadata,
+    app_config: AppConfig,
 ) -> Result<Artifact> {
     let mut hosts = packaging
         .abis
@@ -192,6 +195,7 @@ pub(super) fn build(
     property(&mut command, "solorHost", &host);
     property(&mut command, "solorLibraries", &libraries);
     property(&mut command, "solorNdk", &ndk);
+    app_config.configure(&project, &mut command)?;
     let app_name = packaging
         .app
         .app_name
@@ -242,6 +246,7 @@ pub(super) fn build(
     Ok(Artifact {
         path,
         application_id,
+        activity: app_config.activity,
         file_name,
         _lock: lock,
     })
@@ -421,7 +426,7 @@ fn application_id(
     )
 }
 
-fn property(command: &mut Command, key: &str, path: &Path) {
+pub(super) fn property(command: &mut Command, key: &str, path: &Path) {
     let mut argument = std::ffi::OsString::from(format!("-P{key}="));
     argument.push(path);
     command.arg(argument);
