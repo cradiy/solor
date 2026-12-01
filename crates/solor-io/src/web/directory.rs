@@ -288,6 +288,7 @@ pub(super) fn storage_error(error: JsValue, mismatch: ErrorKind) -> io::Error {
         Some("AlreadyExistsError") => ErrorKind::AlreadyExists,
         Some("NotSupportedError") => ErrorKind::Unsupported,
         Some("QuotaExceededError") => ErrorKind::StorageFull,
+        Some("NoModificationAllowedError") => ErrorKind::WouldBlock,
         _ => ErrorKind::Other,
     };
     io::Error::new(kind, format!("browser filesystem: {error:?}"))

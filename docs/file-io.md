@@ -127,10 +127,10 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | Target | Storage support |
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
-| Browser | Origin-private app storage and read-only file and directory selection |
+| Browser | Origin-private app storage, read-only file and directory import, and writable file selection where available |
 
 On the browser, poll the picker during user activation. Handles and readers keep
-the object URL for selected files alive. File operations use the creating
+the object URL for imported files alive. File operations use the creating
 browser thread. Keep an origin-private file's relative path to reopen it.
 Private storage handles expose no native paths, object URLs, or persistent grants.
 
@@ -141,6 +141,35 @@ read-only directory handles, including empty subdirectories, through
 `showDirectoryPicker`. When that API is unavailable, the browser file input
 supplies a snapshot of files with relative paths. Empty subdirectories are
 omitted from that snapshot. Browser handles have no native path.
+
+Use `pick_file_for_edit` when saving changes to the original file.
+
+```rust,ignore
+use solor_io::WriteOptions;
+use solor_platform::{FilePickerOptions, pick_file_for_edit};
+
+let options = FilePickerOptions::files().filter("Text files", ["txt", "md"]);
+if let Some(file) = pick_file_for_edit(options).await? {
+    let contents = file.read().await?;
+    let edited = edit_document(contents)?;
+    let mut writer = file.open_write(WriteOptions::atomic_replace()).await?;
+    writer.write_all(&edited).await?;
+    writer.close().await?;
+}
+```
+
+On Web, `pick_file_for_edit` uses `showOpenFilePicker` and requests read/write
+permission for the selected file. Cancelling returns `None`. A denied grant
+returns `ErrorKind::PermissionDenied`, and browsers without writable selection
+return `ErrorKind::Unsupported`. Directory selection and file imports use their
+own picker calls.
+
+Each read of an editable browser file takes a fresh snapshot. Writes publish
+on `close`. Browser support for exclusive writers enables append and rejects a
+competing writer with `ErrorKind::WouldBlock`. Append returns
+`ErrorKind::Unsupported` without changing the file where exclusive writers
+are unavailable. The handle gives access to the file's contents and does not
+expose a native path. Solor does not persist the handle across reloads.
 
 Gallery lists files in a selected folder recursively and preserves their
 relative paths in the exported list. The summary reads the first selected

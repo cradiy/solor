@@ -2,11 +2,12 @@ use super::{
     BrowserResource,
     directory::{directory_at, invalid_data, list_directory, snapshot, storage_error},
     file::{metadata, snapshot_reader},
+    writer::open_writer,
 };
 use crate::{
     CreateOptions, DirectoryEntry, FileHandle, FileMetadata, FileReader, FileSystem, FileWriter,
-    LocationHandle, PlatformFile, PlatformLocation, PlatformLocations, PlatformWriter,
-    SystemLocation, WriteMode, WriteOptions, session::CHUNK_SIZE, unsupported,
+    LocationHandle, PlatformFile, PlatformLocation, PlatformLocations, SystemLocation, WriteMode,
+    WriteOptions, unsupported,
 };
 use anyhow::{Context as _, Result};
 use futures::future::LocalBoxFuture;
@@ -18,10 +19,7 @@ use std::{
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{
-    AbortController, AbortSignal, FileSystemDirectoryHandle, FileSystemFileHandle,
-    FileSystemWritableFileStream,
-};
+use web_sys::{AbortSignal, FileSystemDirectoryHandle, FileSystemFileHandle};
 
 #[wasm_bindgen(module = "/src/web/storage.js")]
 extern "C" {
@@ -255,70 +253,19 @@ impl PlatformFile for StorageFile {
                 ));
             }
             let parent = file.parent(false).await?;
-            let cancel = CancelOnDrop(
-                AbortController::new().map_err(|err| storage_error(err, ErrorKind::Other))?,
-            );
-            let stream = browser_result(open_storage_writer(
-                &parent,
-                file.name_str()?,
-                &file.key,
-                options.mode == WriteMode::Append,
-                options.mode == WriteMode::AtomicReplace,
-                &cancel.0.signal(),
-            ))
-            .await?
-            .dyn_into::<FileSystemWritableFileStream>()
-            .map_err(|_| invalid_data("expected a browser writable file stream"))?;
-            Ok(FileWriter::new(StorageWriter(BrowserResource::new((
-                stream, cancel,
-            )))))
+            let name = file.name_str()?;
+            open_writer(|signal| {
+                open_storage_writer(
+                    &parent,
+                    name,
+                    &file.key,
+                    options.mode == WriteMode::Append,
+                    options.mode == WriteMode::AtomicReplace,
+                    signal,
+                )
+            })
+            .await
         })
-    }
-}
-
-struct CancelOnDrop(AbortController);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-struct StorageWriter(BrowserResource<(FileSystemWritableFileStream, CancelOnDrop)>);
-
-impl StorageWriter {
-    fn stream(&self) -> Result<FileSystemWritableFileStream> {
-        self.0
-            .with(|(stream, _)| stream.clone())
-            .context("browser writer must be accessed on its owning thread")
-    }
-}
-
-impl PlatformWriter for StorageWriter {
-    fn write_all<'a>(&'a mut self, bytes: &'a [u8]) -> LocalBoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            let stream = self.stream()?;
-            for chunk in bytes.chunks(CHUNK_SIZE) {
-                let pending = stream
-                    .write_with_js_u8_array(&js_sys::Uint8Array::from(chunk))
-                    .map_err(|err| storage_error(err, ErrorKind::Other))?;
-                browser_result(pending).await?;
-            }
-            Ok(())
-        })
-    }
-
-    fn flush(&mut self) -> LocalBoxFuture<'_, Result<()>> {
-        // Each write waits for the staging stream; only close publishes it.
-        Box::pin(async { Ok(()) })
-    }
-
-    fn close(&mut self) -> LocalBoxFuture<'_, Result<()>> {
-        Box::pin(async move { browser_result(self.stream()?.close()).await.map(drop) })
-    }
-
-    fn abort(&mut self) -> LocalBoxFuture<'_, Result<()>> {
-        Box::pin(async move { browser_result(self.stream()?.abort()).await.map(drop) })
     }
 }
 

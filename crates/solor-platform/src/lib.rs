@@ -63,6 +63,28 @@ pub async fn pick_file(options: FilePickerOptions) -> Result<Option<FileHandle>>
     Ok(select_file_handles(options, false).await?.pop())
 }
 
+/// Chooses an existing file for in-place editing. Cancelling returns `None`.
+///
+/// On Web, first poll during user activation. The browser must support
+/// writable file selection and grant write access. A later save can still fail.
+pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<FileHandle>> {
+    anyhow::ensure!(!options.directories, "editing requires a file picker");
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        options.validate()?;
+        let filters = options
+            .filters
+            .into_iter()
+            .map(|filter| (filter.name, filter.extensions))
+            .collect::<Vec<_>>();
+        solor_io::web::pick_file_for_edit(&filters).await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        pick_file(options).await
+    }
+}
+
 /// Chooses files as handles. Cancelling returns an empty list.
 pub async fn pick_files(options: FilePickerOptions) -> Result<Vec<FileHandle>> {
     select_file_handles(options, true).await

@@ -2,6 +2,7 @@
 
 mod directory;
 mod download;
+mod edit;
 #[cfg(feature = "web-fetch")]
 mod fetch;
 mod file;
@@ -10,11 +11,13 @@ mod pages;
 mod picker;
 mod resource;
 mod storage;
+mod writer;
 
 pub(crate) use storage::app_storage;
 
 pub use directory::pick_directory;
 pub use download::download_file;
+pub use edit::pick_file_for_edit;
 #[cfg(feature = "web-fetch")]
 pub use fetch::fetch_bytes;
 pub use file::selected_file;
