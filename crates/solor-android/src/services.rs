@@ -1,0 +1,104 @@
+use super::WindowLife;
+use anyhow::{Context, Result, ensure};
+use jni::objects::{JString, JValue};
+use solor::clipboard::{ClipboardRead, PlatformClipboard};
+use std::{
+    cell::RefCell,
+    future::ready,
+    io::{Error, ErrorKind},
+    rc::{Rc, Weak},
+};
+
+thread_local! {
+    // Host calls can run while the Android event loop has borrowed the mounted UI.
+    #[allow(clippy::missing_const_for_thread_local, reason = "Android TLS expansion creates additional non-const initializers")]
+    static WINDOW: RefCell<Weak<WindowLife>> = const { RefCell::new(Weak::new()) };
+}
+
+pub(super) fn bind(window: &Rc<WindowLife>) {
+    WINDOW.with_borrow_mut(|current| *current = Rc::downgrade(window));
+}
+
+pub(super) fn unbind() {
+    WINDOW.with_borrow_mut(|current| *current = Weak::new());
+}
+
+fn find_window(window: Weak<WindowLife>) -> Result<Rc<WindowLife>> {
+    window
+        .upgrade()
+        .filter(|window| window.open.get())
+        .context("Android system services require an open Solor window on the UI thread")
+}
+
+/// Asks Android to open a URL with an installed handler.
+pub fn open_url(url: &str) -> Result<()> {
+    let window = find_window(WINDOW.with_borrow(Weak::clone))?;
+    let opened = window.wake.with_view("opening Android URL", |env, view| {
+        let url = env.new_string(url)?;
+        Ok(env
+            .call_method(
+                view,
+                "openUrl",
+                "(Ljava/lang/String;)Z",
+                &[JValue::Object(&url)],
+            )?
+            .z()?)
+    })?;
+    if !opened {
+        return Err(Error::new(
+            ErrorKind::NotFound,
+            "no installed Android app can open the URL",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub(super) struct ActivityClipboard(pub(super) Weak<WindowLife>);
+
+impl PlatformClipboard for ActivityClipboard {
+    fn write_text(&self, text: String) -> Result<()> {
+        let window = find_window(self.0.clone())?;
+        window
+            .wake
+            .with_view("writing Android clipboard", |env, view| {
+                let text = env.new_string(text)?;
+                env.call_method(
+                    view,
+                    "writeClipboard",
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&text)],
+                )?;
+                Ok(())
+            })
+    }
+
+    fn read_text(&self, max_bytes: Option<usize>) -> Result<ClipboardRead> {
+        let window = find_window(self.0.clone())?;
+        let text = window
+            .wake
+            .with_view("reading Android clipboard", |env, view| {
+                let value = env
+                    .call_method(view, "readClipboard", "()Ljava/lang/String;", &[])?
+                    .l()?;
+                if value.is_null() {
+                    return Ok(None);
+                }
+                if let Some(limit) = max_bytes {
+                    // The UTF-16 length is a lower bound on the UTF-8 byte count.
+                    let length = env.call_method(&value, "length", "()I", &[])?.i()?;
+                    ensure!(
+                        (length as usize) <= limit,
+                        "clipboard text exceeds {limit} bytes"
+                    );
+                }
+                let value = JString::from(value);
+                let text = String::from(env.get_string(&value)?);
+                if let Some(limit) = max_bytes {
+                    ensure!(text.len() <= limit, "clipboard text exceeds {limit} bytes");
+                }
+                Ok((!text.is_empty()).then_some(text))
+            })?;
+        Ok(Box::pin(ready(Ok(text))))
+    }
+}

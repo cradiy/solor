@@ -2,6 +2,7 @@
 #![cfg(target_os = "android")]
 
 mod bridge;
+mod services;
 mod surface;
 
 use anyhow::{Context, Result, ensure};
@@ -20,6 +21,7 @@ use std::{
 };
 
 pub use bridge::{initialize, jni};
+pub use services::open_url;
 
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local, reason = "Android TLS expansion creates additional non-const initializers")]
@@ -92,7 +94,7 @@ impl PlatformWindow for WindowLife {
 /// Mounts the single rooted view for the current Android Activity.
 pub fn run_window<R: Render>(
     options: WindowOptions<'_>,
-    ui: Ui,
+    mut ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
 ) -> Result<()> {
     let life = SESSION
@@ -101,6 +103,7 @@ pub fn run_window<R: Render>(
     life.wake
         .title(options.title)
         .context("setting Android Activity title")?;
+    ui.set_clipboard(Rc::new(services::ActivityClipboard(Rc::downgrade(&life))));
     let platform: Rc<dyn PlatformWindow> = life.clone();
     let view = CpuWindow::with_renderer(
         ui,

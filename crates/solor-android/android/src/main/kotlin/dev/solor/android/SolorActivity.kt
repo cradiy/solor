@@ -1,11 +1,16 @@
 package dev.solor.android
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
 import android.graphics.text.TextRunShaper
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -119,6 +124,32 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun updateTitle(title: String) { activity.title = title }
+
+    private val clipboard: ClipboardManager
+        get() = checkNotNull(activity.getSystemService(ClipboardManager::class.java))
+
+    fun readClipboard(): String? {
+        val clip = clipboard.primaryClip ?: return null
+        for (index in 0 until clip.itemCount) {
+            val text = clip.getItemAt(index).text
+            if (!text.isNullOrEmpty()) return text.toString()
+        }
+        return null
+    }
+
+    fun writeClipboard(text: String) {
+        clipboard.setPrimaryClip(ClipData.newPlainText(null, text))
+    }
+
+    fun openUrl(url: String): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+        return try {
+            activity.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
 
     fun systemFontFiles(): Array<String> {
         if (Build.VERSION.SDK_INT < 29) return emptyArray()

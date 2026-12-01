@@ -96,6 +96,11 @@ versions resolve the default from the legacy system font configuration when
 available. Solor's text engine selects fallback glyphs from the available
 fonts.
 
+Use [the clipboard API](component-api.md#clipboard) for plain-text copy and
+paste. Await `solor_platform::open_url` on the UI thread to open an HTTP or
+HTTPS link in the Android app selected by the system. An unavailable handler
+returns an error.
+
 #### Android distribution builds
 
 ```sh

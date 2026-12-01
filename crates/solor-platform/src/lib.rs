@@ -62,8 +62,8 @@ pub fn run_window(options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Resu
     current_platform()?.run_window(options, ui, root)
 }
 
-/// Opens an absolute HTTP or HTTPS URL in the default browser on desktop or
-/// in a new tab on Web. On Web, first poll this future during user activation.
+/// Opens an absolute HTTP or HTTPS URL with the system handler on desktop and
+/// Android, or in a new tab on Web. On Web, first poll during user activation.
 /// Returns an error if the platform rejects the request.
 pub async fn open_url(url: &str) -> Result<()> {
     use std::io::{Error, ErrorKind};

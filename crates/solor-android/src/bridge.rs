@@ -1,6 +1,6 @@
 pub use jni;
 
-use super::{SESSION, Session, WindowLife, elapsed, surface::Surface};
+use super::{SESSION, Session, WindowLife, elapsed, services, surface::Surface};
 use anyhow::{Context, Result, ensure};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
@@ -32,6 +32,20 @@ pub(crate) struct WakeHost {
 }
 
 impl WakeHost {
+    pub(super) fn with_view<T>(
+        &self,
+        operation: &'static str,
+        action: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut env = self.vm.get_env().context(operation)?;
+        let result = env.with_local_frame(8, |env| action(env, self.view.as_obj()));
+        if env.exception_check()? {
+            env.exception_clear()?;
+            anyhow::bail!("{operation}: Android rejected the request");
+        }
+        result.context(operation)
+    }
+
     pub(crate) fn request(&self) {
         if let Ok(mut env) = self.vm.attach_current_thread() {
             let _ = env.call_method(self.view.as_obj(), "wake", "()V", &[]);
@@ -115,7 +129,7 @@ extern "system" fn attach(
 ) {
     call(&mut env, |env| {
         let surface = Surface::new(env, &surface)?;
-        let first = SESSION.with_borrow_mut(|current| {
+        let opened = SESSION.with_borrow_mut(|current| {
             let first = current.is_none();
             if first {
                 *current = Some(Session {
@@ -136,13 +150,12 @@ extern "system" fn attach(
                     animation_origin: None,
                 });
             }
-            current
-                .as_mut()
-                .context("missing Android session")?
-                .attach(surface, width, height, density)?;
-            Ok::<_, anyhow::Error>(first)
+            let session = current.as_mut().context("missing Android session")?;
+            session.attach(surface, width, height, density)?;
+            Ok::<_, anyhow::Error>(first.then(|| session.life.clone()))
         })?;
-        if first {
+        if let Some(life) = opened {
+            services::bind(&life);
             load_system_fonts(env, &view)?;
             let entry = ENTRY.get().context("missing Solor Android entry")?;
             let result = entry();
@@ -199,6 +212,7 @@ extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
 }
 
 extern "system" fn destroy(_: JNIEnv<'_>, _: JClass<'_>) {
+    services::unbind();
     SESSION.with_borrow_mut(|session| {
         session.take();
     });

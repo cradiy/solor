@@ -123,8 +123,9 @@ let copy = div().child(text("Copy")).on_click(move |cx| {
 ```
 
 The returned result reports transfer errors. `read_text()` returns `None`
-when the Web clipboard contains no text or returns an empty string. Use
-`set_text_limit` to bound the UTF-8 payload, with 16 MiB as the default.
+when the host provides no readable text. Android reads the first non-empty
+text item, subject to the system's window-focus policy. Use `set_text_limit`
+to bound the UTF-8 payload, with 16 MiB as the default.
 
 ## Composition
 
