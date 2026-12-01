@@ -1,0 +1,373 @@
+mod tools;
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::Subcommand;
+use std::{
+    io::{self, IsTerminal, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use tools::{Avd, Backend, Tools, emulator_serial, output, probe_deadline};
+const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
+
+#[derive(Subcommand)]
+pub(crate) enum Action {
+    /// List attached devices and configured Android Virtual Devices.
+    Devices,
+    /// Start or reuse an Android Virtual Device and wait for Android to boot.
+    Start {
+        #[arg(value_name = "AVD")]
+        avd: Option<String>,
+        /// Start the emulator without a graphical window.
+        #[arg(long)]
+        headless: bool,
+    },
+}
+
+pub(crate) fn run(action: Action) -> Result<()> {
+    let tools = Tools::discover();
+    let adb = tools.adb()?;
+    match action {
+        Action::Devices => {
+            let devices = attached(adb, probe_deadline())?;
+            println!("Connected Android devices");
+            for device in &devices {
+                let abi = if device.state == "device" {
+                    device.abis(adb, probe_deadline()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let model = device.model.as_deref().unwrap_or("unknown model");
+                let abi = if abi.is_empty() { "unknown ABI" } else { &abi };
+                println!(
+                    "  {} | {model} | {abi} | {}",
+                    device.serial,
+                    device.status()
+                );
+            }
+            if devices.is_empty() {
+                println!("  None");
+            }
+            println!("Android Virtual Devices");
+            match tools.inventory() {
+                Ok((_, avds)) => {
+                    if avds.is_empty() {
+                        println!("  None configured");
+                    }
+                    for avd in avds {
+                        let serial = attached_serial(adb, &devices, &avd, probe_deadline());
+                        let status = serial.as_deref().unwrap_or("stopped");
+                        println!("  {} | {status}", avd.id);
+                    }
+                }
+                Err(error) => println!("  Unavailable: {error:#}"),
+            }
+            Ok(())
+        }
+        Action::Start { avd, headless } => start(&tools, adb, avd.as_deref(), headless),
+    }
+}
+
+pub(crate) fn doctor() -> Result<()> {
+    let tools = Tools::discover();
+    println!("Android");
+    let adb = tools
+        .adb()
+        .and_then(|adb| output(Command::new(adb).arg("version"), probe_deadline()).map(|_| adb));
+    match &adb {
+        Ok(path) => println!("  Ready  adb ({})", path.display()),
+        Err(error) => println!("  Unavailable  {error:#}"),
+    }
+    let inventory = tools.inventory();
+    match &inventory {
+        Ok((backend, avds)) => {
+            println!(
+                "  Ready  {} ({})",
+                backend.label(),
+                backend.binary().display()
+            );
+            if avds.is_empty() {
+                println!("  No AVDs configured. Create one in Android Studio's Device Manager.");
+            } else {
+                println!(
+                    "  AVDs  {}",
+                    avds.iter()
+                        .map(|avd| avd.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+        Err(error) => println!("  Unavailable  {error:#}"),
+    }
+    ensure!(
+        adb.is_ok() && inventory.is_ok(),
+        "some Android development tools are unavailable"
+    );
+    Ok(())
+}
+
+struct Device {
+    serial: String,
+    state: String,
+    model: Option<String>,
+}
+
+impl Device {
+    fn status(&self) -> &str {
+        match self.state.as_str() {
+            "device" => "connected",
+            "unauthorized" => "unauthorized (allow debugging on the device)",
+            "offline" => "offline",
+            "no permissions" => "no permissions (check USB access)",
+            other => other,
+        }
+    }
+
+    fn abis(&self, adb: &Path, deadline: Instant) -> Result<String> {
+        let abis = getprop(adb, &self.serial, "ro.product.cpu.abilist", deadline)?;
+        if abis.is_empty() {
+            getprop(adb, &self.serial, "ro.product.cpu.abi", deadline)
+        } else {
+            Ok(abis)
+        }
+    }
+}
+
+fn attached(adb: &Path, deadline: Instant) -> Result<Vec<Device>> {
+    let devices = output(Command::new(adb).args(["devices", "-l"]), deadline)?;
+    let (_, rows) = devices
+        .split_once("List of devices attached")
+        .context("unrecognized output from adb devices -l")?;
+    Ok(rows
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let serial = fields.next()?;
+            let state = fields.next()?;
+            let state = if state == "no" && fields.next() == Some("permissions") {
+                "no permissions"
+            } else {
+                state
+            };
+            Some(Device {
+                serial: serial.into(),
+                state: state.into(),
+                model: fields
+                    .find_map(|field| field.strip_prefix("model:"))
+                    .map(|model| model.replace('_', " ")),
+            })
+        })
+        .collect())
+}
+
+fn getprop(adb: &Path, serial: &str, property: &str, deadline: Instant) -> Result<String> {
+    output(
+        Command::new(adb).args(["-s", serial, "shell", "getprop", property]),
+        deadline,
+    )
+}
+
+fn start(tools: &Tools, adb: &Path, requested: Option<&str>, headless: bool) -> Result<()> {
+    let (backend, avds) = tools.inventory()?;
+    let avd = choose_avd(&avds, requested)?;
+    let devices = attached(adb, probe_deadline())?;
+    let mut serial = attached_serial(adb, &devices, avd, probe_deadline());
+    let mut launcher = None;
+    let deadline = Instant::now() + BOOT_TIMEOUT;
+    if let Some(serial) = &serial {
+        eprintln!("Reusing {} ({serial})", avd.id);
+    } else {
+        eprintln!("Starting {}", avd.id);
+        let mut command = backend.command();
+        launcher = match backend {
+            Backend::Cli { .. } => {
+                command.arg("start");
+                if headless {
+                    command.arg("--headless");
+                }
+                let result = output(command.arg(&avd.id), deadline);
+                if let Err(error) = result {
+                    // Another invocation may have started this AVD while we were launching it.
+                    serial = find_serial(
+                        backend,
+                        adb,
+                        &attached(adb, probe_deadline())?,
+                        &avd.id,
+                        probe_deadline(),
+                    );
+                    if serial.is_none() {
+                        return Err(
+                            error.context(format!("starting Android virtual device {}", avd.id))
+                        );
+                    }
+                }
+                None
+            }
+            Backend::Emulator(_) => Some(launch_emulator(command, &avd.id, headless)?),
+        };
+    }
+
+    loop {
+        ensure!(
+            Instant::now() < deadline,
+            "timed out waiting for {} to finish booting",
+            avd.id
+        );
+        let probe = probe_deadline().min(deadline);
+        let devices = attached(adb, probe)?;
+        if !devices
+            .iter()
+            .any(|device| Some(&device.serial) == serial.as_ref())
+        {
+            serial = find_serial(backend, adb, &devices, &avd.id, probe);
+        }
+        if let Some(device) = devices
+            .iter()
+            .find(|device| Some(&device.serial) == serial.as_ref())
+        {
+            match device.state.as_str() {
+                "unauthorized" | "no permissions" => {
+                    bail!("{}: {}", device.serial, device.status())
+                }
+                "device"
+                    if getprop(adb, &device.serial, "sys.boot_completed", probe)
+                        .is_ok_and(|boot| boot == "1") =>
+                {
+                    if avd_name(adb, &device.serial, probe).is_some_and(|name| name != avd.id) {
+                        serial = find_serial(backend, adb, &devices, &avd.id, probe);
+                        continue;
+                    }
+                    let abis = device
+                        .abis(adb, probe)
+                        .context("reading the emulator ABI")?;
+                    ensure!(
+                        !abis.is_empty(),
+                        "emulator {} reported no Android ABI",
+                        device.serial
+                    );
+                    println!("{} | {} | {abis}", avd.id, device.serial);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if let Some(child) = &mut launcher
+            && let Some(status) = child.try_wait().context("checking emulator process")?
+        {
+            ensure!(
+                serial.is_some(),
+                "emulator exited with {status} before {} connected",
+                avd.id
+            );
+            launcher = None;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn find_serial(
+    backend: Backend<'_>,
+    adb: &Path,
+    devices: &[Device],
+    id: &str,
+    deadline: Instant,
+) -> Option<String> {
+    if let Some(serial) = avd_serial(adb, devices, id, deadline) {
+        return Some(serial);
+    }
+    if matches!(backend, Backend::Cli { .. })
+        && let Ok(avds) = backend.list(deadline)
+        && let Some(avd) = avds.into_iter().find(|avd| avd.id == id)
+        && avd.serial.is_some()
+    {
+        return avd.serial;
+    }
+    None
+}
+
+fn choose_avd<'a>(avds: &'a [Avd], requested: Option<&str>) -> Result<&'a Avd> {
+    ensure!(
+        !avds.is_empty(),
+        "no Android virtual devices configured; create one in Android Studio's Device Manager"
+    );
+    if let Some(id) = requested {
+        return avds.iter().find(|avd| avd.id == id).with_context(|| {
+            format!("unknown AVD {id:?}; use `solor android devices` to list configured AVDs")
+        });
+    }
+    if let [avd] = avds {
+        return Ok(avd);
+    }
+    ensure!(
+        io::stdin().is_terminal(),
+        "multiple AVDs configured; pass the AVD name (see `solor android devices`)"
+    );
+    eprintln!("Select an Android Virtual Device");
+    for (index, avd) in avds.iter().enumerate() {
+        eprintln!("  {}. {}", index + 1, avd.id);
+    }
+    loop {
+        eprint!("AVD [1-{}]: ", avds.len());
+        io::stderr().flush()?;
+        let mut input = String::new();
+        ensure!(
+            io::stdin().read_line(&mut input)? != 0,
+            "AVD selection cancelled"
+        );
+        if let Some(avd) = input
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| avds.get(index))
+        {
+            return Ok(avd);
+        }
+        eprintln!("Enter a number from the list.");
+    }
+}
+
+fn launch_emulator(mut command: Command, id: &str, headless: bool) -> Result<Child> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command.args(["-avd", id]);
+    if headless {
+        command.arg("-no-window");
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting Android virtual device {id}"))
+}
+
+fn attached_serial(adb: &Path, devices: &[Device], avd: &Avd, deadline: Instant) -> Option<String> {
+    avd.serial
+        .clone()
+        .or_else(|| avd_serial(adb, devices, &avd.id, deadline))
+}
+
+fn avd_serial(adb: &Path, devices: &[Device], id: &str, deadline: Instant) -> Option<String> {
+    devices
+        .iter()
+        .filter(|device| emulator_serial(&device.serial))
+        .find(|device| avd_name(adb, &device.serial, deadline).as_deref() == Some(id))
+        .map(|device| device.serial.clone())
+}
+
+fn avd_name(adb: &Path, serial: &str, deadline: Instant) -> Option<String> {
+    let result = output(
+        Command::new(adb).args(["-s", serial, "emu", "avd", "name"]),
+        deadline,
+    )
+    .ok()?;
+    let (name, ack) = result.trim().split_once('\n')?;
+    (ack.trim() == "OK" && !name.trim().is_empty()).then(|| name.trim().to_owned())
+}

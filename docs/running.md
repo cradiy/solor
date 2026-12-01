@@ -28,6 +28,32 @@ Linux with Wayland. Web availability in the menu is based on Solor
 dependencies. The selected program must support the Web target.
 Use `--features` to enable optional Cargo features for the selected package.
 
+## Android devices
+
+```sh
+solor doctor android
+solor android devices
+solor android start
+solor android start --headless Pixel_API_37
+```
+
+These commands also work through `cargo solor`. The standalone tool can run
+them outside a Cargo project. SDK discovery uses `ANDROID_HOME`, the former
+`ANDROID_SDK_ROOT`, the tools on `PATH`, and the default SDK location for the
+host. Install the Android SDK Platform-Tools and Emulator through Android
+Studio's SDK Manager, then configure an AVD in Device Manager.
+
+The device list shows ADB connections and configured AVDs. Start selects the
+only configured AVD automatically. If there are multiple, pass its name or
+select one in an interactive terminal. Start reuses an already running
+instance, waits for Android to boot, and prints its ADB serial and preferred
+ABI list. The emulator stays running. Pass `--headless` on a host without a
+graphical session.
+
+Solor uses an installed Android CLI when available and falls back to the SDK
+Emulator. Explicit emulator home settings such as `ANDROID_AVD_HOME` use the
+SDK Emulator directly. These commands prepare devices for development.
+
 ## Logging
 
 Call `solor_platform::init_logging` before starting the UI to choose a log

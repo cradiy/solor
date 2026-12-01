@@ -1,5 +1,6 @@
 //! Command-line tools for Solor applications.
 
+mod android;
 mod server;
 mod toolchain;
 mod web;
@@ -29,6 +30,14 @@ enum Action {
     Build(Build),
     /// Diagnose the tools required by an application (defaults to Web).
     Doctor(Doctor),
+    /// List Android devices or start an Android Virtual Device.
+    Android(Android),
+}
+
+#[derive(Args)]
+struct Android {
+    #[command(subcommand)]
+    action: android::Action,
 }
 
 #[derive(Args)]
@@ -96,12 +105,19 @@ enum WebRenderer {
 #[derive(Args)]
 struct Doctor {
     #[arg(value_enum, default_value = "web")]
-    platform: Platform,
+    platform: DoctorPlatform,
     #[command(flatten)]
     project: Project,
     /// Path to the wasm-bindgen executable to check.
     #[arg(long, value_name = "PATH")]
     wasm_bindgen: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DoctorPlatform {
+    Web,
+    Desktop,
+    Android,
 }
 
 #[derive(Args, Clone)]
@@ -225,6 +241,7 @@ pub fn run_cli() -> Result<()> {
             platform: BuildPlatform::Web(options),
         }) => build_web(options),
         Action::Doctor(options) => doctor(options),
+        Action::Android(options) => android::run(options.action),
     }
 }
 
@@ -324,17 +341,22 @@ fn select<'a>(
 }
 
 fn doctor(options: Doctor) -> Result<()> {
+    let platform = match options.platform {
+        DoctorPlatform::Web => Platform::Web,
+        DoctorPlatform::Desktop => Platform::Desktop,
+        DoctorPlatform::Android => return android::doctor(),
+    };
     let metadata = options
         .project
         .metadata(None)
         .no_deps()
         .exec()
         .context("reading Cargo workspace")?;
-    let choices = discover(&metadata, &options.project, Some(options.platform));
+    let choices = discover(&metadata, &options.project, Some(platform));
     ensure!(
         !choices.is_empty(),
         "no {} Solor target for this project and host",
-        options.platform.label()
+        platform.label()
     );
     let mut checked = std::collections::HashSet::new();
     let mut ready = true;
