@@ -101,6 +101,14 @@ paste. Await `solor_platform::open_url` on the UI thread to open an HTTP or
 HTTPS link in the Android app selected by the system. An unavailable handler
 returns an error.
 
+Use `solor_platform::pick_file` or `pick_files` on the UI thread to receive
+read-only document handles from Android's system picker. These handles expose
+a content URI, optional metadata, and sequential reads through `solor-io`.
+One picker can be open at a time. Cancelling returns no selection. Android
+filters using MIME types when it can map every requested extension and
+controls the picker labels and starting location. Use the handle while the
+temporary document grant is valid.
+
 #### Android distribution builds
 
 ```sh

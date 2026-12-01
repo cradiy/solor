@@ -1,0 +1,103 @@
+package dev.solor.android
+
+import android.app.Activity
+import android.content.ContentResolver
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import java.io.InputStream
+import java.util.Locale
+
+internal class FilePicker(private val activity: Activity) {
+    private data class Request(val token: Long, val code: Int)
+    private var pending: Request? = null
+
+    @Suppress("DEPRECATION")
+    fun request(token: Long, multiple: Boolean, extensions: Array<String>) {
+        check(pending == null) { "Another Android file picker is already open" }
+        check(!activity.isFinishing && !activity.isDestroyed) { "The file picker Activity is closing" }
+        val inferredTypes = extensions.map {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase(Locale.ROOT))
+        }
+        val mimeTypes = if (inferredTypes.any { it == null }) emptyList() else inferredTypes.filterNotNull().distinct()
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            type = mimeTypes.singleOrNull() ?: "*/*"
+            if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+            if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        val request = Request(token, token.toInt() and Int.MAX_VALUE)
+        pending = request
+        try {
+            activity.startActivityForResult(intent, request.code)
+        } catch (error: RuntimeException) {
+            pending = null
+            throw error
+        }
+    }
+
+    fun complete(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        val request = pending ?: return false
+        if (request.code != requestCode) return false
+        val picked = request.token
+        pending = null
+        if (resultCode == Activity.RESULT_CANCELED) {
+            Bridge.filePickerResult(picked, null, null)
+            return true
+        }
+        val documents = try {
+            check(resultCode == Activity.RESULT_OK) { "Android file selection failed" }
+            val files = linkedSetOf<Uri>()
+            data?.clipData?.let { clip ->
+                for (index in 0 until clip.itemCount) files.add(requireNotNull(clip.getItemAt(index).uri))
+            }
+            data?.data?.let(files::add)
+            require(files.isNotEmpty() && files.all { it.scheme == ContentResolver.SCHEME_CONTENT }) {
+                "Android file picker returned no readable document URIs"
+            }
+            val resolver = activity.applicationContext.contentResolver
+            files.map { AndroidDocument(resolver, it) }.toTypedArray()
+        } catch (error: RuntimeException) {
+            Bridge.filePickerResult(picked, null, error.message ?: "Invalid Android file selection")
+            return true
+        }
+        Bridge.filePickerResult(picked, documents, null)
+        return true
+    }
+}
+
+internal class AndroidDocument(private val resolver: ContentResolver, private val uri: Uri) {
+    fun providerUrl(): String = uri.toString()
+
+    fun metadata(): AndroidDocumentMetadata {
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotEmpty() } ?: "Document"
+        var size = -1L
+        var modified = -1L
+        resolver.query(uri, null, null, null, null)?.use { row ->
+            if (row.moveToFirst()) {
+                val nameColumn = row.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeColumn = row.getColumnIndex(OpenableColumns.SIZE)
+                val modifiedColumn = row.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                if (nameColumn >= 0) name = row.getString(nameColumn)?.takeIf { it.isNotEmpty() } ?: name
+                if (sizeColumn >= 0 && !row.isNull(sizeColumn)) size = row.getLong(sizeColumn)
+                if (modifiedColumn >= 0 && !row.isNull(modifiedColumn)) {
+                    modified = row.getLong(modifiedColumn).takeIf { it > 0 } ?: -1L
+                }
+            }
+        }
+        return AndroidDocumentMetadata(name, size, modified, resolver.getType(uri))
+    }
+
+    fun openRead(): InputStream =
+        checkNotNull(resolver.openInputStream(uri)) { "Android document provider returned no stream" }
+}
+
+internal data class AndroidDocumentMetadata(
+    val name: String,
+    val size: Long,
+    val modified: Long,
+    val mimeType: String?,
+)

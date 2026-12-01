@@ -30,9 +30,13 @@ fn find_window(window: Weak<WindowLife>) -> Result<Rc<WindowLife>> {
         .context("Android system services require an open Solor window on the UI thread")
 }
 
+pub(super) fn current_window() -> Result<Rc<WindowLife>> {
+    find_window(WINDOW.with_borrow(Weak::clone))
+}
+
 /// Asks Android to open a URL with an installed handler.
 pub fn open_url(url: &str) -> Result<()> {
-    let window = find_window(WINDOW.with_borrow(Weak::clone))?;
+    let window = current_window()?;
     let opened = window.wake.with_view("opening Android URL", |env, view| {
         let url = env.new_string(url)?;
         Ok(env

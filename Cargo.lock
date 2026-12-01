@@ -3014,9 +3014,11 @@ name = "solor-android"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "jni 0.21.1",
  "ndk-sys",
  "solor",
+ "solor-io",
  "solor-render-cpu",
 ]
 

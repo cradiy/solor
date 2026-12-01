@@ -40,10 +40,12 @@ internal object Bridge {
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
     @JvmStatic external fun back(): Boolean
+    @JvmStatic external fun filePickerResult(token: Long, documents: Array<AndroidDocument>?, error: String?)
 }
 
 class SolorActivity : Activity() {
     private lateinit var view: SolorView
+    internal val filePicker = FilePicker(this)
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -78,6 +80,13 @@ class SolorActivity : Activity() {
     override fun onDestroy() {
         view.dispose()
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!filePicker.complete(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -124,6 +133,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun updateTitle(title: String) { activity.title = title }
+
+    fun requestFiles(token: Long, multiple: Boolean, extensions: Array<String>) {
+        activity.filePicker.request(token, multiple, extensions)
+    }
 
     private val clipboard: ClipboardManager
         get() = checkNotNull(activity.getSystemService(ClipboardManager::class.java))

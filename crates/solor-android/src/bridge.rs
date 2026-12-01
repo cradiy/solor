@@ -1,6 +1,6 @@
 pub use jni;
 
-use super::{SESSION, Session, WindowLife, elapsed, services, surface::Surface};
+use super::{SESSION, Session, WindowLife, documents, elapsed, services, surface::Surface};
 use anyhow::{Context, Result, ensure};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
@@ -38,12 +38,7 @@ impl WakeHost {
         action: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T>,
     ) -> Result<T> {
         let mut env = self.vm.get_env().context(operation)?;
-        let result = env.with_local_frame(8, |env| action(env, self.view.as_obj()));
-        if env.exception_check()? {
-            env.exception_clear()?;
-            anyhow::bail!("{operation}: Android rejected the request");
-        }
-        result.context(operation)
+        scoped_jni(&mut env, operation, |env| action(env, self.view.as_obj()))
     }
 
     pub(crate) fn request(&self) {
@@ -74,6 +69,19 @@ impl Wake for WakeHost {
     }
 }
 
+pub(super) fn scoped_jni<T>(
+    env: &mut JNIEnv<'_>,
+    operation: &'static str,
+    action: impl FnOnce(&mut JNIEnv<'_>) -> Result<T>,
+) -> Result<T> {
+    let result = env.with_local_frame(16, action);
+    if env.exception_check()? {
+        env.exception_clear()?;
+        anyhow::bail!("{operation}: Android rejected the request");
+    }
+    result.context(operation)
+}
+
 /// Registers the Android host entry and JNI callbacks on library load.
 pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     let mut env = vm.get_env()?;
@@ -90,6 +98,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("draw", "(J)J", draw as *mut c_void),
         method("touch", "(IIFF)V", touch as *mut c_void),
         method("back", "()Z", back as *mut c_void),
+        method(
+            "filePickerResult",
+            "(J[Ldev/solor/android/AndroidDocument;Ljava/lang/String;)V",
+            documents::complete as *mut c_void,
+        ),
     ];
     env.register_native_methods("dev/solor/android/Bridge", &methods)
         .context("registering the Solor Android host")?;
@@ -212,6 +225,7 @@ extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
 }
 
 extern "system" fn destroy(_: JNIEnv<'_>, _: JClass<'_>) {
+    documents::close();
     services::unbind();
     SESSION.with_borrow_mut(|session| {
         session.take();

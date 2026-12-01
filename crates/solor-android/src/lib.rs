@@ -2,6 +2,7 @@
 #![cfg(target_os = "android")]
 
 mod bridge;
+mod documents;
 mod services;
 mod surface;
 
@@ -21,6 +22,7 @@ use std::{
 };
 
 pub use bridge::{initialize, jni};
+pub use documents::pick_files;
 pub use services::open_url;
 
 thread_local! {

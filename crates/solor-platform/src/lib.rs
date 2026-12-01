@@ -106,7 +106,18 @@ pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<Fil
             .collect::<Vec<_>>();
         solor_io::web::pick_file_for_edit(&filters).await
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "editing selected files is unavailable on Android",
+        )
+        .into())
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         pick_file(options).await
     }
@@ -134,7 +145,14 @@ async fn select_file_handles(
             .join(",");
         solor_io::web::pick_files(multiple, &accept).await
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        solor_android::pick_files(options, multiple).await
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         Ok(system::select_files(options, multiple)
             .await?
