@@ -33,6 +33,7 @@ zeno = { version = "0.3.3", optional = true }
 solor-shader = { workspace = true, optional = true }
 url = { version = "2.5", optional = true }
 log.workspace = true
+async-channel = "2"
 async-task = "4.7.1"
 zune-jpeg = { version = "0.5", optional = true, default-features = false, features = ["std"] }
 gif = { version = "0.14", optional = true, default-features = false }

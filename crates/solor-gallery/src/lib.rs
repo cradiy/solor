@@ -27,7 +27,14 @@ const INK: Rgba = rgb(0x252e29);
 const MUTED: Rgba = rgb(0x526058);
 const LINE: Rgba = rgb(0xd7dbd2);
 const CITRON: Rgba = rgb(0xe0efa3);
-const PAGES: [&str; 6] = ["Files", "Lists", "Markets", "Typography", "Paint", "Layout"];
+const PAGES: [(&str, &str); 6] = [
+    ("files", "Files"),
+    ("lists", "Lists"),
+    ("markets", "Markets"),
+    ("typography", "Typography"),
+    ("paint", "Paint"),
+    ("layout", "Layout"),
+];
 
 fn label(value: &'static str, size: f32, leading: f32) -> impl IntoElement + Styled {
     text(value)
@@ -88,16 +95,24 @@ impl<const N: usize> Selection<N> {
     }
 
     fn select(self, index: usize, cx: &mut Context<'_>) -> Result<()> {
-        for (i, choice) in self.choices.into_iter().enumerate() {
-            let selected = i == index;
+        for (choice, selected, (bg, ink)) in self.values(index) {
             if *cx.read(choice.selected)? != selected {
-                let (bg, ink) = self.colors[usize::from(selected)];
                 cx.set(choice.selected, selected)?;
                 cx.set(choice.background, bg)?;
                 cx.set(choice.ink, ink)?;
             }
         }
         Ok(())
+    }
+
+    fn values(self, index: usize) -> impl Iterator<Item = (Choice, bool, (Rgba, Rgba))> {
+        self.choices
+            .into_iter()
+            .enumerate()
+            .map(move |(i, choice)| {
+                let selected = i == index;
+                (choice, selected, self.colors[usize::from(selected)])
+            })
     }
 
     fn buttons(self, names: [&'static str; N]) -> Div {
@@ -108,6 +123,17 @@ impl<const N: usize> Selection<N> {
         self,
         names: [&'static str; N],
         changed: impl Fn(usize, &mut Context<'_>) -> Result<()> + Clone + 'static,
+    ) -> Div {
+        self.buttons_on_select(names, move |index, cx| {
+            self.select(index, cx)?;
+            changed(index, cx)
+        })
+    }
+
+    fn buttons_on_select(
+        self,
+        names: [&'static str; N],
+        select: impl Fn(usize, &mut Context<'_>) -> Result<()> + Clone + 'static,
     ) -> Div {
         div()
             .flex_row()
@@ -122,11 +148,10 @@ impl<const N: usize> Selection<N> {
                     .bg(choice.background)
                     .text_color(choice.ink)
                     .child(label(name, 13.0, 18.0));
-                let changed = changed.clone();
+                let select = select.clone();
                 activation_button(button, None, move |cx| {
                     if !*cx.read(choice.selected)? {
-                        self.select(i, cx)?;
-                        changed(i, cx)?;
+                        select(i, cx)?;
                     }
                     Ok(())
                 })
@@ -342,6 +367,60 @@ fn bind_traffic_light_inset(cx: &mut Context<'_>, window: &WindowHandle) -> Sign
     traffic_light_inset
 }
 
+fn page_index(route: Option<&str>) -> usize {
+    PAGES
+        .iter()
+        .position(|(id, _)| Some(*id) == route)
+        .unwrap_or(3)
+}
+
+fn set_page_title(window: &WindowHandle, index: usize) {
+    if let Err(error) = window.set_title(&format!("Solor Gallery — {}", PAGES[index].1)) {
+        log::warn!("Could not set the gallery title: {error}");
+    }
+}
+
+fn page_navigation(
+    cx: &mut Context<'_>,
+    window: Option<WindowHandle>,
+) -> (Selection<{ PAGES.len() }>, Div) {
+    let route = window.as_ref().and_then(|window| {
+        window.current_route().unwrap_or_else(|error| {
+            log::warn!("Could not read the gallery route: {error}");
+            None
+        })
+    });
+    let initial_page = page_index(route.as_deref());
+    let pages = Selection::new(cx, initial_page, true);
+    if let Some(window) = &window {
+        set_page_title(window, initial_page);
+        let title_window = window.clone();
+        if let Err(error) = window.on_route_changed(cx, move |cx, route| {
+            let index = page_index(route.as_deref());
+            for (choice, selected, (bg, ink)) in pages.values(index) {
+                cx.set(choice.selected, selected)?;
+                cx.set(choice.background, bg)?;
+                cx.set(choice.ink, ink)?;
+            }
+            set_page_title(&title_window, index);
+            Ok(())
+        }) {
+            log::warn!("Could not observe gallery navigation: {error}");
+        }
+    }
+    let buttons = pages.buttons_on_select(PAGES.map(|(_, label)| label), move |index, cx| {
+        if let Some(window) = &window {
+            if let Err(error) = window.push_route(PAGES[index].0) {
+                log::warn!("Could not navigate to the gallery page: {error}");
+                return Ok(());
+            }
+            set_page_title(window, index);
+        }
+        pages.select(index, cx)
+    });
+    (pages, buttons)
+}
+
 fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool) -> impl Render {
     let Gallery {
         #[cfg(feature = "media")]
@@ -368,19 +447,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                 Ok(())
             });
         }
-        let initial_page = 3;
-        let pages = Selection::new(cx, initial_page, true);
-        let title_window = window.clone();
-        let set_page_title = move |index| -> Result<()> {
-            if let Some(window) = &title_window {
-                window.set_title(&format!("Solor Gallery — {}", PAGES[index]))?;
-            }
-            Ok(())
-        };
-        if let Err(error) = set_page_title(initial_page) {
-            log::warn!("Could not set the gallery title: {error:#}");
-        }
-        let page_buttons = pages.buttons_with(PAGES, move |index, _| set_page_title(index));
+        let (pages, page_buttons) = page_navigation(cx, window.clone());
         let spacing = Selection::new(cx, 1, false);
         let sample_text = cx.signal(solor::text::TextInputState::new("Aa"));
         let geometry = Selection::new(cx, 0, false);

@@ -11,6 +11,7 @@ mod gpu;
 mod ime;
 mod input;
 mod logging;
+mod navigation;
 mod open_url;
 mod presentation;
 mod text;
@@ -25,7 +26,7 @@ use solor::{
     layout::{Origin, Size},
     platform::{
         PlatformWindow, Renderer, UiWindow, WindowBackground, WindowEvent, WindowHandle,
-        WindowHandler, WindowOptions,
+        WindowHandler, WindowOptions, WindowSubscription,
     },
     px,
     raster::RasterScale,
@@ -105,6 +106,7 @@ fn mount_page<R: Render>(
 }
 
 struct WindowLife {
+    window: web_sys::Window,
     // Window operations can run while an input or frame callback borrows the view.
     open: Cell<bool>,
     pending_title: Cell<Option<String>>,
@@ -128,6 +130,18 @@ impl PlatformWindow for WindowLife {
         self.pending_title.set(Some(title.to_owned()));
         let _ = self.wake.try_send(());
         Ok(())
+    }
+
+    fn current_route(&self) -> io::Result<Option<String>> {
+        navigation::current(&self.window)
+    }
+
+    fn push_route(&self, route: &str) -> io::Result<()> {
+        navigation::push(&self.window, route)
+    }
+
+    fn observe_route(&self, changed: Box<dyn FnMut()>) -> io::Result<Option<WindowSubscription>> {
+        navigation::observe(&self.window, changed).map(Some)
     }
 
     fn set_close_guard(&self, _handler: Rc<dyn Fn() -> bool>) {}
@@ -191,6 +205,7 @@ impl WebView {
         let (wake, wakes) = async_channel::bounded(1);
         let waker = Waker::from(Arc::new(BrowserWake(wake.clone())));
         let life = Rc::new(WindowLife {
+            window: window.clone(),
             open: Cell::new(true),
             pending_title: Cell::new(title.map(str::to_owned)),
             wake,

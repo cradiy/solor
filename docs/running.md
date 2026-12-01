@@ -172,6 +172,21 @@ Use `LazyPage::loading` and `LazyPage::on_load_error` for custom content.
 Await a `LazyPage` directly to get `anyhow::Result<AnyElement>` for manual
 mounting.
 
+### Page navigation
+
+Read the initial page identifier with `WindowHandle::current_route()` and
+select an application default when it is absent or unknown. When handling a
+page selection, call `push_route("markets")` and update the selected page.
+Use `on_route_changed(cx, ...)` to update the selection when the browser
+traverses history or the fragment changes. Its callback runs in the UI's
+foreground task scope. Desktop hosts have no URL routes and page selection
+uses the same application code.
+
+Web routes use a fragment such as `#/markets` and preserve the deployment
+path and query string. The fragment supports direct links and refresh on a
+static host without rewrite rules. Gallery uses this behavior with or
+without deferred Wasm page modules.
+
 ## Browser host
 
 `run_window` retains the mounted view for the lifetime of the page. For an existing

@@ -1,6 +1,7 @@
 //! Window lifecycle and input shared by platform implementations.
 mod file_picker;
 mod mounted;
+mod navigation;
 pub use file_picker::{FileFilter, FilePickerOptions};
 pub use mounted::{UiWindow, ViewRenderer};
 
@@ -103,6 +104,21 @@ pub trait PlatformWindow: std::any::Any {
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Reads the current page identifier from the host location, if any.
+    fn current_route(&self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+    /// Adds a page to the host history when the location differs.
+    fn push_route(&self, _route: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Observes host-initiated changes to the location.
+    fn observe_route(
+        &self,
+        _changed: Box<dyn FnMut()>,
+    ) -> std::io::Result<Option<WindowSubscription>> {
+        Ok(None)
     }
     /// Requests compositor blur behind the given surface-local rectangles when supported.
     fn set_background_blur_region(&self, _rects: &[SurfaceRect]) -> std::io::Result<()> {
