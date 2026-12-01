@@ -1,17 +1,29 @@
 //! A local video player with a seekable timeline.
 #[cfg(target_os = "linux")]
 mod borderless;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
 mod player;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
 mod timeline;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
 fn main() -> anyhow::Result<()> {
     player::run()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(
+    target_os = "linux",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 fn main() -> anyhow::Result<()> {
-    anyhow::bail!("local video playback requires the Linux video backend")
+    anyhow::bail!("local video playback requires the Linux or Web video backend")
 }

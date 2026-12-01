@@ -160,6 +160,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_gradients(&device, &queue, &mut renderer)?;
     compare_replaced_images(&device, &queue, &mut renderer)?;
     compare_text(&device, &queue, &mut renderer)?;
+    compare_host_text(&device, &queue, &mut renderer)?;
     compare_svg(&device, &queue, &mut renderer)
 }
 
@@ -1002,6 +1003,96 @@ fn compare_text(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Rende
                 );
             }
         }
+    }
+    Ok(())
+}
+
+fn compare_host_text(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor::{
+        raster::Clip,
+        text::{
+            Line, PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest,
+            TextMaskSink, TextMaskSource,
+        },
+    };
+    use std::{cell::Cell, io, rc::Rc};
+
+    struct HostText(Rc<Cell<usize>>);
+    impl PlatformText for HostText {
+        fn layout(&self, _: PlatformTextRequest<'_>) -> solor::layout::Result<PlatformTextLayout> {
+            Ok(PlatformTextLayout {
+                lines: vec![Line {
+                    source_line: 0,
+                    source_start: 0,
+                    top: 0.,
+                    baseline: 12.,
+                    height: 16.,
+                    width: 16.,
+                    glyphs: Vec::new(),
+                }],
+                raster: PlatformTextRaster::new(Self(self.0.clone())),
+            })
+        }
+    }
+    impl TextMaskSource for HostText {
+        fn rasterize(
+            &self,
+            origin: Origin,
+            scale: RasterScale,
+            clip: Clip,
+            sink: &mut TextMaskSink<'_>,
+        ) -> io::Result<()> {
+            self.0.set(self.0.get() + 1);
+            let bounds = scale
+                .bounds(
+                    origin,
+                    Size {
+                        width: px(12.),
+                        height: px(8.),
+                    },
+                )
+                .intersect(clip);
+            let len = (bounds.right - bounds.left) * (bounds.bottom - bounds.top);
+            if len > 0 {
+                sink(bounds, &vec![160; len as usize])?;
+            }
+            Ok(())
+        }
+    }
+
+    let calls = Rc::new(Cell::new(0));
+    let mut ui = Ui::new();
+    ui.set_default_platform_text(Rc::new(HostText(calls.clone())));
+    let view = ui.mount(component(|_| {
+        div()
+            .p(px(3.))
+            .child(solor::text("Host text").text_color(rgb(0x143a91)))
+    }))?;
+    let size = Size {
+        width: px(40.),
+        height: px(30.),
+    };
+    ui.layout(view, size)?;
+    let frame = ui.record_frame(view)?;
+    for scale in [RasterScale::ONE, RasterScale(1.5)] {
+        let physical = scale.buffer_size(size)?;
+        let before = calls.get();
+        let first = pixels(device, queue, renderer, &frame, physical, scale)?;
+        let cached = pixels(device, queue, renderer, &frame, physical, scale)?;
+        assert_eq!(calls.get(), before + 1);
+        assert_eq!(first, cached);
+        let cpu = Surface::draw_view(&frame, physical, scale)?;
+        assert!(cpu.rgba.iter().any(|byte| *byte != 255));
+        assert!(
+            first
+                .iter()
+                .zip(&cpu.rgba)
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
     }
     Ok(())
 }

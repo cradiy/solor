@@ -66,21 +66,22 @@ Use the corresponding capability queries and handle errors from the operation.
 ## Directories and bookmarks
 
 ```rust,ignore
-use solor_io::{FileSystem, IoExecutor, SystemLocation};
+use solor_io::{FileSystem, SystemLocation};
 
-let filesystem = FileSystem::desktop("dev.example.editor", IoExecutor::default())?;
+let filesystem = FileSystem::current("dev.example.editor")?;
 let data = filesystem.location(SystemLocation::AppData).await?;
 data.create_dir("Projects").await?;
 let entries = data.read_dir("Projects").await?;
 ```
 
-A `LocationHandle` can wrap a native directory. `file` resolves a relative name
+A `LocationHandle` can wrap a native or browser directory. `file` resolves a relative name
 without accessing it, `open_file` checks for an existing file, and `create_file`
 creates a file and missing parents without overwriting. `create_dir` creates
 missing directories and accepts an existing directory. `read_dir` lists immediate
-children in provider order and preserves native names. Lookup accepts an empty
-path for the current location. Creation rejects empty, absolute, dot, and parent
-components and uses `/` separators. Native symlinks are followed during lookup.
+children in provider order and preserves native names. Pass an empty path to
+`read_dir` to list the current location. Creation rejects empty, absolute, dot,
+and parent components and uses `/` separators. Native symlinks are followed
+during lookup.
 
 Desktop locations include app data, config, cache, and the configured public
 folders for downloads, documents, pictures, music, and videos. Discovery uses
@@ -88,12 +89,32 @@ XDG settings on Linux and the system's known folders on macOS and Windows.
 Application data, config, and cache paths are scoped by the stable application
 identifier. Folder discovery can fail when a location is unavailable.
 
+On Web, `FileSystem::current` uses the origin-private filesystem (OPFS) in a
+secure context such as HTTPS or localhost. App data, config, and cache are
+separate directories scoped by origin and application identifier. Their
+contents survive page reloads and remain subject to browser quotas and site
+data clearing. A different scheme, host, or port uses a different origin and
+storage. The Web provider does not resolve public system directories.
+
+Origin-private files support streaming reads and writes, append, permanent
+deletion, and atomic replacement of existing files. Use `create_file` to
+create an empty file without overwriting, or `file` followed by `write` to
+create or replace a file in an existing directory. Web writers stage changes
+until `close`. Aborting or dropping a writer before closing discards its staged
+contents. The provider uses Web Locks to serialize mutations to each path
+across cooperating Solor contexts on the same origin. Gallery's Files page
+can save, read on load, and delete a sample in app data using this API.
+
 `persist` and `restore_location` can save and validate a native directory
 bookmark. The bookmark retains an absolute path, and each access still requires
-filesystem permissions. `FileBookmark` and provider directory bookmarks carry
-opaque, serializable references for providers with persistent access. A provider
-must explicitly support `persist`, restore and release. Release concerns access
-rights, and the stored data is not a copy of the file.
+filesystem permissions. File bookmarks carry opaque, serializable references.
+Use `file.persist().await` to obtain a bookmark and store it in application
+settings. Use `FileSystem::current(app_id)?.restore_file(&bookmark).await` to
+reopen it. Native bookmarks retain the absolute path and the handle's access
+mode. On Web, writable selections store the browser file handle in IndexedDB.
+Restore from a user action so the browser can request permission when needed.
+Clearing site data discards stored handles. `release_file` removes the browser
+bookmark record without deleting the file or closing open handles.
 
 ## Workers and cancellation
 
@@ -110,13 +131,71 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | Target | Storage support |
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
-| Browser | Open files via `solor_io::web::pick_files` or wrap a `web_sys::File` with `web::selected_file`. Browser files support metadata, bounded reads, independent cursors, and object URLs. |
+| Browser | Origin-private app storage, read-only imports, writable file and directory selection, and file bookmarks where available |
 
 On the browser, poll the picker during user activation. Handles and readers keep
-the object URL alive. File operations use the creating browser thread. Browser
-writes, system locations, and persistent grants return `ErrorKind::Unsupported`.
+the object URL for imported files alive. File operations use the creating
+browser thread. Keep an origin-private file's relative path to reopen it.
+Private storage handles expose no native paths, object URLs, or persistent grants.
 
-`solor-platform` provides `pick_file` and `pick_files` for Linux, macOS, and the
-browser. `pick_directory` uses the native Linux and macOS pickers. Gallery uses
-these handles for selections and wraps dropped native paths in the same type.
-Its summary reads the first file with a 4 MiB limit and follows the latest selection.
+`solor-platform` provides `pick_file`, `pick_files`, and `pick_directory`
+for Linux, macOS, and the browser. Use `read_dir` to list a selected directory
+and `open_file` to read a file by its relative path. The browser supports
+read-only directory handles, including empty subdirectories, through
+`showDirectoryPicker`. When that API is unavailable, the browser file input
+supplies a snapshot of files with relative paths. Empty subdirectories are
+omitted from that snapshot. Browser handles have no native path.
+
+Use `pick_file_for_edit` when saving changes to the original file.
+
+```rust,ignore
+use solor_io::WriteOptions;
+use solor_platform::{FilePickerOptions, pick_file_for_edit};
+
+let options = FilePickerOptions::files().filter("Text files", ["txt", "md"]);
+if let Some(file) = pick_file_for_edit(options).await? {
+    let contents = file.read().await?;
+    let edited = edit_document(contents)?;
+    let mut writer = file.open_write(WriteOptions::atomic_replace()).await?;
+    writer.write_all(&edited).await?;
+    writer.close().await?;
+}
+```
+
+On Web, `pick_file_for_edit` uses `showOpenFilePicker` and requests read/write
+permission for the selected file. Cancelling returns `None`. A denied grant
+returns `ErrorKind::PermissionDenied`, and browsers without writable selection
+return `ErrorKind::Unsupported`. Directory selection and file imports use their
+own picker calls.
+
+Each read of an editable browser file takes a fresh snapshot. Writes publish
+on `close`. Browser support for exclusive writers enables append and rejects a
+competing writer with `ErrorKind::WouldBlock`. Append returns
+`ErrorKind::Unsupported` without changing the file where exclusive writers
+are unavailable. The handle gives access to the file's contents.
+
+Use `pick_directory_for_edit(FilePickerOptions::folders())` to select a
+directory with read/write access. Its `LocationHandle` supports listing,
+creating subdirectories and files, opening files for editing, and deleting
+files through their handles. `create_file` refuses to replace an existing
+entry. The browser must support writable directory selection and Web Locks.
+
+Use `pick_save_file("report.txt")` to choose a destination for Save As.
+It returns a reusable `FileHandle`, or `None` if the picker is cancelled.
+Open a writer and close it to publish the contents. The browser picker can
+create or truncate the destination during selection, so prepare the data
+before invoking it. Browsers without a save picker return `ErrorKind::Unsupported`.
+
+Gallery lists files in a selected folder recursively and preserves their
+relative paths in the exported list. The summary reads the first selected
+file with a 4 MiB limit and follows the latest selection.
+
+Use `solor_platform::export_file("report.txt", bytes).await` with an owned
+`Vec<u8>` and a suggested file name. The desktop save dialog chooses the
+destination. `true` means the file has been saved by atomic replacement and
+`false` means the dialog was cancelled.
+
+On Web, poll the future with the bytes ready during user activation. `true`
+means a browser download was requested. The browser controls the destination,
+completion and cancellation. Gallery's Files specimen exports a UTF-8 text
+file listing the selection.

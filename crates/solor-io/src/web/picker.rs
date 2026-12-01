@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{Event, HtmlInputElement};
+use web_sys::{Event, FileList, HtmlInputElement};
 
 type Listener = Closure<dyn FnMut(Event)>;
 
@@ -32,6 +32,19 @@ fn picker_error(value: impl std::fmt::Debug) -> anyhow::Error {
 /// The `accept` argument uses the HTML file input's MIME type and extension syntax.
 /// Cancelling returns an empty list. The returned files are read-only.
 pub async fn pick_files(multiple: bool, accept: &str) -> Result<Vec<FileHandle>> {
+    pick_input(multiple, accept, false)
+        .await?
+        .into_iter()
+        .flat_map(|files| (0..files.length()).filter_map(move |index| files.get(index)))
+        .map(selected_file)
+        .collect()
+}
+
+pub(super) async fn pick_input(
+    multiple: bool,
+    accept: &str,
+    directories: bool,
+) -> Result<Option<FileList>> {
     let document = web_sys::window()
         .and_then(|window| window.document())
         .ok_or_else(|| anyhow!("no browser document"))?;
@@ -41,6 +54,16 @@ pub async fn pick_files(multiple: bool, accept: &str) -> Result<Vec<FileHandle>>
         .dyn_into()
         .map_err(picker_error)?;
     input.set_type("file");
+    if directories {
+        if !js_sys::Reflect::has(&input, &"webkitdirectory".into()).map_err(picker_error)? {
+            return Err(crate::unsupported(
+                "browser directory selection is unavailable",
+            ));
+        }
+        input
+            .set_attribute("webkitdirectory", "")
+            .map_err(picker_error)?;
+    }
     input.set_multiple(multiple);
     input.set_accept(accept);
     input.set_hidden(true);
@@ -63,14 +86,9 @@ pub async fn pick_files(multiple: bool, accept: &str) -> Result<Vec<FileHandle>>
                 return;
             };
             let files = if name == "cancel" {
-                Ok(Vec::new())
+                None
             } else {
-                input
-                    .files()
-                    .into_iter()
-                    .flat_map(|files| (0..files.length()).filter_map(move |index| files.get(index)))
-                    .map(selected_file)
-                    .collect()
+                input.files()
             };
             let _ = done.send(files);
         });
@@ -81,5 +99,5 @@ pub async fn pick_files(multiple: bool, accept: &str) -> Result<Vec<FileHandle>>
         picker.listeners.push((name, listener));
     }
     input.show_picker().map_err(picker_error)?;
-    result.await?
+    Ok(result.await?)
 }

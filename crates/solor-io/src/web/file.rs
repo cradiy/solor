@@ -1,4 +1,4 @@
-use super::resource::BrowserResource;
+use super::resource::{BrowserResource, ObjectUrl};
 use crate::{FileHandle, FileMetadata, FileReader, PlatformFile, PlatformReader};
 use anyhow::{Result, anyhow};
 use futures::future::LocalBoxFuture;
@@ -7,12 +7,7 @@ use std::{io::SeekFrom, sync::Arc};
 #[derive(Debug)]
 struct FileResource {
     file: web_sys::File,
-    url: String,
-}
-impl Drop for FileResource {
-    fn drop(&mut self) {
-        let _ = web_sys::Url::revoke_object_url(&self.url);
-    }
+    _url: Option<ObjectUrl>,
 }
 #[derive(Debug)]
 struct BrowserFile {
@@ -31,34 +26,42 @@ impl PlatformFile for BrowserFile {
         let resource = self.resource.clone();
         Box::pin(async move {
             resource
-                .with(|r| FileMetadata {
-                    byte_len: Some(r.file.size() as u64),
-                    mime_type: match r.file.type_() {
-                        mime if mime.is_empty() => None,
-                        mime => Some(mime),
-                    },
-                    modified: std::time::Duration::try_from_secs_f64(
-                        r.file.last_modified() / 1000.,
-                    )
-                    .ok()
-                    .and_then(|d| std::time::UNIX_EPOCH.checked_add(d)),
-                })
+                .with(|r| metadata(&r.file))
                 .ok_or_else(|| anyhow!("browser file must be accessed on its owning thread"))
         })
     }
     fn open_read(&self) -> LocalBoxFuture<'static, Result<FileReader>> {
         let resource = self.resource.clone();
-        Box::pin(async move {
-            let size = resource
-                .with(|r| r.file.size() as u64)
-                .ok_or_else(|| anyhow!("browser file must be opened on its owning thread"))?;
-            Ok(FileReader::new(BrowserReader {
-                resource,
-                offset: 0,
-                size,
-            }))
-        })
+        Box::pin(async move { reader(resource) })
     }
+}
+
+pub(super) fn metadata(file: &web_sys::File) -> FileMetadata {
+    FileMetadata {
+        byte_len: Some(file.size() as u64),
+        mime_type: match file.type_() {
+            mime if mime.is_empty() => None,
+            mime => Some(mime),
+        },
+        modified: std::time::Duration::try_from_secs_f64(file.last_modified() / 1000.)
+            .ok()
+            .and_then(|d| std::time::UNIX_EPOCH.checked_add(d)),
+    }
+}
+
+pub(super) fn snapshot_reader(file: web_sys::File) -> Result<FileReader> {
+    reader(BrowserResource::new(FileResource { file, _url: None }))
+}
+
+fn reader(resource: BrowserResource<FileResource>) -> Result<FileReader> {
+    let size = resource
+        .with(|r| r.file.size() as u64)
+        .ok_or_else(|| anyhow!("browser file must be opened on its owning thread"))?;
+    Ok(FileReader::new(BrowserReader {
+        resource,
+        offset: 0,
+        size,
+    }))
 }
 
 struct BrowserReader {
@@ -114,11 +117,13 @@ impl PlatformReader for BrowserReader {
 /// Wraps a browser file and keeps its object URL valid while the handle or a reader exists.
 pub fn selected_file(file: web_sys::File) -> Result<FileHandle> {
     let name = file.name();
-    let url = web_sys::Url::create_object_url_with_blob(&file)
-        .map_err(|e| anyhow!("browser file URL: {e:?}"))?;
+    let url = ObjectUrl::new(&file).map_err(|e| anyhow!("browser file URL: {e:?}"))?;
     Ok(FileHandle::new(Arc::new(BrowserFile {
         name,
-        url: url.clone(),
-        resource: BrowserResource::new(FileResource { file, url }),
+        url: url.as_str().to_owned(),
+        resource: BrowserResource::new(FileResource {
+            file,
+            _url: Some(url),
+        }),
     })))
 }

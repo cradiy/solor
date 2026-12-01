@@ -43,6 +43,44 @@ fn click(window: &mut CpuWindow, p: PointerSample) -> Result<()> {
 }
 
 #[test]
+fn embedded_scroll_reports_partial_consumption_and_yields_at_the_edge() -> Result<()> {
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|_| {
+            div().child(
+                div()
+                    .size(px(20.0))
+                    .overflow_y_scroll()
+                    .child(div().min_h(px(30.0))),
+            )
+        }),
+    )?;
+    window.frame(
+        Size {
+            width: px(40.0),
+            height: px(20.0),
+        },
+        RasterScale::ONE,
+    )?;
+    window.frame_submitted()?;
+    let scroll = |window: &mut CpuWindow, sample, y| {
+        window.dispatch_embedded_scroll(
+            sample,
+            ScrollDelta {
+                x: px(0.0),
+                y: px(y),
+            },
+        )
+    };
+    assert!(!scroll(&mut window, mouse(30.0, 5.0), 20.0)?);
+    assert!(scroll(&mut window, mouse(5.0, 5.0), 20.0)?);
+    assert!(!scroll(&mut window, mouse(5.0, 5.0), 1.0)?);
+    assert!(scroll(&mut window, mouse(5.0, 5.0), -20.0)?);
+    assert!(!scroll(&mut window, mouse(5.0, 5.0), -1.0)?);
+    Ok(())
+}
+
+#[test]
 fn nested_lists_scroll_across_one_boundary_and_publish_hits_with_the_pixels() -> Result<()> {
     let selected = Rc::new(Cell::new(0));
     let observed = selected.clone();

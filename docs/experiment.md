@@ -161,6 +161,12 @@ from open frame, input and platform boundaries.
 The [shared source text experiment](text-layout.md#shared-source-text) checks
 source identity across nodes and widths and measures short-label construction.
 
+The [Web page splitting experiment](web-page-splitting.md) checks whether
+marking a Gallery page can defer its WebAssembly download while keeping the
+same Solor view and application state. Acceptance covers first access, repeated
+access, and signal writes across the module boundary. See the
+[distribution guide](running.md#split-pages) for the current opt-in build.
+
 The following are outside this milestone:
 
 - A general UI property facade or replacement of the core node store.

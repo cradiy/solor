@@ -144,23 +144,38 @@ impl Surface {
         clip: Clip,
         paint: &mut impl crate::mask::MaskPainter,
     ) -> Result<()> {
-        let pitch = mask.placement.width as usize;
-        let area = clip.intersect(Clip {
-            left: x,
-            top: y,
-            right: x.saturating_add(i64::from(mask.placement.width)),
-            bottom: y.saturating_add(i64::from(mask.placement.height)),
-        });
+        self.composite_mask(
+            &mask.data,
+            Clip {
+                left: x,
+                top: y,
+                right: x.saturating_add(i64::from(mask.placement.width)),
+                bottom: y.saturating_add(i64::from(mask.placement.height)),
+            },
+            clip,
+            paint,
+        )
+    }
+
+    fn composite_mask(
+        &mut self,
+        mask: &[u8],
+        extent: Clip,
+        clip: Clip,
+        paint: &mut impl crate::mask::MaskPainter,
+    ) -> Result<()> {
+        let area = clip.intersect(extent);
         if area.empty() {
             return Ok(());
         }
+        let pitch = (extent.right - extent.left) as usize;
         for py in area.top..area.bottom {
-            let offset = (py - y) as usize * pitch + (area.left - x) as usize;
+            let offset = (py - extent.top) as usize * pitch + (area.left - extent.left) as usize;
             let len = (area.right - area.left) as usize;
             let dst = (py as usize * self.size.width as usize + area.left as usize) * 4;
             paint.paint_row(
                 self.rgba[dst..dst + len * 4].as_chunks_mut::<4>().0,
-                &mask.data[offset..offset + len],
+                &mask[offset..offset + len],
                 area.left,
                 py,
             )?;
@@ -205,14 +220,27 @@ pub(super) fn blend_solid_span(pixels: &mut [[u8; 4]], color: solor::Rgba, cover
         return;
     }
 
+    const CHANNEL_PAIR: u32 = 0x00ff00ff;
+    let alpha = u32::from(alpha);
     let inverse = 255 - alpha;
-    // Source-over uses the same weights for premultiplied RGB and destination alpha.
-    let source = [color.red, color.green, color.blue, 255].map(|c| u16::from(c) * alpha + 127);
+    let source =
+        |low, high| (u32::from(low) * alpha + 127) | ((u32::from(high) * alpha + 127) << 16);
+    let red_blue = source(color.red, color.blue);
+    let green_alpha = source(color.green, 255);
     for pixel in pixels {
-        for (channel, source) in pixel.iter_mut().zip(source) {
-            *channel = ((source + u16::from(*channel) * inverse) / 255) as u8;
-        }
+        let rgba = u32::from_le_bytes(*pixel);
+        let even = (rgba & CHANNEL_PAIR) * inverse + red_blue;
+        let odd = ((rgba >> 8) & CHANNEL_PAIR) * inverse + green_alpha;
+        *pixel = (divide_channel_pair(even) | (divide_channel_pair(odd) << 8)).to_le_bytes();
     }
+}
+
+#[inline(always)]
+fn divide_channel_pair(value: u32) -> u32 {
+    // Each 16-bit lane is at most 255 * 255 + 127. Dividing by 255
+    // uses an exact bias and shift without a carry between lanes.
+    let biased = value + 0x00010001;
+    ((biased + ((biased >> 8) & 0x00ff00ff)) >> 8) & 0x00ff00ff
 }
 
 pub(super) struct TextRaster<'a> {
@@ -266,6 +294,30 @@ impl<'a> TextRaster<'a> {
             top: bounds.top.saturating_add(origin.1),
             bottom: bounds.bottom.saturating_add(origin.1),
         };
+        if let Some(raster) = &paragraph.platform_raster {
+            return raster.rasterize(at, scale, document_clip, &mut |extent, mask| {
+                let pixels = (extent.right - extent.left)
+                    .checked_mul(extent.bottom - extent.top)
+                    .and_then(|len| usize::try_from(len).ok());
+                if extent.empty()
+                    || extent.intersect(document_clip) != extent
+                    || pixels != Some(mask.len())
+                {
+                    return Err(Error::other("invalid platform text mask"));
+                }
+                surface.composite_mask(
+                    mask,
+                    Clip {
+                        left: extent.left - origin.0,
+                        right: extent.right - origin.0,
+                        top: extent.top - origin.1,
+                        bottom: extent.bottom - origin.1,
+                    },
+                    bounds,
+                    &mut paint,
+                )
+            });
+        }
         self.glyphs.visit(
             paragraph,
             at,

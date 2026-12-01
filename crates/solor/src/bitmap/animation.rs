@@ -4,9 +4,9 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder};
 use std::{mem::size_of, sync::Arc, time::Duration};
 
 pub(super) struct Animation {
-    first_end: Duration,
-    following: Vec<(Duration, ImageAsset)>,
-    plays: Option<u32>,
+    pub(super) first_end: Duration,
+    pub(super) following: Vec<(Duration, ImageAsset)>,
+    pub(super) plays: Option<u32>,
 }
 
 impl ImageAsset {

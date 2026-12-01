@@ -17,6 +17,10 @@ use std::{
 #[path = "native_atomic.rs"]
 mod atomic;
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[path = "native_bookmark.rs"]
+pub(crate) mod bookmark;
+
 pub(crate) fn file(path: PathBuf, executor: IoExecutor, writable: bool) -> FileHandle {
     FileHandle::new(Arc::new(NativeFile {
         path,
@@ -120,6 +124,14 @@ impl PlatformFile for NativeFile {
                 target_os = "windows"
             ))
     }
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    fn persist(&self) -> LocalBoxFuture<'static, Result<crate::FileBookmark>> {
+        let path = self.path.clone();
+        let writable = self.writable;
+        self.executor
+            .run(move || bookmark::persist(&path, writable))
+    }
+
     fn metadata(&self) -> LocalBoxFuture<'static, Result<FileMetadata>> {
         let path = self.path.clone();
         self.executor.run(move || {
@@ -239,7 +251,7 @@ fn open_options() -> OpenOptions {
     options
 }
 
-fn require_regular_file(metadata: Metadata) -> io::Result<Metadata> {
+pub(crate) fn require_regular_file(metadata: Metadata) -> io::Result<Metadata> {
     if metadata.is_file() {
         Ok(metadata)
     } else {

@@ -1,3 +1,4 @@
+use solor_io::FileHandle;
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -91,6 +92,8 @@ impl std::fmt::Debug for MediaRequest {
 pub enum MediaSource {
     /// A local filesystem path.
     File(PathBuf),
+    /// A file selected through a platform picker or provided by the application.
+    Handle(FileHandle),
     /// A network resource.
     Url(MediaRequest),
 }
@@ -103,6 +106,7 @@ impl MediaSource {
                 .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy(),
+            Self::Handle(file) => file.name().to_string_lossy(),
             Self::Url(request) => Cow::Borrowed(
                 request
                     .url
@@ -120,6 +124,7 @@ impl std::fmt::Debug for MediaSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::File(path) => f.debug_tuple("File").field(path).finish(),
+            Self::Handle(file) => f.debug_tuple("Handle").field(&file.name()).finish(),
             Self::Url(request) => request.fmt(f),
         }
     }
@@ -134,6 +139,12 @@ impl From<Url> for MediaSource {
 impl From<MediaRequest> for MediaSource {
     fn from(request: MediaRequest) -> Self {
         Self::Url(request)
+    }
+}
+
+impl From<FileHandle> for MediaSource {
+    fn from(file: FileHandle) -> Self {
+        Self::Handle(file)
     }
 }
 

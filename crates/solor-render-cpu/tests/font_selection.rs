@@ -1,11 +1,19 @@
 //! Registration, family inheritance and retained glyphs across font faces.
-use std::path::Path;
+use std::{io, path::Path, rc::Rc};
 
 use anyhow::Result;
 use solor::{
     Draw, Fonts, GenericFontFamily, Styled, Ui, component, div,
-    raster::{DeviceSize, RasterScale},
+    layout::{Origin, Size},
+    px,
+    raster::{Clip, DeviceSize, RasterScale},
+    rgb,
+    style::WhiteSpace,
     text,
+    text::{
+        Glyph, Line, PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest,
+        TextMaskSink, TextMaskSource,
+    },
 };
 use solor_render_cpu::pixels::Surface;
 
@@ -30,6 +38,7 @@ fn registered_file_provides_glyphs_after_ui_is_dropped() -> Result<()> {
     let name = fonts.load_font(fixture())?;
     fonts.set_default_family(&name)?;
     let mut ui = Ui::with_fonts(fonts);
+    ui.set_default_platform_text(Rc::new(TestPlatformText));
     let view = ui.mount(component(|_| text("A中")))?;
     ui.layout(view, SIZE.at_unit_scale())?;
     let frame = ui.record_frame(view)?;
@@ -42,6 +51,133 @@ fn registered_file_provides_glyphs_after_ui_is_dropped() -> Result<()> {
     assert_eq!(paragraph.lines[0].glyphs.len(), 2);
     let image = Surface::draw_view(&frame, SIZE, RasterScale::ONE)?;
     assert!(image.rgba.as_chunks::<4>().0.iter().any(|p| p[0] < 200));
+    Ok(())
+}
+
+#[test]
+fn missing_glyph_placeholders_keep_supported_text_in_the_frame() -> Result<()> {
+    let mut ui = Ui::with_font(std::fs::read(fixture())?)?;
+    ui.use_missing_glyph_placeholders();
+    let view = ui.mount(component(|_| text("A🦀B")))?;
+    ui.layout(view, SIZE.at_unit_scale())?;
+    let frame = ui.record_frame(view)?;
+    let [Draw::Text { paragraph, .. }] = frame.draws() else {
+        panic!("expected one paragraph");
+    };
+    let glyphs = &paragraph.lines[0].glyphs;
+    assert_eq!(paragraph.text, "A🦀B");
+    assert_eq!(glyphs.len(), 3);
+    assert_ne!(glyphs[0].id, 0);
+    assert_eq!(glyphs[1].id, 0);
+    assert_ne!(glyphs[2].id, 0);
+    Surface::draw_view(&frame, SIZE, RasterScale::ONE)?;
+    Ok(())
+}
+
+struct TestPlatformText;
+
+impl PlatformText for TestPlatformText {
+    fn layout(
+        &self,
+        request: PlatformTextRequest<'_>,
+    ) -> solor::layout::Result<PlatformTextLayout> {
+        assert_eq!(request.text, "A B");
+        Ok(PlatformTextLayout {
+            lines: vec![Line {
+                source_line: 0,
+                source_start: 0,
+                top: 0.0,
+                baseline: 10.0,
+                height: 18.0,
+                width: 12.0,
+                glyphs: vec![Glyph {
+                    start: 2,
+                    end: 3,
+                    face: 0,
+                    id: 0,
+                    rtl: false,
+                    x: 6.0,
+                    y: 0.0,
+                    width: 6.0,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                }],
+            }],
+            raster: PlatformTextRaster::new(Self),
+        })
+    }
+}
+
+impl TextMaskSource for TestPlatformText {
+    fn rasterize(
+        &self,
+        origin: Origin,
+        scale: RasterScale,
+        clip: Clip,
+        sink: &mut TextMaskSink<'_>,
+    ) -> io::Result<()> {
+        let ink = scale.bounds(
+            origin,
+            Size {
+                width: px(12.),
+                height: px(8.),
+            },
+        );
+        let ink = ink.intersect(clip);
+        if !ink.empty() {
+            let pixels = (ink.right - ink.left) * (ink.bottom - ink.top);
+            sink(ink, &vec![255; pixels as usize])?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn platform_text_keeps_source_offsets_and_respects_cpu_clip_at_device_scale() -> Result<()> {
+    let mut ui = Ui::new();
+    ui.set_default_platform_text(Rc::new(TestPlatformText));
+    let view = ui.mount(component(|_| {
+        div().size(px(20.)).bg(rgb(0xffffff)).child(
+            text("  A   B ")
+                .w(px(8.))
+                .white_space(WhiteSpace::Normal)
+                .text_color(rgb(0x000000)),
+        )
+    }))?;
+    ui.layout(
+        view,
+        Size {
+            width: px(20.),
+            height: px(20.),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+    let paragraph = frame
+        .draws()
+        .iter()
+        .find_map(|draw| match draw {
+            Draw::Text { paragraph, .. } => Some(paragraph),
+            _ => None,
+        })
+        .expect("platform paragraph");
+    assert!(paragraph.faces.is_empty());
+    let line = &paragraph.lines[0];
+    let glyph = &line.glyphs[0];
+    assert_eq!(
+        &paragraph.text[line.source_start + glyph.start..line.source_start + glyph.end],
+        "B"
+    );
+    let image = Surface::draw_view(
+        &frame,
+        DeviceSize {
+            width: 40,
+            height: 40,
+        },
+        RasterScale(2.),
+    )?;
+    let pixels = image.rgba.as_chunks::<4>().0;
+    assert_eq!(pixels[40 + 15], [0, 0, 0, 255]);
+    assert_eq!(pixels[40 + 16], [255, 255, 255, 255]);
     Ok(())
 }
 

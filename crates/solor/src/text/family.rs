@@ -57,6 +57,15 @@ pub(super) struct FamilyPreferences {
 }
 
 impl FamilyPreferences {
+    pub fn host_family(&self, family: &FontFamily) -> FontFamily {
+        if let FontFamily::Generic(category) = family
+            && let Some(name) = self.generics.get(category)
+        {
+            return FontFamily::Named(name.clone());
+        }
+        family.clone()
+    }
+
     pub fn resolve<'a>(&'a self, family: Option<&'a FontFamily>) -> Family<'a> {
         let generic = match family.unwrap_or(&self.default) {
             FontFamily::Named(name) => return Family::Name(name),

@@ -1,22 +1,52 @@
 //! System media playback backends.
 #[cfg(any(
     all(feature = "audio", not(target_family = "wasm")),
+    all(
+        any(feature = "audio", feature = "video"),
+        target_arch = "wasm32",
+        target_os = "unknown"
+    ),
     all(feature = "video", target_os = "linux")
 ))]
 const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(any(
+    all(feature = "audio", not(target_family = "wasm")),
+    all(
+        any(feature = "audio", feature = "video"),
+        target_arch = "wasm32",
+        target_os = "unknown"
+    )
+))]
+#[path = "audio/metadata.rs"]
+mod audio_metadata;
+
+#[cfg(all(
+    any(feature = "audio", feature = "video"),
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+mod browser_metadata;
 
 #[cfg(all(feature = "audio", not(target_family = "wasm")))]
 mod audio;
 #[cfg(all(feature = "audio", not(target_family = "wasm")))]
 pub use audio::SystemAudioBackend;
 
+#[cfg(all(feature = "audio", target_arch = "wasm32", target_os = "unknown"))]
+mod browser_audio;
+#[cfg(all(feature = "audio", target_arch = "wasm32", target_os = "unknown"))]
+pub use browser_audio::SystemAudioBackend;
+
 #[cfg(all(feature = "network", not(target_family = "wasm")))]
 pub mod network;
 
+#[cfg(all(feature = "video", target_arch = "wasm32", target_os = "unknown"))]
+mod browser_video;
 #[cfg(all(feature = "video", target_os = "linux"))]
 mod video;
-/// GStreamer video playback on Linux. Enable `network` for HTTP(S) sources.
-#[cfg(all(feature = "video", not(target_family = "wasm")))]
+/// Video playback through GStreamer on Linux or the browser's media element on Web.
+#[cfg(feature = "video")]
 #[derive(Default)]
 pub struct SystemVideoBackend {
     #[cfg(target_os = "linux")]

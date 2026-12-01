@@ -1,6 +1,7 @@
 use super::{EventResponse, Presentation, WindowBackground, WindowEvent, WindowHandler};
 use crate::{
-    Render, Ui, ViewFrame, ViewId, layout::Size, pointer::PointerFrame, raster::RasterScale,
+    Instant, Render, Ui, ViewFrame, ViewId, layout::Size, pointer::PointerFrame,
+    raster::RasterScale,
 };
 use anyhow::Result;
 
@@ -47,6 +48,45 @@ impl<R: ViewRenderer> UiWindow<R> {
             animate: false,
             caret: None,
         })
+    }
+
+    /// Accesses the renderer to manage host presentation resources.
+    pub fn renderer_mut(&mut self) -> &mut R {
+        &mut self.renderer
+    }
+
+    /// Dispatches keyboard input in an embedded host. Tab can leave the view at
+    /// either end of its focus order. Returns whether Solor consumed the event,
+    /// allowing the host to retain its default action for unconsumed keys.
+    pub fn dispatch_embedded_key(&mut self, event: &crate::keyboard::KeyEvent) -> Result<bool> {
+        self.ui.dispatch_embedded_key(self.view, event)
+    }
+
+    /// Dispatches scroll input and reports whether the view consumed any of
+    /// the delta. The host can apply its default action when no delta was consumed.
+    pub fn dispatch_embedded_scroll(
+        &mut self,
+        sample: crate::pointer::PointerSample,
+        delta: crate::pointer::ScrollDelta,
+    ) -> Result<bool> {
+        self.ui.dispatch_embedded_scroll(self.view, sample, delta)
+    }
+
+    /// Finds a recipient for a host that supplies files without local paths.
+    pub fn file_handle_drop_target(
+        &self,
+        position: crate::layout::Origin,
+    ) -> Option<crate::NodeId> {
+        self.ui.file_handle_drop_target(self.view, position)
+    }
+
+    /// Delivers file handles to a recipient found by [Self::file_handle_drop_target].
+    pub fn drop_file_handles(
+        &mut self,
+        target: crate::NodeId,
+        files: &[solor_io::FileHandle],
+    ) -> Result<bool> {
+        self.ui.drop_file_handles(self.view, target, files)
     }
 }
 impl<R: ViewRenderer + From<WindowBackground>> UiWindow<R> {
@@ -128,7 +168,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         }
         response.redraw |= self
             .next_redraw()
-            .is_some_and(|deadline| deadline <= web_time::Instant::now());
+            .is_some_and(|deadline| deadline <= Instant::now());
         Ok(response)
     }
 
@@ -136,7 +176,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         self.ui.pointer_cursor(self.view, pointer)
     }
 
-    fn next_redraw(&self) -> Option<web_time::Instant> {
+    fn next_redraw(&self) -> Option<Instant> {
         self.ui.next_redraw(self.view)
     }
 

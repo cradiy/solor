@@ -1,5 +1,6 @@
 //! Font discovery, registration and retained face data.
 use std::{
+    collections::HashSet,
     path::Path,
     sync::{
         Arc,
@@ -19,13 +20,14 @@ use super::{FontFamily, GenericFontFamily, family::FamilyPreferences};
 /// Font sources and preferences used when creating a UI or text engine.
 pub struct Fonts {
     pub(super) db: fontdb::Database,
+    pub(super) registered_families: HashSet<SharedString>,
     locale: String,
     preferences: FamilyPreferences,
-    system_fonts: bool,
+    pub(super) system_fonts: bool,
 }
 
 impl Fonts {
-    /// Discovers installed fonts in the directories supported by the host font database.
+    /// Uses host fonts alongside any fonts registered by the application.
     pub fn system() -> Self {
         let mut fonts = Self::empty();
         fonts.db.load_system_fonts();
@@ -37,6 +39,7 @@ impl Fonts {
     pub fn empty() -> Self {
         Self {
             db: fontdb::Database::new(),
+            registered_families: HashSet::new(),
             preferences: FamilyPreferences::default(),
             system_fonts: false,
             locale: sys_locale::get_locale().unwrap_or_else(|| "en-US".into()),
@@ -45,14 +48,43 @@ impl Fonts {
 
     /// Registers a font file or collection from memory and returns its first family name.
     pub fn add_font(&mut self, bytes: Vec<u8>) -> Result<SharedString> {
-        let ids = self
-            .db
-            .load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
-        let face = ids
+        self.add_shared_font(Arc::new(bytes))
+    }
+
+    fn add_shared_font(&mut self, bytes: Arc<Vec<u8>>) -> Result<SharedString> {
+        let ids = self.db.load_font_source(fontdb::Source::Binary(bytes));
+        let family = ids
             .first()
             .and_then(|id| self.db.face(*id))
+            .and_then(|face| face.families.first())
+            .map(|(name, _)| SharedString::from(name.as_str()))
             .ok_or(LayoutError::Node("font contains no usable faces"))?;
-        Ok(face.families[0].0.as_str().into())
+        self.registered_families.extend(
+            ids.into_iter()
+                .filter_map(|id| self.db.face(id))
+                .flat_map(|face| face.families.iter())
+                .map(|(name, _)| SharedString::from(name.as_str())),
+        );
+        Ok(family)
+    }
+
+    /// Installs a font in the host and adds it to this collection on success.
+    #[doc(hidden)]
+    pub async fn add_font_with_host(
+        &mut self,
+        bytes: Vec<u8>,
+        install: impl AsyncFnOnce(&str, &[u8]) -> anyhow::Result<()>,
+    ) -> anyhow::Result<SharedString> {
+        let bytes = Arc::new(bytes);
+        let mut prepared = Self::empty();
+        let family = prepared.add_shared_font(bytes.clone())?;
+        install(&family, &bytes).await?;
+        for face in prepared.db.faces() {
+            self.db.push_face_info(face.clone());
+        }
+        self.registered_families
+            .extend(prepared.registered_families);
+        Ok(family)
     }
 
     /// Reads and registers a font file or collection.

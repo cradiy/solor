@@ -6,9 +6,8 @@ use std::{
     sync::{Condvar, Mutex},
     task::{Poll, Waker},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
-use web_time::Instant;
 
 type TimerKey = (Instant, u64);
 
@@ -32,14 +31,7 @@ static TIMERS: TimerQueue = TimerQueue {
     changed: Condvar::new(),
 };
 
-/// Waits for a monotonic duration measured from the future's first poll.
-///
-/// On native hosts, pending timers share a thread independent of the UI and
-/// blocking workers. The caller's executor resumes the future after a wake.
-/// Dropping the future removes a pending timer. An already dispatched wake can
-/// race with cancellation. Returns an error if the deadline is out of range or
-/// the timer thread cannot start.
-pub async fn sleep(duration: Duration) -> io::Result<()> {
+pub(super) async fn sleep(duration: Duration) -> io::Result<()> {
     let deadline = Instant::now().checked_add(duration).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,

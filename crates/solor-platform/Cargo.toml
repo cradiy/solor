@@ -10,13 +10,15 @@ description = "System platform selection and window hosting for Solor"
 workspace = true
 
 [features]
-gpu = ["solor-linux/gpu", "solor-macos/gpu"]
-shader = ["solor/shader", "solor-render-cpu/shader"]
+gpu = ["solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu"]
+shader = ["solor/shader", "solor-render-cpu/shader", "solor-web/shader"]
 
 [dependencies]
 anyhow.workspace = true
+log.workspace = true
 solor.workspace = true
 solor-io.workspace = true
+url = "2.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 solor-linux.workspace = true
@@ -25,6 +27,9 @@ solor-render-cpu.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 solor-macos.workspace = true
 solor-render-cpu.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+solor-web.workspace = true
 
 [[example]]
 name = "image"

@@ -27,11 +27,37 @@ macro_rules! impl_event_context {
 
 mod transition;
 pub use transition::{Transition, TransitionProperty};
+extern crate self as solor;
+
+pub use solor_macros::lazy_page;
+
+mod lazy_page;
+pub use lazy_page::{LazyPage, PageRetry};
+
+#[cfg(any(
+    test,
+    all(feature = "web-split", target_arch = "wasm32", target_os = "unknown")
+))]
+mod web_pages;
+
+#[doc(hidden)]
+pub mod __private {
+    //! Implementation details for Solor's source annotations.
+
+    #[cfg(all(feature = "web-split", target_arch = "wasm32", target_os = "unknown"))]
+    pub use crate::web_pages::complete_page;
+    #[cfg(all(feature = "web-split", target_arch = "wasm32", target_os = "unknown"))]
+    pub use wasm_bindgen;
+}
+
 mod tasks;
-pub use tasks::{AsyncContext, sleep};
+pub use solor_io::sleep;
+pub use tasks::AsyncContext;
 use tasks::{TaskScope, Tasks};
 #[cfg(feature = "url")]
 pub use url::Url;
+/// A monotonic clock reading for desktop and Web. Use [`std::time::Duration`] for intervals.
+pub use web_time::Instant;
 mod assets;
 pub use assets::{AssetSource, Assets, ImageResource};
 mod clip;
@@ -81,6 +107,9 @@ pub use crate::{
 mod bitmap;
 #[cfg(feature = "image")]
 pub use bitmap::ImageFile;
+#[cfg(all(feature = "network", target_arch = "wasm32", target_os = "unknown"))]
+#[doc(hidden)]
+pub use bitmap::web_decode::decode_in_worker as __decode_image_worker;
 pub use bitmap::{
     CustomImage, DisplayImage, ImageAsset, ImageCache, ImageFill, ImageRegion, ImageRenderer,
     ImageSampling, ImageSurface,
@@ -923,6 +952,19 @@ impl Ui {
     /// Already shaped views retain their font settings.
     pub fn set_system_font_provider(&mut self, provider: fn() -> Option<String>) {
         self.engine.platform_family = Some(provider);
+    }
+
+    /// Uses the font's missing glyph when registered fonts cannot cover a character.
+    /// Hosts with limited font collections can keep laying out user-supplied text.
+    pub fn use_missing_glyph_placeholders(&mut self) {
+        self.engine.use_missing_glyph_placeholders();
+    }
+
+    /// Uses host-managed text for system fonts. Paragraphs selecting registered
+    /// families use the supplied bytes. Install this before mounting views.
+    /// Isolated font collections continue to use the supplied bytes throughout.
+    pub fn set_default_platform_text(&mut self, text: Rc<dyn text::PlatformText>) {
+        self.engine.set_platform_text(text);
     }
 
     /// Renders once and attaches the declaration. Flush to initialize conditional children.

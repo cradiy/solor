@@ -661,17 +661,22 @@ let cover = Url::parse("https://example.org/covers/album.jpg")?;
 let artwork = image(cover).size(px(96.0));
 ```
 
-Attaching the element starts an HTTP or HTTPS request. Download and decode run
-on the shared blocking workers using the enabled image codecs. The intrinsic
-size starts at zero. When pixels arrive the element remeasures and repaints.
+Attaching the element starts an HTTP or HTTPS request. The intrinsic size
+starts at zero. When pixels arrive the element remeasures and repaints.
 Mounted consumers of the same URL in one UI share the request and decoded
 pixels. Removing the last consumer releases the cache entry and cancels
-pending work. A worker checks for cancellation between body reads and before
-decoding. A read already in progress can last until the request timeout (30 s).
+pending work.
 
-The encoded size limit is 64 MiB and the decode budget is 128 MiB. A failed
-request leaves its element empty. Mounting another element with the same URL
-can retry the request.
+Desktop hosts download and decode on the shared blocking workers. A worker
+checks for cancellation between body reads and before decoding. A read already
+in progress can last until the request timeout (30 s). The Web host streams the
+body through browser Fetch and decodes in the foreground. Browser requests omit
+credentials and follow the page's origin policy. Releasing the last consumer
+aborts the browser download.
+
+The encoded size limit is 64 MiB, including responses without a content length.
+The decode budget is 128 MiB. A failed request leaves its element empty.
+Mounting another element with the same URL can retry the request.
 
 Implement `AssetSource::svg` to supply SVG bytes and `AssetSource::image` to
 supply a path, encoded bytes, a custom image, or a URL with the `network` feature. Register a pack for the
@@ -1157,15 +1162,6 @@ scrollbar(&list).paint_with(move |cx, bar| {
 
 ## Browser canvas example
 
-The Web canvas example mounts a click counter with the CPU renderer. From the
-workspace root, use the `wasm32-unknown-unknown` target and a `wasm-bindgen`
-CLI matching the version in `Cargo.lock`.
-
-```sh
-cargo build --locked --release -p solor-gallery --example web_canvas --target wasm32-unknown-unknown
-wasm-bindgen --target web --out-dir target/web-canvas target/wasm32-unknown-unknown/release/examples/web_canvas.wasm
-cp crates/solor-gallery/examples/web_canvas/index.html target/web-canvas/
-python3 -m http.server 8000 --bind 127.0.0.1 --directory target/web-canvas
-```
-
-Open `http://127.0.0.1:8000` and click the counter.
+The Web canvas example runs a click counter through `solor_platform::run_window`
+and delays updates using `solor::sleep` on desktop and in the browser.
+See [Run a Solor application](running.md) for the browser host and `cargo solor run`.

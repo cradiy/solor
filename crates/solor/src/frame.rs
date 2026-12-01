@@ -100,6 +100,13 @@ impl ViewFrame {
         &self.draws
     }
 
+    /// Edits the commands for host-specific presentation and invalidates retained draw identities.
+    #[doc(hidden)]
+    pub fn draws_mut(&mut self) -> &mut [Draw] {
+        self.fixed_edges = None;
+        &mut self.draws
+    }
+
     /// Counts leading and trailing commands guaranteed identical in both recordings.
     /// The two runs do not overlap. Commands between them may need comparison.
     pub fn common_draw_edges(&self, other: &Self) -> (usize, usize) {

@@ -1,0 +1,317 @@
+# Run a Solor application
+
+Install the standalone `solor` tool and the `cargo solor` entry point from the
+Solor workspace.
+
+```sh
+cargo install --path crates/cargo-solor --locked
+```
+
+```sh
+solor doctor
+solor run
+solor run web -p solor-gallery
+solor run web -p solor-gallery --example web_canvas
+```
+
+Run either command from a Cargo project, or point it at one with
+`--manifest-path`. The Solor workspace also provides `cargo solor` through a
+Cargo alias for development without installation.
+
+The runner reads Cargo's target list. By default it looks for binaries in the
+current package or the workspace's default members. It honors Cargo's
+`default-run` setting. Use `--package` and `--bin` to select a binary, or
+`--example NAME` for a Cargo example such as `examples/NAME.rs` or
+`examples/NAME/main.rs`. With no platform argument, an interactive terminal
+offers available platform and target combinations. Desktop runs on macOS and
+Linux with Wayland. Web availability in the menu is based on Solor
+dependencies. The selected program must support the Web target.
+Use `--features` to enable optional Cargo features for the selected package.
+
+## Logging
+
+Call `solor_platform::init_logging` before starting the UI to choose a log
+level and capture startup records. The same code writes to stderr on desktop
+and to DevTools Console on Web.
+
+```rust
+solor_platform::init_logging(log::LevelFilter::Debug)?;
+log::debug!("Starting the application");
+```
+
+The initializer returns an error if a logger is already installed and leaves
+that logger's filter intact. The Web host installs a default logger on mount
+if the application has not installed one. It enables `Debug` and above in
+development builds and `Info` and above in release builds. Enable Verbose in
+DevTools Console to see debug and trace output.
+
+## Web
+
+Call `solor_platform::run_window` from an ordinary Rust `fn main()` to mount
+the same root on desktop and in the browser.
+
+```rust
+fn main() -> anyhow::Result<()> {
+    let root = solor::component(|_| solor::div());
+    solor_platform::run_window(
+        solor_platform::WindowOptions::new("My App"),
+        solor::Ui::new(),
+        root,
+    )
+}
+```
+
+`current_platform()` and its `run_window` method also work on both targets.
+Use `SystemPlatform::run_window_with` to construct the root with a
+`WindowHandle` on desktop and Web. `WindowOptions` sets the initial title.
+Call `handle.set_title("My App — Settings")?` from the root factory or an
+event handler to update the desktop window title or browser tab title.
+Closing the handle on Web unmounts the view and leaves the tab open.
+The browser uses the background from `WindowOptions` and CSS controls the size
+of the single canvas. Parented and modal windows require a desktop host.
+
+Enable `solor-platform`'s `gpu` feature to prefer WebGPU in the browser.
+The Gallery enables this feature for Web. `run_window` initializes WebGPU
+asynchronously, then renders directly into the canvas. If initialization fails
+before the canvas is bound, it logs the reason and starts the CPU renderer.
+Use `WindowOptions::renderer(Renderer::Cpu)` to select CPU explicitly. If the
+GPU device is lost after startup, reload the page to initialize it again.
+WebGPU requires a secure context, such as HTTPS or the runner's loopback URL.
+
+For CPU-only Web builds, enable `solor-platform`'s `shader` feature to use WGSL
+fills. WebGPU builds also include this CPU support for fallback. The CPU
+renderer uses its portable WGSL subset and runs shader sampling on the browser
+thread.
+
+For a runner session, `--renderer` selects Web and overrides the application's
+renderer preference at startup. The GPU option requires the `solor-platform`
+`gpu` feature and falls back to CPU when WebGPU is unavailable or the browser
+provides a software-only adapter.
+Check DevTools Console for the renderer in use.
+
+```sh
+solor run web -p solor-gallery --renderer cpu
+solor run web -p solor-gallery --renderer gpu
+```
+
+The runner builds the target, generates JavaScript and a page with a
+full-viewport canvas, and serves them on `127.0.0.1`. The default port is 8000.
+If the preferred port is occupied, the kernel assigns a free one. `--port`
+changes the preferred port and `--no-open` keeps the browser closed. The
+runner prints the actual URL and cleans up the temporary site on Ctrl+C.
+The default Web development build optimizes `solor-render-cpu` at level 3
+while retaining the project's development settings for the rest of the
+build. Run with `--profile dev` to use the project's development profile as
+configured, or `--release` for a release build.
+
+Run `solor doctor web` to check the Rust `wasm32-unknown-unknown` target
+and the `wasm-bindgen` CLI version resolved by Cargo. The command prints the
+installation command for a missing or incompatible tool. `--wasm-bindgen`
+checks or runs a CLI at a specific path. `--offline` uses cached Cargo packages
+and `--locked` requires the Cargo lockfile to stay unchanged.
+
+### Web distribution
+
+```sh
+solor build web -p solor-gallery --out-dir dist
+solor build web -p solor-gallery --example web_canvas
+```
+
+Build accepts the same Cargo targets, features, and Web renderer options as
+`run web`. It uses Cargo's release profile by default. Use `--profile` to
+select another profile. The default output is
+`target/solor/dist/<package>/<bin|example>/<target>` under Cargo's target
+directory. `--out-dir` sets a path relative to the current directory or an
+absolute path. Use a dedicated directory for generated files. Solor accepts
+an empty directory or a directory marked by a previous Solor build. A
+successful rebuild replaces the entire directory.
+
+Publish the entire output directory to a static web host. It contains the
+generated `index.html`, JavaScript bindings, WebAssembly, and any generated
+JavaScript snippets. Serve WebAssembly files as `application/wasm` and use
+HTTPS when publishing with WebGPU. The generated page uses relative URLs,
+so the site can be hosted at the domain root or in a subdirectory.
+
+### Split pages
+
+Mark a synchronous page factory with `#[solor::lazy_page]`. It can return
+any `IntoElement` and accept concrete owned arguments, including signals
+from the application. Mount the resulting `LazyPage` as an ordinary child.
+
+```rust,ignore
+#[solor::lazy_page]
+fn settings(title: solor::Signal<solor::SharedString>) -> impl solor::IntoElement {
+    solor::div().child(solor::text(title))
+}
+
+let view = solor::div().child_when(open, move || settings(title));
+```
+
+The function name is the page key. Use `#[solor::lazy_page(settings)]` to
+set it explicitly. Choose distinct keys within each application.
+
+```sh
+solor build web -p solor-gallery --split-pages --out-dir dist
+solor run web -p solor-gallery --split-pages
+```
+
+Solor selects the splitting feature on the package's direct Solor
+dependency. The command also accepts ordinary Cargo example targets and
+uses the same wasm-bindgen CLI as a regular Web build. A Web target that
+already enables Solor's `web-split` Cargo feature can omit `--split-pages`.
+On desktop and in standard Web builds, the factory runs immediately when
+the page mounts.
+
+With splitting enabled, JavaScript and Wasm share a content-addressed
+directory so the page modules match the main module's Rust layout. Deploy
+the entire output together, including its versioned directory. The first
+attachment downloads the page and its shared dependencies. Later visits
+reuse loaded modules within that browser document. Solor shows loading and
+retry controls and cancels a pending mount when the user leaves the page.
+Use `LazyPage::loading` and `LazyPage::on_load_error` for custom content.
+Await a `LazyPage` directly to get `anyhow::Result<AnyElement>` for manual
+mounting.
+
+### Page navigation
+
+Read the initial page identifier with `WindowHandle::current_route()` and
+select an application default when it is absent or unknown. When handling a
+page selection, call `push_route("markets")` and update the selected page.
+Use `on_route_changed(cx, ...)` to update the selection when the browser
+traverses history or the fragment changes. Its callback runs in the UI's
+foreground task scope. Desktop hosts have no URL routes and page selection
+uses the same application code.
+
+Web routes use a fragment such as `#/markets` and preserve the deployment
+path and query string. The fragment supports direct links and refresh on a
+static host without rewrite rules. Gallery uses this behavior with or
+without deferred Wasm page modules.
+
+## Browser host
+
+`run_window` retains the mounted view for the lifetime of the page. For an existing
+web page with its own canvas, use `solor_platform::WebView::mount(canvas, ui,
+root)` and keep the returned handle while the view is active. Set the canvas
+size through CSS. The host renders at the browser device scale,
+forwards mouse, pen and touch events, and responds to canvas resizing. Ready
+foreground tasks run on the browser's main thread independently of animation
+frames. Changes that require drawing request a frame. The canvas participates
+in browser focus and forwards keys to Solor while focused. Tab traverses Solor
+controls and returns to normal browser navigation at either end. Wheel and
+trackpad scrolling use Solor's scroll containers. The browser retains its
+default action for unconsumed scrolls and Control-modified zoom gestures.
+Solor cursor styles apply to the
+canvas under the mouse and follow the presented content. Leaving the canvas
+restores its previous cursor style. Dropping an owned view detaches handlers,
+restores the canvas cursor, and cancels frames and redraw timers.
+
+Await `solor_platform::open_url` to open an absolute HTTP or HTTPS URL.
+Desktop delegates to the default browser through the Linux desktop portal or
+macOS AppKit. On Web, start the task from a click or key handler so that it
+can open a new tab during user activation. The method reports malformed URLs
+and launch failures, including a browser blocking the new tab.
+
+A default `Ui::new()` uses browser fonts on the Web. Text without an explicit
+family inherits the canvas's computed CSS font family when the view mounts.
+Use `Fonts::system()`, `Fonts::add_font`, and `Ui::with_fonts` to [mix browser
+and embedded fonts](component-api.md#fonts) in the same view. A paragraph that
+selects a registered family uses byte-backed shaping, including custom OpenType
+features. Its glyph fallbacks come from the byte-backed collection. Paragraphs
+that use browser fonts use the browser's font matching and fallbacks.
+
+To make embedded bytes available to both shaping paths, await
+`solor_platform::register_font(&mut fonts, bytes)` before creating the UI.
+It registers the bytes in the collection and, on Web, loads a regular face
+into the document for browser-shaped paragraphs' `.font_fallbacks(...)`.
+Load CSS web fonts before mounting the view.
+
+Use `solor_platform::pick_files` and `on_drop_files` to receive the same
+file handle type on desktop and Web. Use `solor_platform::pick_directory`
+to list and open files relative to a user-selected directory. Use
+`pick_file_for_edit`, `pick_directory_for_edit`, or `pick_save_file` when
+the application needs a writable selection. See [File I/O](file-io.md).
+
+On Web, `WindowHandle::state` reports whether the document is visible and
+focused and whether it has a Fullscreen API element. Subscribe with
+`observe_state` to follow changes. Browser window maximization is unavailable.
+
+With Solor's `network` feature, `solor build web` and `solor run web` package
+a decoder for remote images. The first remote image starts a Web Worker and
+the existing `image(url)` API shares it across requests. The Worker preserves
+the enabled image formats, orientation, alpha and animation. The browser
+loads the decoder on demand from the exported site. Custom hosts without the
+decoder assets and browsers that cannot start the Worker decode on the main
+thread.
+
+On a secure page, [the clipboard API](component-api.md#clipboard) supports
+plain-text reads and writes initiated by an application. The browser controls
+permission and may deny the request. The host also routes browser copy, cut,
+and paste events directly to the focused Solor text field. Gallery's Typography
+specimen handles typing and selection through its keyboard bindings. A native
+browser input anchored to the Solor caret delivers composition updates and
+commits to the currently focused editor. The view keeps one input proxy and
+clears its composition state when the editor session changes. Accessibility
+requires further host support.
+
+The Gallery `web_canvas` example exercises pointer input and an asynchronous
+signal update.
+
+## Audio
+
+```sh
+cargo solor run web -p solor-gallery --features media
+```
+
+Open **Files → Audio** to choose a local audio file or play an HTTP(S) URL
+from the clipboard. The same controls are available with
+`solor run desktop -p solor-gallery --features media`.
+
+Pass the `FileHandle` returned by `solor_platform::pick_file` directly to
+`solor_media::AudioPlayer::open`. Construct the player with
+`solor_media_backend::SystemAudioBackend` on both targets. The Web backend
+keeps the selected file available to the browser decoder for the session's
+lifetime. The browser controls supported formats, buffering, and network
+requests. Browser audio requests accept HTTP(S) URLs without custom headers.
+If automatic playback is blocked, click **Play**. Sample the current position
+with `AudioPlayer::timeline`.
+
+Pass encoded PNG or JPEG bytes or an image URL to
+`AudioPlayer::open_with_artwork` or `AudioPlayer::set_artwork` to publish a
+cover for the selected track.
+When loading a cover asynchronously, pass the opening's snapshot to
+`set_artwork_if_current` so the cover stays with the selected track.
+
+Enable `solor-media`'s `system-controls` feature and run
+`system_controls::publish` for the life of the player. Linux uses MPRIS and Web
+uses the browser's Media Session API. One Solor media session can publish per
+browser document. Web uses the same Symphonia tag parser as desktop for
+local audio files, fetching file blocks requested by the parser. For M4A it
+seeks over media data to locate the movie box. WAV tags are read from RIFF
+INFO and ID3 chunks. Pass artwork explicitly for streams.
+
+## Video
+
+```sh
+cargo solor run web -p solor-gallery --example video --features video
+```
+
+Open a local video from the player toolbar. The player displays a frame while
+paused and supports playback, volume and timeline scrubbing. Applications use
+the same `VideoPlayer` and `SystemVideoBackend` interfaces as on Linux. Use
+`FileHandle` for selected files, or pass an HTTP(S) URL. Cross-origin servers
+must allow CORS so Solor can read the decoded pixels.
+
+On Web, the browser decodes video and audio on its media clock. Solor retains
+browser video frames when WebCodecs is available. WebGPU uploads them without
+reading RGBA pixels into Wasm, with browser canvas conversion for YUV frames.
+On the CPU renderer, opaque rectangular `VideoPlayer` views can display the
+browser's video element behind the Solor canvas. Solor draws controls and
+overlays in paint order. Rounded clips, filtered composition and translucent
+video use the canvas pixel path, with readback at the displayed size when the
+video is scaled down. Frame stepping advances to the next frame
+presented to the player. Embedded subtitle and audio track selection are
+available through the Linux backend.
+
+With system controls enabled, a local file's embedded cover is used when the
+metadata reader exposes one. Automatic artwork falls back to a thumbnail
+from the first decoded frame, including for HTTP(S) video.

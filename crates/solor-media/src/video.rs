@@ -1,3 +1,5 @@
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod browser;
 mod controls;
 mod thumbnail;
 mod tracks;
@@ -13,16 +15,19 @@ use solor_media_core::{
     MediaArtwork, MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, SubtitleCue,
     TrackMetadata, VideoBackend, VideoEvent, VideoOpenCancellation, VideoSession,
 };
+#[cfg(target_family = "wasm")]
+use std::{cell::RefCell, rc::Rc as PlayerRef};
 use std::{
     collections::VecDeque,
     num::NonZeroU64,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
-    thread,
     time::Duration,
 };
+#[cfg(not(target_family = "wasm"))]
+use std::{sync::Arc as PlayerRef, sync::Condvar, thread};
 
 /// Identifies one opening of a video, including a reload of the same source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -115,6 +120,7 @@ struct Shared {
     status: Mutex<Status>,
     controls_changed: Event,
     changed: Event,
+    #[cfg(not(target_family = "wasm"))]
     ready: Condvar,
 }
 
@@ -140,8 +146,14 @@ impl Shared {
     fn publish(&self, id: VideoSourceId, event: VideoEvent) {
         match event {
             VideoEvent::State(state) => self.update(id, Change::Controls, |status| {
-                if state == status.playback.state {
+                let interrupted = cfg!(target_family = "wasm")
+                    && state == PlaybackState::Paused
+                    && status.playback.play_requested;
+                if state == status.playback.state && !interrupted {
                     return false;
+                }
+                if interrupted {
+                    status.playback.play_requested = false;
                 }
                 if matches!(state, PlaybackState::Ended | PlaybackState::Failed(_)) {
                     status.playback.play_requested = false;
@@ -149,6 +161,26 @@ impl Shared {
                     status.playback.buffering_percent = None;
                 }
                 status.playback.state = state;
+                true
+            }),
+            VideoEvent::Timeline(timeline) => self.update(id, Change::Controls, |status| {
+                if status.playback.duration == timeline.duration
+                    && status.playback.seekable == Some(timeline.seekable)
+                {
+                    return false;
+                }
+                status.playback.duration = timeline.duration;
+                status.playback.seekable = Some(timeline.seekable);
+                status.clock_anchor = timeline.position;
+                true
+            }),
+            VideoEvent::Metadata(mut metadata) => self.update(id, Change::Controls, |status| {
+                if metadata.cover.is_none() && status.metadata.cover.is_some() {
+                    Arc::make_mut(&mut metadata)
+                        .cover
+                        .clone_from(&status.metadata.cover);
+                }
+                status.metadata = metadata;
                 true
             }),
             VideoEvent::Buffering(percent) => self.update(id, Change::Presentation, |status| {
@@ -161,6 +193,7 @@ impl Shared {
                     return false;
                 }
                 status.playback.buffering_percent = progress;
+                #[cfg(not(target_family = "wasm"))]
                 if status.playback.play_requested
                     && previous.is_some() != progress.is_some()
                     && !status.commands.iter().any(|(source, cmd)| {
@@ -188,15 +221,39 @@ impl Shared {
                     ),
                 }
             }
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            VideoEvent::BrowserFrame { frame, timestamp } => {
+                self.present(id, browser::display_image(frame), timestamp);
+            }
         }
     }
 
     fn present(&self, id: VideoSourceId, image: DisplayImage, timestamp: Option<Duration>) {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let mut initial_cover = None;
         self.update(id, Change::Presentation, |status| {
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            if status.playback.frame.is_none()
+                && status.playback.artwork == MediaArtwork::Automatic
+                && status.metadata.cover.is_none()
+            {
+                initial_cover = Some(status.metadata.clone());
+            }
             status.playback.frame = Some(image);
             status.playback.timestamp = timestamp;
             true
         });
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if let Some(original) = initial_cover {
+            let metadata = thumbnail::with_cover(original, self, id);
+            self.update(id, Change::Controls, |status| {
+                if status.metadata.cover.is_some() || metadata.cover.is_none() {
+                    return false;
+                }
+                status.metadata = metadata;
+                true
+            });
+        }
     }
 
     fn update(&self, id: VideoSourceId, change: Change, apply: impl FnOnce(&mut Status) -> bool) {
@@ -230,6 +287,7 @@ enum Command {
     Play,
     Pause,
     Toggle,
+    #[cfg(not(target_family = "wasm"))]
     ApplyBuffering,
     Stop,
     Timeline(futures_channel::oneshot::Sender<Option<PlaybackTimeline>>),
@@ -240,7 +298,20 @@ enum Command {
 
 struct Controller {
     shared: Arc<Shared>,
+    #[cfg(not(target_family = "wasm"))]
     worker: Option<thread::JoinHandle<()>>,
+    #[cfg(target_family = "wasm")]
+    worker: RefCell<Worker>,
+}
+
+impl Controller {
+    fn dispatch(&self) {
+        #[cfg(target_family = "wasm")]
+        if let Ok(mut worker) = self.worker.try_borrow_mut() {
+            // Keep play() on the originating browser user-activation stack.
+            while worker.process(&self.shared, self.shared.status.lock().unwrap()) {}
+        }
+    }
 }
 
 impl Drop for Controller {
@@ -254,26 +325,51 @@ impl Drop for Controller {
             pending.cancel();
         }
         self.shared.controls_changed.notify(usize::MAX);
-        self.shared.ready.notify_one();
         self.shared.changed.notify(usize::MAX);
         // Complete native session teardown before the host releases its rendering device.
-        if let Some(worker) = self.worker.take()
-            && worker.thread().id() != thread::current().id()
-            && worker.join().is_err()
+        #[cfg(not(target_family = "wasm"))]
         {
-            log::error!("Video worker panicked during shutdown");
+            self.shared.ready.notify_one();
+            if let Some(worker) = self.worker.take()
+                && worker.thread().id() != thread::current().id()
+                && worker.join().is_err()
+            {
+                log::error!("Video worker panicked during shutdown");
+            }
         }
     }
 }
 
 /// A shared video player with a single retained presentation frame.
 #[derive(Clone)]
-pub struct VideoPlayer(Arc<Controller>);
+pub struct VideoPlayer(PlayerRef<Controller>);
 
 impl VideoPlayer {
     /// Starts a playback worker using the selected video backend.
+    #[cfg(not(target_family = "wasm"))]
     pub fn new(backend: impl VideoBackend + Send + 'static) -> Result<Self> {
-        let shared = Arc::new(Shared {
+        let shared = Self::initial_state();
+        let state = shared.clone();
+        let worker = thread::Builder::new()
+            .name("solor-video".into())
+            .spawn(move || run(backend, state))?;
+        Ok(Self(PlayerRef::new(Controller {
+            shared,
+            worker: Some(worker),
+        })))
+    }
+
+    /// Creates a player with a browser-thread video backend.
+    #[cfg(target_family = "wasm")]
+    pub fn new(backend: impl VideoBackend + 'static) -> Result<Self> {
+        Ok(Self(PlayerRef::new(Controller {
+            shared: Self::initial_state(),
+            worker: RefCell::new(Worker::new(backend)),
+        })))
+    }
+
+    fn initial_state() -> Arc<Shared> {
+        Arc::new(Shared {
             status: Mutex::new(Status {
                 #[cfg(target_os = "linux")]
                 output: None,
@@ -305,16 +401,9 @@ impl VideoPlayer {
             }),
             controls_changed: Event::new(),
             changed: Event::new(),
+            #[cfg(not(target_family = "wasm"))]
             ready: Condvar::new(),
-        });
-        let state = shared.clone();
-        let worker = thread::Builder::new()
-            .name("solor-video".into())
-            .spawn(move || run(backend, state))?;
-        Ok(Self(Arc::new(Controller {
-            shared,
-            worker: Some(worker),
-        })))
+        })
     }
 
     /// Selects the rendering device used when opening or reloading a source.
@@ -376,6 +465,7 @@ impl VideoPlayer {
             }
             status.playback.artwork = artwork;
             self.0.shared.notify(status, Change::Controls);
+            self.0.dispatch();
         }
         Ok(())
     }
@@ -433,6 +523,7 @@ impl VideoPlayer {
         if let Some(previous) = previous {
             previous.cancel();
         }
+        self.0.dispatch();
         Ok(())
     }
 
@@ -498,6 +589,7 @@ impl VideoPlayer {
             self.send(&mut status, id, command(reply))?;
             id
         };
+        self.0.dispatch();
         let result = answer.await;
         self.0
             .shared
@@ -537,6 +629,7 @@ impl VideoPlayer {
         status.playback.volume = volume;
         status.playback.muted = muted;
         self.0.shared.notify(status, Change::Controls);
+        self.0.dispatch();
         Ok(())
     }
 
@@ -558,10 +651,14 @@ impl VideoPlayer {
                 "source is not seekable"
             );
         }
-        self.send(&mut status, id, command)
+        self.send(&mut status, id, command)?;
+        drop(status);
+        self.0.dispatch();
+        Ok(())
     }
 
     fn send(&self, status: &mut Status, id: VideoSourceId, command: Command) -> Result<()> {
+        #[cfg(not(target_family = "wasm"))]
         ensure!(
             self.0
                 .worker
@@ -582,6 +679,7 @@ impl VideoPlayer {
         }
         ensure!(status.commands.len() < 32, "video command queue is full");
         status.commands.push_back((id, command));
+        #[cfg(not(target_family = "wasm"))]
         self.0.shared.ready.notify_one();
         Ok(())
     }
@@ -642,7 +740,7 @@ impl VideoUpdates {
 }
 
 fn open_session(
-    backend: &mut impl VideoBackend,
+    backend: &mut dyn VideoBackend,
     opening: Opening,
     shared: &Arc<Shared>,
     id: VideoSourceId,
@@ -669,26 +767,46 @@ fn open_session(
     backend.open(&opening.source, notify, &opening.cancel)
 }
 
-fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
-    let mut session: Option<Box<dyn VideoSession>> = None;
+#[cfg(not(target_family = "wasm"))]
+fn run(backend: impl VideoBackend + 'static, shared: Arc<Shared>) {
+    let mut worker = Worker::new(backend);
     loop {
-        let (id, command, volume, should_play, replay) = {
-            let status = shared.status.lock().unwrap();
-            let mut status = shared
-                .ready
-                .wait_while(status, |s| s.commands.is_empty() && !s.closed)
-                .unwrap();
-            if status.closed {
-                break;
-            }
-            let (id, mut command) = status
-                .commands
-                .pop_front()
-                .expect("worker woke with a command");
+        let status = shared.status.lock().unwrap();
+        let status = shared
+            .ready
+            .wait_while(status, |s| s.commands.is_empty() && !s.closed)
+            .unwrap();
+        if !worker.process(&shared, status) {
+            return;
+        }
+    }
+}
+
+struct Worker {
+    backend: Box<dyn VideoBackend>,
+    session: Option<Box<dyn VideoSession>>,
+}
+
+impl Worker {
+    fn new(backend: impl VideoBackend + 'static) -> Self {
+        Self {
+            backend: Box::new(backend),
+            session: None,
+        }
+    }
+
+    fn process(&mut self, shared: &Arc<Shared>, mut status: MutexGuard<'_, Status>) -> bool {
+        if status.closed {
+            return false;
+        }
+        let Some((id, mut command)) = status.commands.pop_front() else {
+            return false;
+        };
+        let (volume, should_play, replay) = {
             if status.playback.source_id != Some(id)
                 || matches!(status.playback.state, PlaybackState::Failed(_))
             {
-                continue;
+                return true;
             }
             let was_requested = status.playback.play_requested;
             match command {
@@ -707,16 +825,19 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
             let replay = matches!(command, Command::Play | Command::Toggle)
                 && status.playback.play_requested
                 && status.playback.state == PlaybackState::Ended;
+            #[cfg(not(target_family = "wasm"))]
             if matches!(command, Command::ApplyBuffering) && !status.playback.play_requested {
-                continue;
+                return true;
             }
             let volume = status.playback.effective_volume();
-            let should_play =
-                status.playback.play_requested && status.playback.buffering_percent.is_none();
+            let should_play = status.playback.play_requested
+                && (cfg!(target_family = "wasm") || status.playback.buffering_percent.is_none());
             if was_requested != status.playback.play_requested {
                 shared.notify(status, Change::Presentation);
+            } else {
+                drop(status);
             }
-            (id, command, volume, should_play, replay)
+            (volume, should_play, replay)
         };
         let jump = match &command {
             Command::Seek(t, SeekMode::Accurate) => Some(Some(*t)),
@@ -726,32 +847,34 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
             _ => None,
         };
         let stopped = matches!(command, Command::Stop);
-        let result = match (command, session.as_mut()) {
+        let result = match (command, self.session.as_mut()) {
             (Command::Open(opening), _) => {
-                drop(session.take());
-                let result = open_session(&mut backend, opening, &shared, id);
+                drop(self.session.take());
+                let result = open_session(self.backend.as_mut(), opening, shared, id);
                 {
                     let mut status = shared.status.lock().unwrap();
                     if status.closed || status.playback.source_id != Some(id) {
-                        continue;
+                        return true;
                     }
                     status.preparing = None;
                 }
                 result.map(|mut opened| {
                     opened.set_volume(volume);
                     let duration = opened.duration();
-                    let seekable = opened.is_seekable();
+                    let seekable = opened.timeline_ready().then(|| opened.is_seekable());
                     let rates = opened.playback_rate_range();
                     let metadata =
-                        thumbnail::with_cover(opened.metadata().unwrap_or_default(), &shared, id);
+                        thumbnail::with_cover(opened.metadata().unwrap_or_default(), shared, id);
                     shared.update(id, Change::Controls, |status| {
                         status.metadata = metadata;
                         status.playback.rate_range = rates;
-                        status.playback.duration = duration;
-                        status.playback.seekable = Some(seekable);
+                        if let Some(seekable) = seekable {
+                            status.playback.duration = duration;
+                            status.playback.seekable = Some(seekable);
+                        }
                         true
                     });
-                    session = Some(opened);
+                    self.session = Some(opened);
                 })
             }
             (Command::Rate(rate, reply), Some(s)) => {
@@ -770,43 +893,48 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                 } else if let Err(error) = result {
                     log::warn!("Could not set video playback rate: {error:#}");
                 }
-                continue;
+                return true;
             }
             (Command::AudioTracks(reply), Some(s)) => {
                 let _ = reply.send(s.audio_streams());
-                continue;
+                return true;
             }
             (Command::SelectAudio(stream, reply), Some(s)) => {
                 let _ = reply.send(s.select_audio_stream(&stream));
-                continue;
+                return true;
             }
             (Command::SubtitleTracks(reply), Some(s)) => {
                 let _ = reply.send(s.subtitle_streams());
-                continue;
+                return true;
             }
             (Command::SelectSubtitle(stream, reply), Some(s)) => {
                 let _ = reply.send(s.select_subtitle_stream(stream.as_deref()));
-                continue;
+                return true;
             }
             (Command::Thumbnail, Some(_)) => {
                 let original = shared.status.lock().unwrap().metadata.clone();
-                let metadata = thumbnail::with_cover(original.clone(), &shared, id);
+                let metadata = thumbnail::with_cover(original.clone(), shared, id);
                 if !Arc::ptr_eq(&original, &metadata) {
                     shared.update(id, Change::Controls, |s| {
                         s.metadata = metadata;
                         true
                     });
                 }
-                continue;
+                return true;
             }
             (Command::Volume, Some(s)) => {
                 s.set_volume(volume);
                 Ok(())
             }
-            (
-                Command::Play | Command::Toggle | Command::ApplyBuffering | Command::Pause,
-                Some(s),
-            ) => {
+            #[cfg(not(target_family = "wasm"))]
+            (Command::ApplyBuffering, Some(s)) => {
+                if should_play {
+                    s.play()
+                } else {
+                    s.pause()
+                }
+            }
+            (Command::Play | Command::Toggle | Command::Pause, Some(s)) => {
                 if should_play {
                     s.play()
                 } else {
@@ -818,19 +946,19 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                 let position = s.position();
                 let status = shared.status.lock().unwrap();
                 let _ = reply.send(status.timeline(position.or(status.playback.timestamp)));
-                continue;
+                return true;
             }
             (Command::NextFrame, Some(s)) => s.next_frame(),
             (Command::Seek(position, mode), Some(s)) if s.is_seekable() => s.seek(position, mode),
-            (Command::Seek(..), Some(_)) => continue,
-            (_, None) => continue,
+            (Command::Seek(..), Some(_)) => return true,
+            (_, None) => return true,
         };
         if let Err(error) = result {
             shared.publish(
                 id,
                 VideoEvent::State(PlaybackState::Failed(format!("{error:#}"))),
             );
-            drop(session.take());
+            drop(self.session.take());
         } else if let Some(target) = jump {
             shared.update(id, Change::Controls, |status| {
                 if stopped {
@@ -841,5 +969,6 @@ fn run(mut backend: impl VideoBackend, shared: Arc<Shared>) {
                 true
             });
         }
+        true
     }
 }

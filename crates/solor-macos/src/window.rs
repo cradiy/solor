@@ -1328,6 +1328,19 @@ impl WindowRecord {
         }
     }
 
+    pub(crate) fn apply_title_request(record: &Rc<RefCell<Self>>) {
+        let (ns_window, title) = {
+            let mut rec = record.borrow_mut();
+            let Some(title) = rec.life.take_title_request() else {
+                return;
+            };
+            let ns_title = NSString::from_str(&title);
+            rec.title = title;
+            (rec.ns_window.clone(), ns_title)
+        };
+        ns_window.setTitle(&title);
+    }
+
     pub(crate) fn next_redraw(&self) -> Option<Instant> {
         if self.failure.is_some() || !self.life.is_open() {
             return None;

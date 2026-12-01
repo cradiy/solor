@@ -20,6 +20,7 @@ pub(super) struct Recipients<T = Option<NodeId>> {
     pub pointer: T,
     pub scroll: T,
     pub file_drop: T,
+    pub file_handle_drop: T,
     pub(super) hover: T,
     pub(super) cursor: Option<crate::style::Cursor>,
 }
@@ -31,6 +32,7 @@ impl<T> Recipients<T> {
             pointer: map(self.pointer),
             scroll: map(self.scroll),
             file_drop: map(self.file_drop),
+            file_handle_drop: map(self.file_handle_drop),
             hover: map(self.hover),
             cursor: self.cursor,
         }
@@ -426,8 +428,11 @@ impl HitGeometry {
                         .insert(id, recipients.hover.map(node_id));
                     recipients.hover = Some(key);
                 }
-                if handlers.file_drop.is_some() {
+                if handlers.file_drop.is_some() || handlers.file_handle_drop.is_some() {
                     recipients.file_drop = Some(key);
+                }
+                if handlers.file_handle_drop.is_some() {
+                    recipients.file_handle_drop = Some(key);
                 }
                 if handlers.handles_pointer() {
                     recipients.pointer = Some(key);

@@ -13,6 +13,8 @@ impl Render for VideoPlayer {
         });
         div().w_full().h_full().paint(move |cx| {
             if let Some(image) = cx.read(frame)? {
+                #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                let image = solor::ImageFill::from(image).with_live_presentation();
                 cx.paint_image(Origin::default(), cx.size, image, ObjectFit::Contain)?;
             }
             Ok(())

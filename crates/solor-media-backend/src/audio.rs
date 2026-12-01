@@ -1,7 +1,6 @@
 #[cfg(feature = "network")]
 mod buffer;
 mod decode;
-mod metadata;
 #[cfg(feature = "network")]
 use crate::network::HttpReader;
 use anyhow::{Context, Result, ensure};
@@ -13,6 +12,7 @@ use solor_media_core::{
 };
 use std::{
     fs::File,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -108,16 +108,22 @@ fn prepare(
     position: Duration,
     metadata: Option<&mut TrackMetadata>,
 ) -> Result<Audio> {
-    let (input, failure): (Box<dyn Input>, _) = match source {
-        MediaSource::File(path) => (
+    let open_file = |path: &Path| -> Result<(Box<dyn Input>, _)> {
+        Ok((
             Box::new(File::open(path).with_context(|| format!("open {}", path.display()))?),
             Arc::<Mutex<Option<String>>>::default(),
-        ),
+        ))
+    };
+    let (input, failure) = match source {
+        MediaSource::File(path) => open_file(path)?,
+        MediaSource::Handle(file) => {
+            open_file(file.path().context("audio file has no native path")?)?
+        }
         #[cfg(feature = "network")]
         MediaSource::Url(request) => {
             let reader = HttpReader::open_request(request).context("open network audio")?;
             let failure = reader.failure.clone();
-            (Box::new(reader), failure)
+            (Box::new(reader) as Box<dyn Input>, failure)
         }
         #[cfg(not(feature = "network"))]
         MediaSource::Url(_) => {
@@ -130,7 +136,7 @@ fn prepare(
         position,
         failure.clone(),
         metadata,
-        matches!(source, MediaSource::File(_)),
+        !matches!(source, MediaSource::Url(_)),
     )
     .context("decode audio")?;
     let clock = AudioClock::default();

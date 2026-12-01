@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 /// Publishes a session's state from a backend or device callback.
 pub type PlaybackObserver = Box<dyn Fn(PlaybackState) + Send + Sync>;
 
-/// Opens audio sessions on the audio player's worker thread.
+/// Opens audio sessions on the worker thread on native and the UI thread on Web.
 pub trait AudioBackend {
     /// Prepares a paused session and reports its state through `notify`.
     fn open(
@@ -22,10 +22,17 @@ pub trait AudioSession {
         None
     }
 
+    /// Publishes tags that become available asynchronously after opening.
+    fn observe_metadata(&mut self, _notify: Box<dyn Fn(Arc<TrackMetadata>) + Send + Sync>) {}
+
     /// Reads the source clock, when available.
     fn timeline(&self) -> Option<PlaybackTimeline> {
         None
     }
+
+    /// Reports timeline availability, duration or seekability changes after opening.
+    /// Continuous position sampling uses `timeline` instead.
+    fn observe_timeline(&mut self, _notify: Box<dyn Fn(PlaybackTimeline) + Send + Sync>) {}
 
     /// Positive playback speeds supported by this opening, including normal speed.
     fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
@@ -45,6 +52,10 @@ pub trait AudioSession {
     fn play(&mut self) -> Result<()>;
     /// Suspends playback at the current position.
     fn pause(&mut self) -> Result<()>;
+    /// Toggles playback. Asynchronous sessions can use a pending play request.
+    fn toggle_playback(&mut self, playing: bool) -> Result<()> {
+        if playing { self.pause() } else { self.play() }
+    }
     /// Stops playback and returns to the beginning of the source.
     fn stop(&mut self) -> Result<()>;
     /// Moves to a position measured from the beginning of the source.

@@ -1,7 +1,12 @@
 //! Selects the window system and rendering backend for mounted Solor views.
 use anyhow::Result;
 use solor::{Assets, Render, Ui};
-use solor_io::{FileHandle, IoExecutor, LocationHandle};
+use solor_io::{FileHandle, LocationHandle};
+
+mod file_export;
+mod logging;
+pub use file_export::{export_file, pick_save_file};
+pub use logging::init_logging;
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -19,6 +24,51 @@ pub use solor::platform::{
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
 #[cfg(target_os = "macos")]
 pub use solor_macos::ApplicationSender;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use solor_web::{WebView, register_web_font};
+
+/// Registers an embedded font before creating a UI and returns its first family.
+/// On Web, also loads a regular face into the document for browser fallbacks.
+pub async fn register_font(
+    fonts: &mut solor::text::Fonts,
+    bytes: Vec<u8>,
+) -> Result<solor::SharedString> {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        fonts
+            .add_font_with_host(bytes, async |family, bytes| {
+                solor_web::register_web_font(family, bytes)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("register browser font: {error:?}"))
+            })
+            .await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        Ok(fonts.add_font(bytes)?)
+    }
+}
+
+/// Runs a single desktop window or mounts a view on the browser canvas.
+///
+/// The browser uses the title and background from `options`. The page controls
+/// the size of the canvas. WebGPU initialization completes asynchronously.
+pub fn run_window(options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
+    current_platform()?.run_window(options, ui, root)
+}
+
+/// Opens an absolute HTTP or HTTPS URL in the default browser on desktop or
+/// in a new tab on Web. On Web, first poll this future during user activation.
+/// Returns an error if the platform rejects the request.
+pub async fn open_url(url: &str) -> Result<()> {
+    use std::io::{Error, ErrorKind};
+
+    let url = url::Url::parse(url).map_err(|error| Error::new(ErrorKind::InvalidInput, error))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Error::new(ErrorKind::InvalidInput, "expected an HTTP or HTTPS URL").into());
+    }
+    system::open_url(url.as_str()).await
+}
 
 /// Opens the system file picker from a UI task. Cancelling returns `None`.
 pub async fn pick_path(options: FilePickerOptions) -> Result<Option<std::path::PathBuf>> {
@@ -33,6 +83,28 @@ pub async fn pick_paths(options: FilePickerOptions) -> Result<Vec<std::path::Pat
 /// Chooses one file as a handle. Cancelling returns `None`.
 pub async fn pick_file(options: FilePickerOptions) -> Result<Option<FileHandle>> {
     Ok(select_file_handles(options, false).await?.pop())
+}
+
+/// Chooses an existing file for in-place editing. Cancelling returns `None`.
+///
+/// On Web, first poll during user activation. The browser must support
+/// writable file selection and grant write access. A later save can still fail.
+pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<FileHandle>> {
+    anyhow::ensure!(!options.directories, "editing requires a file picker");
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        options.validate()?;
+        let filters = options
+            .filters
+            .into_iter()
+            .map(|filter| (filter.name, filter.extensions))
+            .collect::<Vec<_>>();
+        solor_io::web::pick_file_for_edit(&filters).await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        pick_file(options).await
+    }
 }
 
 /// Chooses files as handles. Cancelling returns an empty list.
@@ -67,16 +139,54 @@ async fn select_file_handles(
     }
 }
 
-/// Chooses one directory on a supported native host. Cancelling returns `None`.
+/// Chooses one directory. Cancelling returns `None`.
+/// On Web, first poll during user activation. The handle is read-only.
 pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<LocationHandle>> {
     options.directories = true;
-    Ok(pick_path(options)
-        .await?
-        .map(|path| LocationHandle::from_path(path, IoExecutor::default())))
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        options.validate()?;
+        solor_io::web::pick_directory().await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        Ok(pick_path(options)
+            .await?
+            .map(|path| LocationHandle::from_path(path, solor_io::IoExecutor::default())))
+    }
+}
+
+/// Chooses a directory for in-place editing. Cancelling returns `None`.
+///
+/// On Web, first poll during user activation and grant read/write access in the
+/// browser picker. A subsequent operation can still fail if permission changes.
+pub async fn pick_directory_for_edit(
+    mut options: FilePickerOptions,
+) -> Result<Option<LocationHandle>> {
+    options.directories = true;
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        options.validate()?;
+        solor_io::web::pick_directory_for_edit().await
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        pick_directory(options).await
+    }
 }
 
 fn default_renderer() -> Renderer {
-    #[cfg(feature = "gpu")]
+    if cfg!(all(
+        feature = "gpu",
+        target_arch = "wasm32",
+        target_os = "unknown"
+    )) {
+        return Renderer::Gpu;
+    }
+    #[cfg(all(
+        feature = "gpu",
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ))]
     if std::env::var_os("SOLOR_RENDERER").as_deref() == Some(std::ffi::OsStr::new("gpu")) {
         return Renderer::Gpu;
     }
@@ -90,8 +200,8 @@ pub struct SystemPlatform {
     assets: Option<Assets>,
 }
 
-/// Selects the platform for this process. Returns an unsupported-platform error
-/// on targets without a window implementation.
+/// Selects the platform for this process, including the browser for a Web build.
+/// Returns an error on targets without a window implementation.
 pub fn current_platform() -> Result<SystemPlatform> {
     Ok(SystemPlatform {
         renderer: default_renderer(),
@@ -269,6 +379,7 @@ impl SystemPlatform {
     }
 
     /// Sets the allocation preference used when the first GPU window opens.
+    /// This applies to desktop GPU renderers.
     #[must_use]
     pub fn with_gpu_memory_policy(mut self, policy: GpuMemoryPolicy) -> Self {
         self.host.set_gpu_memory_policy(policy);
@@ -283,6 +394,7 @@ impl SystemPlatform {
 
     /// Calls the setup function once, then runs the windows together on the calling thread
     /// until all windows, application channels and session locks close.
+    /// For the browser's single canvas, use [`Self::run_window`] or [`Self::run_window_with`].
     pub fn run(&self, setup: impl FnOnce(Application) -> Result<()>) -> Result<()> {
         self.host.run(|windows| {
             setup(Application {
@@ -294,9 +406,36 @@ impl SystemPlatform {
     }
 
     /// Mounts the root and hands input, frame scheduling and presentation to the host.
-    /// On Linux this runs the event loop until the window closes.
+    /// On desktop this runs the event loop until the window closes. On Web this
+    /// returns after mounting the view and starting presentation setup.
     pub fn run_window(&self, options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
-        self.run(|app| app.open_window(options, ui, root).map(drop))
+        self.run_window_with(options, ui, |_| root)
+    }
+
+    /// Builds the root with a handle to the desktop window or browser view.
+    pub fn run_window_with<R: Render>(
+        &self,
+        options: WindowOptions<'_>,
+        ui: Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<()> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            anyhow::ensure!(
+                options.parent.is_none() && !options.modal,
+                "Web windows cannot have a native parent or be modal"
+            );
+            solor_web::run_web_with_options(
+                options.renderer(options.renderer.unwrap_or(self.renderer)),
+                configured_ui(ui, &self.assets),
+                root,
+            )
+            .map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            self.run(|app| app.open_window_with(options, ui, root).map(drop))
+        }
     }
 
     /// Runs a client-sized popup on the panel thread while the host dispatches its

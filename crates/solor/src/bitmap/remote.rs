@@ -1,15 +1,19 @@
 //! Live URL requests shared by the mounted image elements of a UI.
-use super::decode::ENCODED_LIMIT;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod native;
+
 use crate::{Context, ImageAsset, Signal, TaskScope, Url};
 use anyhow::{Result, ensure};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+use std::sync::Arc;
 use std::{
     cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
-    io::Read,
     rc::{Rc, Weak},
-    sync::{self, Arc, LazyLock},
     time::Duration,
 };
+
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Images = RefCell<HashMap<Url, Weak<Request>>>;
 type ImageSignal = Signal<Option<ImageAsset>>;
@@ -22,6 +26,7 @@ pub(crate) struct RemoteImages {
 struct Request {
     cache: Weak<Images>,
     url: Url,
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     lifetime: Arc<()>,
     scope: TaskScope,
     pixels: OnceCell<ImageAsset>,
@@ -72,6 +77,7 @@ impl RemoteImages {
             let request = Rc::new(Request {
                 cache: Rc::downgrade(images),
                 url: url.clone(),
+                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
                 lifetime: Arc::default(),
                 scope: TaskScope::default(),
                 pixels: OnceCell::new(),
@@ -79,11 +85,15 @@ impl RemoteImages {
             });
             let weak = Rc::downgrade(&request);
             images.borrow_mut().insert(url.clone(), weak.clone());
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             let lifetime = Arc::downgrade(&request.lifetime);
             cx.tasks.spawn_in(&request.scope, async move |cx| {
+                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
                 let result = cx
-                    .blocking_when_ready(move || download(url, lifetime))
+                    .blocking_when_ready(move || native::download(url, lifetime))
                     .await;
+                #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                let result = download(url).await;
                 if let Some(request) = weak.upgrade() {
                     match result {
                         Ok(asset) => {
@@ -108,42 +118,16 @@ impl RemoteImages {
     }
 }
 
-fn download(url: Url, lifetime: sync::Weak<()>) -> Result<ImageAsset> {
-    static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build()
-            .into()
-    });
-    ensure!(lifetime.strong_count() != 0, "image was released");
-    let mut response = HTTP.get(url.as_str()).call()?;
-    ensure!(
-        response.status().is_success(),
-        "HTTP status {}",
-        response.status()
-    );
-    ensure!(
-        response
-            .body()
-            .content_length()
-            .is_none_or(|n| n <= ENCODED_LIMIT),
-        "encoded image exceeds 64 MiB"
-    );
-    let mut reader = response
-        .body_mut()
-        .with_config()
-        .limit(ENCODED_LIMIT)
-        .reader();
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 16 * 1024];
-    loop {
-        ensure!(lifetime.strong_count() != 0, "image was released");
-        let count = reader.read(&mut chunk)?;
-        if count == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..count]);
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn download(url: Url) -> Result<ImageAsset> {
+    let bytes = solor_io::web::fetch_bytes(
+        url.as_str(),
+        super::decode::ENCODED_LIMIT as usize,
+        DOWNLOAD_TIMEOUT,
+    )
+    .await?;
+    match super::web_decode::decode(&bytes).await? {
+        Some(asset) => Ok(asset),
+        None => ImageAsset::from_download(&bytes),
     }
-    ensure!(lifetime.strong_count() != 0, "image was released");
-    ImageAsset::from_download(&bytes)
 }

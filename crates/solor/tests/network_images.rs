@@ -1,5 +1,9 @@
 //! URL image ownership, network completion and intrinsic layout.
-#![cfg(all(feature = "network", feature = "png"))]
+#![cfg(all(
+    feature = "network",
+    feature = "png",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
 
 use anyhow::Result;
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};

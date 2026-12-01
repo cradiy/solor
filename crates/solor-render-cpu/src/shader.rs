@@ -1,7 +1,9 @@
 use anyhow::Result;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use solor::{ImageAsset, ImageRegion, ShaderFill, layout::Size, raster::DeviceSize};
 use solor_shader::Op;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::sync::OnceLock;
 
 const LANES: usize = 32;
@@ -164,30 +166,35 @@ fn rasterize<S>(
             }
         }
     };
-    static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
-    let pool = if bytes.len() >= 512 * 1024 && height > 1 {
-        POOL.get_or_init(|| {
-            let threads = std::thread::available_parallelism().ok()?.get().min(4);
-            if threads < 2 {
-                return None;
-            }
-            ThreadPoolBuilder::new().num_threads(threads).build().ok()
-        })
-        .as_ref()
-    } else {
-        None
-    };
-    if let Some(pool) = pool {
-        let rows = (height as usize).div_ceil(pool.current_num_threads());
-        pool.install(|| {
-            bytes
-                .par_chunks_mut(rows * stride)
-                .enumerate()
-                .for_each(|(i, band)| render_rows(i * rows, band))
-        });
-    } else {
-        render_rows(0, &mut bytes);
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
+        let pool = if bytes.len() >= 512 * 1024 && height > 1 {
+            POOL.get_or_init(|| {
+                let threads = std::thread::available_parallelism().ok()?.get().min(4);
+                if threads < 2 {
+                    return None;
+                }
+                ThreadPoolBuilder::new().num_threads(threads).build().ok()
+            })
+            .as_ref()
+        } else {
+            None
+        };
+        if let Some(pool) = pool {
+            let rows = (height as usize).div_ceil(pool.current_num_threads());
+            pool.install(|| {
+                bytes
+                    .par_chunks_mut(rows * stride)
+                    .enumerate()
+                    .for_each(|(i, band)| render_rows(i * rows, band))
+            });
+        } else {
+            render_rows(0, &mut bytes);
+        }
     }
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    render_rows(0, &mut bytes);
 
     ImageAsset::from_rgba8(width, height, bytes)
 }

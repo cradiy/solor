@@ -235,15 +235,15 @@ impl FileSystem {
     ) -> LocalBoxFuture<'static, Result<()>> {
         self.0.release_location(bookmark.clone())
     }
-    /// Restore a file without opening a picker. Missing files or lost grants return errors.
+    /// Restore a file without opening a picker. The provider may request renewed permission.
     pub fn restore_file(
         &self,
         bookmark: &FileBookmark,
     ) -> LocalBoxFuture<'static, Result<FileHandle>> {
         self.0.restore_file(bookmark.clone())
     }
-    /// Release the bookmark's persistent permissions without deleting the file.
-    /// Grants can be shared by other handles or bookmarks within the application.
+    /// Release the provider's bookmark without deleting the file.
+    /// Open handles and grants shared by other bookmarks may remain valid.
     pub fn release_file(&self, bookmark: &FileBookmark) -> LocalBoxFuture<'static, Result<()>> {
         self.0.release_file(bookmark.clone())
     }
@@ -254,6 +254,22 @@ impl FileSystem {
     /// Resolves the requested system storage location.
     pub async fn location(&self, kind: SystemLocation) -> Result<LocationHandle> {
         self.0.location(kind).await
+    }
+
+    /// Uses the current platform's storage with a stable application identifier.
+    ///
+    /// On Web, app data, config, and cache live in the browser's origin-private
+    /// filesystem. Access requires a secure context and may fail when storage is blocked.
+    pub fn current(app_id: &str) -> Result<Self> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        {
+            validate_app_id(app_id)?;
+            Ok(crate::web::app_storage(app_id))
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            Self::desktop(app_id, IoExecutor::default())
+        }
     }
 
     /// Desktop directory discovery through `dirs`; `app_id` is a stable directory component.
@@ -313,13 +329,14 @@ fn validate_lookup_path(path: &Path, allow_empty: bool) -> Result<()> {
         return Ok(());
     }
     for part in bytes.split(|byte| *byte == b'/' || (cfg!(windows) && *byte == b'\\')) {
+        let invalid_windows_name =
+            cfg!(windows) && (part.ends_with(b".") || part.ends_with(b" ") || part.contains(&b':'));
         ensure!(
             !part.is_empty()
                 && part != b"."
                 && part != b".."
-                && !part.ends_with(b".")
-                && !part.ends_with(b" ")
-                && !part.iter().any(|b| matches!(b, b'\\' | b':' | 0)),
+                && !part.contains(&0)
+                && !invalid_windows_name,
             "expected a relative path without empty, dot or parent components"
         );
     }
@@ -334,6 +351,21 @@ struct DesktopLocations {
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 impl PlatformLocations for DesktopLocations {
+    fn restore_file(&self, bookmark: FileBookmark) -> LocalBoxFuture<'static, Result<FileHandle>> {
+        let executor = self.executor.clone();
+        self.executor.run(move || {
+            let (path, writable) = crate::native::bookmark::path(&bookmark)?;
+            crate::native::require_regular_file(std::fs::metadata(&path)?)?;
+            Ok(FileHandle::from_path_with_executor(
+                path, executor, writable,
+            ))
+        })
+    }
+
+    fn release_file(&self, bookmark: FileBookmark) -> LocalBoxFuture<'static, Result<()>> {
+        Box::pin(async move { crate::native::bookmark::path(&bookmark).map(drop) })
+    }
+
     fn restore_location(
         &self,
         bookmark: LocationBookmark,

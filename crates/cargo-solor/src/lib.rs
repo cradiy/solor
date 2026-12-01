@@ -1,0 +1,545 @@
+//! Command-line tools for Solor applications.
+
+mod server;
+mod toolchain;
+mod web;
+
+use anyhow::{Context, Result, bail, ensure};
+use cargo_metadata::{CrateType, DependencyKind, Metadata, MetadataCommand, Package, Target};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::{
+    env,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+#[derive(Parser)]
+#[command(name = "solor", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Discover and run a Solor Cargo application.
+    Run(Run),
+    /// Build a Solor application for distribution.
+    Build(Build),
+    /// Diagnose the tools required by an application (defaults to Web).
+    Doctor(Doctor),
+}
+
+#[derive(Args)]
+struct Run {
+    #[arg(value_enum)]
+    platform: Option<Platform>,
+    #[command(flatten)]
+    build: BuildOptions,
+    /// Preferred Web port (default 8000). Uses a free port if occupied.
+    #[arg(long, value_name = "PORT")]
+    port: Option<u16>,
+    /// Serve the Web application without opening the default browser.
+    #[arg(long)]
+    no_open: bool,
+}
+
+#[derive(Args)]
+struct Build {
+    #[command(subcommand)]
+    platform: BuildPlatform,
+}
+
+#[derive(Subcommand)]
+enum BuildPlatform {
+    /// Export a static Web site using the release profile by default.
+    Web(WebBuild),
+}
+
+#[derive(Args)]
+struct WebBuild {
+    #[command(flatten)]
+    options: BuildOptions,
+    /// Destination directory for the generated static site.
+    #[arg(long, value_name = "PATH")]
+    out_dir: Option<PathBuf>,
+}
+
+#[derive(Args, Clone)]
+struct BuildOptions {
+    #[command(flatten)]
+    project: Project,
+    /// Build with the Cargo release profile.
+    #[arg(long)]
+    release: bool,
+    /// Use a specific Cargo build profile with the project's settings.
+    #[arg(long, value_name = "PROFILE", conflicts_with = "release")]
+    profile: Option<String>,
+    /// Select the Web renderer at startup. GPU requests fall back to CPU if unavailable.
+    #[arg(long, value_enum)]
+    renderer: Option<WebRenderer>,
+    /// Path to the matching wasm-bindgen executable.
+    #[arg(long, value_name = "PATH")]
+    wasm_bindgen: Option<PathBuf>,
+    /// Emit annotated pages as WebAssembly modules loaded on first use.
+    #[arg(long)]
+    split_pages: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum WebRenderer {
+    Cpu,
+    Gpu,
+}
+
+#[derive(Args)]
+struct Doctor {
+    #[arg(value_enum, default_value = "web")]
+    platform: Platform,
+    #[command(flatten)]
+    project: Project,
+    /// Path to the wasm-bindgen executable to check.
+    #[arg(long, value_name = "PATH")]
+    wasm_bindgen: Option<PathBuf>,
+}
+
+#[derive(Args, Clone)]
+struct Project {
+    /// Select a workspace package.
+    #[arg(short, long)]
+    package: Option<String>,
+    /// Select a Cargo binary target.
+    #[arg(long, conflicts_with = "example")]
+    bin: Option<String>,
+    /// Select a Cargo example target.
+    #[arg(long)]
+    example: Option<String>,
+    /// Path to the project's Cargo manifest.
+    #[arg(long, value_name = "PATH")]
+    manifest_path: Option<PathBuf>,
+    /// Enable Cargo features for the selected package.
+    #[arg(short = 'F', long, value_name = "FEATURES")]
+    features: Vec<String>,
+    /// Use Cargo's offline mode.
+    #[arg(long)]
+    offline: bool,
+    /// Require the project lockfile to stay unchanged.
+    #[arg(long)]
+    locked: bool,
+}
+
+impl Project {
+    fn metadata(&self, target: Option<&str>) -> MetadataCommand {
+        let mut command = MetadataCommand::new();
+        if let Some(path) = &self.manifest_path {
+            command.manifest_path(path);
+        }
+        let mut flags = Vec::new();
+        if self.locked {
+            flags.push("--locked".into());
+        }
+        if self.offline {
+            flags.push("--offline".into());
+        }
+        if let Some(target) = target {
+            flags.extend(["--filter-platform".into(), target.into()]);
+            for features in &self.features {
+                flags.extend(["--features".into(), features.clone()]);
+            }
+        }
+        command.other_options(flags);
+        command
+    }
+}
+
+impl BuildOptions {
+    fn cargo(&self, command: &str, package: &Package) -> Command {
+        let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cargo
+            .arg(command)
+            .arg("--manifest-path")
+            .arg(&package.manifest_path);
+        if self.project.locked {
+            cargo.arg("--locked");
+        }
+        if let Some(profile) = &self.profile {
+            cargo.args(["--profile", profile]);
+        } else if self.release {
+            cargo.arg("--release");
+        }
+        if self.project.offline {
+            cargo.arg("--offline");
+        }
+        for features in &self.project.features {
+            cargo.args(["--features", features]);
+        }
+        cargo
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, ValueEnum)]
+enum Platform {
+    Web,
+    Desktop,
+}
+
+impl Platform {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Web => "Web",
+            Self::Desktop => "Desktop",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Choice<'a> {
+    package: &'a Package,
+    target: &'a Target,
+    platform: Platform,
+}
+
+/// Runs the Solor command line in standalone or Cargo subcommand mode.
+pub fn run_cli() -> Result<()> {
+    use clap::{CommandFactory, FromArgMatches};
+
+    let mut args: Vec<_> = env::args_os().collect();
+    let mut command = Cli::command();
+    if args
+        .first()
+        .and_then(|arg| Path::new(arg).file_stem())
+        .is_some_and(|name| name == "cargo-solor")
+    {
+        command = command.name("cargo solor").bin_name("cargo solor");
+        // Cargo passes its external subcommand name as the first argument.
+        if args.get(1).is_some_and(|arg| arg == "solor") {
+            args.remove(1);
+        }
+    }
+    let cli =
+        Cli::from_arg_matches(&command.get_matches_from(args)).unwrap_or_else(|error| error.exit());
+    match cli.command {
+        Action::Run(options) => run(options),
+        Action::Build(Build {
+            platform: BuildPlatform::Web(options),
+        }) => build_web(options),
+        Action::Doctor(options) => doctor(options),
+    }
+}
+
+fn run(options: Run) -> Result<()> {
+    let platform = match (options.platform, options.build.renderer) {
+        (Some(Platform::Desktop), Some(_)) => bail!("--renderer requires the Web platform"),
+        (None, Some(_)) => Some(Platform::Web),
+        (platform, _) => platform,
+    };
+    let platform = if options.build.split_pages {
+        ensure!(
+            platform != Some(Platform::Desktop),
+            "--split-pages requires the Web platform"
+        );
+        Some(Platform::Web)
+    } else {
+        platform
+    };
+    let metadata = options
+        .build
+        .project
+        .metadata(None)
+        .no_deps()
+        .exec()
+        .context("reading Cargo workspace")?;
+    let choice = select(&metadata, &options.build.project, platform)?;
+    match choice.platform {
+        Platform::Web => web::run(
+            &options,
+            choice.package,
+            choice.target,
+            metadata.target_directory.as_std_path(),
+        ),
+        Platform::Desktop => {
+            ensure!(
+                options.port.is_none() && !options.no_open && options.build.wasm_bindgen.is_none(),
+                "browser flags require the Web platform"
+            );
+            let status = options
+                .build
+                .cargo("run", choice.package)
+                .args(cargo_target_args(choice.target))
+                .status()
+                .context("running desktop application")?;
+            ensure!(status.success(), "desktop application exited with {status}");
+            Ok(())
+        }
+    }
+}
+
+fn build_web(mut options: WebBuild) -> Result<()> {
+    options.options.release = options.options.profile.is_none();
+    let metadata = options
+        .options
+        .project
+        .metadata(None)
+        .no_deps()
+        .exec()
+        .context("reading Cargo workspace")?;
+    let choice = select(&metadata, &options.options.project, Some(Platform::Web))?;
+    let output = options.out_dir.unwrap_or_else(|| {
+        let kind = if choice.target.is_example() {
+            "example"
+        } else {
+            "bin"
+        };
+        metadata
+            .target_directory
+            .as_std_path()
+            .join("solor/dist")
+            .join(choice.package.name.as_str())
+            .join(kind)
+            .join(&choice.target.name)
+    });
+    let output = env::current_dir()?.join(output);
+    web::export(&options.options, choice.package, choice.target, &output)?;
+    println!("Web site built at {}", output.display());
+    Ok(())
+}
+
+fn select<'a>(
+    metadata: &'a Metadata,
+    project: &Project,
+    platform: Option<Platform>,
+) -> Result<Choice<'a>> {
+    let choices = discover(metadata, project, platform);
+    match choices.as_slice() {
+        [] => bail!("no runnable Solor binary or example matches this project and platform"),
+        [choice] if platform.is_some() || !io::stdin().is_terminal() => Ok(*choice),
+        _ if !io::stdin().is_terminal() => {
+            bail!(
+                "multiple Solor targets are available; specify a platform, --package, --bin, or --example"
+            )
+        }
+        _ => choose(&choices),
+    }
+}
+
+fn doctor(options: Doctor) -> Result<()> {
+    let metadata = options
+        .project
+        .metadata(None)
+        .no_deps()
+        .exec()
+        .context("reading Cargo workspace")?;
+    let choices = discover(&metadata, &options.project, Some(options.platform));
+    ensure!(
+        !choices.is_empty(),
+        "no {} Solor target for this project and host",
+        options.platform.label()
+    );
+    let mut checked = std::collections::HashSet::new();
+    let mut ready = true;
+    for choice in choices {
+        if !checked.insert(&choice.package.id) {
+            continue;
+        }
+        println!("{} ({})", choice.platform.label(), choice.package.name);
+        if choice.platform == Platform::Web {
+            let dependencies = web::dependencies(&options.project, choice.package, choice.target)?;
+            ready &= toolchain::WebTools::inspect(
+                &dependencies.bindgen_version,
+                options.wasm_bindgen.as_deref(),
+            )
+            .report();
+        } else {
+            println!("  Ready: native desktop host");
+        }
+    }
+    ensure!(
+        ready,
+        "some Solor development tools are missing or incompatible"
+    );
+    Ok(())
+}
+
+fn discover<'a>(
+    metadata: &'a Metadata,
+    project: &Project,
+    selected: Option<Platform>,
+) -> Vec<Choice<'a>> {
+    let desktop = desktop_available();
+    let mut choices = Vec::new();
+    let packages = if project.package.is_some() {
+        metadata.workspace_packages()
+    } else {
+        metadata.workspace_default_packages()
+    };
+    for package in packages {
+        if project
+            .package
+            .as_ref()
+            .is_some_and(|name| name != package.name.as_str())
+        {
+            continue;
+        }
+        for target in &package.targets {
+            if !target.crate_types.contains(&CrateType::Bin)
+                || !selects_target(project, package, target)
+                || !has_required_features(package, target, &project.features)
+            {
+                continue;
+            }
+            let dependencies = package.dependencies.iter().filter(|dependency| {
+                dependency.kind == DependencyKind::Normal
+                    || (target.is_example() && dependency.kind == DependencyKind::Development)
+            });
+            let web = dependencies.clone().any(|dependency| {
+                matches!(
+                    dependency.name.as_str(),
+                    "solor" | "solor-platform" | "solor-web"
+                )
+            });
+            let desktop = desktop
+                && dependencies.clone().any(|dependency| {
+                    matches!(
+                        dependency.name.as_str(),
+                        "solor" | "solor-platform" | "solor-linux" | "solor-macos"
+                    )
+                });
+            for (platform, available) in [(Platform::Web, web), (Platform::Desktop, desktop)] {
+                if available && selected.is_none_or(|selected| selected == platform) {
+                    choices.push(Choice {
+                        package,
+                        target,
+                        platform,
+                    });
+                }
+            }
+        }
+    }
+    choices.sort_by_key(|choice| {
+        (
+            choice.package.name.as_str(),
+            choice.platform != Platform::Web,
+            &choice.target.name,
+        )
+    });
+    choices
+}
+
+fn selects_target(project: &Project, package: &Package, target: &Target) -> bool {
+    if let Some(example) = &project.example {
+        return target.is_example() && &target.name == example;
+    }
+    target.is_bin()
+        && project
+            .bin
+            .as_ref()
+            .or(package.default_run.as_ref())
+            .is_none_or(|bin| bin == &target.name)
+}
+
+fn has_required_features(package: &Package, target: &Target, requested: &[String]) -> bool {
+    if target.required_features.is_empty() {
+        return true;
+    }
+    let mut features = vec!["default"];
+    features.extend(requested.iter().flat_map(|value| {
+        value
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|name| !name.is_empty())
+            .map(|name| match name.split_once('/') {
+                Some((qualifier, feature)) if qualifier == package.name.as_str() => feature,
+                _ => name,
+            })
+    }));
+    let mut enabled = std::collections::HashSet::new();
+    while let Some(feature) = features.pop() {
+        if enabled.insert(feature)
+            && let Some(dependencies) = package.features.get(feature)
+        {
+            features.extend(dependencies.iter().map(String::as_str));
+        }
+    }
+    target
+        .required_features
+        .iter()
+        .all(|feature| enabled.contains(feature.as_str()))
+}
+
+fn cargo_target_args(target: &Target) -> [&str; 2] {
+    let flag = if target.is_example() {
+        "--example"
+    } else {
+        "--bin"
+    };
+    [flag, &target.name]
+}
+
+fn choose<'a>(choices: &[Choice<'a>]) -> Result<Choice<'a>> {
+    let web_count = choices
+        .iter()
+        .filter(|choice| choice.platform == Platform::Web)
+        .count();
+    let desktop_count = choices.len() - web_count;
+    eprintln!("Select a Solor target");
+    for (index, choice) in choices.iter().enumerate() {
+        let number = index + 1;
+        let label = choice.platform.label();
+        let count = match choice.platform {
+            Platform::Web => web_count,
+            Platform::Desktop => desktop_count,
+        };
+        if count > 1 {
+            eprintln!(
+                "  {number}. {label} ({} / {})",
+                choice.package.name, choice.target.name
+            );
+        } else {
+            eprintln!("  {number}. {label}");
+        }
+    }
+    loop {
+        eprint!("Platform [1-{}]: ", choices.len());
+        io::stderr().flush()?;
+        let mut input = String::new();
+        if io::stdin().read_line(&mut input)? == 0 {
+            bail!("platform selection cancelled");
+        }
+        let index = input
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1));
+        if let Some(choice) = index.and_then(|index| choices.get(index)) {
+            return Ok(*choice);
+        }
+        eprintln!("Enter a number from the list.");
+    }
+}
+
+fn desktop_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if env::var_os("WAYLAND_SOCKET").is_some() {
+            return true;
+        }
+        let display =
+            PathBuf::from(env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into()));
+        let socket = if display.is_absolute() {
+            display
+        } else {
+            let Some(runtime) = env::var_os("XDG_RUNTIME_DIR") else {
+                return false;
+            };
+            PathBuf::from(runtime).join(display)
+        };
+        socket
+            .metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_socket())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}

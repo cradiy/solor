@@ -1,0 +1,166 @@
+use crate::presentation::Frame;
+use anyhow::{Context, Result, bail, ensure};
+use solor::{ViewFrame, layout::Size, platform::WindowBackground, raster::RasterScale};
+use solor_render_gpu::Renderer;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use web_sys::HtmlCanvasElement;
+use wgpu::CurrentSurfaceTexture as Acquisition;
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+pub(super) struct Startup {
+    instance: wgpu::Instance,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+}
+
+impl Startup {
+    pub(super) async fn new() -> Result<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .context("browser WebGPU adapter unavailable")?;
+        ensure!(
+            adapter.get_info().device_type != wgpu::DeviceType::Cpu,
+            "browser WebGPU adapter is software-only"
+        );
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await
+            .context("could not initialize the browser WebGPU device")?;
+
+        // Validate the renderer before acquiring a context on the visible canvas.
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let renderer = Renderer::new(&device, &queue, FORMAT);
+        if let Some(error) = validation.pop().await {
+            bail!("could not initialize WebGPU pipelines: {error}");
+        }
+        Ok(Self {
+            instance,
+            device,
+            queue,
+            renderer: renderer?,
+        })
+    }
+
+    pub(super) fn attach(
+        self,
+        canvas: HtmlCanvasElement,
+        background: WindowBackground,
+    ) -> Result<Presenter> {
+        let surface = self
+            .instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))?;
+        let (alpha_mode, clear) = match background {
+            WindowBackground::Opaque => (wgpu::CompositeAlphaMode::Opaque, wgpu::Color::WHITE),
+            WindowBackground::Transparent => (
+                wgpu::CompositeAlphaMode::PreMultiplied,
+                wgpu::Color::TRANSPARENT,
+            ),
+        };
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: FORMAT,
+            color_space: wgpu::SurfaceColorSpace::Srgb,
+            width: 1,
+            height: 1,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode,
+            view_formats: Vec::new(),
+        };
+        let failed = Arc::new(AtomicBool::new(false));
+        let device_lost = failed.clone();
+        self.device
+            .set_device_lost_callback(move |reason, message| {
+                if reason != wgpu::DeviceLostReason::Destroyed {
+                    device_lost.store(true, Ordering::Relaxed);
+                    log::error!("WebGPU device lost: {message}");
+                }
+            });
+        let device_error = failed.clone();
+        self.device.on_uncaptured_error(Arc::new(move |error| {
+            device_error.store(true, Ordering::Relaxed);
+            log::error!("WebGPU rendering failed: {error}");
+        }));
+        Ok(Presenter {
+            surface,
+            config,
+            configured: false,
+            device: self.device,
+            queue: self.queue,
+            renderer: self.renderer,
+            clear,
+            failed,
+        })
+    }
+}
+
+pub(super) struct Presenter {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    configured: bool,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+    clear: wgpu::Color,
+    failed: Arc<AtomicBool>,
+}
+
+impl Presenter {
+    pub(super) fn render(
+        &mut self,
+        frame: ViewFrame,
+        size: Size,
+        scale: RasterScale,
+    ) -> Result<Frame> {
+        ensure!(
+            !self.failed.load(Ordering::Relaxed),
+            "WebGPU device is unavailable"
+        );
+        let max_size = f64::from(self.device.limits().max_texture_dimension_2d);
+        let logical_extent = f64::from(size.width).max(f64::from(size.height));
+        let scale = RasterScale(scale.0.min(max_size / logical_extent));
+        let size = scale.buffer_size(size)?;
+        if !self.configured || (self.config.width, self.config.height) != (size.width, size.height)
+        {
+            self.config.width = size.width;
+            self.config.height = size.height;
+            self.surface.configure(&self.device, &self.config);
+            self.configured = true;
+        }
+        let texture = match self.surface.get_current_texture() {
+            Acquisition::Success(texture) => texture,
+            Acquisition::Suboptimal(texture) => {
+                self.configured = false;
+                texture
+            }
+            Acquisition::Outdated => {
+                self.configured = false;
+                return Ok(Frame::Retry);
+            }
+            Acquisition::Timeout | Acquisition::Occluded => return Ok(Frame::Retry),
+            Acquisition::Lost => bail!("the WebGPU canvas surface was lost"),
+            Acquisition::Validation => bail!("could not acquire the WebGPU canvas texture"),
+        };
+        self.renderer.draw(
+            &frame,
+            &texture.texture.create_view(&Default::default()),
+            size,
+            scale,
+            self.clear,
+        )?;
+        self.queue.present(texture);
+        Ok(Frame::Presented {
+            animate: frame.requests_animation_frame(),
+        })
+    }
+}

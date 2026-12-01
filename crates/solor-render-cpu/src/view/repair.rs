@@ -166,7 +166,7 @@ impl RepairIndex {
 }
 
 impl Surface {
-    fn clear_region(&mut self, clip: Clip, background: [u8; 4]) {
+    pub(super) fn clear_region(&mut self, clip: Clip, background: [u8; 4]) {
         let stride = self.size.width as usize * 4;
         let start = clip.top as usize * stride + clip.left as usize * 4;
         let row = start..start + (clip.right - clip.left) as usize * 4;

@@ -543,6 +543,29 @@ impl Renderer {
                         ],
                     );
                 } else if let Draw::Text { paragraph, .. } = cmd {
+                    if let Some(raster) = &paragraph.platform_raster {
+                        let masks = self.masks.platform_text(
+                            &self.device,
+                            &self.queue,
+                            &self.images,
+                            raster,
+                            (*origin, scale, bounds),
+                        )?;
+                        for (extent, tile) in masks {
+                            emit(
+                                tile.page,
+                                [
+                                    extent.left as f32,
+                                    extent.top as f32,
+                                    tile.size[0] as f32,
+                                    tile.size[1] as f32,
+                                ],
+                                [0.; 4],
+                                tile.uv.map(|v| v as f32),
+                            );
+                        }
+                        continue;
+                    }
                     self.rasterizer.visit(
                         paragraph,
                         *origin,

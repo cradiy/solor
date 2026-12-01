@@ -71,12 +71,19 @@ that interrupts its event wait.
 
 ### Timers
 
+Use `solor::Instant::now()` to read a monotonic clock on desktop and Web.
+`elapsed()` returns a standard `std::time::Duration`.
+
 Await `solor::sleep(duration)` to delay a task. The delay starts on its first
 poll. Native callers share one timer thread, started by the first pending timer.
 The thread waits for the earliest monotonic deadline and wakes the caller's
 executor, including when every blocking worker is busy. It parks when no timers
 are pending. The executor determines when the woken task resumes. Dropping a
 pending sleep removes its registration.
+
+On the Web, foreground tasks use the same `solor::sleep` call. The browser
+window schedules the wakeup. It can delay timers in inactive tabs. Dropping a
+pending sleep clears its browser timeout.
 
 ### Blocking work
 
@@ -99,6 +106,25 @@ foreground future releases a queued closure and its captures. Work already
 claimed by a worker can finish independently and its result is discarded.
 
 See [File I/O](file-io.md) for local file handles and bounded reads.
+
+### Clipboard
+
+Capture `ui.clipboard()` while preparing the UI. In a button or command
+handler, call `clipboard.read_text()` or `clipboard.write_text_async(...)`
+and await the returned future in a foreground task. Both methods start the
+request immediately, which lets the browser check the initiating user action.
+
+```rust
+let copy = div().child(text("Copy")).on_click(move |cx| {
+    let write = clipboard.write_text_async("Copied text");
+    cx.spawn(move |_| async move { write.await });
+    Ok(())
+});
+```
+
+The returned result reports transfer errors. `read_text()` returns `None`
+when the Web clipboard contains no text or returns an empty string. Use
+`set_text_limit` to bound the UTF-8 payload, with 16 MiB as the default.
 
 ## Composition
 
@@ -193,16 +219,18 @@ The `text` builder accepts a literal, an owned string, a `SharedString`, or a
 same bytes through layout. Short labels fit inline. The [source text
 experiment](text-layout.md#shared-source-text) measures both cases.
 
-`Ui::new()` discovers installed fonts when the first text element needs them.
-Native windows use the platform interface font by default. An application can register additional
-fonts before mounting its root and select them by family name:
+### Fonts
+
+`Ui::new()` uses the host's text defaults. An application can combine system
+fonts and embedded fonts by registering bytes before mounting its root.
+The same setup works on desktop and Web:
 
 ```rust
 let mut fonts = Fonts::system();
-let body = fonts.load_font("assets/Body.ttf")?;
+let heading = fonts.add_font(include_bytes!("assets/Heading.otf").to_vec())?;
 let ui = Ui::with_fonts(fonts);
 let content = div()
-    .font_family(body)
+    .child(text("Settings").font_family(heading))
     .child(text("Audio settings"))
     .child(text("48 kHz").font_family(GenericFontFamily::Monospace));
 ```
@@ -220,12 +248,13 @@ positions. Pass `None` to restore platform resolution. A fallback list can
 mix both kinds, e.g. `.font_fallbacks(["Body CJK".into(), GenericFontFamily::Serif.into()])`.
 
 Text inherits its parent's font family, weight, style and ordered
-`.font_fallbacks(...)`. An element can override any of these. If the selected
-families cannot supply a glyph, the shaper searches the other available faces.
-Applications can use `Fonts::add_font(bytes)` for in-memory data and
-`set_default_family` for the application-wide default. Registration uses the
-family names in the font file. The system locale guides script-specific fallback
-and can be overridden with `Fonts::set_locale`.
+`.font_fallbacks(...)`. On Web, a paragraph selecting a registered family is
+shaped with the byte-backed collection. Other paragraphs use browser font
+matching and fallbacks. Use `Fonts::empty()` or `Ui::with_font` for a collection
+isolated from host fonts. Registration uses the family names in the font file.
+Use `set_default_family` to choose the application-wide default. The system
+locale guides script-specific fallback for the byte-backed shaper and can be
+overridden with `Fonts::set_locale`.
 
 Solor ships without a runtime font. Applications that need predictable coverage
 can supply their own fonts. Text defaults to 16 logical pixels with a line height

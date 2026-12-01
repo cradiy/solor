@@ -212,6 +212,7 @@ type HoverPositionHandler = Box<dyn Fn(Option<HoverPosition>, &mut Context<'_>) 
 type DownHandler = Box<dyn Fn(&PointerEvent, &mut PointerDownContext<'_>) -> Result<()>>;
 type PositionHandler = Box<dyn Fn(&PointerEvent, &mut Context<'_>) -> Result<()>>;
 type FileDropHandler = Box<dyn Fn(&[std::path::PathBuf], &mut Context<'_>) -> Result<()>>;
+type FileHandleDropHandler = Box<dyn Fn(&[solor_io::FileHandle], &mut Context<'_>) -> Result<()>>;
 type ScrollHandler = Box<dyn Fn(&ScrollEvent, &mut ScrollContext<'_>) -> Result<()>>;
 type CancelHandler = Box<dyn Fn(PointerId, &mut Context<'_>) -> Result<()>>;
 
@@ -232,6 +233,7 @@ pub(crate) struct Handlers {
     moved: Option<PositionHandler>,
     scroll: Option<ScrollHandler>,
     file_drop: Option<FileDropHandler>,
+    file_handle_drop: Option<FileHandleDropHandler>,
     file_drop_hover: Option<HoverHandler>,
     up: Option<PositionHandler>,
     cancel: Option<CancelHandler>,
@@ -325,11 +327,14 @@ impl<E: crate::Element> crate::Node<E> {
         /// and reports `None` when the last mouse leaves.
         on_hover_position => hover_position (Option<HoverPosition>, &mut Context<'_>);
         /// Observes when this element becomes or ceases to be the target of an external file drag.
-        /// Attach alongside `on_file_drop` on the receiving element.
+        /// Attach alongside `on_drop_files` or `on_file_drop` on the receiving element.
         on_file_drop_hover => file_drop_hover (bool, &mut Context<'_>);
         /// Receives local paths dropped on this element or its descendants.
         /// The nearest listening ancestor of the hit element receives the drop.
         on_file_drop => file_drop (&[std::path::PathBuf], &mut Context<'_>);
+        /// Receives dropped file handles on native hosts and in the browser.
+        /// The nearest compatible listening ancestor receives the drop.
+        on_drop_files => file_handle_drop (&[solor_io::FileHandle], &mut Context<'_>);
         /// Overrides wheel scrolling on this element. Call `cx.propagate()` to pass the delta to an ancestor.
         on_scroll => scroll (&ScrollEvent, &mut ScrollContext<'_>);
         /// Handles a button press on this element. The callback can capture the pointer.

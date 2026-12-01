@@ -1,13 +1,17 @@
 use super::timeline;
 use anyhow::Result;
+#[cfg(target_os = "linux")]
 use clap::{Arg, ArgAction, Command, value_parser};
 use solor::{
     Context, Div, Fill, IntoElement, Rgba, SharedString, Styled, Ui, component, div, px, rgb, svg,
     text,
 };
-use solor_media::{MediaSource, PlaybackState, SeekMode, Url, VideoPlayer, video_container};
+#[cfg(target_os = "linux")]
+use solor_media::Url;
+use solor_media::{MediaSource, PlaybackState, SeekMode, VideoPlayer, video_container};
 use solor_media_backend::SystemVideoBackend;
-use solor_platform::{FilePickerOptions, WindowOptions, current_platform, pick_path};
+use solor_platform::{FilePickerOptions, WindowOptions, current_platform, pick_file};
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
 pub(super) const ACCENT: Rgba = rgb(0xa6efc7);
@@ -33,6 +37,7 @@ fn surface(cx: &mut Context<'_>, base: Rgba, hover: Rgba) -> Div {
         .on_hover(move |inside, cx| cx.set(color, if inside { hover } else { base }.into()))
 }
 
+#[cfg(target_os = "linux")]
 fn source(input: PathBuf) -> Result<MediaSource> {
     if let Some(text) = input.to_str()
         && let Some((scheme, _)) = text.split_once("://")
@@ -43,6 +48,7 @@ fn source(input: PathBuf) -> Result<MediaSource> {
     Ok(input.into())
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn run() -> Result<()> {
     let mut args = Command::new("video")
         .arg(
@@ -103,10 +109,25 @@ pub(super) fn run() -> Result<()> {
     })
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(super) fn run() -> Result<()> {
+    let player = VideoPlayer::new(SystemVideoBackend::default())?;
+    current_platform()?.run_window(
+        WindowOptions::new("Solor · Video").size(px(840.), px(534.)),
+        Ui::new(),
+        view(player, "Video player".into(), false),
+    )
+}
+
 pub(super) fn publish_controls(cx: &mut Context<'_>, player: VideoPlayer) {
     cx.spawn(move |_| async move {
+        #[cfg(target_family = "wasm")]
+        let id = "SolorVideo";
+        #[cfg(not(target_family = "wasm"))]
         let id = format!("SolorVideo.instance{}", std::process::id());
-        if let Err(error) = solor_media::system_controls::publish(&player, &id, "Solor Video").await
+        #[cfg(not(target_family = "wasm"))]
+        let id = id.as_str();
+        if let Err(error) = solor_media::system_controls::publish(&player, id, "Solor Video").await
         {
             log::warn!("Could not publish video controls: {error:#}");
         }
@@ -351,9 +372,9 @@ fn view(
             .on_click(move |cx| {
                 let player = choose.clone();
                 cx.spawn(move |cx| async move {
-                    match pick_path(FilePickerOptions::files().title("Open video")).await {
-                        Ok(Some(path)) => {
-                            let source = MediaSource::File(path);
+                    match pick_file(FilePickerOptions::files().title("Open video")).await {
+                        Ok(Some(file)) => {
+                            let source = MediaSource::from(file);
                             let name = SharedString::from(source.display_name().as_ref());
                             match player.open(source) {
                                 Ok(()) => cx.set(title, name)?,

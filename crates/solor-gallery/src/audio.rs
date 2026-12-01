@@ -2,7 +2,7 @@ use crate::{CITRON, INK, MUTED, PAPER, activation_button, label};
 use solor::clipboard::Clipboard;
 use solor::{Context, Div, IntoElement, SharedString, Styled, component, div, px, text};
 use solor_media::{AudioPlayer, PlaybackState, Url};
-use solor_platform::{FilePickerOptions, pick_path};
+use solor_platform::{FilePickerOptions, pick_file};
 use std::time::Duration;
 
 pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElement {
@@ -42,11 +42,11 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             cx.set(picking, true)?;
             let player = open_player.clone();
             cx.spawn(move |cx| async move {
-                let selection = pick_path(FilePickerOptions::files().title("Open audio")).await;
+                let selection = pick_file(FilePickerOptions::files().title("Open audio")).await;
                 cx.set(picking, false)?;
-                let result = selection.and_then(|path| {
-                    if let Some(path) = path {
-                        player.open(path)?;
+                let result = selection.and_then(|file| {
+                    if let Some(file) = file {
+                        player.open(file)?;
                         player.play()?;
                     }
                     Ok(())

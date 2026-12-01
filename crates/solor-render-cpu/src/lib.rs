@@ -16,10 +16,13 @@ mod polyline;
 mod rounded_clip;
 #[cfg(feature = "shader")]
 mod shader;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[doc(hidden)]
+pub mod underlay;
 #[cfg(feature = "shader")]
 pub use shader::rasterize_shader;
 mod stripes;
 mod svg;
 mod view;
 mod window;
-pub use window::CpuWindow;
+pub use window::{CpuRenderer, CpuWindow};

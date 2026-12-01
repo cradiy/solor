@@ -76,9 +76,7 @@ fn named_file_and_encoded_sources_render_the_same_pixels() -> Result<()> {
         ExtendedColorType::Rgba8,
     )?;
     let path = std::env::temp_dir().join(format!("solor-assets-test-{}.png", std::process::id()));
-    let mut file = fs::File::create_new(&path)?;
-    std::io::Write::write_all(&mut file, &encoded)?;
-    drop(file);
+    std::io::Write::write_all(&mut fs::File::create_new(&path)?, &encoded)?;
     let mut ui = Ui::new().with_assets(Photos {
         path: path.clone(),
         encoded: encoded.clone(),

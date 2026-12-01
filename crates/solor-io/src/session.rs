@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const CHUNK_SIZE: usize = 64 * 1024;
+pub(crate) const CHUNK_SIZE: usize = 64 * 1024;
 
 /// Backend for a read session. Return a nonempty chunk of at most `limit` bytes, or `None` at EOF.
 pub trait PlatformReader: Send {

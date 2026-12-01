@@ -1,8 +1,8 @@
 //! Late decoder output during source replacement.
 use anyhow::Result;
 use solor_media::{
-    MediaSource, PlaybackState, SeekMode, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
-    VideoOpenCancellation, VideoPlayer, VideoSession,
+    MediaControls, MediaSource, PlaybackState, SeekMode, TrackMetadata, VideoBackend, VideoEvent,
+    VideoFrame, VideoObserver, VideoOpenCancellation, VideoPlayer, VideoSession,
 };
 use std::{sync::mpsc, time::Duration};
 
@@ -200,7 +200,6 @@ fn frame(red: u8) -> VideoEvent {
 #[test]
 fn media_controls_sleep_through_frames_and_wake_on_pause() -> Result<()> {
     use futures_util::{FutureExt, StreamExt};
-    use solor_media::MediaControls;
 
     let wait = Duration::from_secs(3);
     let (opened, sessions) = mpsc::sync_channel(0);
@@ -228,7 +227,7 @@ fn media_controls_sleep_through_frames_and_wake_on_pause() -> Result<()> {
 }
 
 #[test]
-fn replacement_retires_frames_and_errors_from_the_previous_decoder() -> Result<()> {
+fn replacement_retires_frames_metadata_and_errors_from_the_previous_decoder() -> Result<()> {
     let (opened, sessions) = mpsc::sync_channel(0);
     let player = VideoPlayer::new(Backend(opened))?;
     player.open("first")?;
@@ -239,7 +238,20 @@ fn replacement_retires_frames_and_errors_from_the_previous_decoder() -> Result<(
     player.open("second")?;
     first(frame(100));
     assert!(player.playback().frame.is_none());
-    let (second, _) = sessions.recv_timeout(Duration::from_secs(3))?;
+    let (second, output) = sessions.recv_timeout(Duration::from_secs(3))?;
+    player.set_volume(0.5)?;
+    while output.recv_timeout(Duration::from_secs(3))? != Output::Gain(0.5) {}
+    let metadata = |title: &str| {
+        VideoEvent::Metadata(
+            TrackMetadata {
+                title: Some(title.into()),
+                ..Default::default()
+            }
+            .into(),
+        )
+    };
+    second(metadata("Current title"));
+    first(metadata("Previous title"));
     second(frame(180));
     second(VideoEvent::State(PlaybackState::Paused));
     first(VideoEvent::State(PlaybackState::Failed(
@@ -249,6 +261,10 @@ fn replacement_retires_frames_and_errors_from_the_previous_decoder() -> Result<(
 
     let current = player.playback();
     assert_eq!(current.state, PlaybackState::Paused);
+    assert_eq!(
+        MediaControls::playback(&player).metadata.title.as_deref(),
+        Some("Current title")
+    );
     assert_eq!(
         current.frame.unwrap().readback()?.pixels(),
         &[[180, 0, 0, 255]]

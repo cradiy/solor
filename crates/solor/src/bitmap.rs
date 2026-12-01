@@ -3,6 +3,8 @@
 mod animation;
 mod custom;
 mod surface;
+#[cfg(all(feature = "network", target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) mod web_decode;
 pub use surface::{DisplayImage, ImageSurface};
 #[cfg(feature = "network")]
 pub(crate) mod remote;
@@ -127,6 +129,8 @@ impl ImageAsset {
             },
             placement: Placement::centered(ObjectFit::Cover),
             sampling: ImageSampling::default(),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            live_presentation: false,
         })
     }
 
@@ -175,6 +179,8 @@ pub struct ImageFill {
     size: DeviceSize,
     pub(crate) placement: Placement,
     sampling: ImageSampling,
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    live_presentation: bool,
 }
 
 impl ImageFill {
@@ -186,6 +192,8 @@ impl ImageFill {
             asset,
             placement,
             sampling: ImageSampling::default(),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            live_presentation: false,
         }
     }
     /// Sets the sampling method for this fill.
@@ -196,6 +204,20 @@ impl ImageFill {
     /// Returns the sampling method used when drawing this fill.
     pub fn sampling(&self) -> ImageSampling {
         self.sampling
+    }
+    /// Allows a host to display the live source in place of this snapshot.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[doc(hidden)]
+    pub fn with_live_presentation(mut self) -> Self {
+        self.live_presentation = true;
+        self
+    }
+
+    /// Whether the recorded draw permits live presentation.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[doc(hidden)]
+    pub fn allows_live_presentation(&self) -> bool {
+        self.live_presentation
     }
     /// Returns the shared image backing this fill.
     pub fn asset(&self) -> &DisplayImage {

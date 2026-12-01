@@ -11,6 +11,26 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use wasm_bindgen::JsValue;
+
+#[derive(Debug)]
+pub(super) struct ObjectUrl(String);
+
+impl ObjectUrl {
+    pub fn new(blob: &web_sys::Blob) -> Result<Self, JsValue> {
+        web_sys::Url::create_object_url_with_blob(blob).map(Self)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for ObjectUrl {
+    fn drop(&mut self) {
+        let _ = web_sys::Url::revoke_object_url(&self.0);
+    }
+}
 
 thread_local! {
     static RESOURCES: RefCell<HashMap<u64, Rc<dyn Any>>> = RefCell::new(HashMap::new());
@@ -65,6 +85,7 @@ impl<T> std::fmt::Debug for BrowserResource<T> {
 }
 
 impl<T> BrowserResource<T> {
+    /// Retains a resource on this browser thread.
     pub fn new(value: T) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -78,6 +99,7 @@ impl<T> BrowserResource<T> {
         }
     }
 
+    /// Borrows the resource on its owner thread.
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
         let resource =
             RESOURCES.with(|resources| resources.borrow().get(&self.lease.id).cloned())?;

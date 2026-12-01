@@ -1,9 +1,6 @@
 //! Cooperative foreground work owned by the component that starts it.
 
 mod blocking;
-mod timer;
-
-pub use timer::sleep;
 
 use crate::{
     Context, Ui,

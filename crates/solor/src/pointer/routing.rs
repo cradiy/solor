@@ -14,7 +14,9 @@ use super::{
     frame::{HitGeometry, Recipients},
     hover::HoverChange,
 };
-use crate::{Context, Instance, NodeId, Result, Ui, ViewId, WindowControl, text::TextSystem};
+use crate::{
+    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl, text::TextSystem,
+};
 
 struct Press {
     owner: NodeId,
@@ -268,9 +270,9 @@ impl Delivery<'_> {
         Ok(None)
     }
 
-    fn scroll(&mut self, sample: PointerSample, mut delta: ScrollDelta) -> Result<()> {
+    fn scroll(&mut self, sample: PointerSample, mut delta: ScrollDelta) -> Result<ScrollDelta> {
         let Some(mut owner) = self.instance.hit_recipient(sample.position, |r| r.scroll) else {
-            return Ok(());
+            return Ok(delta);
         };
         let vertical_input = delta.x == crate::px(0.0);
         loop {
@@ -309,7 +311,7 @@ impl Delivery<'_> {
             };
             owner = parent;
         }
-        Ok(())
+        Ok(delta)
     }
 
     fn moved(&mut self, sample: PointerSample) -> Result<()> {
@@ -449,6 +451,16 @@ impl Ui {
             .hit_recipient(position, |r| r.file_drop)
     }
 
+    pub(crate) fn file_handle_drop_target(
+        &self,
+        view: ViewId,
+        position: crate::layout::Origin,
+    ) -> Option<NodeId> {
+        self.instances
+            .get(&view)?
+            .hit_recipient(position, |r| r.file_handle_drop)
+    }
+
     pub(crate) fn file_drop_hover(
         &mut self,
         view: ViewId,
@@ -472,10 +484,32 @@ impl Ui {
         paths: &[std::path::PathBuf],
     ) -> Result<bool> {
         self.with_pointer_delivery(view, |delivery| {
+            if let Some((handlers, mut cx)) = delivery.handlers(target) {
+                if let Some(handler) = &handlers.file_drop {
+                    handler(paths, &mut cx)?;
+                    return Ok(true);
+                }
+                if let Some(handler) = &handlers.file_handle_drop {
+                    let files: Vec<_> = paths.iter().map(solor_io::FileHandle::from_path).collect();
+                    handler(&files, &mut cx)?;
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    pub(crate) fn drop_file_handles(
+        &mut self,
+        view: ViewId,
+        target: NodeId,
+        files: &[solor_io::FileHandle],
+    ) -> Result<bool> {
+        self.with_pointer_delivery(view, |delivery| {
             if let Some((handlers, mut cx)) = delivery.handlers(target)
-                && let Some(handler) = &handlers.file_drop
+                && let Some(handler) = &handlers.file_handle_drop
             {
-                handler(paths, &mut cx)?;
+                handler(files, &mut cx)?;
                 return Ok(true);
             }
             Ok(false)
@@ -506,7 +540,7 @@ impl Ui {
 
     /// Earliest time an idle host should record this view for pending updates or pointer feedback.
     /// A host rechecks this after input and after accepting a frame.
-    pub fn next_redraw(&self, view: ViewId) -> Option<web_time::Instant> {
+    pub fn next_redraw(&self, view: ViewId) -> Option<Instant> {
         let instance = self.instances.get(&view)?;
         if self.has_pending_bindings()
             || !instance.repaints.borrow().dirty.is_empty()
@@ -517,7 +551,7 @@ impl Ui {
             || instance.pointer.scroll_pending
             || instance.lists.values().any(|list| list.dirty.get())
         {
-            return Some(web_time::Instant::now());
+            return Some(Instant::now());
         }
         let deadline = instance.pointer.tooltips.deadline();
         #[cfg(any(feature = "gif", feature = "webp"))]
@@ -566,10 +600,28 @@ impl Ui {
         view: ViewId,
         input: PointerInput,
     ) -> Result<Option<WindowControl>> {
+        self.route_pointer(view, input).map(|(control, _)| control)
+    }
+
+    pub(crate) fn dispatch_embedded_scroll(
+        &mut self,
+        view: ViewId,
+        sample: PointerSample,
+        delta: ScrollDelta,
+    ) -> Result<bool> {
+        self.route_pointer(view, PointerInput::Scroll(sample, delta))
+            .map(|(_, consumed)| consumed)
+    }
+
+    fn route_pointer(
+        &mut self,
+        view: ViewId,
+        input: PointerInput,
+    ) -> Result<(Option<WindowControl>, bool)> {
         self.with_pointer_delivery(view, |delivery| {
             input.validate()?;
             if matches!(input, PointerInput::Scroll(_, d) if d == ScrollDelta::default()) {
-                return Ok(None);
+                return Ok((None, false));
             }
             let router = &mut delivery.instance.pointer;
             router.hover.observe(input);
@@ -578,7 +630,9 @@ impl Ui {
             let routed = match input {
                 PointerInput::Down(sample, button) => delivery.down(sample, button),
                 PointerInput::Scroll(sample, delta) => {
-                    delivery.scroll(sample, delta).map(|()| None)
+                    return hover
+                        .and(delivery.scroll(sample, delta))
+                        .map(|remaining| (None, delta != remaining));
                 }
                 PointerInput::Move(sample) => delivery.moved(sample).map(|()| None),
                 PointerInput::Up(sample, button) => delivery.up(sample, button),
@@ -588,7 +642,7 @@ impl Ui {
                 }
                 PointerInput::Leave(_) => Ok(None),
             };
-            hover.and(routed)
+            hover.and(routed).map(|control| (control, false))
         })
     }
 

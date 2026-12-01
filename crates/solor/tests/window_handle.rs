@@ -1,0 +1,130 @@
+//! Verifies window operations and the lifetime of mounted route listeners.
+
+use solor::{
+    Ui, component, div,
+    platform::{PlatformWindow, WindowHandle, WindowSubscription},
+};
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    rc::Rc,
+    task::Waker,
+};
+
+type RouteListener = Box<dyn FnMut()>;
+
+#[derive(Default)]
+struct TestWindow {
+    open: Cell<bool>,
+    title: RefCell<String>,
+    route: RefCell<Option<String>>,
+    route_listener: Rc<RefCell<Option<RouteListener>>>,
+}
+
+impl TestWindow {
+    fn opened() -> (Rc<Self>, WindowHandle) {
+        let window = Rc::new(Self {
+            open: Cell::new(true),
+            ..Default::default()
+        });
+        let target = Rc::downgrade(&window);
+        (window, WindowHandle::new(target))
+    }
+
+    fn traverse(&self, route: &str) {
+        self.route.replace(Some(route.to_owned()));
+        if let Some(listener) = self.route_listener.borrow_mut().as_mut() {
+            listener();
+        }
+    }
+}
+
+impl PlatformWindow for TestWindow {
+    fn is_open(&self) -> bool {
+        self.open.get()
+    }
+
+    fn set_title(&self, title: &str) -> io::Result<()> {
+        title.clone_into(&mut self.title.borrow_mut());
+        Ok(())
+    }
+
+    fn current_route(&self) -> io::Result<Option<String>> {
+        Ok(self.route.borrow().clone())
+    }
+
+    fn push_route(&self, route: &str) -> io::Result<()> {
+        self.route.replace(Some(route.to_owned()));
+        Ok(())
+    }
+
+    fn observe_route(&self, changed: RouteListener) -> io::Result<Option<WindowSubscription>> {
+        self.route_listener.replace(Some(changed));
+        let registration = self.route_listener.clone();
+        Ok(Some(WindowSubscription::new(move || {
+            registration.take();
+        })))
+    }
+
+    fn set_close_guard(&self, _handler: Rc<dyn Fn() -> bool>) {}
+
+    fn close(&self) {
+        self.open.set(false);
+    }
+}
+
+#[test]
+fn titles_are_validated_and_closed_handles_cannot_change_them() -> io::Result<()> {
+    let (window, handle) = TestWindow::opened();
+    let copy = handle.clone();
+
+    copy.set_title("Gallery — Typography")?;
+    assert_eq!(*window.title.borrow(), "Gallery — Typography");
+    assert_eq!(
+        copy.set_title("invalid\0title").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+
+    handle.close();
+    assert_eq!(
+        copy.set_title("Closed").unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(*window.title.borrow(), "Gallery — Typography");
+
+    drop(window);
+    assert_eq!(
+        copy.set_title("Gone").unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    Ok(())
+}
+
+#[test]
+fn route_changes_coalesce_and_stop_when_the_component_unmounts() -> anyhow::Result<()> {
+    let (window, handle) = TestWindow::opened();
+    let mut ui = Ui::new();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observed = seen.clone();
+    let mounted = ui.mount(component(move |cx| {
+        handle
+            .on_route_changed(cx, move |_, route| {
+                observed.borrow_mut().push(route);
+                Ok(())
+            })
+            .unwrap();
+        div()
+    }))?;
+
+    window.traverse("lists");
+    window.traverse("markets");
+    ui.poll_tasks(Waker::noop())?;
+    assert_eq!(&*seen.borrow(), &[Some("markets".into())]);
+
+    window.traverse("paint");
+    ui.unmount(mounted)?;
+    ui.poll_tasks(Waker::noop())?;
+    assert!(window.route_listener.borrow().is_none());
+    assert_eq!(seen.borrow().len(), 1);
+    Ok(())
+}

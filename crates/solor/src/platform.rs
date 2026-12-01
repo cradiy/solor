@@ -1,11 +1,12 @@
 //! Window lifecycle and input shared by platform implementations.
 mod file_picker;
 mod mounted;
+mod navigation;
 pub use file_picker::{FileFilter, FilePickerOptions};
 pub use mounted::{UiWindow, ViewRenderer};
 
 use crate::{
-    Pixels,
+    Instant, Pixels,
     layout::{Origin, Size},
     pointer::PointerInput,
     px,
@@ -100,6 +101,25 @@ pub trait PlatformWindow: std::any::Any {
     }
     /// Asks the host to activate this window if supported.
     fn activate(&self) {}
+    /// Requests a title update on the host.
+    fn set_title(&self, _title: &str) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Reads the current page identifier from the host location, if any.
+    fn current_route(&self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+    /// Adds a page to the host history when the location differs.
+    fn push_route(&self, _route: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Observes host-initiated changes to the location.
+    fn observe_route(
+        &self,
+        _changed: Box<dyn FnMut()>,
+    ) -> std::io::Result<Option<WindowSubscription>> {
+        Ok(None)
+    }
     /// Requests compositor blur behind the given surface-local rectangles when supported.
     fn set_background_blur_region(&self, _rects: &[SurfaceRect]) -> std::io::Result<()> {
         Ok(())
@@ -160,7 +180,25 @@ impl WindowHandle {
         }
     }
 
-    /// Borrows the open native host for a platform-specific window extension.
+    /// Updates the native window title or the browser tab title.
+    /// Returns `InvalidInput` for a title containing a null byte and `BrokenPipe`
+    /// if the window has closed.
+    pub fn set_title(&self, title: &str) -> std::io::Result<()> {
+        let window = self
+            .0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        if title.contains('\0') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "window title contains a null byte",
+            ));
+        }
+        window.set_title(title)
+    }
+
+    /// Borrows the open host for a platform-specific window extension.
     /// Returns `None` for a closed window or a different host implementation.
     pub fn with_platform_window<W: PlatformWindow, R>(&self, f: impl FnOnce(&W) -> R) -> Option<R> {
         let window = self.0.upgrade().filter(|window| window.is_open())?;
@@ -228,7 +266,7 @@ impl WindowHandle {
         }
     }
 
-    /// Closes the window directly, including after application confirmation.
+    /// Closes the window or unmounts the browser view, including after application confirmation.
     /// All clones immediately observe it as closed.
     /// Repeated requests and requests after the window is gone have no effect.
     pub fn close(&self) {
@@ -635,7 +673,7 @@ pub trait WindowHandler<T: Presentation> {
     }
 
     /// Earliest monotonic deadline for an on-demand redraw. Recheck after input or submission.
-    fn next_redraw(&self) -> Option<web_time::Instant> {
+    fn next_redraw(&self) -> Option<Instant> {
         None
     }
 

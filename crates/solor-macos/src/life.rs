@@ -67,6 +67,7 @@ pub struct WindowLife {
     modal_children: RefCell<Vec<Weak<Self>>>,
     cancel_pointer: Cell<bool>,
     activate_requested: Cell<bool>,
+    pending_title: Cell<Option<String>>,
     blur_region: RefCell<Option<Vec<SurfaceRect>>>,
     revisit: Rc<Cell<bool>>,
     on_wake: Rc<dyn Fn()>,
@@ -91,6 +92,7 @@ impl WindowLife {
             modal_children: RefCell::default(),
             cancel_pointer: Cell::default(),
             activate_requested: Cell::default(),
+            pending_title: Cell::default(),
             blur_region: RefCell::default(),
             revisit,
             on_wake,
@@ -182,6 +184,10 @@ impl WindowLife {
         self.activate_requested.replace(false)
     }
 
+    pub(crate) fn take_title_request(&self) -> Option<String> {
+        self.pending_title.take()
+    }
+
     /// Consumes pending background blur rectangles requested for this window.
     pub fn take_blur_region(&self) -> Option<Vec<SurfaceRect>> {
         self.blur_region.borrow_mut().take()
@@ -196,6 +202,12 @@ impl WindowLife {
 impl PlatformWindow for WindowLife {
     fn is_open(&self) -> bool {
         self.open.get()
+    }
+
+    fn set_title(&self, title: &str) -> std::io::Result<()> {
+        self.pending_title.set(Some(title.to_owned()));
+        self.mark_revisit();
+        Ok(())
     }
 
     fn activate(&self) {
