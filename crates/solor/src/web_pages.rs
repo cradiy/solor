@@ -20,22 +20,15 @@ impl Drop for PageScope {
     }
 }
 
-/// Loads the page and transfers its arguments within the current Solor instance.
-#[cfg(all(feature = "web-split", target_arch = "wasm32", target_os = "unknown"))]
-pub async fn load_page<A: 'static>(name: &'static str, arguments: A) -> Result<AnyElement> {
-    let entry = solor_io::web::prepare_page(name).await?;
-    with_page(name, arguments, entry)
-}
-
-fn with_page<A: 'static>(
+pub(super) fn with_page(
     name: &'static str,
-    arguments: A,
+    arguments: Box<dyn Any>,
     entry: impl FnOnce() -> Result<()>,
 ) -> Result<AnyElement> {
     CALLS.with(|calls| {
         calls.borrow_mut().push(PageCall {
             name,
-            arguments: Some(Box::new(arguments)),
+            arguments: Some(arguments),
             result: None,
         });
     });

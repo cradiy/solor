@@ -301,6 +301,7 @@ fn live_updates(
     }
 }
 
+#[solor::lazy_page]
 pub(super) fn market() -> impl IntoElement {
     component(|cx| {
         let tapes: [Tape; SYMBOLS.len()] =

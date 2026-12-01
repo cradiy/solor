@@ -134,15 +134,15 @@ so the site can be hosted at the domain root or in a subdirectory.
 
 Mark a synchronous page factory with `#[solor::lazy_page]`. It can return
 any `IntoElement` and accept concrete owned arguments, including signals
-from the application. The annotation makes the call async and returns
-`anyhow::Result<AnyElement>`. Start it from `Context::spawn` when the user
-opens the page, then mount the returned element in the current view.
+from the application. Mount the resulting `LazyPage` as an ordinary child.
 
 ```rust,ignore
 #[solor::lazy_page]
 fn settings(title: solor::Signal<solor::SharedString>) -> impl solor::IntoElement {
     solor::div().child(solor::text(title))
 }
+
+let view = solor::div().child_when(open, move || settings(title));
 ```
 
 The function name is the page key. Use `#[solor::lazy_page(settings)]` to
@@ -155,17 +155,20 @@ solor run web -p solor-gallery --split-pages
 
 Solor selects the splitting feature on the package's direct Solor
 dependency. The command also accepts ordinary Cargo example targets and
-uses the same wasm-bindgen CLI as a regular Web build. On desktop and in
-standard Web builds, the async factory runs from the linked application.
+uses the same wasm-bindgen CLI as a regular Web build. A Web target that
+already enables Solor's `web-split` Cargo feature can omit `--split-pages`.
+On desktop and in standard Web builds, the factory runs immediately when
+the page mounts.
 
 With splitting enabled, JavaScript and Wasm share a content-addressed
 directory so the page modules match the main module's Rust layout. Deploy
 the entire output together, including its versioned directory. The first
-factory call downloads the page and its shared dependencies. Subsequent
-calls reuse loaded modules within that browser document. A failed download
-returns an error and a later call can retry. Gallery's Markets page shows
-loading and retry controls and cancels its pending mount when the user
-leaves the page.
+attachment downloads the page and its shared dependencies. Later visits
+reuse loaded modules within that browser document. Solor shows loading and
+retry controls and cancels a pending mount when the user leaves the page.
+Use `LazyPage::loading` and `LazyPage::on_load_error` for custom content.
+Await a `LazyPage` directly to get `anyhow::Result<AnyElement>` for manual
+mounting.
 
 ## Browser host
 

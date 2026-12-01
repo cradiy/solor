@@ -9,7 +9,8 @@ use syn::{Error, FnArg, Ident, ItemFn, Pat, Result, parse_macro_input};
 /// Marks a page factory for WebAssembly splitting.
 ///
 /// Apply to a synchronous free function returning an `IntoElement` value.
-/// The generated function is async and returns `anyhow::Result<AnyElement>`.
+/// The generated function returns a renderable `solor::LazyPage`.
+/// It can also be awaited to obtain an `AnyElement`.
 /// Use owned, concrete argument types. The function name is the page key
 /// unless an identifier is supplied, as in `#[solor::lazy_page(markets)]`.
 /// Build with `solor build web --split-pages` to emit separate page modules.
@@ -103,23 +104,27 @@ fn expand(key: Ident, page: ItemFn) -> Result<Tokens> {
                     );
                 }
 
-                ::#framework::__private::load_page(#key_name, (#(#arguments,)* )).await
+                ::#framework::LazyPage::split(#key_name, (#(#arguments,)*))
             }
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             {
-                #sig #block
-                ::core::result::Result::Ok(#element)
+                ::#framework::LazyPage::linked(move || {
+                    #sig #block
+                    #element
+                })
             }
         }
     } else {
         quote! {
-            #sig #block
-            ::core::result::Result::Ok(#element)
+            ::#framework::LazyPage::linked(move || {
+                #sig #block
+                #element
+            })
         }
     };
     Ok(quote! {
         #(#attrs)*
-        #vis async fn #name(#inputs) -> ::#framework::__private::PageResult {
+        #vis fn #name(#inputs) -> ::#framework::LazyPage {
             #body
         }
     })

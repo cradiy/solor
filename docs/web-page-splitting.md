@@ -24,17 +24,16 @@ Static data remains in the primary module in this experiment.
 
 ## Loading a page
 
-The async factory waits for the browser to load the page and its shared
+A mounted `LazyPage` waits for the browser to load the page and its shared
 dependencies. The same browser document shares a pending load and reuses
-the loaded module. A rejection clears the pending load and returns an
-error to Rust so the application can retry.
+the loaded module. When loading fails, the page shows retry controls and
+keeps its original factory arguments for the next attempt.
 
 After loading, Solor calls the page entry synchronously. The entry takes
 the factory's arguments from the application and returns the constructed
-`AnyElement` to the caller. Both remain in the same Rust heap throughout
-the call. A page's UI task belongs to its mounted loading component.
-Removing that component drops its task while the download can finish
-for reuse.
+`AnyElement`. Both remain in the same Rust heap throughout the call.
+The page's task belongs to its mounted loading component. Removing that
+component drops its task while the download can finish for reuse.
 
 The Gallery's Markets page exercises the loading and retry states. The
 splitter tests also verify that a function used by two deferred pages

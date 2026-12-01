@@ -31,6 +31,9 @@ extern crate self as solor;
 
 pub use solor_macros::lazy_page;
 
+mod lazy_page;
+pub use lazy_page::{LazyPage, PageRetry};
+
 #[cfg(any(
     test,
     all(feature = "web-split", target_arch = "wasm32", target_os = "unknown")
@@ -41,10 +44,8 @@ mod web_pages;
 pub mod __private {
     //! Implementation details for Solor's source annotations.
 
-    /// Result of an annotated page factory.
-    pub type PageResult = anyhow::Result<crate::AnyElement>;
     #[cfg(all(feature = "web-split", target_arch = "wasm32", target_os = "unknown"))]
-    pub use crate::web_pages::{complete_page, load_page};
+    pub use crate::web_pages::complete_page;
     #[cfg(all(feature = "web-split", target_arch = "wasm32", target_os = "unknown"))]
     pub use wasm_bindgen;
 }
