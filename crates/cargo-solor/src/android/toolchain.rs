@@ -13,8 +13,8 @@ use std::{
 
 const MINIMUM_GRADLE: (u32, u32, u32) = (9, 4, 1);
 const MINIMUM_JAVA: u32 = 17;
-// The host compiles against TextRunShaper, introduced in API 31.
-const MINIMUM_HOST_COMPILE_API: u32 = 31;
+// The host compiles against EditorBoundsInfo, introduced in API 33.
+const MINIMUM_HOST_COMPILE_API: u32 = 33;
 // Compatibility of the Android Gradle plugin in the checked-in host.
 const MAXIMUM_COMPILE_SDK: SdkVersion = SdkVersion {
     major: 37,

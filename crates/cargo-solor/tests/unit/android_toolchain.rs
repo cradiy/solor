@@ -33,7 +33,7 @@ fn finds_newer_gradle_in_wrapper_cache() {
 #[test]
 fn compile_sdk_obeys_target_requested_version_and_host_compatibility() {
     let sdk = tempfile::tempdir().unwrap();
-    for version in ["29", "31", "35", "36.1", "37", "38"] {
+    for version in ["29", "31", "33", "35", "36.1", "37", "38"] {
         let platform = sdk
             .path()
             .join("platforms")
@@ -45,7 +45,7 @@ fn compile_sdk_obeys_target_requested_version_and_host_compatibility() {
         compile_sdk(sdk.path(), 36, None).unwrap().to_string(),
         "36.1"
     );
-    assert_eq!(compile_sdk(sdk.path(), 28, None).unwrap().to_string(), "31");
+    assert_eq!(compile_sdk(sdk.path(), 28, None).unwrap().to_string(), "33");
     assert_eq!(
         compile_sdk(sdk.path(), 35, Some("37".parse().unwrap()))
             .unwrap()

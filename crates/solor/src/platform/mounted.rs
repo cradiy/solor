@@ -60,6 +60,14 @@ impl<R: ViewRenderer> UiWindow<R> {
         self.ui.focused_text_input_hit(self.view, position)
     }
 
+    /// Returns the matching editor's bounds from the last submitted frame.
+    pub fn text_input_bounds(&self, session: u64) -> Option<super::SurfaceRect> {
+        if self.text_input_session() != Some(session) {
+            return None;
+        }
+        self.ui.focused_text_input_bounds(self.view)
+    }
+
     /// Queries the focused editor for a matching host input session.
     pub fn text_input_state(
         &mut self,

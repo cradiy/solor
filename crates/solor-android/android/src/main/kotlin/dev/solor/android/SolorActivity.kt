@@ -50,6 +50,7 @@ internal object Bridge {
     @JvmStatic external fun imeSession(): Long
     @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
     @JvmStatic external fun imeSelection(session: Long): IntArray?
+    @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
     @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
     @JvmStatic external fun imeEdit(session: Long, operation: Int, text: String?, a: Int, b: Int): Boolean
     @JvmStatic external fun back(): Boolean
@@ -136,6 +137,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             val updateSelection = imeSelectionDirty
             imeSelectionDirty = false
             syncIme(updateSelection = updateSelection)
+            inputConnection?.updateCursorAnchor()
             if (delay == 0L) requestFrame()
             else if (delay > 0L) handler.postDelayed(delayedFrame, delay)
         }
@@ -249,7 +251,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         }
     }.getOrNull()
 
-    private fun requestFrame() {
+    internal fun requestFrame() {
         handler.removeCallbacks(delayedFrame)
         if (!queued && resumed && attached && !disposed) {
             queued = true
@@ -273,6 +275,11 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (!focused) cancelTouches()
         focusChanged()
         requestFrame()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (changed && inputConnection != null) requestFrame()
     }
 
     fun resume() {

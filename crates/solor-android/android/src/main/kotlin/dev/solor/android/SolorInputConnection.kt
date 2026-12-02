@@ -1,9 +1,15 @@
 package dev.solor.android
 
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Build
 import android.text.Editable
 import android.text.TextUtils
 import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.CursorAnchorInfo
+import android.view.inputmethod.EditorBoundsInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
@@ -11,11 +17,22 @@ import android.view.inputmethod.SurroundingText
 
 internal data class AndroidImeContext(val text: String, val anchor: Int, val head: Int, val offset: Int)
 
+internal class AndroidImeAnchor(
+    val anchor: Int,
+    val head: Int,
+    val composingStart: Int,
+    val composingText: String?,
+    val caret: FloatArray?,
+    val editor: FloatArray?,
+)
+
 internal class SolorInputConnection(private val view: SolorView, private val session: Long) :
     BaseInputConnection(view, true) {
     private var closed = false
     private var batches = 0
     private var extractedToken: Int? = null
+    private var cursorMode = 0
+    private var lastCursorAnchor: CursorAnchorInfo? = null
 
     private fun current() = !closed && view.ownsInput(this)
 
@@ -92,12 +109,64 @@ internal class SolorInputConnection(private val view: SolorView, private val ses
         extractedText()?.let { manager.updateExtractedText(view, token, it) }
     }
 
+    override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean {
+        val modes = InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR
+        val filters = InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER or
+            (if (Build.VERSION.SDK_INT >= 33) InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS else 0)
+        if (!current() || Build.VERSION.SDK_INT < 29 || (cursorUpdateMode and (modes or filters).inv()) != 0) return false
+        cursorMode = cursorUpdateMode
+        lastCursorAnchor = null
+        if ((cursorMode and modes) != 0) view.requestFrame()
+        return true
+    }
+
+    override fun requestCursorUpdates(cursorUpdateMode: Int, cursorUpdateFilter: Int) =
+        requestCursorUpdates(cursorUpdateMode or cursorUpdateFilter)
+
+    fun updateCursorAnchor() {
+        val immediate = (cursorMode and InputConnection.CURSOR_UPDATE_IMMEDIATE) != 0
+        val monitoring = (cursorMode and InputConnection.CURSOR_UPDATE_MONITOR) != 0
+        if ((!immediate && !monitoring) || batches > 0 || !current()) return
+
+        val insertion = (cursorMode and InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER) != 0
+        val editor = (cursorMode and InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS) != 0
+        val editorBounds = Build.VERSION.SDK_INT >= 33 && (editor || !insertion)
+        val state = Bridge.imeAnchor(session, insertion || !editor, editorBounds) ?: return
+        val matrix = Matrix().also(view::transformMatrixToGlobal)
+        val builder = CursorAnchorInfo.Builder().setMatrix(matrix).setSelectionRange(state.anchor, state.head)
+        state.composingText?.let { builder.setComposingText(state.composingStart, it) }
+
+        val visible = Rect()
+        val hasVisibleRegion = view.getLocalVisibleRect(visible)
+        state.caret?.let { (left, top, _, bottom) ->
+            val inside = hasVisibleRegion && left >= visible.left && left <= visible.right &&
+                top < visible.bottom && bottom > visible.top
+            val clipped = !inside || top < visible.top || bottom > visible.bottom
+            val flags = (if (inside) CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION else 0) or
+                (if (clipped) CursorAnchorInfo.FLAG_HAS_INVISIBLE_REGION else 0)
+            builder.setInsertionMarkerLocation(left, top, Float.NaN, bottom, flags)
+        }
+        state.editor?.let { (left, top, right, bottom) ->
+            val bounds = RectF(left, top, right, bottom)
+            if (!hasVisibleRegion || !bounds.intersect(RectF(visible))) bounds.setEmpty()
+            builder.setEditorBoundsInfo(EditorBoundsInfo.Builder().setEditorBounds(bounds).build())
+        }
+        val info = builder.build()
+        if (immediate || info != lastCursorAnchor) {
+            view.inputManager().updateCursorAnchorInfo(view, info)
+            lastCursorAnchor = info
+        }
+        cursorMode = cursorMode and InputConnection.CURSOR_UPDATE_IMMEDIATE.inv()
+    }
+
     override fun sendKeyEvent(event: KeyEvent): Boolean = current() && view.dispatchKeyEvent(event)
 
     fun invalidate() {
         closed = true
         batches = 0
         extractedToken = null
+        cursorMode = 0
+        lastCursorAnchor = null
     }
 
     override fun closeConnection() {

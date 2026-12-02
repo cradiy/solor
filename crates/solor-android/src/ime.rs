@@ -2,18 +2,26 @@ use crate::{SESSION, bridge, ime_edit};
 use anyhow::Result;
 use jni::{
     JNIEnv, NativeMethod,
-    objects::{JClass, JObject, JString, JValue},
+    objects::{JClass, JFloatArray, JObject, JString, JValue},
     sys::{JNI_FALSE, jboolean, jfloat, jint, jintArray, jlong, jobject},
 };
-use solor::{layout::Origin, platform::WindowHandler};
+use solor::{
+    layout::{Origin, Size},
+    platform::WindowHandler,
+};
 use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 5] {
+pub(super) fn methods() -> [NativeMethod; 6] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
         bridge::method("imeSelection", "(J)[I", selection as *mut c_void),
+        bridge::method(
+            "imeAnchor",
+            "(JZZ)Ldev/solor/android/AndroidImeAnchor;",
+            anchor as *mut c_void,
+        ),
         bridge::method(
             "imeContext",
             "(JII)Ldev/solor/android/AndroidImeContext;",
@@ -89,6 +97,81 @@ extern "system" fn selection(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -
         env.set_int_array_region(&array, 0, &value)?;
         Ok(array.into_raw())
     })
+}
+
+extern "system" fn anchor(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    token: jlong,
+    insertion: jboolean,
+    editor: jboolean,
+) -> jobject {
+    bridge::call(&mut env, |env| {
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session.as_mut().filter(|session| {
+                session.ime_geometry_ready && session.life.active.get() && session.life.open.get()
+            }) else {
+                return Ok(ptr::null_mut());
+            };
+            let Some(ui) = session.ui.as_mut() else {
+                return Ok(ptr::null_mut());
+            };
+            let token = token as u64;
+            let caret = (insertion != JNI_FALSE)
+                .then(|| ui.caret_bounds())
+                .flatten();
+            let bounds = (editor != JNI_FALSE)
+                .then(|| ui.text_input_bounds(token))
+                .flatten();
+            let Some(state) = ui.text_input_state(token)? else {
+                return Ok(ptr::null_mut());
+            };
+            let editor = ime_edit::Editor::new(state);
+            let [anchor, head] = editor.selection();
+            let (start, composing) = match (editor.composition(), state.preedit()) {
+                (Some([start, _]), Some(preedit)) => {
+                    (jint::try_from(start)?, env.new_string(&preedit.text)?)
+                }
+                _ => (-1, JString::default()),
+            };
+            let scale = session.scale.0 as f32;
+            let caret = caret
+                .map(|caret| view_rect(env, caret.origin, caret.size, scale))
+                .transpose()?
+                .unwrap_or_default();
+            let bounds = bounds
+                .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                .transpose()?
+                .unwrap_or_default();
+            let object = env.new_object(
+                "dev/solor/android/AndroidImeAnchor",
+                "(IIILjava/lang/String;[F[F)V",
+                &[
+                    JValue::Int(jint::try_from(anchor)?),
+                    JValue::Int(jint::try_from(head)?),
+                    JValue::Int(start),
+                    JValue::Object(&composing),
+                    JValue::Object(&caret),
+                    JValue::Object(&bounds),
+                ],
+            )?;
+            Ok(object.into_raw())
+        })
+    })
+}
+
+fn view_rect<'local>(
+    env: &JNIEnv<'local>,
+    origin: Origin,
+    size: Size,
+    scale: f32,
+) -> Result<JFloatArray<'local>> {
+    let x = origin.x.get();
+    let y = origin.y.get();
+    let rect = [x, y, x + size.width.get(), y + size.height.get()];
+    let array = env.new_float_array(4)?;
+    env.set_float_array_region(&array, 0, &rect.map(|edge| edge * scale))?;
+    Ok(array)
 }
 
 extern "system" fn context(

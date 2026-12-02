@@ -15,7 +15,8 @@ use super::{
     hover::HoverChange,
 };
 use crate::{
-    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl, text::TextSystem,
+    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl, platform::SurfaceRect,
+    text::TextSystem,
 };
 
 struct Press {
@@ -462,6 +463,15 @@ impl Ui {
                     && instance.hit_recipient(position, |r| r.focus) == Some(focus)
             })
         })
+    }
+
+    pub(crate) fn focused_text_input_bounds(&self, view: ViewId) -> Option<SurfaceRect> {
+        let instance = self.instances.get(&view)?;
+        instance
+            .pointer
+            .frame
+            .as_ref()?
+            .bounds(instance.effective_focus()?)
     }
 
     pub(crate) fn file_handle_drop_target(

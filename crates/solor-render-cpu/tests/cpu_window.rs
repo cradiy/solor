@@ -100,6 +100,66 @@ fn native_text_edits_repaint_the_focused_field() -> Result<()> {
 }
 
 #[test]
+fn text_input_geometry_follows_the_submitted_frame_and_focus_session() -> Result<()> {
+    use solor::keyboard::{KeyEvent, KeyState, NamedKey};
+    use solor::text::{TextInputState, TextSelection};
+
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|cx| {
+            let input = cx.signal(TextInputState::new("abc"));
+            div().child(
+                div()
+                    .w_full()
+                    .h(px(24.))
+                    .text_input(input)
+                    .child(solor::text(input)),
+            )
+        }),
+    )?;
+    let small = Size {
+        width: px(64.),
+        height: px(32.),
+    };
+    let large = Size {
+        width: px(96.),
+        ..small
+    };
+    window.event(WindowEvent::KeyboardFocus(true))?;
+    window.frame(small, RasterScale::ONE)?;
+    window.frame_submitted()?;
+    window.event(WindowEvent::Key(KeyEvent {
+        key: NamedKey::Tab.into(),
+        state: KeyState::Down,
+        repeat: false,
+        modifiers: Default::default(),
+    }))?;
+    let session = window.text_input_session().unwrap();
+    assert!(window.caret_bounds().is_none());
+    window.frame(small, RasterScale::ONE)?;
+    window.frame_submitted()?;
+    let original_caret = window.caret_bounds().unwrap();
+    let original_editor = window.text_input_bounds(session).unwrap();
+
+    window.edit_text_input(session, |state| {
+        state.select(TextSelection::caret(0))?;
+        Ok(true)
+    })?;
+    window.frame(large, RasterScale::ONE)?;
+    assert_eq!(window.caret_bounds(), Some(original_caret));
+    assert_eq!(window.text_input_bounds(session), Some(original_editor));
+    window.frame(large, RasterScale::ONE)?;
+    window.frame_submitted()?;
+    assert!(window.caret_bounds().unwrap().origin.x < original_caret.origin.x);
+    assert!(window.text_input_bounds(session).unwrap().size.width > original_editor.size.width);
+
+    window.event(WindowEvent::KeyboardFocus(false))?;
+    assert_eq!(window.caret_bounds(), None);
+    assert_eq!(window.text_input_bounds(session), None);
+    Ok(())
+}
+
+#[test]
 fn rejected_resize_keeps_old_hit_geometry_until_retry_is_submitted() -> Result<()> {
     let clicks = Rc::new(Cell::new(0));
     let observed = clicks.clone();

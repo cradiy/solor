@@ -48,6 +48,7 @@ struct Session {
     life: Rc<WindowLife>,
     surface: Option<surface::Surface>,
     needs_present: bool,
+    ime_geometry_ready: bool,
     size: Size,
     scale: RasterScale,
     animation_origin: Option<i64>,
@@ -67,6 +68,7 @@ impl Session {
         );
         self.surface = Some(surface);
         self.needs_present = true;
+        self.ime_geometry_ready = false;
         self.size = Size {
             width: solor::px(width as f32 / density),
             height: solor::px(height as f32 / density),

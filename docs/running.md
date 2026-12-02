@@ -95,7 +95,7 @@ Both `build android` and `run android` accept `--application-id`,
 `--version-code`, `--app-name`, `--min-sdk`, `--target-sdk`, and
 `--compile-sdk`. The default minimum API is 26 and the default target API is
 36. The compile SDK defaults to the lowest installed SDK that satisfies the
-target API, the host's API 31 compile-time minimum, and the host plugin's
+target API, the host's API 33 compile-time minimum, and the host plugin's
 compatibility range. The NDK linker uses the same minimum API as the Android
 manifest.
 
@@ -108,7 +108,10 @@ desktop windows, including key releases, modifiers, and held-key repeat.
 Tapping a focused text input opens the system keyboard. The Android input
 connection edits the same `TextInputState` used on desktop, including
 composition, text selection, surrounding text, and Unicode-aware deletion.
-The viewport resizes when the keyboard opens.
+The viewport resizes when the keyboard opens. On API 29 and newer, input methods
+can request one-time or monitored updates for the insertion point. On API 33 and
+newer they can also request editor bounds. These use the last submitted Solor
+frame and include the selection and composing text.
 On API 29 and newer it reads the device's system font catalog. On API 31 and
 newer the default sans-serif face comes from Android's text shaper. Earlier
 versions resolve the default from the legacy system font configuration when

@@ -195,6 +195,7 @@ extern "system" fn attach(
                     }),
                     surface: None,
                     needs_present: true,
+                    ime_geometry_ready: false,
                     size: Default::default(),
                     scale: RasterScale::ONE,
                     animation_origin: None,
@@ -258,6 +259,7 @@ extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
     SESSION.with_borrow_mut(|session| {
         if let Some(session) = session {
             session.surface = None;
+            session.ime_geometry_ready = false;
         }
     });
 }
@@ -314,6 +316,7 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             let Some(session) = session else {
                 return Ok(-1);
             };
+            session.ime_geometry_ready = false;
             let (Some(ui), Some(surface)) = (&mut session.ui, &session.surface) else {
                 return Ok(-1);
             };
@@ -331,6 +334,7 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             }
             session.needs_present = false;
             ui.frame_submitted()?;
+            session.ime_geometry_ready = true;
             if animate {
                 return Ok(0);
             }
