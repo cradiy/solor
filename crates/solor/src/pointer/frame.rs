@@ -73,6 +73,24 @@ struct TextHit {
     start: Option<usize>,
 }
 
+impl TextHit {
+    fn offset(&self, input: &crate::text::TextInputState, point: Origin) -> Option<usize> {
+        let start = self.start?;
+        if input.preedit().is_some()
+            || input.text().get(start..start + self.paragraph.text.len())
+                != Some(self.paragraph.text.as_str())
+        {
+            return None;
+        }
+        self.paragraph
+            .closest_caret(Origin {
+                x: point.x - self.origin.x,
+                y: point.y - self.origin.y,
+            })
+            .map(|byte| start + byte)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ScrollViewport {
     pub limit: Size,
@@ -126,31 +144,25 @@ impl PointerFrame {
         let Some(field) = self.geometry.fields.get(&owner) else {
             return Ok(());
         };
-        let Some(hit) = self.text_hits.as_ref().and_then(|hits| hits.get(&owner)) else {
-            return Ok(());
-        };
         let Ok(input) = state.read(field.source) else {
             return Ok(());
         };
-        let Some(start) = hit.start else {
-            return Ok(());
-        };
-        if input.preedit().is_some()
-            || input.text().get(start..start + hit.paragraph.text.len())
-                != Some(hit.paragraph.text.as_str())
-        {
-            return Ok(());
-        }
-        if let Some(byte) = hit.paragraph.closest_caret(Origin {
-            x: point.x - hit.origin.x,
-            y: point.y - hit.origin.y,
-        }) {
-            let selection = crate::text::TextSelection::caret(start + byte);
+        if let Some(byte) = self.text_input_offset(owner, input, point) {
+            let selection = crate::text::TextSelection::caret(byte);
             if input.selection() != selection {
                 state.update_in_place(field.source, |s| s.select(selection))??;
             }
         }
         Ok(())
+    }
+
+    pub(super) fn text_input_offset(
+        &self,
+        owner: NodeId,
+        input: &crate::text::TextInputState,
+        point: Origin,
+    ) -> Option<usize> {
+        self.text_hits.as_ref()?.get(&owner)?.offset(input, point)
     }
 
     pub(crate) fn frame_listeners(&self) -> &[NodeId] {

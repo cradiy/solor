@@ -26,13 +26,13 @@ pub struct UiWindow<R> {
     renderer: R,
     prepared: Option<PreparedFrame>,
     animate: bool,
-    caret: Option<(u64, crate::text::CaretBounds)>,
+    text_selection: Option<(u64, crate::text::TextSelectionBounds)>,
 }
 
 struct PreparedFrame {
     pointer: PointerFrame,
     animate: bool,
-    caret: Option<(u64, crate::text::CaretBounds)>,
+    text_selection: Option<(u64, crate::text::TextSelectionBounds)>,
 }
 
 impl<R: ViewRenderer> UiWindow<R> {
@@ -46,7 +46,7 @@ impl<R: ViewRenderer> UiWindow<R> {
             renderer,
             prepared: None,
             animate: false,
-            caret: None,
+            text_selection: None,
         })
     }
 
@@ -66,6 +66,28 @@ impl<R: ViewRenderer> UiWindow<R> {
             return None;
         }
         self.ui.focused_text_input_bounds(self.view)
+    }
+
+    /// Returns the matching editor's selection geometry from its last submitted frame.
+    pub fn text_input_selection_bounds(
+        &self,
+        session: u64,
+    ) -> Option<crate::text::TextSelectionBounds> {
+        let (presented_session, bounds) = self.text_selection?;
+        (presented_session == session && self.text_input_session() == Some(session))
+            .then_some(bounds)
+    }
+
+    /// Finds a UTF-8 caret offset at a point in the matching presented editor.
+    pub fn text_input_offset(
+        &self,
+        session: u64,
+        position: crate::layout::Origin,
+    ) -> Option<usize> {
+        if self.text_input_session() != Some(session) {
+            return None;
+        }
+        self.ui.focused_text_input_offset(self.view, position)
     }
 
     /// Queries the focused editor for a matching host input session.
@@ -160,8 +182,8 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
     }
 
     fn caret_bounds(&self) -> Option<crate::text::CaretBounds> {
-        let (session, bounds) = self.caret?;
-        (self.text_input_session() == Some(session)).then_some(bounds)
+        self.text_input_selection_bounds(self.text_selection?.0)?
+            .head
     }
 
     fn surrounding_text(&mut self, max_bytes: usize) -> Option<crate::text::SurroundingText<'_>> {
@@ -224,7 +246,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         let prepared = PreparedFrame {
             pointer: frame.pointer_frame().clone(),
             animate: frame.requests_animation_frame(),
-            caret: self.text_input_session().zip(frame.caret_bounds()),
+            text_selection: self.text_input_session().zip(frame.text_selection_bounds()),
         };
         let reset = self.prepared.take().is_some();
         let output = self.renderer.render(frame, size, scale, reset)?;
@@ -235,12 +257,12 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         if let Some(PreparedFrame {
             pointer,
             animate,
-            caret,
+            text_selection,
         }) = self.prepared.take()
         {
             self.ui.accept_pointer_frame(pointer)?;
             self.animate = animate;
-            self.caret = caret;
+            self.text_selection = text_selection;
         }
         Ok(())
     }

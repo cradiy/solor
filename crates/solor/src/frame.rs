@@ -86,13 +86,17 @@ pub struct ViewFrame {
     next_frame: bool,
     fixed_edges: Option<Rc<FixedEdges>>,
     has_overlay: bool,
-    caret: Option<crate::text::CaretBounds>,
+    text_selection: Option<crate::text::TextSelectionBounds>,
 }
 
 impl ViewFrame {
     /// Returns the visible insertion point for input method placement.
     pub fn caret_bounds(&self) -> Option<crate::text::CaretBounds> {
-        self.caret
+        self.text_selection?.head
+    }
+
+    pub(crate) fn text_selection_bounds(&self) -> Option<crate::text::TextSelectionBounds> {
+        self.text_selection
     }
 
     /// Returns commands in paint order, with each parent before its children.
@@ -553,7 +557,7 @@ impl Ui {
             } else {
                 None
             },
-            caret: caret.and_then(|c| c.bounds),
+            text_selection: caret.map(|c| c.bounds),
             has_overlay: draws.len() != content_len,
             draws,
             pointer,

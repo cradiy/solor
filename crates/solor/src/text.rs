@@ -1,6 +1,6 @@
 mod caret;
-pub use caret::CaretBounds;
 pub(crate) use caret::FrameCaret;
+pub use caret::{CaretBounds, TextSelectionBounds};
 mod decoration;
 mod edit;
 mod family;

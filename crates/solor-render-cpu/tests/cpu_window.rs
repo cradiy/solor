@@ -140,22 +140,43 @@ fn text_input_geometry_follows_the_submitted_frame_and_focus_session() -> Result
     window.frame_submitted()?;
     let original_caret = window.caret_bounds().unwrap();
     let original_editor = window.text_input_bounds(session).unwrap();
+    let original_selection = window.text_input_selection_bounds(session).unwrap();
+    assert_eq!(original_selection.anchor, Some(original_caret));
+    assert_eq!(
+        window.text_input_offset(session, original_caret.origin),
+        Some(3)
+    );
 
     window.edit_text_input(session, |state| {
-        state.select(TextSelection::caret(0))?;
+        state.select(TextSelection { anchor: 3, head: 0 })?;
         Ok(true)
     })?;
     window.frame(large, RasterScale::ONE)?;
     assert_eq!(window.caret_bounds(), Some(original_caret));
     assert_eq!(window.text_input_bounds(session), Some(original_editor));
+    assert_eq!(
+        window.text_input_selection_bounds(session),
+        Some(original_selection)
+    );
     window.frame(large, RasterScale::ONE)?;
     window.frame_submitted()?;
     assert!(window.caret_bounds().unwrap().origin.x < original_caret.origin.x);
     assert!(window.text_input_bounds(session).unwrap().size.width > original_editor.size.width);
+    let selection = window.text_input_selection_bounds(session).unwrap();
+    assert_eq!(selection.anchor, Some(original_caret));
+    assert_eq!(
+        window.text_input_offset(session, selection.head.unwrap().origin),
+        Some(0)
+    );
 
     window.event(WindowEvent::KeyboardFocus(false))?;
     assert_eq!(window.caret_bounds(), None);
     assert_eq!(window.text_input_bounds(session), None);
+    assert_eq!(window.text_input_selection_bounds(session), None);
+    assert_eq!(
+        window.text_input_offset(session, original_caret.origin),
+        None
+    );
     Ok(())
 }
 

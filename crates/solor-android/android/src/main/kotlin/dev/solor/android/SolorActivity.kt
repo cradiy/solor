@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
@@ -19,6 +20,7 @@ import android.os.Looper
 import android.text.InputType
 import android.util.Xml
 import android.view.Choreographer
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -51,6 +53,8 @@ internal object Bridge {
     @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
     @JvmStatic external fun imeSelection(session: Long): IntArray?
     @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
+    @JvmStatic external fun imeHandles(session: Long): AndroidTextHandles?
+    @JvmStatic external fun imeSelectAt(session: Long, x: Float, y: Float, operation: Int): Boolean
     @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
     @JvmStatic external fun imeEdit(session: Long, operation: Int, text: String?, a: Int, b: Int): Boolean
     @JvmStatic external fun back(): Boolean
@@ -120,9 +124,11 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private var queued = false
     private var imeSession = 0L
     private var inputConnection: SolorInputConnection? = null
+    private val selectionHandles = TextSelectionHandles(this)
     private var imeSelectionDirty = false
     private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop
     private var tap = false
+    private var longPressed = false
     private var tapX = 0f
     private var tapY = 0f
     @Volatile private var disposed = false
@@ -130,6 +136,15 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         private set
 
     private val delayedFrame = Runnable { requestFrame() }
+    private val longPress = Runnable {
+        if (!tap || imeSession == 0L || !canAcceptIme() ||
+            !selectionHandles.selectWord(imeSession, tapX, tapY)) return@Runnable
+        longPressed = true
+        cancelTouches()
+        selectionHandles.open(imeSession)
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        selectionChanged()
+    }
     private val frame = Choreographer.FrameCallback { timestamp ->
         queued = false
         if (resumed && attached && !disposed) {
@@ -138,6 +153,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             imeSelectionDirty = false
             syncIme(updateSelection = updateSelection)
             inputConnection?.updateCursorAnchor()
+            selectionHandles.update()
             if (delay == 0L) requestFrame()
             else if (delay > 0L) handler.postDelayed(delayedFrame, delay)
         }
@@ -277,9 +293,17 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         requestFrame()
     }
 
+    override fun onFocusChanged(focused: Boolean, direction: Int, previous: Rect?) {
+        super.onFocusChanged(focused, direction, previous)
+        if (hasSession) {
+            syncIme()
+            requestFrame()
+        }
+    }
+
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (changed && inputConnection != null) requestFrame()
+        if (changed && (inputConnection != null || selectionHandles.isOpen())) requestFrame()
     }
 
     fun resume() {
@@ -325,6 +349,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private fun cancelTouches() {
         tap = false
+        handler.removeCallbacks(longPress)
         for (id in contacts) Bridge.touch(3, id, 0f, 0f)
         contacts.clear()
     }
@@ -337,6 +362,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private fun forwardKey(event: KeyEvent): Boolean {
         if (!resumed || !attached || !hasWindowFocus() || !dispatchHardwareKey(event)) return false
+        selectionHandles.close()
         syncIme(updateSelection = true)
         requestFrame()
         return true
@@ -350,6 +376,11 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         canAcceptIme() && inputConnection === connection
 
     internal fun imeChanged() {
+        selectionHandles.close()
+        selectionChanged()
+    }
+
+    internal fun selectionChanged() {
         syncIme(updateSelection = true)
         requestFrame()
     }
@@ -357,6 +388,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private fun syncIme(show: Boolean = false, updateSelection: Boolean = false) {
         val next = if (canAcceptIme()) Bridge.imeSession() else 0L
         if (imeSession != next) {
+            handler.removeCallbacks(longPress)
+            selectionHandles.close()
             imeSession = next
             inputConnection?.invalidate()
             inputConnection = null
@@ -384,31 +417,42 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!resumed || !attached) return false
+        if (longPressed && event.actionMasked != MotionEvent.ACTION_DOWN) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                longPressed = false
+            }
+            return true
+        }
         val index = event.actionIndex
         var showIme = false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 tap = event.actionMasked == MotionEvent.ACTION_DOWN
                 if (tap) {
+                    longPressed = false
+                    selectionHandles.close()
                     requestFocus()
                     tapX = event.getX(index)
                     tapY = event.getY(index)
-                }
+                } else handler.removeCallbacks(longPress)
                 val id = event.getPointerId(index)
                 contacts.add(id)
                 Bridge.touch(0, id, event.getX(index), event.getY(index))
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val id = event.getPointerId(index)
-                contacts.remove(id)
-                Bridge.touch(1, id, event.getX(index), event.getY(index))
+                handler.removeCallbacks(longPress)
+                if (contacts.remove(id)) Bridge.touch(1, id, event.getX(index), event.getY(index))
                 showIme = tap && event.actionMasked == MotionEvent.ACTION_UP &&
                     abs(event.getX(index) - tapX) <= touchSlop && abs(event.getY(index) - tapY) <= touchSlop &&
                     Bridge.imeHit(event.getX(index), event.getY(index))
                 tap = false
             }
             MotionEvent.ACTION_MOVE -> {
-                if (abs(event.x - tapX) > touchSlop || abs(event.y - tapY) > touchSlop) tap = false
+                if (tap && (abs(event.x - tapX) > touchSlop || abs(event.y - tapY) > touchSlop)) {
+                    tap = false
+                    handler.removeCallbacks(longPress)
+                }
                 for (i in 0 until event.pointerCount) {
                     val id = event.getPointerId(i)
                     if (id in contacts) Bridge.touch(2, id, event.getX(i), event.getY(i))
@@ -420,6 +464,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             imeSelectionDirty = true
         } else {
             syncIme(show = showIme, updateSelection = true)
+            if (showIme && imeSession != 0L) selectionHandles.open(imeSession)
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && imeSession != 0L && Bridge.imeHit(tapX, tapY)) {
+                handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+            }
         }
         requestFrame()
         return true

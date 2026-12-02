@@ -70,6 +70,28 @@ pub struct TextInputState {
 }
 
 impl TextInputState {
+    /// Finds the Unicode word segment next to a committed caret boundary.
+    pub fn word_selection_at(&self, offset: usize) -> Option<TextSelection> {
+        if self.preedit.is_some() || !self.text.is_char_boundary(offset) {
+            return None;
+        }
+        let probe = offset.min(self.text.len().saturating_sub(1));
+        let mut previous = None;
+        for (anchor, word) in self.text.split_word_bound_indices() {
+            let head = anchor + word.len();
+            let whitespace = word.trim().is_empty();
+            if probe < head {
+                return if probe == anchor && whitespace && previous.is_some() {
+                    previous
+                } else {
+                    Some(TextSelection { anchor, head })
+                };
+            }
+            previous = (!whitespace).then_some(TextSelection { anchor, head });
+        }
+        Some(TextSelection::caret(offset))
+    }
+
     /// Moves the caret. A directional move collapses an existing selection to that edge.
     pub fn move_caret(&mut self, movement: CaretMove) {
         if self.preedit.is_some() {

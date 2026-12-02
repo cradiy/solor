@@ -112,6 +112,9 @@ The viewport resizes when the keyboard opens. On API 29 and newer, input methods
 can request one-time or monitored updates for the insertion point. On API 33 and
 newer they can also request editor bounds. These use the last submitted Solor
 frame and include the selection and composing text.
+Tapping text reveals a draggable insertion handle. Long-pressing selects a word
+and reveals two draggable selection handles. The handles use the Android theme
+and dismiss when the editor loses focus or the input method starts editing.
 On API 29 and newer it reads the device's system font catalog. On API 31 and
 newer the default sans-serif face comes from Android's text shaper. Earlier
 versions resolve the default from the legacy system font configuration when

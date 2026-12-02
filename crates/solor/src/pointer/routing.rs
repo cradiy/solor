@@ -474,6 +474,21 @@ impl Ui {
             .bounds(instance.effective_focus()?)
     }
 
+    pub(crate) fn focused_text_input_offset(
+        &self,
+        view: ViewId,
+        position: crate::layout::Origin,
+    ) -> Option<usize> {
+        let instance = self.instances.get(&view)?;
+        let state = self.state.try_borrow().ok()?;
+        let input = state.read(instance.text_input_signal()?).ok()?;
+        instance.pointer.frame.as_ref()?.text_input_offset(
+            instance.effective_focus()?,
+            input,
+            position,
+        )
+    }
+
     pub(crate) fn file_handle_drop_target(
         &self,
         view: ViewId,

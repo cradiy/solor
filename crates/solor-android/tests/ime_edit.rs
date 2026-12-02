@@ -4,8 +4,8 @@
 mod ime_edit;
 
 use anyhow::Result;
-use ime_edit::{Editor, delete, finish, mark_region, replace, select};
-use solor::text::TextInputState;
+use ime_edit::{Editor, TouchSelection, delete, finish, mark_region, replace, select};
+use solor::text::{TextInputState, TextSelection};
 
 #[test]
 fn utf16_context_and_deletion_keep_surrogate_pairs_intact() -> Result<()> {
@@ -62,5 +62,43 @@ fn marked_region_survives_surrounding_deletion_and_retains_the_cursor() -> Resul
     finish(&mut state)?;
     assert_eq!(state.text(), "a😀cdf");
     assert_eq!(Editor::new(&state).selection(), [5, 5]);
+    Ok(())
+}
+
+#[test]
+fn touch_selection_uses_unicode_segments_and_keeps_the_opposite_endpoint() -> Result<()> {
+    let mut state = TextInputState::new("cafe\u{301} 🧑‍💻 next");
+    let word_end = "cafe\u{301}".len();
+    let emoji_start = word_end + 1;
+    let emoji_end = emoji_start + "🧑‍💻".len();
+    assert_eq!(
+        TouchSelection::Insertion.at(&state, 0),
+        Some(TextSelection::caret(0))
+    );
+    let word = TouchSelection::Word.at(&state, word_end).unwrap();
+    assert_eq!(&state.text()[word.range()], "cafe\u{301}");
+    let emoji = TouchSelection::Word.at(&state, emoji_start).unwrap();
+    assert_eq!(&state.text()[emoji.range()], "🧑‍💻");
+    state.select(word)?;
+    assert_eq!(TouchSelection::Anchor.at(&state, word_end), None);
+    assert_eq!(
+        TouchSelection::Head.at(&state, emoji_end),
+        Some(TextSelection {
+            anchor: 0,
+            head: emoji_end
+        })
+    );
+    let reversed = TouchSelection::Anchor.at(&state, emoji_end).unwrap();
+    assert_eq!(
+        reversed,
+        TextSelection {
+            anchor: emoji_end,
+            head: word_end
+        }
+    );
+    state.select(reversed)?;
+    assert_eq!(TouchSelection::Insertion.at(&state, 0), None);
+    state.set_preedit("拼", None)?;
+    assert_eq!(TouchSelection::Head.at(&state, 0), None);
     Ok(())
 }

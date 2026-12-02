@@ -2,6 +2,36 @@ use anyhow::Result;
 use solor::text::{TextInputState, TextSelection};
 use std::ops::Range;
 
+pub(super) enum TouchSelection {
+    Word,
+    Insertion,
+    Anchor,
+    Head,
+}
+
+impl TouchSelection {
+    pub(super) fn at(self, state: &TextInputState, offset: usize) -> Option<TextSelection> {
+        if state.preedit().is_some() || !state.text().is_char_boundary(offset) {
+            return None;
+        }
+        let mut selection = state.selection();
+        match self {
+            Self::Word => return state.word_selection_at(offset),
+            Self::Insertion if selection.anchor == selection.head => {
+                selection = TextSelection::caret(offset);
+            }
+            Self::Anchor if selection.anchor != selection.head && offset != selection.head => {
+                selection.anchor = offset;
+            }
+            Self::Head if selection.anchor != selection.head && offset != selection.anchor => {
+                selection.head = offset;
+            }
+            _ => return None,
+        }
+        Some(selection)
+    }
+}
+
 pub(super) struct Editor<'a> {
     segments: [&'a str; 3],
     selection: TextSelection,

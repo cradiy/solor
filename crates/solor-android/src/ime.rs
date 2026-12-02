@@ -1,4 +1,7 @@
-use crate::{SESSION, bridge, ime_edit};
+use crate::{
+    SESSION, bridge,
+    ime_edit::{self, TouchSelection},
+};
 use anyhow::Result;
 use jni::{
     JNIEnv, NativeMethod,
@@ -12,7 +15,7 @@ use solor::{
 use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 6] {
+pub(super) fn methods() -> [NativeMethod; 8] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
@@ -22,6 +25,12 @@ pub(super) fn methods() -> [NativeMethod; 6] {
             "(JZZ)Ldev/solor/android/AndroidImeAnchor;",
             anchor as *mut c_void,
         ),
+        bridge::method(
+            "imeHandles",
+            "(J)Ldev/solor/android/AndroidTextHandles;",
+            handles as *mut c_void,
+        ),
+        bridge::method("imeSelectAt", "(JFFI)Z", select_at as *mut c_void),
         bridge::method(
             "imeContext",
             "(JII)Ldev/solor/android/AndroidImeContext;",
@@ -172,6 +181,127 @@ fn view_rect<'local>(
     let array = env.new_float_array(4)?;
     env.set_float_array_region(&array, 0, &rect.map(|edge| edge * scale))?;
     Ok(array)
+}
+
+extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> jobject {
+    bridge::call(&mut env, |env| {
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session.as_mut().filter(|session| {
+                session.ime_geometry_ready && session.life.active.get() && session.life.open.get()
+            }) else {
+                return Ok(ptr::null_mut());
+            };
+            let Some(ui) = session.ui.as_mut() else {
+                return Ok(ptr::null_mut());
+            };
+            let token = token as u64;
+            let geometry = ui.text_input_selection_bounds(token).unwrap_or_default();
+            let editor = ui.text_input_bounds(token);
+            let Some(state) = ui.text_input_state(token)? else {
+                return Ok(ptr::null_mut());
+            };
+            let selection = state.selection();
+            let direction = match selection.anchor.cmp(&selection.head) {
+                std::cmp::Ordering::Less => 1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => -1,
+            };
+            let scale = session.scale.0 as f32;
+            let (anchor, head, editor) = if state.preedit().is_some() {
+                Default::default()
+            } else {
+                (
+                    geometry
+                        .anchor
+                        .filter(|_| direction != 0)
+                        .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    geometry
+                        .head
+                        .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    editor
+                        .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                        .transpose()?
+                        .unwrap_or_default(),
+                )
+            };
+            Ok(env
+                .new_object(
+                    "dev/solor/android/AndroidTextHandles",
+                    "(I[F[F[F)V",
+                    &[
+                        JValue::Int(direction),
+                        JValue::Object(&anchor),
+                        JValue::Object(&head),
+                        JValue::Object(&editor),
+                    ],
+                )?
+                .into_raw())
+        })
+    })
+}
+
+extern "system" fn select_at(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    token: jlong,
+    x: jfloat,
+    y: jfloat,
+    operation: jint,
+) -> jboolean {
+    bridge::call(&mut env, |_| {
+        let mode = match operation {
+            0 => TouchSelection::Word,
+            1 => TouchSelection::Insertion,
+            2 => TouchSelection::Anchor,
+            3 => TouchSelection::Head,
+            _ => return Ok(JNI_FALSE),
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return Ok(JNI_FALSE);
+        }
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session.as_mut().filter(|session| {
+                session.life.active.get() && session.life.open.get() && session.surface.is_some()
+            }) else {
+                return Ok(JNI_FALSE);
+            };
+            let Some(ui) = session.ui.as_mut() else {
+                return Ok(JNI_FALSE);
+            };
+            let scale = session.scale.0 as f32;
+            let position = Origin {
+                x: solor::px(x / scale),
+                y: solor::px(y / scale),
+            };
+            let token = token as u64;
+            let word = matches!(mode, TouchSelection::Word);
+            if word && !ui.focused_text_input_hit(position) {
+                return Ok(JNI_FALSE);
+            }
+            let Some(offset) = ui.text_input_offset(token, position) else {
+                return Ok(JNI_FALSE);
+            };
+            let Some(state) = ui.text_input_state(token)? else {
+                return Ok(JNI_FALSE);
+            };
+            let Some(selection) = mode.at(state, offset) else {
+                return Ok(JNI_FALSE);
+            };
+            if state.selection() == selection {
+                return Ok(word.into());
+            }
+            Ok(ui
+                .edit_text_input(token, |state| {
+                    state.select(selection)?;
+                    Ok(true)
+                })?
+                .into())
+        })
+    })
 }
 
 extern "system" fn context(
