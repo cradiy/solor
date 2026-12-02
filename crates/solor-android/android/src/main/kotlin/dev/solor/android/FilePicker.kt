@@ -8,16 +8,14 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.Locale
 
 internal class FilePicker(private val activity: Activity) {
-    private data class Request(val token: Long, val code: Int)
+    private data class Request(val token: Long, val code: Int, val saving: Boolean)
     private var pending: Request? = null
 
-    @Suppress("DEPRECATION")
     fun request(token: Long, multiple: Boolean, extensions: Array<String>) {
-        check(pending == null) { "Another Android file picker is already open" }
-        check(!activity.isFinishing && !activity.isDestroyed) { "The file picker Activity is closing" }
         val inferredTypes = extensions.map {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase(Locale.ROOT))
         }
@@ -30,7 +28,26 @@ internal class FilePicker(private val activity: Activity) {
             if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
             if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        val request = Request(token, token.toInt() and Int.MAX_VALUE)
+        launch(token, intent, saving = false)
+    }
+
+    fun save(token: Long, name: String) {
+        val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+            putExtra(Intent.EXTRA_TITLE, name)
+        }
+        launch(token, intent, saving = true)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launch(token: Long, intent: Intent, saving: Boolean) {
+        check(pending == null) { "Another Android file picker is already open" }
+        check(!activity.isFinishing && !activity.isDestroyed) { "The file picker Activity is closing" }
+        val request = Request(token, token.toInt() and Int.MAX_VALUE, saving)
         pending = request
         try {
             activity.startActivityForResult(intent, request.code)
@@ -63,7 +80,8 @@ internal class FilePicker(private val activity: Activity) {
             val flags = data?.flags ?: 0
             val required = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             val persistableRead = (flags and required) == required
-            files.map { AndroidDocument(resolver, it, persistableRead) }.toTypedArray()
+            val writable = request.saving && (flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
+            files.map { AndroidDocument(resolver, it, persistableRead, writable) }.toTypedArray()
         } catch (error: RuntimeException) {
             Bridge.filePickerResult(picked, null, error.message ?: "Invalid Android file selection")
             return true
@@ -77,6 +95,7 @@ internal class AndroidDocument(
     private val resolver: ContentResolver,
     private val uri: Uri,
     private val offeredPersistentRead: Boolean,
+    private val writable: Boolean = false,
 ) {
     fun providerUrl(): String = uri.toString()
 
@@ -103,6 +122,13 @@ internal class AndroidDocument(
 
     fun openRead(): InputStream =
         checkNotNull(resolver.openInputStream(uri)) { "Android document provider returned no stream" }
+
+    fun canWrite(): Boolean = writable
+
+    fun openWrite(): OutputStream {
+        if (!writable) throw SecurityException("The Android document is read-only")
+        return checkNotNull(resolver.openOutputStream(uri, "wt")) { "Android document provider returned no output stream" }
+    }
 }
 
 internal data class AndroidDocumentMetadata(

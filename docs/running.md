@@ -123,6 +123,11 @@ controls the picker labels and starting location. Use the handle while the
 temporary document grant is valid, or persist the selected document with
 `FileHandle::persist` if the provider offers persistent access.
 
+Use `solor_platform::pick_save_file` to create a document through Android's
+system picker, or `export_file` to create it and write bytes in one call.
+The picker grants access to that document. See [file I/O](file-io.md) for
+writing and bookmark behavior.
+
 #### App-owned Android code and resources
 
 The selected Cargo package can contain `android/kotlin/` and `android/res/`.

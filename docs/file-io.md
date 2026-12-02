@@ -140,7 +140,7 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
 | Browser | Origin-private app storage, read-only imports, writable file and directory selection, and file bookmarks where available |
-| Android | App-private data, config, and cache, read-only system document selection, and persistent document bookmarks where offered |
+| Android | App-private data, config, and cache, read-only system document selection, writable save destinations, and persistent read bookmarks where offered |
 
 On the browser, poll the picker during user activation. Handles and readers keep
 the object URL for imported files alive. File operations use the creating
@@ -195,6 +195,12 @@ Open a writer and close it to publish the contents. The browser picker can
 create or truncate the destination during selection, so prepare the data
 before invoking it. Browsers without a save picker return `ErrorKind::Unsupported`.
 
+On Android, call `pick_save_file` on the UI thread to create a new document
+with the system picker. Android may adjust the file name to avoid a duplicate.
+Write with `FileHandle::write` or open a stream with `WriteOptions::truncate()`.
+Interrupting a write may leave an empty or partial document. If a persistent
+read grant is offered, restoring a bookmark grants read access to the document.
+
 Gallery lists files in a selected folder recursively and preserves their
 relative paths in the exported list. The summary reads the first selected
 file with a 4 MiB limit and follows the latest selection.
@@ -203,6 +209,9 @@ Use `solor_platform::export_file("report.txt", bytes).await` with an owned
 `Vec<u8>` and a suggested file name. The desktop save dialog chooses the
 destination. `true` means the file has been saved by atomic replacement and
 `false` means the dialog was cancelled.
+
+On Android, `export_file` writes to the newly created document and returns
+`true` after closing the provider stream. Picker cancellation returns `false`.
 
 On Web, poll the future with the bytes ready during user activation. `true`
 means a browser download was requested. The browser controls the destination,

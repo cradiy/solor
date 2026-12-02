@@ -7,12 +7,15 @@ use jni::{
     objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue},
 };
 use solor::platform::FilePickerOptions;
-use solor_io::{FileHandle, FileMetadata, FileReader, IoExecutor, PlatformFile};
+use solor_io::{
+    BlockingWrite, FileHandle, FileMetadata, FileReader, FileWriter, IoExecutor, PlatformFile,
+    WriteMode, WriteOptions,
+};
 use std::{
     cell::RefCell,
     ffi::{OsStr, OsString},
     fmt,
-    io::{self, Read},
+    io::{self, Read, Write},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -57,12 +60,66 @@ pub async fn pick_files(options: FilePickerOptions, multiple: bool) -> Result<Ve
         !options.directories,
         "Android document selection requires a file picker"
     );
-    let window = services::current_window()?;
     let extensions: Vec<_> = options
         .filters
         .into_iter()
         .flat_map(|filter| filter.extensions)
         .collect();
+    select(multiple, |env, view, token| {
+        let array = env.new_object_array(
+            i32::try_from(extensions.len())?,
+            "java/lang/String",
+            JObject::null(),
+        )?;
+        for (index, extension) in extensions.iter().enumerate() {
+            let value = env.new_string(extension)?;
+            let value = env.auto_local(value);
+            env.set_object_array_element(&array, index as i32, &*value)?;
+        }
+        env.call_method(
+            view,
+            "requestFiles",
+            "(JZ[Ljava/lang/String;)V",
+            &[
+                JValue::Long(token),
+                JValue::Bool(multiple.into()),
+                JValue::Object(&array),
+            ],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// Creates a document through the system picker using the foreground Activity.
+pub async fn pick_save_file(name: &str) -> Result<Option<FileHandle>> {
+    let mut documents = select(false, |env, view, token| {
+        let name = env.new_string(name)?;
+        env.call_method(
+            view,
+            "requestSaveFile",
+            "(JLjava/lang/String;)V",
+            &[JValue::Long(token), JValue::Object(&name)],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let document = documents.pop();
+    if document.as_ref().is_some_and(|file| !file.can_write()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Android did not grant write access to the selected destination",
+        )
+        .into());
+    }
+    Ok(document)
+}
+
+async fn select(
+    multiple: bool,
+    launch: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>, i64) -> Result<()>,
+) -> Result<Vec<FileHandle>> {
+    let window = services::current_window()?;
     let (result, selection) = oneshot::channel();
     let token = PICKER.with_borrow_mut(|picker| {
         ensure!(
@@ -84,27 +141,7 @@ pub async fn pick_files(options: FilePickerOptions, multiple: bool) -> Result<Ve
     let launched = window
         .wake
         .with_view("launching Android file picker", |env, view| {
-            let array = env.new_object_array(
-                i32::try_from(extensions.len())?,
-                "java/lang/String",
-                JObject::null(),
-            )?;
-            for (index, extension) in extensions.iter().enumerate() {
-                let value = env.new_string(extension)?;
-                let value = env.auto_local(value);
-                env.set_object_array_element(&array, index as i32, &*value)?;
-            }
-            env.call_method(
-                view,
-                "requestFiles",
-                "(JZ[Ljava/lang/String;)V",
-                &[
-                    JValue::Long(token),
-                    JValue::Bool(multiple.into()),
-                    JValue::Object(&array),
-                ],
-            )?;
-            Ok(())
+            launch(env, view, token)
         });
     drop(window);
     if let Err(error) = launched {
@@ -186,6 +223,7 @@ struct Document {
     resource: JavaResource,
     name: OsString,
     url: String,
+    writable: bool,
 }
 
 impl fmt::Debug for Document {
@@ -196,18 +234,21 @@ impl fmt::Debug for Document {
 
 impl Document {
     fn handle(resource: JavaResource) -> Result<FileHandle> {
-        let (name, url) = resource.call("reading Android document name", |env, document| {
-            let url = get_string(env, document, "providerUrl")?
-                .context("missing Android document URI")?;
-            let snapshot = document_metadata(env, document)?;
-            let name =
-                get_string(env, &snapshot, "getName")?.context("missing Android document name")?;
-            Ok((OsString::from(name), url))
-        })?;
+        let (name, url, writable) =
+            resource.call("reading Android document details", |env, document| {
+                let url = get_string(env, document, "providerUrl")?
+                    .context("missing Android document URI")?;
+                let snapshot = document_metadata(env, document)?;
+                let name = get_string(env, &snapshot, "getName")?
+                    .context("missing Android document name")?;
+                let writable = env.call_method(document, "canWrite", "()Z", &[])?.z()?;
+                Ok((OsString::from(name), url, writable))
+            })?;
         Ok(FileHandle::new(Arc::new(Self {
             resource,
             name,
             url,
+            writable,
         })))
     }
 }
@@ -219,6 +260,10 @@ impl PlatformFile for Document {
 
     fn url(&self) -> Option<&str> {
         Some(&self.url)
+    }
+
+    fn can_write(&self) -> bool {
+        self.writable
     }
 
     fn persist(&self) -> LocalBoxFuture<'static, Result<solor_io::FileBookmark>> {
@@ -270,6 +315,47 @@ impl PlatformFile for Document {
                 object: stream,
             });
             Ok(FileReader::from_blocking(input, executor))
+        })
+    }
+
+    fn open_write(&self, options: WriteOptions) -> LocalBoxFuture<'static, Result<FileWriter>> {
+        if !self.writable {
+            return Box::pin(async {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Android document is read-only",
+                )
+                .into())
+            });
+        }
+        if options.mode != WriteMode::Truncate {
+            return Box::pin(async {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Android document writes require truncate mode",
+                )
+                .into())
+            });
+        }
+        let resource = self.resource.clone();
+        let executor = IoExecutor::default();
+        executor.clone().run(move || {
+            let stream =
+                resource.call("opening Android document for writing", |env, document| {
+                    let stream = env
+                        .call_method(document, "openWrite", "()Ljava/io/OutputStream;", &[])?
+                        .l()?;
+                    ensure!(
+                        !stream.is_null(),
+                        "Android document provider did not return an output stream"
+                    );
+                    Ok(env.new_global_ref(stream)?)
+                })?;
+            let output = DocumentOutput(Some(JavaResource {
+                vm: resource.vm,
+                object: stream,
+            }));
+            Ok(FileWriter::from_blocking(output, executor))
         })
     }
 }
@@ -338,5 +424,48 @@ impl Drop for DocumentInput {
                 env.call_method(stream, "close", "()V", &[])?;
                 Ok(())
             });
+    }
+}
+
+struct DocumentOutput(Option<JavaResource>);
+
+impl DocumentOutput {
+    fn stream(&self) -> io::Result<&JavaResource> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Android document output is closed"))
+    }
+}
+
+impl Write for DocumentOutput {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.stream()?
+            .call("writing Android document stream", |env, stream| {
+                let bytes = env.byte_array_from_slice(buffer)?;
+                env.call_method(stream, "write", "([B)V", &[JValue::Object(&bytes)])?;
+                Ok(buffer.len())
+            })
+            .map_err(io::Error::other)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream()?
+            .call("flushing Android document stream", |env, stream| {
+                env.call_method(stream, "flush", "()V", &[])?;
+                Ok(())
+            })
+            .map_err(io::Error::other)
+    }
+}
+
+impl BlockingWrite for DocumentOutput {
+    fn close(&mut self) -> Result<()> {
+        if let Some(resource) = self.0.take() {
+            resource.call("closing Android document stream", |env, stream| {
+                env.call_method(stream, "close", "()V", &[])?;
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 }

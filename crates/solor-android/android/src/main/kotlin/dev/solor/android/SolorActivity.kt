@@ -140,6 +140,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         activity.filePicker.request(token, multiple, extensions)
     }
 
+    fun requestSaveFile(token: Long, name: String) {
+        activity.filePicker.save(token, name)
+    }
+
     fun documentStore(): AndroidDocumentStore = AndroidDocumentStore(activity.applicationContext)
 
     private val clipboard: ClipboardManager
