@@ -55,6 +55,31 @@ impl<R: ViewRenderer> UiWindow<R> {
         &mut self.renderer
     }
 
+    /// Checks whether the presented hit target is the focused editor.
+    pub fn focused_text_input_hit(&self, position: crate::layout::Origin) -> bool {
+        self.ui.focused_text_input_hit(self.view, position)
+    }
+
+    /// Queries the focused editor for a matching host input session.
+    pub fn text_input_state(
+        &mut self,
+        session: u64,
+    ) -> Result<Option<&crate::text::TextInputState>> {
+        if self.text_input_session() != Some(session) {
+            return Ok(None);
+        }
+        self.ui.focused_text_input(self.view)
+    }
+
+    /// Applies a host edit only while its original editor still has focus.
+    pub fn edit_text_input(
+        &mut self,
+        session: u64,
+        edit: impl FnOnce(&mut crate::text::TextInputState) -> Result<bool>,
+    ) -> Result<bool> {
+        self.ui.edit_text_input(self.view, session, edit)
+    }
+
     /// Dispatches keyboard input in an embedded host. Tab can leave the view at
     /// either end of its focus order. Returns whether Solor consumed the event,
     /// allowing the host to retain its default action for unconsumed keys.

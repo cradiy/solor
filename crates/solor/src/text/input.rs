@@ -39,6 +39,22 @@ impl Instance {
 }
 
 impl Ui {
+    pub(crate) fn edit_text_input(
+        &mut self,
+        view: ViewId,
+        session: u64,
+        edit: impl FnOnce(&mut TextInputState) -> Result<bool>,
+    ) -> Result<bool> {
+        let (instance, state) = self.instance_and_state(view)?;
+        let Some(input) = instance.text_input_signal() else {
+            return Ok(false);
+        };
+        if instance.focus_generation.get() != session {
+            return Ok(false);
+        }
+        state.update_in_place(input, edit)?
+    }
+
     /// Identifies the uninterrupted focus session of the view's current text editor.
     pub fn text_input_session(&self, view: ViewId) -> Result<Option<u64>> {
         let instance = self.instance(view)?;

@@ -117,7 +117,7 @@ pub(super) fn scoped_jni<T>(
 /// Registers the Android host entry and JNI callbacks on library load.
 pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     let mut env = vm.get_env()?;
-    let methods = [
+    let mut methods = Vec::from([
         method(
             "attach",
             "(Ldev/solor/android/SolorView;Landroid/view/Surface;IIF)V",
@@ -136,7 +136,8 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             "(J[Ljava/lang/Object;Ljava/lang/String;)V",
             documents::complete as *mut c_void,
         ),
-    ];
+    ]);
+    methods.extend(super::ime::methods());
     env.register_native_methods("dev/solor/android/Bridge", &methods)
         .context("registering the Solor Android host")?;
     ENTRY
@@ -144,7 +145,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("Solor Android entry already registered"))
 }
 
-fn method(name: &str, sig: &str, fn_ptr: *mut c_void) -> NativeMethod {
+pub(super) fn method(name: &str, sig: &str, fn_ptr: *mut c_void) -> NativeMethod {
     NativeMethod {
         name: name.into(),
         sig: sig.into(),
@@ -152,7 +153,10 @@ fn method(name: &str, sig: &str, fn_ptr: *mut c_void) -> NativeMethod {
     }
 }
 
-fn call<T: Default>(env: &mut JNIEnv<'_>, action: impl FnOnce(&mut JNIEnv<'_>) -> Result<T>) -> T {
+pub(super) fn call<T: Default>(
+    env: &mut JNIEnv<'_>,
+    action: impl FnOnce(&mut JNIEnv<'_>) -> Result<T>,
+) -> T {
     let error = match catch_unwind(AssertUnwindSafe(|| action(env))) {
         Ok(Ok(value)) => return value,
         Ok(Err(error)) => format!("{error:#}"),

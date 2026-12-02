@@ -140,10 +140,7 @@ pub(crate) struct FrameCaret {
 impl FrameCaret {
     pub(crate) fn new(label: NodeId, input: &TextInputState, selection_color: crate::Rgba) -> Self {
         let (byte, visible) = input.label_caret();
-        let selection = match input.preedit() {
-            Some(preedit) => preedit.selection,
-            None => Some(input.selection()),
-        };
+        let selection = input.display_selection();
         let anchor = selection.map_or(byte, |s| {
             byte.saturating_sub(s.head.saturating_sub(s.anchor))
                 .saturating_add(s.anchor.saturating_sub(s.head))

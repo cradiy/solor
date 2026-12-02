@@ -66,6 +66,7 @@ pub struct TextInputState {
     text: String,
     selection: TextSelection,
     preedit: Option<Preedit>,
+    display_selection: Option<TextSelection>,
 }
 
 impl TextInputState {
@@ -157,9 +158,9 @@ impl TextInputState {
     }
 
     fn label_window(&self, segments: [&str; 3]) -> (usize, usize) {
-        let caret = self.preedit.as_ref().map_or(self.selection.head, |p| {
-            segments[0].len() + p.selection.map_or(p.text.len(), |s| s.head)
-        });
+        let caret = self
+            .display_selection()
+            .map_or(segments[0].len() + segments[1].len(), |s| s.head);
         let total = segments.iter().map(|s| s.len()).sum::<usize>();
         let start = caret
             .saturating_sub(super::MAX_TEXT_BYTES / 2)
@@ -175,10 +176,7 @@ impl TextInputState {
             skipped += segment.ceil_char_boundary(start.min(segment.len()));
             start = start.saturating_sub(segment.len());
         }
-        (
-            caret - skipped,
-            self.preedit.as_ref().is_none_or(|p| p.selection.is_some()),
-        )
+        (caret - skipped, self.display_selection().is_some())
     }
 
     pub(crate) fn label_content(&self) -> crate::SharedString {
@@ -205,6 +203,7 @@ impl TextInputState {
             selection: TextSelection::caret(text.len()),
             text,
             preedit: None,
+            display_selection: None,
         }
     }
 
@@ -246,6 +245,43 @@ impl TextInputState {
         self.preedit.as_ref()
     }
 
+    /// Returns the visible selection, using byte offsets in the displayed text.
+    pub fn display_selection(&self) -> Option<TextSelection> {
+        match &self.preedit {
+            Some(preedit) => self.display_selection.or_else(|| {
+                let start = self.selection.range().start;
+                preedit.selection.map(|selection| TextSelection {
+                    anchor: start + selection.anchor,
+                    head: start + selection.head,
+                })
+            }),
+            None => Some(self.selection),
+        }
+    }
+
+    /// Sets the visible selection without changing the replacement range of a composition.
+    pub fn set_display_selection(&mut self, selection: TextSelection) -> Result<()> {
+        if self.preedit.is_none() {
+            return self.select(selection);
+        }
+        let segments = self.display_segments();
+        let valid = |mut offset: usize| {
+            for segment in segments {
+                if offset <= segment.len() {
+                    return segment.is_char_boundary(offset);
+                }
+                offset -= segment.len();
+            }
+            false
+        };
+        ensure!(
+            valid(selection.anchor) && valid(selection.head),
+            "invalid display selection"
+        );
+        self.display_selection = Some(selection);
+        Ok(())
+    }
+
     /// Replaces the provisional text over the current selection. Empty text clears it.
     pub fn set_preedit(
         &mut self,
@@ -262,11 +298,13 @@ impl TextInputState {
 
     pub(super) fn replace_preedit(&mut self, preedit: Preedit) {
         self.preedit = (!preedit.text.is_empty()).then_some(preedit);
+        self.display_selection = None;
     }
 
     /// Discards provisional input and reveals the original text and selection.
     pub fn cancel_preedit(&mut self) {
         self.preedit = None;
+        self.display_selection = None;
     }
 
     /// Replaces the committed selection, ends composition and places the caret after the insertion.

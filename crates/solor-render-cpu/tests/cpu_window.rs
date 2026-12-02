@@ -58,8 +58,18 @@ fn native_text_edits_repaint_the_focused_field() -> Result<()> {
             modifiers: Default::default(),
         })
     };
+    let editor_position = Origin {
+        x: px(1.),
+        y: px(1.),
+    };
     draw(&mut window)?;
+    assert!(!window.focused_text_input_hit(editor_position));
     window.event(tab())?;
+    assert!(window.focused_text_input_hit(editor_position));
+    assert!(!window.focused_text_input_hit(Origin {
+        x: px(7.),
+        y: px(7.)
+    }));
     let first = window.text_input_session().unwrap();
     window.event(WindowEvent::TextInput(TextInputEvent::Preedit(Preedit {
         text: "ni".into(),
@@ -77,7 +87,15 @@ fn native_text_edits_repaint_the_focused_field() -> Result<()> {
     window.event(tab())?;
     assert_eq!(window.text_input_session(), None);
     window.event(tab())?;
-    assert_ne!(window.text_input_session().unwrap(), first);
+    let current = window.text_input_session().unwrap();
+    assert_ne!(current, first);
+    assert!(!window.edit_text_input(first, |_| panic!("stale editor was edited"))?);
+    assert!(window.text_input_state(first)?.is_none());
+    assert!(window.edit_text_input(current, |state| {
+        state.commit("current");
+        Ok(true)
+    })?);
+    assert_eq!(window.text_input_state(current)?.unwrap().text(), "current");
     Ok(())
 }
 

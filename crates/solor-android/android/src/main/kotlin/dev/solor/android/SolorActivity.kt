@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.util.Xml
 import android.view.Choreographer
 import android.view.KeyEvent
@@ -23,11 +24,16 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import org.xmlpull.v1.XmlPullParser
 
 internal object Bridge {
@@ -41,6 +47,11 @@ internal object Bridge {
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
     @JvmStatic external fun key(name: String?, character: Int, modifiers: Int, down: Boolean, repeat: Boolean): Boolean
+    @JvmStatic external fun imeSession(): Long
+    @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
+    @JvmStatic external fun imeSelection(session: Long): IntArray?
+    @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
+    @JvmStatic external fun imeEdit(session: Long, operation: Int, text: String?, a: Int, b: Int): Boolean
     @JvmStatic external fun back(): Boolean
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
 }
@@ -60,7 +71,7 @@ open class SolorActivity : Activity() {
             val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             container.setOnApplyWindowInsetsListener { host, insets ->
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 host.setPadding(safe.left, safe.top, safe.right, safe.bottom)
                 host.windowInsetsController?.setSystemBarsAppearance(lightBars, lightBars)
                 insets
@@ -106,6 +117,13 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private var resumed = false
     private var attached = false
     private var queued = false
+    private var imeSession = 0L
+    private var inputConnection: SolorInputConnection? = null
+    private var imeSelectionDirty = false
+    private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop
+    private var tap = false
+    private var tapX = 0f
+    private var tapY = 0f
     @Volatile private var disposed = false
     var hasSession = false
         private set
@@ -115,6 +133,9 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         queued = false
         if (resumed && attached && !disposed) {
             val delay = Bridge.draw(timestamp)
+            val updateSelection = imeSelectionDirty
+            imeSelectionDirty = false
+            syncIme(updateSelection = updateSelection)
             if (delay == 0L) requestFrame()
             else if (delay > 0L) handler.postDelayed(delayedFrame, delay)
         }
@@ -131,7 +152,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         handler.post {
             wakeQueued.set(false)
             if (hasSession && !disposed) {
-                if (Bridge.poll()) requestFrame() else activity.finish()
+                if (Bridge.poll()) {
+                    syncIme(updateSelection = true)
+                    requestFrame()
+                } else activity.finish()
             }
         }
     }
@@ -241,6 +265,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private fun focusChanged() {
         if (hasSession) Bridge.active(resumed && attached && hasWindowFocus())
+        syncIme()
     }
 
     override fun onWindowFocusChanged(focused: Boolean) {
@@ -265,6 +290,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun dispose() {
         disposed = true
+        syncIme()
         stopFrames()
         if (hasSession) Bridge.destroy()
         hasSession = false
@@ -291,6 +317,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     private fun cancelTouches() {
+        tap = false
         for (id in contacts) Bridge.touch(3, id, 0f, 0f)
         contacts.clear()
     }
@@ -303,16 +330,63 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private fun forwardKey(event: KeyEvent): Boolean {
         if (!resumed || !attached || !hasWindowFocus() || !dispatchHardwareKey(event)) return false
+        syncIme(updateSelection = true)
         requestFrame()
         return true
+    }
+
+    internal fun inputManager(): InputMethodManager = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
+
+    private fun canAcceptIme() = resumed && attached && !disposed && hasWindowFocus() && isFocused
+
+    internal fun ownsInput(connection: SolorInputConnection): Boolean =
+        canAcceptIme() && inputConnection === connection
+
+    internal fun imeChanged() {
+        syncIme(updateSelection = true)
+        requestFrame()
+    }
+
+    private fun syncIme(show: Boolean = false, updateSelection: Boolean = false) {
+        val next = if (canAcceptIme()) Bridge.imeSession() else 0L
+        if (imeSession != next) {
+            imeSession = next
+            inputConnection?.invalidate()
+            inputConnection = null
+            inputManager().restartInput(this)
+            if (next == 0L) windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+        }
+        if (next != 0L) {
+            if (updateSelection) inputConnection?.updateSelection()
+            if (show) inputManager().showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = imeSession != 0L && canAcceptIme()
+
+    override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
+        if (!onCheckIsTextEditor()) return null
+        val selection = Bridge.imeSelection(imeSession) ?: return null
+        info.inputType = InputType.TYPE_CLASS_TEXT
+        info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        info.initialSelStart = selection[0]
+        info.initialSelEnd = selection[1]
+        inputConnection?.invalidate()
+        return SolorInputConnection(this, imeSession).also { inputConnection = it }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!resumed || !attached) return false
         val index = event.actionIndex
+        var showIme = false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
+                tap = event.actionMasked == MotionEvent.ACTION_DOWN
+                if (tap) {
+                    requestFocus()
+                    tapX = event.getX(index)
+                    tapY = event.getY(index)
+                }
                 val id = event.getPointerId(index)
                 contacts.add(id)
                 Bridge.touch(0, id, event.getX(index), event.getY(index))
@@ -321,12 +395,24 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 val id = event.getPointerId(index)
                 contacts.remove(id)
                 Bridge.touch(1, id, event.getX(index), event.getY(index))
+                showIme = tap && event.actionMasked == MotionEvent.ACTION_UP &&
+                    abs(event.getX(index) - tapX) <= touchSlop && abs(event.getY(index) - tapY) <= touchSlop &&
+                    Bridge.imeHit(event.getX(index), event.getY(index))
+                tap = false
             }
-            MotionEvent.ACTION_MOVE -> for (i in 0 until event.pointerCount) {
-                val id = event.getPointerId(i)
-                if (id in contacts) Bridge.touch(2, id, event.getX(i), event.getY(i))
+            MotionEvent.ACTION_MOVE -> {
+                if (abs(event.x - tapX) > touchSlop || abs(event.y - tapY) > touchSlop) tap = false
+                for (i in 0 until event.pointerCount) {
+                    val id = event.getPointerId(i)
+                    if (id in contacts) Bridge.touch(2, id, event.getX(i), event.getY(i))
+                }
             }
             MotionEvent.ACTION_CANCEL -> cancelTouches()
+        }
+        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+            imeSelectionDirty = true
+        } else {
+            syncIme(show = showIme, updateSelection = true)
         }
         requestFrame()
         return true

@@ -105,6 +105,10 @@ The Android host renders a single Solor window on the CPU, sends touch events,
 and keeps the mounted UI when its rendering surface is recreated.
 Physical keyboard input uses the same `KeyEvent` and shortcut handling as
 desktop windows, including key releases, modifiers, and held-key repeat.
+Tapping a focused text input opens the system keyboard. The Android input
+connection edits the same `TextInputState` used on desktop, including
+composition, text selection, surrounding text, and Unicode-aware deletion.
+The viewport resizes when the keyboard opens.
 On API 29 and newer it reads the device's system font catalog. On API 31 and
 newer the default sans-serif face comes from Android's text shaper. Earlier
 versions resolve the default from the legacy system font configuration when

@@ -4,6 +4,7 @@
         <activity android:name="${solorActivity}"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density"
+            android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

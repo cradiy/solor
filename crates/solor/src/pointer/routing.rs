@@ -451,6 +451,19 @@ impl Ui {
             .hit_recipient(position, |r| r.file_drop)
     }
 
+    pub(crate) fn focused_text_input_hit(
+        &self,
+        view: ViewId,
+        position: crate::layout::Origin,
+    ) -> bool {
+        self.instances.get(&view).is_some_and(|instance| {
+            instance.effective_focus().is_some_and(|focus| {
+                instance.text_input_signal().is_some()
+                    && instance.hit_recipient(position, |r| r.focus) == Some(focus)
+            })
+        })
+    }
+
     pub(crate) fn file_handle_drop_target(
         &self,
         view: ViewId,

@@ -3,6 +3,8 @@
 
 mod bridge;
 mod documents;
+mod ime;
+mod ime_edit;
 mod services;
 mod surface;
 
