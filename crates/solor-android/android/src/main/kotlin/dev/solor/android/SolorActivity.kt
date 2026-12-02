@@ -136,8 +136,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun hostActivity(): SolorActivity = activity
 
-    fun requestFiles(token: Long, multiple: Boolean, extensions: Array<String>) {
-        activity.filePicker.request(token, multiple, extensions)
+    fun requestFiles(token: Long, multiple: Boolean, writable: Boolean, extensions: Array<String>) {
+        activity.filePicker.request(token, multiple, writable, extensions)
     }
 
     fun requestSaveFile(token: Long, name: String) {

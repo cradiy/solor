@@ -22,7 +22,7 @@ use std::{
 };
 
 pub use bridge::{initialize, jni};
-pub use documents::{pick_files, pick_save_file};
+pub use documents::{pick_file_for_edit, pick_files, pick_save_file};
 pub use services::{open_url, with_activity};
 
 /// Installs a Rust logger that writes to Android logcat with the `Solor` tag.

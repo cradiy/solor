@@ -116,13 +116,13 @@ Restore from a user action so the browser can request permission when needed.
 Clearing site data discards stored handles. `release_file` removes the browser
 bookmark record without deleting the file or closing open handles.
 
-On Android, `persist` retains the selected document's read grant when the
-picker offers persistent access. Save that bookmark in app data or config
+On Android, `persist` retains the selected document's access mode when the
+picker offers a persistent grant. Save the bookmark in app data or config
 and restore it with `FileSystem::current(app_id)?.restore_file(&bookmark)`.
-Restoring requires an active persistent grant and a document that the
-provider can still open. Releasing the bookmark releases the application's
-persistent read grant for that URI without deleting the file. Bookmarks
-for the same URI share that grant.
+Restoring requires the corresponding grants and a document that the provider
+can still open. Existing read-only bookmarks still restore as read-only.
+Releasing a bookmark releases its persistent permission modes for that URI
+without deleting the file. Bookmarks for the same URI share those grants.
 
 ## Workers and cancellation
 
@@ -140,7 +140,7 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
 | Browser | Origin-private app storage, read-only imports, writable file and directory selection, and file bookmarks where available |
-| Android | App-private data, config, and cache, read-only system document selection, writable save destinations, and persistent read bookmarks where offered |
+| Android | App-private data, config, and cache, read-only imports, writable document and save selection, and persistent bookmarks where offered |
 
 On the browser, poll the picker during user activation. Handles and readers keep
 the object URL for imported files alive. File operations use the creating
@@ -165,7 +165,12 @@ let options = FilePickerOptions::files().filter("Text files", ["txt", "md"]);
 if let Some(file) = pick_file_for_edit(options).await? {
     let contents = file.read().await?;
     let edited = edit_document(contents)?;
-    let mut writer = file.open_write(WriteOptions::atomic_replace()).await?;
+    let mode = if file.can_write_atomically() {
+        WriteOptions::atomic_replace()
+    } else {
+        WriteOptions::truncate()
+    };
+    let mut writer = file.open_write(mode).await?;
     writer.write_all(&edited).await?;
     writer.close().await?;
 }
@@ -176,6 +181,13 @@ permission for the selected file. Cancelling returns `None`. A denied grant
 returns `ErrorKind::PermissionDenied`, and browsers without writable selection
 return `ErrorKind::Unsupported`. Directory selection and file imports use their
 own picker calls.
+
+On Android, call `pick_file_for_edit` on the UI thread. The selected document
+must grant write access and advertise content writing. Cancelling returns
+`None`. A document without write access returns `ErrorKind::PermissionDenied`.
+Writing replaces the contents in place with `WriteOptions::truncate()`.
+An interrupted write can leave partial contents. Use `pick_save_file` to
+write a separate copy if you need to preserve the original.
 
 Each read of an editable browser file takes a fresh snapshot. Writes publish
 on `close`. Browser support for exclusive writers enables append and rejects a
@@ -198,8 +210,8 @@ before invoking it. Browsers without a save picker return `ErrorKind::Unsupporte
 On Android, call `pick_save_file` on the UI thread to create a new document
 with the system picker. Android may adjust the file name to avoid a duplicate.
 Write with `FileHandle::write` or open a stream with `WriteOptions::truncate()`.
-Interrupting a write may leave an empty or partial document. If a persistent
-read grant is offered, restoring a bookmark grants read access to the document.
+Interrupting a write may leave an empty or partial document. If persistent
+read and write grants are offered, `persist` retains both for the bookmark.
 
 Gallery lists files in a selected folder recursively and preserves their
 relative paths in the exported list. The summary reads the first selected

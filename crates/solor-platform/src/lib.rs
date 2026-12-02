@@ -100,6 +100,8 @@ pub async fn pick_file(options: FilePickerOptions) -> Result<Option<FileHandle>>
 ///
 /// On Web, first poll during user activation. The browser must support
 /// writable file selection and grant write access. A later save can still fail.
+/// On Android, poll on the UI thread. The selected document needs a write
+/// grant and provider support for in-place writes.
 pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<FileHandle>> {
     anyhow::ensure!(!options.directories, "editing requires a file picker");
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -114,11 +116,7 @@ pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<Fil
     }
     #[cfg(target_os = "android")]
     {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "editing selected files is unavailable on Android",
-        )
-        .into())
+        solor_android::pick_file_for_edit(options).await
     }
     #[cfg(not(any(
         target_os = "android",

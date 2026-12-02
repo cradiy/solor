@@ -123,6 +123,10 @@ controls the picker labels and starting location. Use the handle while the
 temporary document grant is valid, or persist the selected document with
 `FileHandle::persist` if the provider offers persistent access.
 
+Use `solor_platform::pick_file_for_edit` to select an existing document for
+in-place writing. Document providers control write support and whether a grant
+can be retained in a bookmark.
+
 Use `solor_platform::pick_save_file` to create a document through Android's
 system picker, or `export_file` to create it and write bytes in one call.
 The picker grants access to that document. See [file I/O](file-io.md) for

@@ -55,6 +55,23 @@ fn take_pending(token: i64) -> Option<Pending> {
 
 /// Selects readable Android documents using the foreground Activity.
 pub async fn pick_files(options: FilePickerOptions, multiple: bool) -> Result<Vec<FileHandle>> {
+    pick_open_files(options, multiple, false).await
+}
+
+/// Selects an existing Android document with read and write access.
+pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<FileHandle>> {
+    pick_open_files(options, false, true)
+        .await?
+        .pop()
+        .map(require_writable)
+        .transpose()
+}
+
+async fn pick_open_files(
+    options: FilePickerOptions,
+    multiple: bool,
+    writable: bool,
+) -> Result<Vec<FileHandle>> {
     options.validate()?;
     ensure!(
         !options.directories,
@@ -79,10 +96,11 @@ pub async fn pick_files(options: FilePickerOptions, multiple: bool) -> Result<Ve
         env.call_method(
             view,
             "requestFiles",
-            "(JZ[Ljava/lang/String;)V",
+            "(JZZ[Ljava/lang/String;)V",
             &[
                 JValue::Long(token),
                 JValue::Bool(multiple.into()),
+                JValue::Bool(writable.into()),
                 JValue::Object(&array),
             ],
         )?;
@@ -93,7 +111,7 @@ pub async fn pick_files(options: FilePickerOptions, multiple: bool) -> Result<Ve
 
 /// Creates a document through the system picker using the foreground Activity.
 pub async fn pick_save_file(name: &str) -> Result<Option<FileHandle>> {
-    let mut documents = select(false, |env, view, token| {
+    select(false, |env, view, token| {
         let name = env.new_string(name)?;
         env.call_method(
             view,
@@ -103,16 +121,21 @@ pub async fn pick_save_file(name: &str) -> Result<Option<FileHandle>> {
         )?;
         Ok(())
     })
-    .await?;
-    let document = documents.pop();
-    if document.as_ref().is_some_and(|file| !file.can_write()) {
+    .await?
+    .pop()
+    .map(require_writable)
+    .transpose()
+}
+
+fn require_writable(file: FileHandle) -> Result<FileHandle> {
+    if !file.can_write() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Android did not grant write access to the selected destination",
+            "the selected Android document is not writable",
         )
         .into());
     }
-    Ok(document)
+    Ok(file)
 }
 
 async fn select(
@@ -241,7 +264,7 @@ impl Document {
                 let snapshot = document_metadata(env, document)?;
                 let name = get_string(env, &snapshot, "getName")?
                     .context("missing Android document name")?;
-                let writable = env.call_method(document, "canWrite", "()Z", &[])?.z()?;
+                let writable = env.call_method(&snapshot, "getWritable", "()Z", &[])?.z()?;
                 Ok((OsString::from(name), url, writable))
             })?;
         Ok(FileHandle::new(Arc::new(Self {
@@ -268,10 +291,11 @@ impl PlatformFile for Document {
 
     fn persist(&self) -> LocalBoxFuture<'static, Result<solor_io::FileBookmark>> {
         let document = self.resource.clone();
-        let bookmark = storage::bookmark(&self.url);
+        let writable = self.writable;
+        let bookmark = storage::bookmark(&self.url, writable);
         IoExecutor::default().run(move || {
             document.call("retaining Android document access", |env, object| {
-                env.call_method(object, "persistRead", "()V", &[])?;
+                env.call_method(object, "persist", "(Z)V", &[JValue::Bool(writable.into())])?;
                 Ok(())
             })?;
             Ok(bookmark)

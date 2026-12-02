@@ -1,4 +1,4 @@
-use super::{Document, JavaResource, get_string, scoped_jni};
+use super::{Document, JavaResource, get_string, require_writable, scoped_jni};
 use anyhow::{Context, Result};
 use futures::future::LocalBoxFuture;
 use jni::JNIEnv;
@@ -10,21 +10,32 @@ use solor_io::{
 use std::{fs, io, path::PathBuf, sync::Arc};
 
 const PROVIDER: &str = "android-document";
+const WRITABLE_PROVIDER: &str = "android-document-writable";
 
-pub(super) fn bookmark(uri: &str) -> FileBookmark {
-    FileBookmark::new(PROVIDER, uri.as_bytes().to_vec())
+pub(super) fn bookmark(uri: &str, writable: bool) -> FileBookmark {
+    let provider = if writable {
+        WRITABLE_PROVIDER
+    } else {
+        PROVIDER
+    };
+    FileBookmark::new(provider, uri.as_bytes().to_vec())
 }
 
-fn bookmark_uri(bookmark: &FileBookmark) -> Result<&str> {
-    if bookmark.provider() != PROVIDER {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported Android bookmark provider",
-        )
-        .into());
-    }
-    std::str::from_utf8(bookmark.data())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error).into())
+fn document_bookmark(bookmark: &FileBookmark) -> Result<(&str, bool)> {
+    let writable = match bookmark.provider() {
+        PROVIDER => false,
+        WRITABLE_PROVIDER => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unsupported Android bookmark provider",
+            )
+            .into());
+        }
+    };
+    let uri = std::str::from_utf8(bookmark.data())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok((uri, writable))
 }
 
 pub(crate) fn install_filesystem(env: &mut JNIEnv<'_>, view: &JObject<'_>) -> Result<()> {
@@ -60,37 +71,42 @@ impl PlatformLocations for AndroidLocations {
     fn restore_file(&self, bookmark: FileBookmark) -> LocalBoxFuture<'static, Result<FileHandle>> {
         let store = self.store.clone();
         IoExecutor::default().run(move || {
-            let uri = bookmark_uri(&bookmark)?;
+            let (uri, writable) = document_bookmark(&bookmark)?;
             let object = store.call("restoring Android document bookmark", |env, store| {
                 let uri = env.new_string(uri)?;
                 let object = env
                     .call_method(
                         store,
                         "restoreFile",
-                        "(Ljava/lang/String;)Ldev/solor/android/AndroidDocument;",
-                        &[JValue::Object(&uri)],
+                        "(Ljava/lang/String;Z)Ldev/solor/android/AndroidDocument;",
+                        &[JValue::Object(&uri), JValue::Bool(writable.into())],
                     )?
                     .l()?;
                 Ok(env.new_global_ref(object)?)
             })?;
-            Document::handle(JavaResource {
+            let file = Document::handle(JavaResource {
                 vm: store.vm,
                 object,
-            })
+            })?;
+            if writable {
+                require_writable(file)
+            } else {
+                Ok(file)
+            }
         })
     }
 
     fn release_file(&self, bookmark: FileBookmark) -> LocalBoxFuture<'static, Result<()>> {
         let store = self.store.clone();
         IoExecutor::default().run(move || {
-            let uri = bookmark_uri(&bookmark)?;
+            let (uri, writable) = document_bookmark(&bookmark)?;
             store.call("releasing Android document bookmark", |env, store| {
                 let uri = env.new_string(uri)?;
                 env.call_method(
                     store,
                     "releaseFile",
-                    "(Ljava/lang/String;)V",
-                    &[JValue::Object(&uri)],
+                    "(Ljava/lang/String;Z)V",
+                    &[JValue::Object(&uri), JValue::Bool(writable.into())],
                 )?;
                 Ok(())
             })
