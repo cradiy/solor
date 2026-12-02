@@ -8,6 +8,7 @@ use jni::{
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
 };
 use solor::{
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{WindowEvent, WindowHandler, WindowState},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
@@ -128,6 +129,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("poll", "()Z", poll as *mut c_void),
         method("draw", "(J)J", draw as *mut c_void),
         method("touch", "(IIFF)V", touch as *mut c_void),
+        method("key", "(Ljava/lang/String;IIZZ)Z", key as *mut c_void),
         method("back", "()Z", back as *mut c_void),
         method(
             "filePickerResult",
@@ -383,6 +385,55 @@ extern "system" fn back(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
             JNI_TRUE
         } else {
             JNI_FALSE
+        })
+    })
+}
+
+extern "system" fn key(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    name: JString<'_>,
+    character: jint,
+    modifiers: jint,
+    down: jboolean,
+    repeat: jboolean,
+) -> jboolean {
+    call(&mut env, |env| {
+        let key = if name.is_null() {
+            let Some(character) = u32::try_from(character).ok().and_then(char::from_u32) else {
+                return Ok(JNI_FALSE);
+            };
+            Key::Character(character)
+        } else {
+            let name = String::from(env.get_string(&name)?);
+            let Ok(name) = name.parse::<NamedKey>() else {
+                return Ok(JNI_FALSE);
+            };
+            Key::Named(name)
+        };
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session.as_mut().filter(|session| session.life.active.get()) else {
+                return Ok(JNI_FALSE);
+            };
+            let Some(ui) = &mut session.ui else {
+                return Ok(JNI_FALSE);
+            };
+            ui.event(WindowEvent::Key(KeyEvent {
+                key,
+                state: if down != JNI_FALSE {
+                    KeyState::Down
+                } else {
+                    KeyState::Up
+                },
+                repeat: repeat != JNI_FALSE,
+                modifiers: Modifiers {
+                    shift: modifiers & 1 != 0,
+                    control: modifiers & 2 != 0,
+                    alt: modifiers & 4 != 0,
+                    meta: modifiers & 8 != 0,
+                },
+            }))?;
+            Ok(JNI_TRUE)
         })
     })
 }

@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Xml
 import android.view.Choreographer
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -39,6 +40,7 @@ internal object Bridge {
     @JvmStatic external fun poll(): Boolean
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
+    @JvmStatic external fun key(name: String?, character: Int, modifiers: Int, down: Boolean, repeat: Boolean): Boolean
     @JvmStatic external fun back(): Boolean
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
 }
@@ -65,6 +67,7 @@ open class SolorActivity : Activity() {
             }
         }
         setContentView(container)
+        view.requestFocus()
     }
 
     override fun onResume() {
@@ -118,6 +121,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     init {
+        isFocusableInTouchMode = true
         holder.setFormat(PixelFormat.RGBA_8888)
         holder.addCallback(this)
     }
@@ -291,11 +295,24 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         contacts.clear()
     }
 
+    override fun onKeyDown(code: Int, event: KeyEvent): Boolean =
+        forwardKey(event) || super.onKeyDown(code, event)
+
+    override fun onKeyUp(code: Int, event: KeyEvent): Boolean =
+        forwardKey(event) || super.onKeyUp(code, event)
+
+    private fun forwardKey(event: KeyEvent): Boolean {
+        if (!resumed || !attached || !hasWindowFocus() || !dispatchHardwareKey(event)) return false
+        requestFrame()
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!resumed || !attached) return false
         val index = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
                 val id = event.getPointerId(index)
                 contacts.add(id)
                 Bridge.touch(0, id, event.getX(index), event.getY(index))

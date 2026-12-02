@@ -103,6 +103,8 @@ Solor generates the Cargo and Gradle builds under Cargo's target directory.
 Gradle reads the Kotlin host directly from the resolved `solor-android` crate.
 The Android host renders a single Solor window on the CPU, sends touch events,
 and keeps the mounted UI when its rendering surface is recreated.
+Physical keyboard input uses the same `KeyEvent` and shortcut handling as
+desktop windows, including key releases, modifiers, and held-key repeat.
 On API 29 and newer it reads the device's system font catalog. On API 31 and
 newer the default sans-serif face comes from Android's text shaper. Earlier
 versions resolve the default from the legacy system font configuration when
