@@ -168,6 +168,7 @@ async fn select_file_handles(
 
 /// Chooses one directory. Cancelling returns `None`.
 /// On Web, first poll during user activation. The handle is read-only.
+/// On Android, poll on the UI thread to select a read-only document tree.
 pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<LocationHandle>> {
     options.directories = true;
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -175,7 +176,14 @@ pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<Loc
         options.validate()?;
         solor_io::web::pick_directory().await
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        solor_android::pick_directory(options).await
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         Ok(pick_path(options)
             .await?
@@ -196,7 +204,19 @@ pub async fn pick_directory_for_edit(
         options.validate()?;
         solor_io::web::pick_directory_for_edit().await
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        options.validate()?;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "editing selected directories is unavailable on Android",
+        )
+        .into())
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         pick_directory(options).await
     }

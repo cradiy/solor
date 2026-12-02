@@ -140,7 +140,7 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
 | Browser | Origin-private app storage, read-only imports, writable file and directory selection, and file bookmarks where available |
-| Android | App-private data, config, and cache, read-only imports, writable document and save selection, and persistent bookmarks where offered |
+| Android | App-private data, config, and cache, read-only imports and directory selection, writable document and save selection, and persistent bookmarks where offered |
 
 On the browser, poll the picker during user activation. Handles and readers keep
 the object URL for imported files alive. File operations use the creating
@@ -148,12 +148,20 @@ browser thread. Keep an origin-private file's relative path to reopen it.
 Private storage handles expose no native paths, object URLs, or persistent grants.
 
 `solor-platform` provides `pick_file`, `pick_files`, and `pick_directory`
-for Linux, macOS, and the browser. Use `read_dir` to list a selected directory
+for Linux, macOS, Android, and the browser. Use `read_dir` to list a selected directory
 and `open_file` to read a file by its relative path. The browser supports
 read-only directory handles, including empty subdirectories, through
 `showDirectoryPicker`. When that API is unavailable, the browser file input
 supplies a snapshot of files with relative paths. Empty subdirectories are
 omitted from that snapshot. Browser handles have no native path.
+
+On Android, call `pick_directory` on the UI thread to select a read-only
+document tree. Use `LocationHandle::persist` to retain access to the tree
+when the picker offers a persistent grant, and `FileSystem::restore_location`
+or `release_location` to restore or release it. Child handles share access
+through the tree. Paths are relative to the selected directory and use
+the provider's display names. Lookup reports an error if siblings share
+the requested name. Android controls which directories the picker can offer.
 
 Use `pick_file_for_edit` when saving changes to the original file.
 

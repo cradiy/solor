@@ -132,6 +132,10 @@ system picker, or `export_file` to create it and write bytes in one call.
 The picker grants access to that document. See [file I/O](file-io.md) for
 writing and bookmark behavior.
 
+Use `solor_platform::pick_directory` to select a read-only document tree.
+The resulting `LocationHandle` lists children and opens files by relative
+path. Persist the directory handle to retain tree access when offered.
+
 #### App-owned Android code and resources
 
 The selected Cargo package can contain `android/kotlin/` and `android/res/`.

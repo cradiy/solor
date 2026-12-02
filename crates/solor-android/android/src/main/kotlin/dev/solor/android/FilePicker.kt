@@ -12,7 +12,7 @@ import java.io.OutputStream
 import java.util.Locale
 
 internal class FilePicker(private val activity: Activity) {
-    private data class Request(val token: Long, val code: Int, val writable: Boolean)
+    private data class Request(val token: Long, val code: Int, val writable: Boolean, val directory: Boolean)
     private var pending: Request? = null
 
     fun request(token: Long, multiple: Boolean, writable: Boolean, extensions: Array<String>) {
@@ -43,11 +43,19 @@ internal class FilePicker(private val activity: Activity) {
         launch(token, intent, writable = true)
     }
 
+    fun directory(token: Long) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+        }
+        launch(token, intent, writable = false, directory = true)
+    }
+
     @Suppress("DEPRECATION")
-    private fun launch(token: Long, intent: Intent, writable: Boolean) {
+    private fun launch(token: Long, intent: Intent, writable: Boolean, directory: Boolean = false) {
         check(pending == null) { "Another Android file picker is already open" }
         check(!activity.isFinishing && !activity.isDestroyed) { "The file picker Activity is closing" }
-        val request = Request(token, token.toInt() and Int.MAX_VALUE, writable)
+        val request = Request(token, token.toInt() and Int.MAX_VALUE, writable, directory)
         pending = request
         try {
             activity.startActivityForResult(intent, request.code)
@@ -66,22 +74,27 @@ internal class FilePicker(private val activity: Activity) {
             Bridge.filePickerResult(picked, null, null)
             return true
         }
-        val documents = try {
+        val documents: Array<out Any> = try {
             check(resultCode == Activity.RESULT_OK) { "Android file selection failed" }
-            val files = linkedSetOf<Uri>()
-            data?.clipData?.let { clip ->
-                for (index in 0 until clip.itemCount) files.add(requireNotNull(clip.getItemAt(index).uri))
-            }
-            data?.data?.let(files::add)
-            require(files.isNotEmpty() && files.all { it.scheme == ContentResolver.SCHEME_CONTENT }) {
-                "Android file picker returned no readable document URIs"
-            }
             val resolver = activity.applicationContext.contentResolver
             val flags = data?.flags ?: 0
             val granted = flags and DocumentGrants.modes(request.writable)
             val persistable = if ((flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) granted else 0
-            val writable = (granted and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
-            files.map { AndroidDocument(resolver, it, persistable, writable) }.toTypedArray()
+            if (request.directory) {
+                val tree = requireNotNull(data?.data) { "Android directory picker returned no URI" }
+                arrayOf(AndroidDirectory(resolver, tree, persistable))
+            } else {
+                val files = linkedSetOf<Uri>()
+                data?.clipData?.let { clip ->
+                    for (index in 0 until clip.itemCount) files.add(requireNotNull(clip.getItemAt(index).uri))
+                }
+                data?.data?.let(files::add)
+                require(files.isNotEmpty() && files.all { it.scheme == ContentResolver.SCHEME_CONTENT }) {
+                    "Android file picker returned no readable document URIs"
+                }
+                val writable = (granted and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
+                files.map { AndroidDocument(resolver, it, persistable, writable) }.toTypedArray()
+            }
         } catch (error: RuntimeException) {
             Bridge.filePickerResult(picked, null, error.message ?: "Invalid Android file selection")
             return true

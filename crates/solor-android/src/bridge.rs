@@ -131,7 +131,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("back", "()Z", back as *mut c_void),
         method(
             "filePickerResult",
-            "(J[Ldev/solor/android/AndroidDocument;Ljava/lang/String;)V",
+            "(J[Ljava/lang/Object;Ljava/lang/String;)V",
             documents::complete as *mut c_void,
         ),
     ];

@@ -40,7 +40,7 @@ internal object Bridge {
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
     @JvmStatic external fun back(): Boolean
-    @JvmStatic external fun filePickerResult(token: Long, documents: Array<AndroidDocument>?, error: String?)
+    @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
 }
 
 open class SolorActivity : Activity() {
@@ -142,6 +142,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun requestSaveFile(token: Long, name: String) {
         activity.filePicker.save(token, name)
+    }
+
+    fun requestDirectory(token: Long) {
+        activity.filePicker.directory(token)
     }
 
     fun documentStore(): AndroidDocumentStore = AndroidDocumentStore(activity.applicationContext)

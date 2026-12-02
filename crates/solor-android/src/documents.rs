@@ -1,6 +1,8 @@
 use super::{bridge::scoped_jni, services};
+mod directory;
 mod storage;
 use anyhow::{Context, Result, anyhow, ensure};
+pub use directory::pick_directory;
 use futures::{channel::oneshot, future::LocalBoxFuture};
 use jni::{
     JNIEnv, JavaVM,
@@ -82,7 +84,7 @@ async fn pick_open_files(
         .into_iter()
         .flat_map(|filter| filter.extensions)
         .collect();
-    select(multiple, |env, view, token| {
+    select(multiple, Document::handle, |env, view, token| {
         let array = env.new_object_array(
             i32::try_from(extensions.len())?,
             "java/lang/String",
@@ -111,7 +113,7 @@ async fn pick_open_files(
 
 /// Creates a document through the system picker using the foreground Activity.
 pub async fn pick_save_file(name: &str) -> Result<Option<FileHandle>> {
-    select(false, |env, view, token| {
+    select(false, Document::handle, |env, view, token| {
         let name = env.new_string(name)?;
         env.call_method(
             view,
@@ -138,10 +140,11 @@ fn require_writable(file: FileHandle) -> Result<FileHandle> {
     Ok(file)
 }
 
-async fn select(
+async fn select<T: Send + 'static>(
     multiple: bool,
+    convert: fn(JavaResource) -> Result<T>,
     launch: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>, i64) -> Result<()>,
-) -> Result<Vec<FileHandle>> {
+) -> Result<Vec<T>> {
     let window = services::current_window()?;
     let (result, selection) = oneshot::channel();
     let token = PICKER.with_borrow_mut(|picker| {
@@ -176,7 +179,7 @@ async fn select(
         return Ok(Vec::new());
     }
     IoExecutor::default()
-        .run(move || documents.into_iter().map(Document::handle).collect())
+        .run(move || documents.into_iter().map(convert).collect())
         .await
 }
 
@@ -405,7 +408,7 @@ fn get_string(env: &mut JNIEnv<'_>, object: &JObject<'_>, method: &str) -> Resul
     if value.is_null() {
         return Ok(None);
     }
-    let value = JString::from(value);
+    let value = env.auto_local(JString::from(value));
     Ok(Some(env.get_string(&value)?.into()))
 }
 

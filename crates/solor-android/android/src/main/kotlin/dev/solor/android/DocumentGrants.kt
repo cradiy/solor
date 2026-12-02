@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import java.io.FileNotFoundException
 
 internal object DocumentGrants {
@@ -59,6 +60,18 @@ internal class AndroidDocumentStore(private val context: Context) {
     }
 
     fun releaseFile(value: String, writable: Boolean) = DocumentGrants.release(resolver, bookmarkUri(value), writable)
+
+    fun restoreDirectory(value: String): AndroidDirectory {
+        val uri = directoryUri(value)
+        DocumentGrants.requireAccess(resolver, uri, writable = false)
+        return AndroidDirectory(resolver, uri, 0)
+    }
+
+    fun releaseDirectory(value: String) = DocumentGrants.release(resolver, directoryUri(value), writable = false)
+
+    private fun directoryUri(value: String): Uri = bookmarkUri(value).also {
+        require(DocumentsContract.isTreeUri(it)) { "Invalid Android directory bookmark" }
+    }
 
     private fun bookmarkUri(value: String): Uri {
         require(!value.contains('\u0000')) { "Invalid Android document bookmark" }
