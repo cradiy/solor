@@ -178,7 +178,7 @@ pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<Loc
     }
     #[cfg(target_os = "android")]
     {
-        solor_android::pick_directory(options).await
+        solor_android::pick_directory(options, false).await
     }
     #[cfg(not(any(
         target_os = "android",
@@ -195,6 +195,7 @@ pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<Loc
 ///
 /// On Web, first poll during user activation and grant read/write access in the
 /// browser picker. A subsequent operation can still fail if permission changes.
+/// On Android, poll on the UI thread. The document tree needs a write grant.
 pub async fn pick_directory_for_edit(
     mut options: FilePickerOptions,
 ) -> Result<Option<LocationHandle>> {
@@ -206,12 +207,7 @@ pub async fn pick_directory_for_edit(
     }
     #[cfg(target_os = "android")]
     {
-        options.validate()?;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "editing selected directories is unavailable on Android",
-        )
-        .into())
+        solor_android::pick_directory(options, true).await
     }
     #[cfg(not(any(
         target_os = "android",

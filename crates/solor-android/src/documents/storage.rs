@@ -1,6 +1,6 @@
 use super::{
     Document, JavaResource,
-    directory::{BOOKMARK_PROVIDER, Directory},
+    directory::{BOOKMARK_PROVIDER, Directory, WRITABLE_BOOKMARK_PROVIDER},
     get_string, require_writable, scoped_jni,
 };
 use anyhow::{Context, Result};
@@ -42,18 +42,25 @@ fn document_bookmark(bookmark: &FileBookmark) -> Result<(&str, bool)> {
     Ok((uri, writable))
 }
 
-fn directory_bookmark(bookmark: &LocationBookmark) -> Result<&str> {
-    let bookmark = bookmark
+fn directory_bookmark(bookmark: &LocationBookmark) -> Result<(&str, bool)> {
+    let reference = bookmark
         .provider()
-        .filter(|bookmark| bookmark.provider() == BOOKMARK_PROVIDER)
+        .filter(|reference| {
+            matches!(
+                reference.provider(),
+                BOOKMARK_PROVIDER | WRITABLE_BOOKMARK_PROVIDER
+            )
+        })
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
                 "unsupported Android directory bookmark",
             )
         })?;
-    Ok(std::str::from_utf8(bookmark.data())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?)
+    let writable = reference.provider() == WRITABLE_BOOKMARK_PROVIDER;
+    let uri = std::str::from_utf8(reference.data())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok((uri, writable))
 }
 
 pub(crate) fn install_filesystem(env: &mut JNIEnv<'_>, view: &JObject<'_>) -> Result<()> {
@@ -137,37 +144,40 @@ impl PlatformLocations for AndroidLocations {
     ) -> LocalBoxFuture<'static, Result<LocationHandle>> {
         let store = self.store.clone();
         IoExecutor::default().run(move || {
-            let uri = directory_bookmark(&bookmark)?;
+            let (uri, writable) = directory_bookmark(&bookmark)?;
             let object = store.call("restoring Android directory bookmark", |env, store| {
                 let uri = env.new_string(uri)?;
                 let object = env
                     .call_method(
                         store,
                         "restoreDirectory",
-                        "(Ljava/lang/String;)Ldev/solor/android/AndroidDirectory;",
-                        &[JValue::Object(&uri)],
+                        "(Ljava/lang/String;Z)Ldev/solor/android/AndroidDirectory;",
+                        &[JValue::Object(&uri), JValue::Bool(writable.into())],
                     )?
                     .l()?;
                 Ok(env.new_global_ref(object)?)
             })?;
-            Directory::handle(JavaResource {
-                vm: store.vm,
-                object,
-            })
+            Directory::handle(
+                JavaResource {
+                    vm: store.vm,
+                    object,
+                },
+                writable,
+            )
         })
     }
 
     fn release_location(&self, bookmark: LocationBookmark) -> LocalBoxFuture<'static, Result<()>> {
         let store = self.store.clone();
         IoExecutor::default().run(move || {
-            let uri = directory_bookmark(&bookmark)?;
+            let (uri, writable) = directory_bookmark(&bookmark)?;
             store.call("releasing Android directory bookmark", |env, store| {
                 let uri = env.new_string(uri)?;
                 env.call_method(
                     store,
                     "releaseDirectory",
-                    "(Ljava/lang/String;)V",
-                    &[JValue::Object(&uri)],
+                    "(Ljava/lang/String;Z)V",
+                    &[JValue::Object(&uri), JValue::Bool(writable.into())],
                 )?;
                 Ok(())
             })

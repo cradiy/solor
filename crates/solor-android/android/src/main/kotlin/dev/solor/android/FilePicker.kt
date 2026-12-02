@@ -43,12 +43,12 @@ internal class FilePicker(private val activity: Activity) {
         launch(token, intent, writable = true)
     }
 
-    fun directory(token: Long) {
+    fun directory(token: Long, writable: Boolean) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            addFlags(DocumentGrants.modes(writable) or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
             addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
         }
-        launch(token, intent, writable = false, directory = true)
+        launch(token, intent, writable, directory = true)
     }
 
     @Suppress("DEPRECATION")
@@ -82,7 +82,8 @@ internal class FilePicker(private val activity: Activity) {
             val persistable = if ((flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) granted else 0
             if (request.directory) {
                 val tree = requireNotNull(data?.data) { "Android directory picker returned no URI" }
-                arrayOf(AndroidDirectory(resolver, tree, persistable))
+                val writable = granted == DocumentGrants.modes(writable = true)
+                arrayOf(AndroidDirectory(resolver, tree, persistable, writable))
             } else {
                 val files = linkedSetOf<Uri>()
                 data?.clipData?.let { clip ->

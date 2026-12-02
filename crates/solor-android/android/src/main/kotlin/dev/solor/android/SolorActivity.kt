@@ -144,8 +144,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         activity.filePicker.save(token, name)
     }
 
-    fun requestDirectory(token: Long) {
-        activity.filePicker.directory(token)
+    fun requestDirectory(token: Long, writable: Boolean) {
+        activity.filePicker.directory(token, writable)
     }
 
     fun documentStore(): AndroidDocumentStore = AndroidDocumentStore(activity.applicationContext)

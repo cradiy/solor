@@ -142,7 +142,7 @@ fn require_writable(file: FileHandle) -> Result<FileHandle> {
 
 async fn select<T: Send + 'static>(
     multiple: bool,
-    convert: fn(JavaResource) -> Result<T>,
+    convert: impl Fn(JavaResource) -> Result<T> + Send + 'static,
     launch: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>, i64) -> Result<()>,
 ) -> Result<Vec<T>> {
     let window = services::current_window()?;

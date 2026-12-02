@@ -135,6 +135,8 @@ writing and bookmark behavior.
 Use `solor_platform::pick_directory` to select a read-only document tree.
 The resulting `LocationHandle` lists children and opens files by relative
 path. Persist the directory handle to retain tree access when offered.
+Use `pick_directory_for_edit` for a read/write tree grant and to create
+directories and files or edit supported documents within the tree.
 
 #### App-owned Android code and resources
 

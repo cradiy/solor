@@ -61,13 +61,13 @@ internal class AndroidDocumentStore(private val context: Context) {
 
     fun releaseFile(value: String, writable: Boolean) = DocumentGrants.release(resolver, bookmarkUri(value), writable)
 
-    fun restoreDirectory(value: String): AndroidDirectory {
+    fun restoreDirectory(value: String, writable: Boolean): AndroidDirectory {
         val uri = directoryUri(value)
-        DocumentGrants.requireAccess(resolver, uri, writable = false)
-        return AndroidDirectory(resolver, uri, 0)
+        DocumentGrants.requireAccess(resolver, uri, writable)
+        return AndroidDirectory(resolver, uri, 0, writable)
     }
 
-    fun releaseDirectory(value: String) = DocumentGrants.release(resolver, directoryUri(value), writable = false)
+    fun releaseDirectory(value: String, writable: Boolean) = DocumentGrants.release(resolver, directoryUri(value), writable)
 
     private fun directoryUri(value: String): Uri = bookmarkUri(value).also {
         require(DocumentsContract.isTreeUri(it)) { "Invalid Android directory bookmark" }

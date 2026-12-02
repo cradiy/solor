@@ -140,7 +140,7 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
 | Browser | Origin-private app storage, read-only imports, writable file and directory selection, and file bookmarks where available |
-| Android | App-private data, config, and cache, read-only imports and directory selection, writable document and save selection, and persistent bookmarks where offered |
+| Android | App-private data, config, and cache, read-only imports, writable document, save and directory selection, and persistent bookmarks where offered |
 
 On the browser, poll the picker during user activation. Handles and readers keep
 the object URL for imported files alive. File operations use the creating
@@ -204,10 +204,16 @@ competing writer with `ErrorKind::WouldBlock`. Append returns
 are unavailable. The handle gives access to the file's contents.
 
 Use `pick_directory_for_edit(FilePickerOptions::folders())` to select a
-directory with read/write access. Its `LocationHandle` supports listing,
-creating subdirectories and files, opening files for editing, and deleting
-files through their handles. `create_file` refuses to replace an existing
-entry. The browser must support writable directory selection and Web Locks.
+directory with read/write access. On Web the browser must support writable
+directory selection and Web Locks. Files can be deleted through their handles.
+
+Android requires a read/write tree grant. Use `create_dir` to create missing
+directories, `create_file` to create a new document, and `open_file` to look
+up an existing one. `create_file` refuses to replace an existing entry.
+Providers can choose a different display name for a new file. A child file
+must support content writes before `WriteOptions::truncate()` can be used.
+Persist the directory handle to keep both grants when offered, then restore
+the directory and reopen child files by relative path.
 
 Use `pick_save_file("report.txt")` to choose a destination for Save As.
 It returns a reusable `FileHandle`, or `None` if the picker is cancelled.
