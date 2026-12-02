@@ -4,11 +4,16 @@ import android.app.Activity
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 import java.util.Locale
 
 internal class FilePicker(private val activity: Activity) {
@@ -114,6 +119,85 @@ internal class AndroidDocument(
     fun providerUrl(): String = uri.toString()
 
     fun persist(writable: Boolean) = DocumentGrants.persist(resolver, uri, writable, offeredPersistentModes)
+
+    fun canTrash(): Boolean {
+        val api = trashApi ?: return false
+        return (mutationFlags() and api.flag) != 0
+    }
+
+    fun trash() {
+        val api = trashApi ?: throw UnsupportedOperationException("Android document trash requires API 37")
+        requireMutation(api.flag, "moving to trash")
+        val result = try {
+            api.move.invoke(null, resolver, uri)
+        } catch (error: InvocationTargetException) {
+            throw error.targetException
+        }
+        if (result == null) {
+            throw IOException("The Android document provider could not move the file to trash")
+        }
+    }
+
+    private data class TrashApi(val flag: Int, val move: Method)
+
+    private companion object {
+        // Resolve the API 37 entry points on the device independently of compileSdk.
+        val trashApi: TrashApi? by lazy {
+            if (Build.VERSION.SDK_INT < 37) return@lazy null
+            try {
+                TrashApi(
+                    Document::class.java.getField("FLAG_SUPPORTS_TRASH").getInt(null),
+                    DocumentsContract::class.java.getMethod("trashDocument", ContentResolver::class.java, Uri::class.java),
+                )
+            } catch (_: ReflectiveOperationException) {
+                null
+            }
+        }
+    }
+
+    fun canRename(): Boolean = (mutationFlags() and Document.FLAG_SUPPORTS_RENAME) != 0
+
+    fun canDelete(): Boolean = (mutationFlags() and Document.FLAG_SUPPORTS_DELETE) != 0
+
+    fun rename(name: String): AndroidDocument {
+        requireMutation(Document.FLAG_SUPPORTS_RENAME, "renaming")
+        val persistable = if (DocumentsContract.isTreeUri(uri)) {
+            offeredPersistentModes
+        } else {
+            offeredPersistentModes or DocumentGrants.persistedModes(resolver, uri)
+        }
+        val renamed = DocumentsContract.renameDocument(resolver, uri, name)
+            ?: throw IOException("The Android document provider could not rename the file")
+        return AndroidDocument(resolver, renamed, persistable, grantedWrite)
+    }
+
+    fun delete() {
+        requireMutation(Document.FLAG_SUPPORTS_DELETE, "deletion")
+        if (!DocumentsContract.deleteDocument(resolver, uri)) {
+            throw IOException("The Android document provider could not delete the file")
+        }
+    }
+
+    private fun mutationFlags(): Int {
+        if (!grantedWrite) return 0
+        val columns = arrayOf(Document.COLUMN_FLAGS, Document.COLUMN_MIME_TYPE)
+        return resolver.query(uri, columns, null, null, null)?.use { row ->
+            if (!row.moveToFirst()) return@use 0
+            val mime = row.getColumnIndex(Document.COLUMN_MIME_TYPE)
+            val flags = row.getColumnIndex(Document.COLUMN_FLAGS)
+            if (mime < 0 || flags < 0 || row.isNull(mime) || row.getString(mime) == Document.MIME_TYPE_DIR) {
+                return@use 0
+            }
+            row.getInt(flags)
+        } ?: 0
+    }
+
+    private fun requireMutation(flag: Int, operation: String) {
+        if (!grantedWrite) throw SecurityException("The Android document is read-only")
+        if ((mutationFlags() and flag) == 0) {
+            throw UnsupportedOperationException("The Android document provider does not support $operation for this file")
+        }
+    }
 
     fun metadata(): AndroidDocumentMetadata {
         var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotEmpty() } ?: "Document"

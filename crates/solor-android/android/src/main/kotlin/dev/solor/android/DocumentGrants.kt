@@ -13,7 +13,7 @@ internal object DocumentGrants {
 
     fun modes(writable: Boolean): Int = if (writable) READ or WRITE else READ
 
-    private fun persistedModes(resolver: ContentResolver, uri: Uri): Int {
+    fun persistedModes(resolver: ContentResolver, uri: Uri): Int {
         val permission = resolver.persistedUriPermissions.firstOrNull { it.uri == uri } ?: return 0
         return (if (permission.isReadPermission) READ else 0) or
             (if (permission.isWritePermission) WRITE else 0)

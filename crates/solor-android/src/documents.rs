@@ -277,6 +277,15 @@ impl Document {
             writable,
         })))
     }
+
+    fn mutation_capability(&self, query: &'static str) -> LocalBoxFuture<'static, Result<bool>> {
+        let resource = self.resource.clone();
+        IoExecutor::default().run(move || {
+            resource.call("checking Android document capabilities", |env, document| {
+                Ok(env.call_method(document, query, "()Z", &[])?.z()?)
+            })
+        })
+    }
 }
 
 impl PlatformFile for Document {
@@ -290,6 +299,61 @@ impl PlatformFile for Document {
 
     fn can_write(&self) -> bool {
         self.writable
+    }
+
+    fn can_trash(&self) -> LocalBoxFuture<'static, Result<bool>> {
+        self.mutation_capability("canTrash")
+    }
+
+    fn trash(&self) -> LocalBoxFuture<'static, Result<()>> {
+        let resource = self.resource.clone();
+        IoExecutor::default().run(move || {
+            resource.call("moving Android document to trash", |env, document| {
+                env.call_method(document, "trash", "()V", &[])?;
+                Ok(())
+            })
+        })
+    }
+
+    fn can_rename(&self) -> LocalBoxFuture<'static, Result<bool>> {
+        self.mutation_capability("canRename")
+    }
+
+    fn rename(&self, new_name: String) -> LocalBoxFuture<'static, Result<FileHandle>> {
+        let resource = self.resource.clone();
+        IoExecutor::default().run(move || {
+            let object = resource.call("renaming Android document", |env, document| {
+                let name = env.new_string(new_name)?;
+                let object = env
+                    .call_method(
+                        document,
+                        "rename",
+                        "(Ljava/lang/String;)Ldev/solor/android/AndroidDocument;",
+                        &[JValue::Object(&name)],
+                    )?
+                    .l()?;
+                ensure!(!object.is_null(), "missing renamed Android document");
+                Ok(env.new_global_ref(object)?)
+            })?;
+            Document::handle(JavaResource {
+                vm: resource.vm,
+                object,
+            })
+        })
+    }
+
+    fn can_delete(&self) -> LocalBoxFuture<'static, Result<bool>> {
+        self.mutation_capability("canDelete")
+    }
+
+    fn delete(&self) -> LocalBoxFuture<'static, Result<()>> {
+        let resource = self.resource.clone();
+        IoExecutor::default().run(move || {
+            resource.call("deleting Android document", |env, document| {
+                env.call_method(document, "delete", "()V", &[])?;
+                Ok(())
+            })
+        })
     }
 
     fn persist(&self) -> LocalBoxFuture<'static, Result<solor_io::FileBookmark>> {

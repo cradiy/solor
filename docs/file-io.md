@@ -60,7 +60,8 @@ source reader, and then deletes the source. `TransferError` records which stage
 failed and whether a destination may remain. A failed source deletion leaves the
 completed destination available. Use `rename` for a same-directory native rename
 that refuses existing targets. It returns the new handle. `delete` removes a
-file permanently. `trash` uses the system trash on Linux, macOS and Windows.
+file permanently. `trash` uses the system trash on Linux, macOS and Windows,
+and the document provider's trash on supported Android devices.
 Use the corresponding capability queries and handle errors from the operation.
 
 ## Directories and bookmarks
@@ -214,6 +215,18 @@ Providers can choose a different display name for a new file. A child file
 must support content writes before `WriteOptions::truncate()` can be used.
 Persist the directory handle to keep both grants when offered, then restore
 the directory and reopen child files by relative path.
+
+On Android, `FileHandle::can_rename` and `can_delete` check the document
+provider's capabilities for a file with a write grant. These operations
+are independent of content writing. Use the handle returned by `rename`,
+since the provider can change both the name and the URI. If the URI changes,
+replace any stored file bookmark by persisting the returned handle when the
+new grant can be retained. `delete` permanently removes the document.
+
+Android document trash requires Android 17 (API 37) on the device. `can_trash`
+checks whether the provider advertises trash support for the selected writable
+document. `trash` moves it to the provider's trash. When the system or provider
+lacks support, `can_trash` returns `false` and `trash` returns `ErrorKind::Unsupported`.
 
 Use `pick_save_file("report.txt")` to choose a destination for Save As.
 It returns a reusable `FileHandle`, or `None` if the picker is cancelled.
