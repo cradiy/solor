@@ -65,11 +65,11 @@ impl TextActionEdit {
     pub(super) fn apply(self, state: &mut TextInputState) -> Result<bool> {
         match self {
             Self::SelectAll => {
-                finish(state)?;
+                state.finish_preedit()?;
                 state.select_all();
             }
             Self::Replace(text) => {
-                finish(state)?;
+                state.finish_preedit()?;
                 state.commit(&text);
             }
             Self::ClipboardOnly => return Ok(false),
@@ -250,19 +250,6 @@ pub(super) fn replace(
     state.set_display_selection(TextSelection::caret(caret))
 }
 
-pub(super) fn finish(state: &mut TextInputState) -> Result<()> {
-    if let Some(preedit) = state.preedit() {
-        let end = state.selection().range().start + preedit.text.len();
-        let selection = state
-            .display_selection()
-            .unwrap_or_else(|| TextSelection::caret(end));
-        let text = preedit.text.clone();
-        state.commit(&text);
-        state.select(selection)?;
-    }
-    Ok(())
-}
-
 pub(super) fn select(state: &mut TextInputState, anchor: usize, head: usize) -> Result<bool> {
     let editor = Editor::new(state);
     let (Some(anchor), Some(head)) = (editor.byte_at(anchor), editor.byte_at(head)) else {
@@ -281,7 +268,7 @@ pub(super) fn mark_region(state: &mut TextInputState, a: usize, b: usize) -> Res
         return Ok(true);
     }
     let selection = editor.selection;
-    finish(state)?;
+    state.finish_preedit()?;
     if start != end {
         let text = state.text()[start..end].to_owned();
         state.select(TextSelection {

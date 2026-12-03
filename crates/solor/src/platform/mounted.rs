@@ -65,6 +65,23 @@ impl<R: ViewRenderer> UiWindow<R> {
         self.ui.focused_text_input_hit(self.view, position)
     }
 
+    /// Returns the matching editor's software keyboard action.
+    pub fn text_input_action(&self, session: u64) -> Option<crate::text::TextInputAction> {
+        self.ui
+            .text_input_action(self.view, session)
+            .expect("mounted window view")
+    }
+
+    /// Runs the action if the editor still holds the original focus session.
+    pub fn dispatch_text_input_action(
+        &mut self,
+        session: u64,
+        action: crate::text::TextInputAction,
+    ) -> Result<bool> {
+        self.ui
+            .dispatch_text_input_action(self.view, session, action)
+    }
+
     /// Returns the matching editor's bounds from the last submitted frame.
     pub fn text_input_bounds(&self, session: u64) -> Option<super::SurfaceRect> {
         if self.text_input_session() != Some(session) {

@@ -173,3 +173,73 @@ fn host_edits_follow_focus_and_cancel_composition_on_detach() -> Result<()> {
     assert!(ui.context().read(first)?.preedit().is_none());
     Ok(())
 }
+
+#[test]
+fn keyboard_editor_action_commits_composition_and_checks_the_focus_session() -> Result<()> {
+    use solor::{
+        FocusHandle,
+        keyboard::{KeyEvent, KeyState, NamedKey},
+        text::TextInputAction,
+    };
+
+    let mut ui = Ui::new();
+    let query = ui.context().signal(TextInputState::new("歌曲"));
+    let next = ui.context().signal(TextInputState::default());
+    let submitted = ui.context().signal(None::<String>);
+    let completed = ui.context().signal(false);
+    let next_focus = FocusHandle::new();
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(div().text_input(query).auto_focus().on_text_input_action(
+                TextInputAction::Search,
+                move |cx| {
+                    let value = cx.read(query)?;
+                    assert!(value.preedit().is_none());
+                    let text = value.text().to_owned();
+                    cx.set(submitted, Some(text))?;
+                    cx.focus(next_focus)
+                },
+            ))
+            .child(
+                div()
+                    .text_input(next)
+                    .track_focus(next_focus)
+                    .on_text_input_action(TextInputAction::Done, move |cx| cx.set(completed, true)),
+            )
+    }))?;
+    let search = ui.text_input_session(view)?.unwrap();
+    assert_eq!(
+        ui.text_input_action(view, search)?,
+        Some(TextInputAction::Search)
+    );
+    ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "名".into(),
+            selection: None,
+        }),
+    )?;
+    assert!(!ui.dispatch_text_input_action(view, search, TextInputAction::Done)?);
+    assert!(ui.context().read(query)?.preedit().is_some());
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: NamedKey::Enter.into(),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers: Default::default(),
+        },
+    )?;
+    assert!(ui.context().read(submitted)?.is_none());
+
+    assert!(ui.dispatch_text_input_action(view, search, TextInputAction::Search)?);
+    assert_eq!(ui.context().read(submitted)?.as_deref(), Some("歌曲名"));
+    let done = ui.text_input_session(view)?.unwrap();
+    assert_ne!(search, done);
+    assert_eq!(ui.text_input_action(view, search)?, None);
+    assert!(!ui.dispatch_text_input_action(view, search, TextInputAction::Done)?);
+    assert!(!*ui.context().read(completed)?);
+    assert!(ui.dispatch_text_input_action(view, done, TextInputAction::Done)?);
+    assert!(*ui.context().read(completed)?);
+    Ok(())
+}

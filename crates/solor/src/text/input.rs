@@ -1,5 +1,5 @@
 use super::{Preedit, TextInputState};
-use crate::{Instance, Signal, Ui, ViewId, state::Runtime};
+use crate::{Context, Instance, Signal, Ui, ViewId, pointer::Handlers, state::Runtime};
 use anyhow::Result;
 
 /// A keyboard layout hint for the platform's input method.
@@ -26,6 +26,30 @@ pub enum TextInputPurpose {
     },
 }
 
+/// An action offered by the focused editor to the system keyboard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextInputAction {
+    /// Completes editing the field.
+    Done,
+    /// Opens a destination using the entered text.
+    Go,
+    /// Searches for the entered text.
+    Search,
+    /// Sends the entered text.
+    Send,
+    /// Advances to a field selected by the application.
+    Next,
+    /// Returns to a field selected by the application.
+    Previous,
+}
+
+type TextInputActionCallback = Box<dyn Fn(&mut Context<'_>) -> Result<()>>;
+
+pub(crate) struct TextInputActionHandler {
+    pub(crate) action: TextInputAction,
+    pub(crate) callback: TextInputActionCallback,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct TextInputBinding {
     pub(crate) state: Signal<TextInputState>,
@@ -49,12 +73,27 @@ pub enum TextInputEvent {
 }
 
 impl Instance {
-    fn text_input_binding(&self) -> Option<TextInputBinding> {
-        self.bodies
+    fn focused_text_input_handlers(&self) -> Option<&Handlers> {
+        let handlers = self
+            .bodies
             .get(&self.effective_focus()?)?
             .handlers
-            .as_ref()?
-            .text_input
+            .as_deref()?;
+        handlers.text_input?;
+        Some(handlers)
+    }
+
+    fn text_input_binding(&self) -> Option<TextInputBinding> {
+        self.focused_text_input_handlers()?.text_input
+    }
+
+    pub(crate) fn text_input_action(&self) -> Option<TextInputAction> {
+        Some(
+            self.focused_text_input_handlers()?
+                .text_input_action
+                .as_ref()?
+                .action,
+        )
     }
 
     pub(crate) fn text_input_signal(&self) -> Option<Signal<TextInputState>> {
@@ -103,6 +142,15 @@ impl Ui {
             .instance(view)?
             .text_input_binding()
             .map(|input| input.purpose))
+    }
+
+    /// Returns the software keyboard action of the matching focus session.
+    pub fn text_input_action(&self, view: ViewId, session: u64) -> Result<Option<TextInputAction>> {
+        let instance = self.instance(view)?;
+        if instance.focus_generation.get() != session {
+            return Ok(None);
+        }
+        Ok(instance.text_input_action())
     }
 
     /// Borrows the current editing state for a synchronous host query.

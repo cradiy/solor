@@ -1649,6 +1649,21 @@ impl<E: Element> Node<E> {
         self.focusable()
     }
 
+    /// Offers a software keyboard action for this text input and handles its activation.
+    pub fn on_text_input_action(
+        mut self,
+        action: crate::text::TextInputAction,
+        callback: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .text_input_action = Some(crate::text::TextInputActionHandler {
+            action,
+            callback: Box::new(callback),
+        });
+        self
+    }
+
     /// Makes this element focusable and controls whether Tab and Shift+Tab can land on it.
     /// A signal is sampled on navigation. Changing it preserves the current focus.
     pub fn tab_stop(mut self, enabled: impl Into<crate::style::Property<bool>>) -> Self {

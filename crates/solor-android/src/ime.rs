@@ -12,12 +12,12 @@ use solor::{
     layout::{Origin, Size},
     platform::WindowHandler,
     pointer::ScrollDelta,
-    text::TextInputPurpose,
+    text::{TextInputAction, TextInputPurpose},
 };
 use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 11] {
+pub(super) fn methods() -> [NativeMethod; 12] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
@@ -26,6 +26,11 @@ pub(super) fn methods() -> [NativeMethod; 11] {
             "imeEditor",
             "(J)Ldev/solor/android/AndroidImeEditor;",
             editor_info as *mut c_void,
+        ),
+        bridge::method(
+            "imePerformEditorAction",
+            "(JI)Z",
+            perform_editor_action as *mut c_void,
         ),
         bridge::method(
             "imeAnchor",
@@ -120,6 +125,9 @@ extern "system" fn selection(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -
 extern "system" fn editor_info(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> jobject {
     bridge::call(&mut env, |env| {
         let object = with_window(|ui| {
+            let action = ui
+                .text_input_action(token as u64)
+                .map_or(0, editor_action_code);
             let (purpose, decimal, signed) = match ui.text_input_purpose() {
                 TextInputPurpose::Text => (0, false, false),
                 TextInputPurpose::Email => (1, false, false),
@@ -133,17 +141,50 @@ extern "system" fn editor_info(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong)
             let [anchor, head] = ime_edit::Editor::new(state).selection();
             Ok(env.new_object(
                 "dev/solor/android/AndroidImeEditor",
-                "(IIIZZ)V",
+                "(IIIIZZ)V",
                 &[
                     JValue::Int(jint::try_from(anchor)?),
                     JValue::Int(jint::try_from(head)?),
                     JValue::Int(purpose),
+                    JValue::Int(action),
                     JValue::Bool(decimal.into()),
                     JValue::Bool(signed.into()),
                 ],
             )?)
         })?;
         Ok(object.map_or(ptr::null_mut(), JObject::into_raw))
+    })
+}
+
+fn editor_action_code(action: TextInputAction) -> jint {
+    match action {
+        TextInputAction::Done => 1,
+        TextInputAction::Go => 2,
+        TextInputAction::Search => 3,
+        TextInputAction::Send => 4,
+        TextInputAction::Next => 5,
+        TextInputAction::Previous => 6,
+    }
+}
+
+extern "system" fn perform_editor_action(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    token: jlong,
+    code: jint,
+) -> jboolean {
+    bridge::call(&mut env, |_| {
+        let token = token as u64;
+        let handled = with_window(|ui| {
+            let Some(action) = ui
+                .text_input_action(token)
+                .filter(|action| editor_action_code(*action) == code)
+            else {
+                return Ok(false);
+            };
+            ui.dispatch_text_input_action(token, action)
+        })?;
+        Ok(handled.unwrap_or(false).into())
     })
 }
 
@@ -478,7 +519,7 @@ extern "system" fn edit(
                     0 | 1 if !text.is_null() => {
                         ime_edit::replace(state, env.get_string(&text)?.into(), a, operation == 1)?
                     }
-                    2 => ime_edit::finish(state)?,
+                    2 => state.finish_preedit()?,
                     3..=6 if a >= 0 && b >= 0 => {
                         let (a, b) = (a as usize, b as usize);
                         match operation {

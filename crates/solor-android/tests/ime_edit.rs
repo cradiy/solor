@@ -5,8 +5,7 @@ mod ime_edit;
 
 use anyhow::Result;
 use ime_edit::{
-    Editor, TextAction, TextActionEdit, TouchSelection, delete, finish, mark_region, replace,
-    select,
+    Editor, TextAction, TextActionEdit, TouchSelection, delete, mark_region, replace, select,
 };
 use solor::{
     Ui,
@@ -51,7 +50,7 @@ fn composition_keeps_its_replacement_when_selection_is_outside() -> Result<()> {
         Editor::new(&state).surrounding(5, 5),
         ("a你b".into(), [2, 2], 0)
     );
-    finish(&mut state)?;
+    state.finish_preedit()?;
     assert_eq!(state.text(), "a你b");
     assert_eq!(Editor::new(&state).composition(), None);
     Ok(())
@@ -67,7 +66,7 @@ fn marked_region_survives_surrounding_deletion_and_retains_the_cursor() -> Resul
     assert_eq!(state.text(), "a😀cdf");
     assert_eq!(Editor::new(&state).composition(), Some([1, 3]));
     assert_eq!(Editor::new(&state).selection(), [5, 5]);
-    finish(&mut state)?;
+    state.finish_preedit()?;
     assert_eq!(state.text(), "a😀cdf");
     assert_eq!(Editor::new(&state).selection(), [5, 5]);
     Ok(())

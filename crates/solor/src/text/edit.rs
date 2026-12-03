@@ -356,6 +356,18 @@ impl TextInputState {
         self.reveal_anchor = false;
     }
 
+    /// Commits the provisional text and preserves its visible selection.
+    pub fn finish_preedit(&mut self) -> Result<()> {
+        let selection = self.display_selection();
+        if let Some(preedit) = self.preedit.take() {
+            self.commit(&preedit.text);
+            if let Some(selection) = selection {
+                self.select(selection)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Replaces the committed selection, ends composition and places the caret after the insertion.
     pub fn commit(&mut self, text: &str) {
         let range = self.selection.range();

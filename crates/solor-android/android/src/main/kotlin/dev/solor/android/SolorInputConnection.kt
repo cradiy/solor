@@ -10,6 +10,7 @@ import android.text.TextUtils
 import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.CursorAnchorInfo
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.EditorBoundsInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
@@ -22,6 +23,7 @@ internal class AndroidImeEditor(
     val anchor: Int,
     val head: Int,
     private val purpose: Int,
+    val action: Int,
     private val decimal: Boolean,
     private val signed: Boolean,
 ) {
@@ -35,6 +37,20 @@ internal class AndroidImeEditor(
                 (if (signed) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
             else -> InputType.TYPE_CLASS_TEXT
         }
+
+    val imeAction = when (action) {
+        1 -> EditorInfo.IME_ACTION_DONE
+        2 -> EditorInfo.IME_ACTION_GO
+        3 -> EditorInfo.IME_ACTION_SEARCH
+        4 -> EditorInfo.IME_ACTION_SEND
+        5 -> EditorInfo.IME_ACTION_NEXT
+        6 -> EditorInfo.IME_ACTION_PREVIOUS
+        else -> EditorInfo.IME_ACTION_NONE
+    }
+
+    val imeOptions: Int
+        get() = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+            (if (imeAction == EditorInfo.IME_ACTION_NONE) EditorInfo.IME_FLAG_NO_ENTER_ACTION else imeAction)
 }
 
 internal class AndroidImeAnchor(
@@ -46,8 +62,11 @@ internal class AndroidImeAnchor(
     val editor: FloatArray?,
 )
 
-internal class SolorInputConnection(private val view: SolorView, private val session: Long) :
-    BaseInputConnection(view, true) {
+internal class SolorInputConnection(
+    private val view: SolorView,
+    private val session: Long,
+    private val editor: AndroidImeEditor,
+) : BaseInputConnection(view, true) {
     private var closed = false
     private var batches = 0
     private var extractedToken: Int? = null
@@ -180,6 +199,18 @@ internal class SolorInputConnection(private val view: SolorView, private val ses
     }
 
     override fun sendKeyEvent(event: KeyEvent): Boolean = current() && view.dispatchKeyEvent(event)
+
+    override fun performEditorAction(actionCode: Int): Boolean {
+        val expected = editor.imeAction
+        if (!current() || expected == EditorInfo.IME_ACTION_NONE ||
+            (actionCode != expected && actionCode != EditorInfo.IME_ACTION_UNSPECIFIED)) return false
+        val handled = Bridge.imePerformEditorAction(session, editor.action)
+        view.imeChanged()
+        if (handled && expected == EditorInfo.IME_ACTION_DONE && current()) {
+            view.windowToken?.let { view.inputManager().hideSoftInputFromWindow(it, 0) }
+        }
+        return handled
+    }
 
     override fun performContextMenuAction(id: Int): Boolean = current() && view.performTextAction(session, id)
 

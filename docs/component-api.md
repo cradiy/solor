@@ -444,6 +444,24 @@ keyboard. Wayland sends the input purpose and requests the general numeric
 layout if either flag is set. Keyboard availability and exact keys depend on
 the platform. Applications handle validation of typed and pasted text.
 
+Use `on_text_input_action` on a bound editor to offer an action on the Android
+software keyboard. Supported actions are `Done`, `Go`, `Search`, `Send`, `Next`,
+and `Previous`. The callback can change focus with `Context::focus` and reads
+the value after any active composition has been committed. Handle physical
+Enter keys with the regular keyboard API.
+
+```rust
+use solor::text::{TextInputAction, TextInputState};
+let query = cx.signal(TextInputState::default());
+let submitted = cx.signal(String::new());
+div().text_input(query)
+    .on_text_input_action(TextInputAction::Search, move |cx| {
+        let value = cx.read(query)?.text().to_owned();
+        cx.set(submitted, value)
+    })
+    .child(text(query))
+```
+
 ## High-frequency updates
 
 Elements default to `RefreshMode::OnDemand`. During paint, `cx.read(signal)?`

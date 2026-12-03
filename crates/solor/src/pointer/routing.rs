@@ -17,7 +17,7 @@ use super::{
 use crate::{
     Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl,
     platform::{SurfaceRect, TextInputScrollBounds},
-    text::TextSystem,
+    text::{TextInputAction, TextInputState, TextSystem},
 };
 
 struct Press {
@@ -563,6 +563,41 @@ impl Ui {
             input,
             position,
         )
+    }
+
+    /// Runs the matching editor's software keyboard action after committing its preedit.
+    pub fn dispatch_text_input_action(
+        &mut self,
+        view: ViewId,
+        session: u64,
+        action: TextInputAction,
+    ) -> Result<bool> {
+        self.with_pointer_delivery(view, |delivery| {
+            if delivery.instance.focus_generation.get() != session {
+                return Ok(false);
+            }
+            let Some(focus) = delivery.instance.effective_focus() else {
+                return Ok(false);
+            };
+            let Some((handlers, mut cx)) = delivery.handlers(focus) else {
+                return Ok(false);
+            };
+            let Some(input) = handlers.text_input else {
+                return Ok(false);
+            };
+            let Some(handler) = handlers
+                .text_input_action
+                .as_ref()
+                .filter(|handler| handler.action == action)
+            else {
+                return Ok(false);
+            };
+            if cx.read(input.state)?.preedit().is_some() {
+                cx.update_in_place(input.state, TextInputState::finish_preedit)??;
+            }
+            (handler.callback)(&mut cx)?;
+            Ok(true)
+        })
     }
 
     pub(crate) fn file_handle_drop_target(
