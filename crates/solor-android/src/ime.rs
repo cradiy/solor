@@ -12,15 +12,21 @@ use solor::{
     layout::{Origin, Size},
     platform::WindowHandler,
     pointer::ScrollDelta,
+    text::TextInputPurpose,
 };
 use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 10] {
+pub(super) fn methods() -> [NativeMethod; 11] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
         bridge::method("imeSelection", "(J)[I", selection as *mut c_void),
+        bridge::method(
+            "imeEditor",
+            "(J)Ldev/solor/android/AndroidImeEditor;",
+            editor_info as *mut c_void,
+        ),
         bridge::method(
             "imeAnchor",
             "(JZZ)Ldev/solor/android/AndroidImeAnchor;",
@@ -108,6 +114,36 @@ extern "system" fn selection(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -
         let array = env.new_int_array(4)?;
         env.set_int_array_region(&array, 0, &value)?;
         Ok(array.into_raw())
+    })
+}
+
+extern "system" fn editor_info(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> jobject {
+    bridge::call(&mut env, |env| {
+        let object = with_window(|ui| {
+            let (purpose, decimal, signed) = match ui.text_input_purpose() {
+                TextInputPurpose::Text => (0, false, false),
+                TextInputPurpose::Email => (1, false, false),
+                TextInputPurpose::Url => (2, false, false),
+                TextInputPurpose::Phone => (3, false, false),
+                TextInputPurpose::Number { decimal, signed } => (4, decimal, signed),
+            };
+            let Some(state) = ui.text_input_state(token as u64)? else {
+                return Ok(JObject::null());
+            };
+            let [anchor, head] = ime_edit::Editor::new(state).selection();
+            Ok(env.new_object(
+                "dev/solor/android/AndroidImeEditor",
+                "(IIIZZ)V",
+                &[
+                    JValue::Int(jint::try_from(anchor)?),
+                    JValue::Int(jint::try_from(head)?),
+                    JValue::Int(purpose),
+                    JValue::Bool(decimal.into()),
+                    JValue::Bool(signed.into()),
+                ],
+            )?)
+        })?;
+        Ok(object.map_or(ptr::null_mut(), JObject::into_raw))
     })
 }
 

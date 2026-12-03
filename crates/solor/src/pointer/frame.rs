@@ -568,7 +568,7 @@ impl HitGeometry {
                 frame.focus_only.push(frame.entries.len());
             }
             if let Some(owner) = recipients.focus.map(node_id)
-                && let Some(source) = instance.bodies[&owner]
+                && let Some(input) = instance.bodies[&owner]
                     .handlers
                     .as_deref()
                     .and_then(|h| h.text_input)
@@ -577,11 +577,11 @@ impl HitGeometry {
                     .content
                     .input
                     .as_ref()
-                    .is_some_and(|i| i.source == source)
+                    .is_some_and(|i| i.source == input.state)
             {
                 frame.fields.entry(owner).or_insert(Field {
                     label: id,
-                    source,
+                    source: input.state,
                     origin,
                     size: area.size,
                     entry: frame.entries.len(),

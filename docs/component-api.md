@@ -425,6 +425,25 @@ Background and content draws retain the fill for frame composition.
 The [UI interface design](ui-contracts.md) gives the acceptance cases for
 sizing, composition, input, text, richer paint and platform adapters.
 
+## Text input
+
+Bind a `Signal<TextInputState>` to a focusable editor with `text_input` and
+bind its label with `text` using the same signal. Use `text_input_with_purpose`
+to request a keyboard for email addresses, URLs, phone numbers, or numbers.
+
+```rust
+use solor::text::{TextInputPurpose, TextInputState};
+let email = cx.signal(TextInputState::default());
+div().text_input_with_purpose(email, TextInputPurpose::Email)
+    .child(text(email))
+```
+
+Android sets the input type and requests decimal and sign keys for numeric
+fields independently. Web sets `inputmode`, which can request a decimal
+keyboard. Wayland sends the input purpose and requests the general numeric
+layout if either flag is set. Keyboard availability and exact keys depend on
+the platform. Applications handle validation of typed and pasted text.
+
 ## High-frequency updates
 
 Elements default to `RefreshMode::OnDemand`. During paint, `cx.read(signal)?`

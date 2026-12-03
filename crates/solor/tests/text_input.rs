@@ -2,7 +2,7 @@
 use anyhow::Result;
 use solor::{
     Ui, component, div,
-    text::{CaretMove, Preedit, TextInputEvent, TextInputState, TextSelection},
+    text::{CaretMove, Preedit, TextInputEvent, TextInputPurpose, TextInputState, TextSelection},
 };
 
 #[test]
@@ -122,10 +122,14 @@ fn host_edits_follow_focus_and_cancel_composition_on_detach() -> Result<()> {
     let first = ui.context().signal(TextInputState::new("中"));
     let second = ui.context().signal(TextInputState::default());
     let show = ui.context().signal(true);
+    let number = TextInputPurpose::Number {
+        decimal: true,
+        signed: true,
+    };
     let view = ui.mount(component(move |_| {
         div()
             .child(div().text_input(first))
-            .child_when(show, move || div().text_input(second))
+            .child_when(show, move || div().text_input_with_purpose(second, number))
     }))?;
     ui.flush()?;
     let children: Vec<_> = ui.children(view, ui.root(view)?)?.collect();
@@ -135,14 +139,19 @@ fn host_edits_follow_focus_and_cancel_composition_on_detach() -> Result<()> {
             selection: None,
         })
     };
+    assert_eq!(ui.text_input_purpose(view)?, None);
     assert!(!ui.dispatch_text_input(view, composing())?);
     ui.focus(view, children[0])?;
+    assert_eq!(ui.text_input_purpose(view)?, Some(TextInputPurpose::Text));
+    let first_session = ui.text_input_session(view)?;
     assert!(ui.dispatch_text_input(view, composing())?);
     assert_eq!(
         ui.focused_text_input(view)?.unwrap().display_segments(),
         ["中", "ni", ""]
     );
     assert_eq!(ui.focus_next(view)?, Some(children[1]));
+    assert_ne!(ui.text_input_session(view)?, first_session);
+    assert_eq!(ui.text_input_purpose(view)?, Some(number));
     assert!(ui.context().read(first)?.preedit().is_none());
     assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("你".into()))?);
     assert_eq!(
@@ -153,10 +162,12 @@ fn host_edits_follow_focus_and_cancel_composition_on_detach() -> Result<()> {
     ui.dispatch_text_input(view, composing())?;
     ui.context().set(show, false)?;
     ui.flush()?;
+    assert_eq!(ui.text_input_purpose(view)?, None);
     assert!(ui.focused_text_input(view)?.is_none());
     assert!(ui.context().read(second)?.preedit().is_none());
     assert_eq!(ui.context().read(second)?.text(), "你");
     ui.focus(view, children[0])?;
+    assert_eq!(ui.text_input_purpose(view)?, Some(TextInputPurpose::Text));
     ui.dispatch_text_input(view, composing())?;
     ui.unmount(view)?;
     assert!(ui.context().read(first)?.preedit().is_none());

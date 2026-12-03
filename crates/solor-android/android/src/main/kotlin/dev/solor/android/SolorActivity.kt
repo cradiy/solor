@@ -17,7 +17,6 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
 import android.util.Xml
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
@@ -52,6 +51,7 @@ internal object Bridge {
     @JvmStatic external fun imeSession(): Long
     @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
     @JvmStatic external fun imeSelection(session: Long): IntArray?
+    @JvmStatic external fun imeEditor(session: Long): AndroidImeEditor?
     @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
     @JvmStatic external fun imeHandles(session: Long): AndroidTextHandles?
     @JvmStatic external fun imeSelectAt(session: Long, x: Float, y: Float, operation: Int): Boolean
@@ -451,11 +451,11 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
         if (!onCheckIsTextEditor()) return null
-        val selection = Bridge.imeSelection(imeSession) ?: return null
-        info.inputType = InputType.TYPE_CLASS_TEXT
+        val editor = Bridge.imeEditor(imeSession) ?: return null
+        info.inputType = editor.inputType
         info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_ENTER_ACTION
-        info.initialSelStart = selection[0]
-        info.initialSelEnd = selection[1]
+        info.initialSelStart = editor.anchor
+        info.initialSelEnd = editor.head
         inputConnection?.invalidate()
         return SolorInputConnection(this, imeSession).also { inputConnection = it }
     }

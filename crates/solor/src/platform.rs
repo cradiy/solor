@@ -655,6 +655,11 @@ pub trait WindowHandler<T: Presentation> {
         None
     }
 
+    /// Returns the focused editor's keyboard layout hint.
+    fn text_input_purpose(&self) -> crate::text::TextInputPurpose {
+        crate::text::TextInputPurpose::Text
+    }
+
     /// Returns the focused insertion point in logical window coordinates.
     fn caret_bounds(&self) -> Option<crate::text::CaretBounds> {
         None

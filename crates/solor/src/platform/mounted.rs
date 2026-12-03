@@ -206,6 +206,14 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
             .text_input_session(self.view)
             .expect("mounted window view")
     }
+
+    fn text_input_purpose(&self) -> crate::text::TextInputPurpose {
+        self.ui
+            .text_input_purpose(self.view)
+            .expect("mounted window view")
+            .unwrap_or_default()
+    }
+
     fn poll_tasks(&mut self, waker: &std::task::Waker) -> Result<()> {
         self.ui.poll_tasks(waker)
     }

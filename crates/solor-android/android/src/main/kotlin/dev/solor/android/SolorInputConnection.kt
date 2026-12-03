@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.text.Editable
+import android.text.InputType
 import android.text.TextUtils
 import android.view.KeyEvent
 import android.view.inputmethod.BaseInputConnection
@@ -16,6 +17,25 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.SurroundingText
 
 internal data class AndroidImeContext(val text: String, val anchor: Int, val head: Int, val offset: Int)
+
+internal class AndroidImeEditor(
+    val anchor: Int,
+    val head: Int,
+    private val purpose: Int,
+    private val decimal: Boolean,
+    private val signed: Boolean,
+) {
+    val inputType: Int
+        get() = when (purpose) {
+            1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            2 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            3 -> InputType.TYPE_CLASS_PHONE
+            4 -> InputType.TYPE_CLASS_NUMBER or
+                (if (decimal) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0) or
+                (if (signed) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
+            else -> InputType.TYPE_CLASS_TEXT
+        }
+}
 
 internal class AndroidImeAnchor(
     val anchor: Int,

@@ -1402,7 +1402,7 @@ impl AnyElement {
             let (units, _) = resources;
             let mut node = make(cx, resources)?;
             if let Some(input) = node.handlers.as_deref().and_then(|h| h.text_input) {
-                cx.read(input)?;
+                cx.read(input.state)?;
             }
             if let Some(source) = node.on_frame.as_ref().and_then(|handler| handler.enabled) {
                 node.watches.push(Box::new(move |cx, target, _, _, _| {
@@ -1633,10 +1633,19 @@ impl<E: Element> Node<E> {
 
     /// Makes this element focusable and exposes its editing state to the host while focused.
     /// The first visible label bound to the same state supplies the insertion point.
-    pub fn text_input(mut self, state: crate::Signal<crate::text::TextInputState>) -> Self {
+    pub fn text_input(self, state: crate::Signal<crate::text::TextInputState>) -> Self {
+        self.text_input_with_purpose(state, crate::text::TextInputPurpose::Text)
+    }
+
+    /// Binds a focused editor and requests a keyboard layout for its purpose.
+    pub fn text_input_with_purpose(
+        mut self,
+        state: crate::Signal<crate::text::TextInputState>,
+        purpose: crate::text::TextInputPurpose,
+    ) -> Self {
         self.handlers
             .get_or_insert_with(Default::default)
-            .text_input = Some(state);
+            .text_input = Some(crate::text::TextInputBinding { state, purpose });
         self.focusable()
     }
 

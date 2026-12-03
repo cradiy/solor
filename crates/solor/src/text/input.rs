@@ -2,6 +2,36 @@ use super::{Preedit, TextInputState};
 use crate::{Instance, Signal, Ui, ViewId, state::Runtime};
 use anyhow::Result;
 
+/// A keyboard layout hint for the platform's input method.
+///
+/// Solor accepts the same edits for every purpose. The system keyboard decides
+/// which keys it provides.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TextInputPurpose {
+    /// General text entry.
+    #[default]
+    Text,
+    /// An email address.
+    Email,
+    /// A web address.
+    Url,
+    /// A telephone number.
+    Phone,
+    /// A numeric value.
+    Number {
+        /// Requests a decimal separator key.
+        decimal: bool,
+        /// Requests a sign key.
+        signed: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TextInputBinding {
+    pub(crate) state: Signal<TextInputState>,
+    pub(crate) purpose: TextInputPurpose,
+}
+
 /// Text edits delivered by the host to a view's focused input.
 #[derive(Debug)]
 pub enum TextInputEvent {
@@ -19,12 +49,16 @@ pub enum TextInputEvent {
 }
 
 impl Instance {
-    pub(crate) fn text_input_signal(&self) -> Option<Signal<TextInputState>> {
+    fn text_input_binding(&self) -> Option<TextInputBinding> {
         self.bodies
             .get(&self.effective_focus()?)?
             .handlers
             .as_ref()?
             .text_input
+    }
+
+    pub(crate) fn text_input_signal(&self) -> Option<Signal<TextInputState>> {
+        self.text_input_binding().map(|input| input.state)
     }
 
     pub(crate) fn cancel_focused_preedit(&self, state: &mut Runtime<()>) {
@@ -61,6 +95,14 @@ impl Ui {
         Ok(instance
             .text_input_signal()
             .map(|_| instance.focus_generation.get()))
+    }
+
+    /// Returns the focused editor's keyboard hint, if the view has one.
+    pub fn text_input_purpose(&self, view: ViewId) -> Result<Option<TextInputPurpose>> {
+        Ok(self
+            .instance(view)?
+            .text_input_binding()
+            .map(|input| input.purpose))
     }
 
     /// Borrows the current editing state for a synchronous host query.

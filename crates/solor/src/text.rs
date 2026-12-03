@@ -17,7 +17,8 @@ use family::FamilyPreferences;
 pub use family::{FontFamily, GenericFontFamily};
 use fonts::sans_query;
 pub use fonts::{FontFace, Fonts};
-pub use input::TextInputEvent;
+pub(crate) use input::TextInputBinding;
+pub use input::{TextInputEvent, TextInputPurpose};
 pub use platform::{
     PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest, TextMaskSink,
     TextMaskSource,
