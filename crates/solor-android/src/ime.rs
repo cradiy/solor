@@ -15,7 +15,7 @@ use solor::{
 use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 9] {
+pub(super) fn methods() -> [NativeMethod; 10] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
@@ -31,6 +31,7 @@ pub(super) fn methods() -> [NativeMethod; 9] {
             handles as *mut c_void,
         ),
         bridge::method("imeSelectAt", "(JFFI)Z", select_at as *mut c_void),
+        bridge::method("imeScroll", "(JF)Z", scroll as *mut c_void),
         bridge::method("imeTextAction", "(JI)Z", text_action as *mut c_void),
         bridge::method(
             "imeContext",
@@ -197,7 +198,10 @@ extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> 
             };
             let token = token as u64;
             let geometry = ui.text_input_selection_bounds(token).unwrap_or_default();
-            let editor = ui.text_input_bounds(token);
+            let scroll = ui.text_input_scroll_bounds(token);
+            let editor = scroll
+                .map(|scroll| scroll.bounds)
+                .or_else(|| ui.text_input_bounds(token));
             let Some(state) = ui.text_input_state(token)? else {
                 return Ok(ptr::null_mut());
             };
@@ -234,17 +238,44 @@ extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> 
             Ok(env
                 .new_object(
                     "dev/solor/android/AndroidTextHandles",
-                    "(IZZ[F[F[F)V",
+                    "(IZZZZ[F[F[F)V",
                     &[
                         JValue::Int(direction),
                         JValue::Bool(has_text.into()),
                         JValue::Bool(all_selected.into()),
+                        JValue::Bool(scroll.is_some_and(|bounds| bounds.above).into()),
+                        JValue::Bool(scroll.is_some_and(|bounds| bounds.below).into()),
                         JValue::Object(&anchor),
                         JValue::Object(&head),
                         JValue::Object(&editor),
                     ],
                 )?
                 .into_raw())
+        })
+    })
+}
+
+extern "system" fn scroll(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong, y: jfloat) -> jboolean {
+    bridge::call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session.as_mut().filter(|session| {
+                session.ime_geometry_ready && session.life.active.get() && session.life.open.get()
+            }) else {
+                return Ok(JNI_FALSE);
+            };
+            let Some(ui) = session.ui.as_mut() else {
+                return Ok(JNI_FALSE);
+            };
+            let token = token as u64;
+            if !ui
+                .text_input_state(token)?
+                .is_some_and(|state| state.preedit().is_none())
+            {
+                return Ok(JNI_FALSE);
+            }
+            Ok(ui
+                .scroll_text_input(token, solor::px(y / session.scale.0 as f32))?
+                .into())
         })
     })
 }

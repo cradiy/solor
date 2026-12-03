@@ -24,6 +24,17 @@ pub struct SurfaceRect {
     pub size: Size,
 }
 
+/// The portion of a focused editor inside a vertical scroll viewport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextInputScrollBounds {
+    /// Visible editing bounds in logical window coordinates.
+    pub bounds: SurfaceRect,
+    /// The upper viewport edge clips part of the text.
+    pub above: bool,
+    /// The lower viewport edge clips part of the text.
+    pub below: bool,
+}
+
 impl SurfaceRect {
     /// Creates a rectangle with the given offset and extent in logical pixels.
     pub const fn new(x: Pixels, y: Pixels, width: Pixels, height: Pixels) -> Self {

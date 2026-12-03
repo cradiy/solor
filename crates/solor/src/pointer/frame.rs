@@ -9,7 +9,7 @@ use crate::{
     Instance, NodeId, Result, Ui, ViewId,
     element::{FramePaint, MountedNode},
     layout::{Origin, Size},
-    platform::SurfaceRect,
+    platform::{SurfaceRect, TextInputScrollBounds},
     styled_body::{ContentInsets, StyledBody},
     text::Text,
 };
@@ -65,6 +65,19 @@ struct Field {
     source: crate::Signal<crate::text::TextInputState>,
     origin: Origin,
     size: Size,
+    entry: usize,
+}
+
+pub(super) struct TextInputScroll {
+    pub(super) bounds: TextInputScrollBounds,
+    pub(super) above: Option<TextInputScrollTarget>,
+    pub(super) below: Option<TextInputScrollTarget>,
+}
+
+pub(super) struct TextInputScrollTarget {
+    pub(super) node: NodeId,
+    pub(super) viewport: ScrollViewport,
+    pub(super) distance: crate::Pixels,
 }
 
 struct TextHit {
@@ -95,6 +108,7 @@ impl TextHit {
 pub(super) struct ScrollViewport {
     pub limit: Size,
     pub wheel: super::scroll::WheelPolicy,
+    vertical_bounds: [crate::Pixels; 2],
 }
 
 pub(super) struct HitGeometry {
@@ -244,6 +258,77 @@ impl PointerFrame {
 
     pub(super) fn scroll_parent(&self, owner: NodeId) -> Option<NodeId> {
         self.geometry.scroll_parents.get(&owner).copied()
+    }
+
+    pub(super) fn text_input_scroll(&self, owner: NodeId) -> Option<TextInputScroll> {
+        let field = self.geometry.fields.get(&owner)?;
+        let entry = &self.geometry.entries[field.entry];
+        let clip = self.geometry.clips[entry.clips].content.as_deref()?;
+        let y = clip.y.as_ref()?;
+        let editor = self.bounds(owner)?;
+        let top = editor.origin.y.max(y.start);
+        let bottom = (editor.origin.y + editor.size.height).min(y.end);
+        let (mut left, mut right) = (editor.origin.x, editor.origin.x + editor.size.width);
+        if let Some(x) = &clip.x {
+            left = left.max(x.start);
+            right = right.min(x.end);
+        }
+        let bounds = SurfaceRect::new(
+            left,
+            top,
+            right.saturating_sub(left),
+            bottom.saturating_sub(top),
+        );
+        if left >= right || top >= bottom {
+            return Some(TextInputScroll {
+                bounds: TextInputScrollBounds {
+                    bounds,
+                    above: false,
+                    below: false,
+                },
+                above: None,
+                below: None,
+            });
+        }
+        let mut above = None;
+        let mut below = None;
+        let scroll = entry
+            .recipients
+            .scroll
+            .map(|key| entry.node.in_same_tree(key));
+        for node in std::iter::successors(scroll, |node| self.scroll_parent(*node)) {
+            let Some(viewport) = self
+                .scroll_viewport(node)
+                .filter(|v| v.limit.height.get() > 0.)
+            else {
+                continue;
+            };
+            let [start, end] = viewport.vertical_bounds;
+            if above.is_none() && top == start && field.origin.y < top {
+                above = Some(TextInputScrollTarget {
+                    node,
+                    viewport,
+                    distance: top - field.origin.y,
+                });
+            }
+            let field_bottom = field.origin.y + field.size.height;
+            if below.is_none() && bottom == end && field_bottom > bottom {
+                below = Some(TextInputScrollTarget {
+                    node,
+                    viewport,
+                    distance: field_bottom - bottom,
+                });
+            }
+        }
+        Some(TextInputScroll {
+            bounds: TextInputScrollBounds {
+                bounds,
+                above: above.is_some(),
+                below: below.is_some(),
+            },
+            above,
+            below,
+        })
     }
 
     pub(crate) fn bounds(&self, node: NodeId) -> Option<SurfaceRect> {
@@ -471,6 +556,7 @@ impl HitGeometry {
                     source,
                     origin,
                     size: area.size,
+                    entry: frame.entries.len(),
                 });
             }
             let children = instance.scene.children(id)?;
@@ -491,6 +577,10 @@ impl HitGeometry {
                             ScrollViewport {
                                 limit,
                                 wheel: body.scroll_axes.wheel,
+                                vertical_bounds: [
+                                    origin.y,
+                                    origin.y + body.scroll_axes.viewport(area.size).height,
+                                ],
                             },
                         );
                         scroll_listener = true;

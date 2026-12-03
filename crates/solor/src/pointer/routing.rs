@@ -15,7 +15,8 @@ use super::{
     hover::HoverChange,
 };
 use crate::{
-    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl, platform::SurfaceRect,
+    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl,
+    platform::{SurfaceRect, TextInputScrollBounds},
     text::TextSystem,
 };
 
@@ -472,6 +473,54 @@ impl Ui {
             .frame
             .as_ref()?
             .bounds(instance.effective_focus()?)
+    }
+
+    pub(crate) fn focused_text_input_scroll_bounds(
+        &self,
+        view: ViewId,
+    ) -> Option<TextInputScrollBounds> {
+        let instance = self.instances.get(&view)?;
+        let focus = instance.effective_focus()?;
+        Some(
+            instance
+                .pointer
+                .frame
+                .as_ref()?
+                .text_input_scroll(focus)?
+                .bounds,
+        )
+    }
+
+    pub(crate) fn scroll_focused_text_input(
+        &mut self,
+        view: ViewId,
+        y: crate::Pixels,
+    ) -> Result<bool> {
+        let (instance, state) = self.instance_and_state(view)?;
+        let target = instance.effective_focus().and_then(|focus| {
+            let scroll = instance.pointer.frame.as_ref()?.text_input_scroll(focus)?;
+            if y < crate::px(0.) {
+                scroll.above
+            } else {
+                scroll.below
+            }
+        });
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        if !instance
+            .bodies
+            .get(&target.node)
+            .is_some_and(|body| body.visible)
+            || instance.scene.is_pending()
+        {
+            return Ok(false);
+        }
+        let delta = ScrollDelta {
+            x: crate::px(0.),
+            y: y.max(crate::px(0.) - target.distance).min(target.distance),
+        };
+        Ok(instance.scroll_children(target.node, target.viewport, delta, false, state)? != delta)
     }
 
     pub(crate) fn focused_text_input_offset(

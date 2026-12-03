@@ -181,6 +181,124 @@ fn text_input_geometry_follows_the_submitted_frame_and_focus_session() -> Result
 }
 
 #[test]
+fn text_input_scroll_reveals_clipped_lines_in_submitted_frames() -> Result<()> {
+    use solor::style::WhiteSpace;
+    use solor::text::TextInputState;
+
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|cx| {
+            let multiline = cx.signal(TextInputState::new(
+                "first\nsecond\nthird\nfourth\nfifth\nsixth",
+            ));
+            let short = cx.signal(TextInputState::new("short"));
+            div()
+                .flex_row()
+                .child(
+                    div()
+                        .flex_col()
+                        .w(px(96.))
+                        .h(px(48.))
+                        .overflow_y_scroll()
+                        .text_input(multiline)
+                        .child(
+                            solor::text(multiline)
+                                .white_space(WhiteSpace::PreWrap)
+                                .line_height(px(16.))
+                                .flex_shrink(0.),
+                        )
+                        .child(div().min_h(px(128.))),
+                )
+                .child(
+                    div()
+                        .flex_col()
+                        .w(px(96.))
+                        .h(px(48.))
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .h(px(20.))
+                                .flex_shrink(0.)
+                                .text_input(short)
+                                .child(solor::text(short)),
+                        )
+                        .child(div().min_h(px(128.))),
+                )
+        }),
+    )?;
+    let extent = Size {
+        width: px(192.),
+        height: px(48.),
+    };
+    let present = |window: &mut CpuWindow| -> Result<()> {
+        window.frame(extent, RasterScale::ONE)?;
+        window.frame_submitted()
+    };
+    let focus = |window: &mut CpuWindow, x| -> Result<u64> {
+        let sample = PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Touch,
+            position: Origin {
+                x: px(x),
+                y: px(8.),
+            },
+            modifiers: Default::default(),
+        };
+        window.event(WindowEvent::Pointer(PointerInput::Down(
+            sample,
+            PointerButton::Primary,
+        )))?;
+        window.event(WindowEvent::Pointer(PointerInput::Up(
+            sample,
+            PointerButton::Primary,
+        )))?;
+        Ok(window.text_input_session().unwrap())
+    };
+    window.event(WindowEvent::KeyboardFocus(true))?;
+    present(&mut window)?;
+    let session = focus(&mut window, 8.)?;
+    let initial = window.text_input_scroll_bounds(session).unwrap();
+    assert!(!initial.above && initial.below);
+    assert!(!window.scroll_text_input(session, px(-20.))?);
+    let edge = Origin {
+        x: px(4.),
+        y: px(44.),
+    };
+    let initial_offset = window.text_input_offset(session, edge).unwrap();
+
+    assert!(window.scroll_text_input(session, px(32.))?);
+    window.frame(extent, RasterScale::ONE)?;
+    assert_eq!(window.text_input_scroll_bounds(session), Some(initial));
+    assert_eq!(
+        window.text_input_offset(session, edge),
+        Some(initial_offset)
+    );
+    window.frame_submitted()?;
+    assert!(window.text_input_offset(session, edge).unwrap() > initial_offset);
+    assert!(window.text_input_scroll_bounds(session).unwrap().above);
+
+    assert!(window.scroll_text_input(session, px(200.))?);
+    present(&mut window)?;
+    assert!(!window.text_input_scroll_bounds(session).unwrap().below);
+    assert!(!window.scroll_text_input(session, px(1.))?);
+    assert!(window.text_input_offset(session, edge).unwrap() > initial_offset);
+    assert!(window.scroll_text_input(session, px(-200.))?);
+    present(&mut window)?;
+    assert_eq!(window.text_input_scroll_bounds(session), Some(initial));
+    assert_eq!(
+        window.text_input_offset(session, edge),
+        Some(initial_offset)
+    );
+    let short = focus(&mut window, 100.)?;
+    assert_ne!(short, session);
+    assert!(!window.scroll_text_input(session, px(-10.))?);
+    let visible = window.text_input_scroll_bounds(short).unwrap();
+    assert!(!visible.above && !visible.below);
+    assert!(!window.scroll_text_input(short, px(10.))?);
+    Ok(())
+}
+
+#[test]
 fn rejected_resize_keeps_old_hit_geometry_until_retry_is_submitted() -> Result<()> {
     let clicks = Rc::new(Cell::new(0));
     let observed = clicks.clone();

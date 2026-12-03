@@ -55,6 +55,7 @@ internal object Bridge {
     @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
     @JvmStatic external fun imeHandles(session: Long): AndroidTextHandles?
     @JvmStatic external fun imeSelectAt(session: Long, x: Float, y: Float, operation: Int): Boolean
+    @JvmStatic external fun imeScroll(session: Long, y: Float): Boolean
     @JvmStatic external fun imeTextAction(session: Long, operation: Int): Boolean
     @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
     @JvmStatic external fun imeEdit(session: Long, operation: Int, text: String?, a: Int, b: Int): Boolean
@@ -152,13 +153,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val frame = Choreographer.FrameCallback { timestamp ->
         queued = false
         if (resumed && attached && !disposed) {
+            selectionHandles.beforeFrame(timestamp)
             val delay = Bridge.draw(timestamp)
             val updateSelection = imeSelectionDirty
             imeSelectionDirty = false
             syncIme(updateSelection = updateSelection)
             inputConnection?.updateCursorAnchor()
             selectionHandles.update()?.let { textEditMenu.update(it, selectionHandles.editorBounds()) }
-            if (delay == 0L) requestFrame()
+            if (delay == 0L || selectionHandles.needsScrollFrame()) requestFrame()
             else if (delay > 0L) handler.postDelayed(delayedFrame, delay)
         }
     }

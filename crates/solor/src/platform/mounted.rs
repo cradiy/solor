@@ -73,6 +73,23 @@ impl<R: ViewRenderer> UiWindow<R> {
         self.ui.focused_text_input_bounds(self.view)
     }
 
+    /// Returns visible bounds and clipped vertical edges of the presented editor.
+    pub fn text_input_scroll_bounds(&self, session: u64) -> Option<super::TextInputScrollBounds> {
+        if self.text_input_session() != Some(session) {
+            return None;
+        }
+        self.ui.focused_text_input_scroll_bounds(self.view)
+    }
+
+    /// Scrolls a layout viewport that clips the focused editor in this direction.
+    pub fn scroll_text_input(&mut self, session: u64, y: crate::Pixels) -> Result<bool> {
+        if self.text_input_session() != Some(session) || !y.get().is_finite() || y == crate::px(0.)
+        {
+            return Ok(false);
+        }
+        self.ui.scroll_focused_text_input(self.view, y)
+    }
+
     /// Returns the matching editor's selection geometry from its last submitted frame.
     pub fn text_input_selection_bounds(
         &self,

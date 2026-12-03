@@ -20,6 +20,8 @@ internal class AndroidTextHandles(
     val direction: Int,
     val hasText: Boolean,
     val allSelected: Boolean,
+    val scrollAbove: Boolean,
+    val scrollBelow: Boolean,
     val anchor: FloatArray?,
     val head: FloatArray?,
     val editor: FloatArray?,
@@ -40,6 +42,8 @@ internal class TextSelectionHandles(private val view: SolorView) {
     private val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
     private var session = 0L
     private var editor: RectF? = null
+    private var scrollAbove = false
+    private var scrollBelow = false
     private var magnifier: Magnifier? = null
     private var magnifierX = 0f
     private var magnifierY = 0f
@@ -51,6 +55,16 @@ internal class TextSelectionHandles(private val view: SolorView) {
     fun isOpen() = session != 0L
 
     fun editorBounds(): RectF? = editor
+
+    private fun movingHandle() = when {
+        anchor.magnifying -> anchor
+        head.magnifying -> head
+        else -> null
+    }
+
+    fun beforeFrame(time: Long) { movingHandle()?.scrollFrame(time) }
+
+    fun needsScrollFrame() = movingHandle()?.scrolling == true
 
     private fun updateDragging() {
         val dragging = anchor.dragging || head.dragging
@@ -74,7 +88,7 @@ internal class TextSelectionHandles(private val view: SolorView) {
         if (session == 0L) return null
         val state = Bridge.imeHandles(session) ?: return null
         val bounds = state.editor?.let { (left, top, right, bottom) -> RectF(left, top, right, bottom) }
-        if (bounds == null || !view.getLocalVisibleRect(visible) ||
+        if (bounds == null || bounds.isEmpty || !view.getLocalVisibleRect(visible) ||
             !bounds.intersect(visible.left.toFloat(), visible.top.toFloat(), visible.right.toFloat(), visible.bottom.toFloat())) {
             editor = null
             anchor.hide()
@@ -82,6 +96,8 @@ internal class TextSelectionHandles(private val view: SolorView) {
             return state
         }
         editor = bounds
+        scrollAbove = state.scrollAbove
+        scrollBelow = state.scrollBelow
         view.getLocationInWindow(location)
         val a = state.anchor
         val h = state.head
@@ -95,6 +111,7 @@ internal class TextSelectionHandles(private val view: SolorView) {
             head.magnifying -> h
             else -> null
         }, bounds)
+        movingHandle()?.afterScroll()
         return state
     }
 
@@ -141,6 +158,12 @@ internal class TextSelectionHandles(private val view: SolorView) {
         private var downY = 0f
         private var pointerOffsetX = 0f
         private var pointerOffsetY = 0f
+        private var pointerX = 0f
+        private var pointerY = 0f
+        var scrolling = false
+            private set
+        private var scrollTime = 0L
+        private var scrollPending = false
         private var placedX = 0
         private var placedY = 0
 
@@ -193,6 +216,7 @@ internal class TextSelectionHandles(private val view: SolorView) {
         fun hide() {
             if (dragging) {
                 dragging = false
+                stopScrolling()
                 updateDragging()
             }
             rect = null
@@ -223,8 +247,10 @@ internal class TextSelectionHandles(private val view: SolorView) {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragging) {
-                        if (moved || passedTouchSlop(event)) move(event)
-                        else if (insertion) view.openTextEditMenu(session)
+                        if (moved || passedTouchSlop(event)) {
+                            recordPointer(event)
+                            selectAtPointer()
+                        } else if (insertion) view.openTextEditMenu(session)
                     }
                     stopDrag()
                 }
@@ -239,15 +265,68 @@ internal class TextSelectionHandles(private val view: SolorView) {
         private fun stopDrag() {
             if (!dragging) return
             dragging = false
+            stopScrolling()
             updateDragging()
             view.requestFrame()
         }
 
         private fun move(event: MotionEvent) {
+            recordPointer(event)
+            if (!scrollPending) selectAtPointer()
+            val atEdge = scrollVelocity() != 0f
+            if (atEdge && !scrolling) {
+                scrolling = true
+                view.requestFrame()
+            } else if (!atEdge) {
+                scrolling = false
+                scrollTime = 0L
+            }
+        }
+
+        private fun recordPointer(event: MotionEvent) {
+            pointerX = event.rawX + pointerOffsetX
+            pointerY = event.rawY + pointerOffsetY
+        }
+
+        private fun selectAtPointer() {
             val bounds = editor ?: return
-            val x = (event.rawX + pointerOffsetX).coerceIn(bounds.left, bounds.right)
-            val y = (event.rawY + pointerOffsetY).coerceIn(bounds.top, bounds.bottom)
+            val x = pointerX.coerceIn(bounds.left, bounds.right)
+            val inset = minOf(0.5f, bounds.height() / 2)
+            val y = pointerY.coerceIn(bounds.top + inset, bounds.bottom - inset)
             if (Bridge.imeSelectAt(session, x, y, if (insertion) INSERTION else endpoint)) view.selectionChanged()
+        }
+
+        private fun scrollVelocity(): Float {
+            val bounds = editor ?: return 0f
+            val density = view.resources.displayMetrics.density
+            val edge = minOf(24f * density, bounds.height() / 4)
+            if (edge <= 0f) return 0f
+            val up = if (scrollAbove) ((bounds.top + edge - pointerY) / edge).coerceIn(0f, 1f) else 0f
+            val down = if (scrollBelow) ((pointerY - bounds.bottom + edge) / edge).coerceIn(0f, 1f) else 0f
+            return (down - up) * 480f * density
+        }
+
+        fun scrollFrame(time: Long) {
+            if (!scrolling || scrollPending) return
+            val previous = scrollTime
+            scrollTime = time
+            if (previous == 0L) return
+            val elapsed = ((time - previous) / 1_000_000_000f).coerceIn(0f, .05f)
+            val distance = scrollVelocity() * elapsed
+            if (distance == 0f || !Bridge.imeScroll(session, distance)) stopScrolling()
+            else scrollPending = true
+        }
+
+        fun afterScroll() {
+            if (!scrollPending) return
+            scrollPending = false
+            selectAtPointer()
+        }
+
+        private fun stopScrolling() {
+            scrolling = false
+            scrollTime = 0L
+            scrollPending = false
         }
     }
 }
