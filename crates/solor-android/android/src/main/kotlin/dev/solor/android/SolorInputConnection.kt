@@ -27,6 +27,8 @@ internal class AndroidImeEditor(
     val action: Int,
     private val decimal: Boolean,
     private val signed: Boolean,
+    val surroundingText: String?,
+    val surroundingOffset: Int,
 ) {
     val inputType: Int
         get() = when (purpose) {
@@ -66,8 +68,10 @@ internal class AndroidImeAnchor(
 internal class SolorInputConnection(
     private val view: SolorView,
     private val session: Long,
-    private val editor: AndroidImeEditor,
+    editor: AndroidImeEditor,
 ) : BaseInputConnection(view, true) {
+    private val action = editor.action
+    private val imeAction = editor.imeAction
     private var closed = false
     private var batches = 0
     private var extractedToken: Int? = null
@@ -214,10 +218,10 @@ internal class SolorInputConnection(
     override fun sendKeyEvent(event: KeyEvent): Boolean = current() && view.dispatchKeyEvent(event)
 
     override fun performEditorAction(actionCode: Int): Boolean {
-        val expected = editor.imeAction
+        val expected = imeAction
         if (!current() || expected == EditorInfo.IME_ACTION_NONE ||
             (actionCode != expected && actionCode != EditorInfo.IME_ACTION_UNSPECIFIED)) return false
-        val handled = Bridge.imePerformEditorAction(session, editor.action)
+        val handled = Bridge.imePerformEditorAction(session, action)
         view.imeChanged()
         if (handled && expected == EditorInfo.IME_ACTION_DONE && current()) {
             view.windowToken?.let { view.inputManager().hideSoftInputFromWindow(it, 0) }

@@ -151,16 +151,35 @@ impl<'a> Editor<'a> {
     }
 
     pub(super) fn surrounding(&self, before: usize, after: usize) -> (String, [usize; 2], usize) {
+        let range = self.surrounding_range(before, after);
+        let offsets = [self.selection.anchor, self.selection.head]
+            .map(|byte| self.utf16_in(range.start..byte));
+        let offset = self.utf16_in(0..range.start);
+        (self.parts(range).concat(), offsets, offset)
+    }
+
+    pub(super) fn initial_context(
+        &self,
+        include_text: bool,
+    ) -> ([usize; 2], Option<(String, usize)>) {
+        // EditorInfo retains at most 2048 UTF-16 units in its initial snapshot.
+        // Give Android enough text on either side for its own trimming policy.
+        const EDITOR_INFO_TEXT_LENGTH: usize = 2048;
+        let selection = self.selection();
+        let [anchor, head] = selection;
+        let text = (include_text && anchor.abs_diff(head) <= EDITOR_INFO_TEXT_LENGTH).then(|| {
+            let range = self.surrounding_range(EDITOR_INFO_TEXT_LENGTH, EDITOR_INFO_TEXT_LENGTH);
+            let before = self.utf16_in(range.start..self.selection.range().start);
+            (self.parts(range).concat(), anchor.min(head) - before)
+        });
+        (selection, text)
+    }
+
+    fn surrounding_range(&self, before: usize, after: usize) -> Range<usize> {
         let selection = self.selection.range();
         let start = selection.start - self.surrounding_span(selection.start, before, true, false);
         let end = selection.end + self.surrounding_span(selection.end, after, false, false);
-        let offsets =
-            [self.selection.anchor, self.selection.head].map(|byte| self.utf16_in(start..byte));
-        (
-            self.parts(start..end).concat(),
-            offsets,
-            self.utf16_in(0..start),
-        )
+        start..end
     }
 
     fn parts(&self, range: Range<usize>) -> [&'a str; 3] {

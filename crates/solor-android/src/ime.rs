@@ -24,7 +24,7 @@ pub(super) fn methods() -> [NativeMethod; 13] {
         bridge::method("imeSelection", "(J)[I", selection as *mut c_void),
         bridge::method(
             "imeEditor",
-            "(J)Ldev/solor/android/AndroidImeEditor;",
+            "(JZ)Ldev/solor/android/AndroidImeEditor;",
             editor_info as *mut c_void,
         ),
         bridge::method(
@@ -127,7 +127,12 @@ extern "system" fn selection(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -
     })
 }
 
-extern "system" fn editor_info(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> jobject {
+extern "system" fn editor_info(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    token: jlong,
+    include_text: jboolean,
+) -> jobject {
     bridge::call(&mut env, |env| {
         let object = with_window(|ui| {
             let action = ui
@@ -143,10 +148,19 @@ extern "system" fn editor_info(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong)
             let Some(state) = ui.text_input_state(token as u64)? else {
                 return Ok(JObject::null());
             };
-            let [anchor, head] = ime_edit::Editor::new(state).selection();
+            let ([anchor, head], surrounding) =
+                ime_edit::Editor::new(state).initial_context(include_text != JNI_FALSE);
+            let (text, offset) = if let Some((text, offset)) = surrounding {
+                (
+                    JObject::from(env.new_string(text)?),
+                    jint::try_from(offset)?,
+                )
+            } else {
+                (JObject::null(), 0)
+            };
             Ok(env.new_object(
                 "dev/solor/android/AndroidImeEditor",
-                "(IIIIZZ)V",
+                "(IIIIZZLjava/lang/String;I)V",
                 &[
                     JValue::Int(jint::try_from(anchor)?),
                     JValue::Int(jint::try_from(head)?),
@@ -154,6 +168,8 @@ extern "system" fn editor_info(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong)
                     JValue::Int(action),
                     JValue::Bool(decimal.into()),
                     JValue::Bool(signed.into()),
+                    JValue::Object(&text),
+                    JValue::Int(offset),
                 ],
             )?)
         })?;

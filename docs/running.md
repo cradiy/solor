@@ -108,6 +108,10 @@ desktop windows, including key releases, modifiers, and held-key repeat.
 Tapping a focused text input opens the system keyboard. The Android input
 connection edits the same `TextInputState` used on desktop, including
 composition, text selection, surrounding text, and Unicode-aware deletion.
+On API 30 and newer, new connections give Android an initial snapshot of the
+text around the selection. Android trims this snapshot for the input method.
+Selections larger than Android's snapshot capacity remain available through
+the regular input connection queries.
 On API 34 and newer, the input method can replace a specified range with a
 suggestion. A successful replacement finishes composition and applies the
 requested cursor position in the same edit.

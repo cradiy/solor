@@ -51,7 +51,7 @@ internal object Bridge {
     @JvmStatic external fun imeSession(): Long
     @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
     @JvmStatic external fun imeSelection(session: Long): IntArray?
-    @JvmStatic external fun imeEditor(session: Long): AndroidImeEditor?
+    @JvmStatic external fun imeEditor(session: Long, includeText: Boolean): AndroidImeEditor?
     @JvmStatic external fun imePerformEditorAction(session: Long, action: Int): Boolean
     @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
     @JvmStatic external fun imeHandles(session: Long): AndroidTextHandles?
@@ -453,11 +453,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
         if (!onCheckIsTextEditor()) return null
-        val editor = Bridge.imeEditor(imeSession) ?: return null
+        val editor = Bridge.imeEditor(imeSession, Build.VERSION.SDK_INT >= 30) ?: return null
         info.inputType = editor.inputType
         info.imeOptions = editor.imeOptions
         info.initialSelStart = editor.anchor
         info.initialSelEnd = editor.head
+        if (Build.VERSION.SDK_INT >= 30) {
+            editor.surroundingText?.let { info.setInitialSurroundingSubText(it, editor.surroundingOffset) }
+        }
         inputConnection?.invalidate()
         return SolorInputConnection(this, imeSession, editor).also { inputConnection = it }
     }

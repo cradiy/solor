@@ -35,6 +35,47 @@ fn utf16_context_and_deletion_keep_surrogate_pairs_intact() -> Result<()> {
 }
 
 #[test]
+fn initial_context_keeps_a_reversed_preedit_selection_and_utf16_document_offset() -> Result<()> {
+    let before = "x".repeat(2047);
+    let after = "y".repeat(2047);
+    let prefix = format!("start😀{before}");
+    let mut state = TextInputState::new(format!("{prefix}old{after}😀end"));
+    state.select(TextSelection {
+        anchor: prefix.len(),
+        head: prefix.len() + 3,
+    })?;
+    state.set_preedit(
+        "拼😀",
+        Some(TextSelection {
+            anchor: "拼😀".len(),
+            head: 0,
+        }),
+    )?;
+
+    let editor = Editor::new(&state);
+    assert_eq!(
+        editor.initial_context(true),
+        ([2057, 2054], Some((format!("{before}拼😀{after}"), 7)))
+    );
+    assert_eq!(editor.initial_context(false), ([2057, 2054], None));
+    Ok(())
+}
+
+#[test]
+fn selections_larger_than_the_android_initial_snapshot_are_still_queryable() -> Result<()> {
+    let selected = "😀".repeat(1025);
+    let mut state = TextInputState::new(format!("a{selected}b"));
+    state.select(TextSelection {
+        anchor: 1 + selected.len(),
+        head: 1,
+    })?;
+    let editor = Editor::new(&state);
+    assert_eq!(editor.initial_context(true), ([2051, 1], None));
+    assert_eq!(editor.surrounding(0, 0), (selected, [2050, 0], 1));
+    Ok(())
+}
+
+#[test]
 fn composition_keeps_its_replacement_when_selection_is_outside() -> Result<()> {
     let mut state = TextInputState::new("a😀b");
     assert!(select(&mut state, 3, 1)?);
