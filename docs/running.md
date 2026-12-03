@@ -122,6 +122,8 @@ Back dismisses an open menu. On API 29 and newer, dragging a handle shows
 Android's magnifier at the moving endpoint while it is visible.
 Dragging a handle to a vertical scroll viewport edge reveals clipped lines of
 the same editor and moves the selected endpoint as they come into view.
+Dragging to a horizontal edge of a clipped input styled with `WhiteSpace::Pre`
+reveals more text while the opposite selection endpoint stays fixed.
 On API 29 and newer it reads the device's system font catalog. On API 31 and
 newer the default sans-serif face comes from Android's text shaper. Earlier
 versions resolve the default from the legacy system font configuration when

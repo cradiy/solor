@@ -494,19 +494,43 @@ impl Ui {
     pub(crate) fn scroll_focused_text_input(
         &mut self,
         view: ViewId,
-        y: crate::Pixels,
+        delta: ScrollDelta,
     ) -> Result<bool> {
         let (instance, state) = self.instance_and_state(view)?;
-        let target = instance.effective_focus().and_then(|focus| {
-            let scroll = instance.pointer.frame.as_ref()?.text_input_scroll(focus)?;
-            if y < crate::px(0.) {
-                scroll.above
-            } else {
-                scroll.below
-            }
-        });
-        let Some(target) = target else {
+        let Some(scroll) = instance
+            .effective_focus()
+            .and_then(|focus| instance.pointer.frame.as_ref()?.text_input_scroll(focus))
+        else {
             return Ok(false);
+        };
+        let mut moved = false;
+        if delta.x != crate::px(0.)
+            && let Some((label, presented)) = scroll.horizontal
+            && let Some(source) = instance.text_input_signal()
+            && let Ok(body) = instance
+                .scene
+                .body::<crate::styled_body::StyledBody<crate::text::Text>>(label)
+        {
+            let input = state.read(source)?;
+            if input.preedit().is_none()
+                && body.content.scroll_input_horizontally(
+                    presented,
+                    input.label_position(),
+                    delta.x,
+                )
+            {
+                instance.repaints.borrow_mut().invalidate(label);
+                moved = true;
+            }
+        }
+        let y = delta.y;
+        let target = if y < crate::px(0.) {
+            scroll.above
+        } else {
+            scroll.below
+        };
+        let Some(target) = target.filter(|_| y != crate::px(0.)) else {
+            return Ok(moved);
         };
         if !instance
             .bodies
@@ -514,13 +538,16 @@ impl Ui {
             .is_some_and(|body| body.visible)
             || instance.scene.is_pending()
         {
-            return Ok(false);
+            return Ok(moved);
         }
         let delta = ScrollDelta {
             x: crate::px(0.),
             y: y.max(crate::px(0.) - target.distance).min(target.distance),
         };
-        Ok(instance.scroll_children(target.node, target.viewport, delta, false, state)? != delta)
+        Ok(
+            instance.scroll_children(target.node, target.viewport, delta, false, state)? != delta
+                || moved,
+        )
     }
 
     pub(crate) fn focused_text_input_offset(

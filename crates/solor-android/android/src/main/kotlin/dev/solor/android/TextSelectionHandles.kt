@@ -20,6 +20,8 @@ internal class AndroidTextHandles(
     val direction: Int,
     val hasText: Boolean,
     val allSelected: Boolean,
+    val scrollLeft: Boolean,
+    val scrollRight: Boolean,
     val scrollAbove: Boolean,
     val scrollBelow: Boolean,
     val anchor: FloatArray?,
@@ -42,6 +44,8 @@ internal class TextSelectionHandles(private val view: SolorView) {
     private val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
     private var session = 0L
     private var editor: RectF? = null
+    private var scrollLeft = false
+    private var scrollRight = false
     private var scrollAbove = false
     private var scrollBelow = false
     private var magnifier: Magnifier? = null
@@ -96,6 +100,8 @@ internal class TextSelectionHandles(private val view: SolorView) {
             return state
         }
         editor = bounds
+        scrollLeft = state.scrollLeft
+        scrollRight = state.scrollRight
         scrollAbove = state.scrollAbove
         scrollBelow = state.scrollBelow
         view.getLocationInWindow(location)
@@ -273,7 +279,7 @@ internal class TextSelectionHandles(private val view: SolorView) {
         private fun move(event: MotionEvent) {
             recordPointer(event)
             if (!scrollPending) selectAtPointer()
-            val atEdge = scrollVelocity() != 0f
+            val atEdge = horizontalVelocity() != 0f || verticalVelocity() != 0f
             if (atEdge && !scrolling) {
                 scrolling = true
                 view.requestFrame()
@@ -290,20 +296,30 @@ internal class TextSelectionHandles(private val view: SolorView) {
 
         private fun selectAtPointer() {
             val bounds = editor ?: return
-            val x = pointerX.coerceIn(bounds.left, bounds.right)
+            val insetX = minOf(0.5f, bounds.width() / 2)
+            val x = pointerX.coerceIn(bounds.left + insetX, bounds.right - insetX)
             val inset = minOf(0.5f, bounds.height() / 2)
             val y = pointerY.coerceIn(bounds.top + inset, bounds.bottom - inset)
             if (Bridge.imeSelectAt(session, x, y, if (insertion) INSERTION else endpoint)) view.selectionChanged()
         }
 
-        private fun scrollVelocity(): Float {
+        private fun horizontalVelocity(): Float {
             val bounds = editor ?: return 0f
+            return edgeVelocity(pointerX, bounds.left, bounds.right, scrollLeft, scrollRight)
+        }
+
+        private fun verticalVelocity(): Float {
+            val bounds = editor ?: return 0f
+            return edgeVelocity(pointerY, bounds.top, bounds.bottom, scrollAbove, scrollBelow)
+        }
+
+        private fun edgeVelocity(pointer: Float, start: Float, end: Float, before: Boolean, after: Boolean): Float {
             val density = view.resources.displayMetrics.density
-            val edge = minOf(24f * density, bounds.height() / 4)
+            val edge = minOf(24f * density, (end - start) / 4)
             if (edge <= 0f) return 0f
-            val up = if (scrollAbove) ((bounds.top + edge - pointerY) / edge).coerceIn(0f, 1f) else 0f
-            val down = if (scrollBelow) ((pointerY - bounds.bottom + edge) / edge).coerceIn(0f, 1f) else 0f
-            return (down - up) * 480f * density
+            val backward = if (before) ((start + edge - pointer) / edge).coerceIn(0f, 1f) else 0f
+            val forward = if (after) ((pointer - end + edge) / edge).coerceIn(0f, 1f) else 0f
+            return (forward - backward) * 480f * density
         }
 
         fun scrollFrame(time: Long) {
@@ -312,8 +328,9 @@ internal class TextSelectionHandles(private val view: SolorView) {
             scrollTime = time
             if (previous == 0L) return
             val elapsed = ((time - previous) / 1_000_000_000f).coerceIn(0f, .05f)
-            val distance = scrollVelocity() * elapsed
-            if (distance == 0f || !Bridge.imeScroll(session, distance)) stopScrolling()
+            val x = horizontalVelocity() * elapsed
+            val y = verticalVelocity() * elapsed
+            if ((x == 0f && y == 0f) || !Bridge.imeScroll(session, x, y)) stopScrolling()
             else scrollPending = true
         }
 

@@ -139,7 +139,7 @@ impl Paragraph {
 
 pub(crate) struct FrameCaret {
     label: NodeId,
-    byte: usize,
+    head: Option<usize>,
     anchor: Option<usize>,
     visible: bool,
     selected: Range<usize>,
@@ -149,17 +149,19 @@ pub(crate) struct FrameCaret {
 
 impl FrameCaret {
     pub(crate) fn new(label: NodeId, input: &TextInputState, selection_color: crate::Rgba) -> Self {
-        let (byte, visible) = input.label_caret();
+        let label_position = input.label_position();
         let selection = input.display_selection();
-        let anchor = selection.map_or(Some(byte), |s| s.anchor.checked_sub(s.head - byte));
-        let selected_anchor = anchor.unwrap_or(0);
+        let head = selection.map_or(label_position.reveal, |s| s.head);
+        let anchor = selection.map_or(head, |s| s.anchor);
+        let start = label_position.start;
         Self {
-            selected: byte.min(selected_anchor)..byte.max(selected_anchor),
+            selected: head.min(anchor).saturating_sub(start)
+                ..head.max(anchor).saturating_sub(start),
             selection_color,
             label,
-            byte,
-            anchor,
-            visible,
+            head: head.checked_sub(start),
+            anchor: anchor.checked_sub(start),
+            visible: selection.is_some(),
             bounds: TextSelectionBounds::default(),
         }
     }
@@ -250,10 +252,10 @@ impl FrameCaret {
                 CaretBounds::clipped(x, line, *origin, *size, clip.as_deref())
             })
         };
-        let caret = bounds_at(self.byte);
+        let caret = self.head.and_then(bounds_at);
         self.bounds = TextSelectionBounds {
             anchor: self.anchor.and_then(|anchor| {
-                if anchor == self.byte {
+                if Some(anchor) == self.head {
                     caret
                 } else {
                     bounds_at(anchor)
@@ -284,6 +286,9 @@ impl CaretBounds {
         size: Size,
         clip: Option<&crate::ContentClip>,
     ) -> Option<Self> {
+        if x > size.width.get() {
+            return None;
+        }
         let width = px(1.);
         let mut left = origin.x + px(x).max(px(0.)).min(size.width.saturating_sub(width));
         let mut top = origin.y + px(line.top);

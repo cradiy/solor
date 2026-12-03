@@ -11,6 +11,7 @@ use jni::{
 use solor::{
     layout::{Origin, Size},
     platform::WindowHandler,
+    pointer::ScrollDelta,
 };
 use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, ptr};
@@ -31,7 +32,7 @@ pub(super) fn methods() -> [NativeMethod; 10] {
             handles as *mut c_void,
         ),
         bridge::method("imeSelectAt", "(JFFI)Z", select_at as *mut c_void),
-        bridge::method("imeScroll", "(JF)Z", scroll as *mut c_void),
+        bridge::method("imeScroll", "(JFF)Z", scroll as *mut c_void),
         bridge::method("imeTextAction", "(JI)Z", text_action as *mut c_void),
         bridge::method(
             "imeContext",
@@ -238,11 +239,13 @@ extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> 
             Ok(env
                 .new_object(
                     "dev/solor/android/AndroidTextHandles",
-                    "(IZZZZ[F[F[F)V",
+                    "(IZZZZZZ[F[F[F)V",
                     &[
                         JValue::Int(direction),
                         JValue::Bool(has_text.into()),
                         JValue::Bool(all_selected.into()),
+                        JValue::Bool(scroll.is_some_and(|bounds| bounds.left).into()),
+                        JValue::Bool(scroll.is_some_and(|bounds| bounds.right).into()),
                         JValue::Bool(scroll.is_some_and(|bounds| bounds.above).into()),
                         JValue::Bool(scroll.is_some_and(|bounds| bounds.below).into()),
                         JValue::Object(&anchor),
@@ -255,7 +258,13 @@ extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> 
     })
 }
 
-extern "system" fn scroll(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong, y: jfloat) -> jboolean {
+extern "system" fn scroll(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    token: jlong,
+    x: jfloat,
+    y: jfloat,
+) -> jboolean {
     bridge::call(&mut env, |_| {
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session.as_mut().filter(|session| {
@@ -273,8 +282,15 @@ extern "system" fn scroll(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong, y: j
             {
                 return Ok(JNI_FALSE);
             }
+            let scale = session.scale.0 as f32;
             Ok(ui
-                .scroll_text_input(token, solor::px(y / session.scale.0 as f32))?
+                .scroll_text_input(
+                    token,
+                    ScrollDelta {
+                        x: solor::px(x / scale),
+                        y: solor::px(y / scale),
+                    },
+                )?
                 .into())
         })
     })
@@ -315,6 +331,7 @@ extern "system" fn select_at(
             };
             let token = token as u64;
             let word = matches!(mode, TouchSelection::Word);
+            let reveal_anchor = matches!(mode, TouchSelection::Anchor);
             if word && !ui.focused_text_input_hit(position) {
                 return Ok(JNI_FALSE);
             }
@@ -334,7 +351,11 @@ extern "system" fn select_at(
             }
             Ok(ui
                 .edit_text_input(token, |state| {
-                    state.select(selection)?;
+                    if reveal_anchor {
+                        state.select_revealing_anchor(selection)?;
+                    } else {
+                        state.select(selection)?;
+                    }
                     Ok(true)
                 })?
                 .into())

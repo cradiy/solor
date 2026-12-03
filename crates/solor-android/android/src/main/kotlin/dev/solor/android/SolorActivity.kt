@@ -55,7 +55,7 @@ internal object Bridge {
     @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
     @JvmStatic external fun imeHandles(session: Long): AndroidTextHandles?
     @JvmStatic external fun imeSelectAt(session: Long, x: Float, y: Float, operation: Int): Boolean
-    @JvmStatic external fun imeScroll(session: Long, y: Float): Boolean
+    @JvmStatic external fun imeScroll(session: Long, x: Float, y: Float): Boolean
     @JvmStatic external fun imeTextAction(session: Long, operation: Int): Boolean
     @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
     @JvmStatic external fun imeEdit(session: Long, operation: Int, text: String?, a: Int, b: Int): Boolean

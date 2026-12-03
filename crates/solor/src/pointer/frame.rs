@@ -11,7 +11,7 @@ use crate::{
     layout::{Origin, Size},
     platform::{SurfaceRect, TextInputScrollBounds},
     styled_body::{ContentInsets, StyledBody},
-    text::Text,
+    text::{InputHorizontalScroll, Text},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -70,6 +70,7 @@ struct Field {
 
 pub(super) struct TextInputScroll {
     pub(super) bounds: TextInputScrollBounds,
+    pub(super) horizontal: Option<(NodeId, InputHorizontalScroll)>,
     pub(super) above: Option<TextInputScrollTarget>,
     pub(super) below: Option<TextInputScrollTarget>,
 }
@@ -84,6 +85,7 @@ struct TextHit {
     paragraph: Rc<crate::text::Paragraph>,
     origin: Origin,
     start: Option<usize>,
+    horizontal: Option<InputHorizontalScroll>,
 }
 
 impl TextHit {
@@ -263,15 +265,34 @@ impl PointerFrame {
     pub(super) fn text_input_scroll(&self, owner: NodeId) -> Option<TextInputScroll> {
         let field = self.geometry.fields.get(&owner)?;
         let entry = &self.geometry.entries[field.entry];
-        let clip = self.geometry.clips[entry.clips].content.as_deref()?;
-        let y = clip.y.as_ref()?;
+        let clip = self.geometry.clips[entry.clips].content.as_deref();
+        let y = clip.and_then(|clip| clip.y.as_ref());
+        let x = clip.and_then(|clip| clip.x.as_ref());
+        let horizontal = self
+            .text_hits
+            .as_ref()
+            .and_then(|hits| hits.get(&owner))
+            .and_then(|hit| {
+                hit.horizontal
+                    .map(|scroll| (hit.origin.x + scroll.offset, scroll))
+            });
+        if y.is_none() && x.is_none() && horizontal.is_none() {
+            return None;
+        }
         let editor = self.bounds(owner)?;
-        let top = editor.origin.y.max(y.start);
-        let bottom = (editor.origin.y + editor.size.height).min(y.end);
+        let (mut top, mut bottom) = (editor.origin.y, editor.origin.y + editor.size.height);
+        if let Some(y) = y {
+            top = top.max(y.start);
+            bottom = bottom.min(y.end);
+        }
         let (mut left, mut right) = (editor.origin.x, editor.origin.x + editor.size.width);
-        if let Some(x) = &clip.x {
+        if let Some(x) = x {
             left = left.max(x.start);
             right = right.min(x.end);
+        }
+        if let Some((viewport_x, scroll)) = horizontal {
+            left = left.max(viewport_x);
+            right = right.min(viewport_x + scroll.width);
         }
         let bounds = SurfaceRect::new(
             left,
@@ -283,18 +304,20 @@ impl PointerFrame {
             return Some(TextInputScroll {
                 bounds: TextInputScrollBounds {
                     bounds,
+                    left: false,
+                    right: false,
                     above: false,
                     below: false,
                 },
                 above: None,
                 below: None,
+                horizontal: None,
             });
         }
         let mut above = None;
         let mut below = None;
-        let scroll = entry
-            .recipients
-            .scroll
+        let scroll = y
+            .and(entry.recipients.scroll)
             .map(|key| entry.node.in_same_tree(key));
         for node in std::iter::successors(scroll, |node| self.scroll_parent(*node)) {
             let Some(viewport) = self
@@ -323,11 +346,14 @@ impl PointerFrame {
         Some(TextInputScroll {
             bounds: TextInputScrollBounds {
                 bounds,
+                left: horizontal.is_some_and(|(_, scroll)| scroll.offset > crate::px(0.)),
+                right: horizontal.is_some_and(|(_, scroll)| scroll.offset < scroll.limit),
                 above: above.is_some(),
                 below: below.is_some(),
             },
             above,
             below,
+            horizontal: horizontal.map(|(_, scroll)| (field.label, scroll)),
         })
     }
 
@@ -402,22 +428,24 @@ impl Ui {
                 .content
                 .resolve(crate::layout::Query::Exact(size.width))?;
             let input = state.read(field.source)?;
-            let (caret, _) = input.label_caret();
-            let scroll = body.content.scroll_for_caret(&paragraph, size.width, caret);
+            let position = input.label_position();
+            let horizontal = body
+                .content
+                .scroll_for_caret(&paragraph, size.width, position);
             let mut origin = field
                 .origin
                 .checked_add(body.origin())
                 .context("invalid text origin")?;
-            origin.x = origin.x - scroll;
+            if let Some(scroll) = horizontal {
+                origin.x = origin.x - scroll.offset;
+            }
             hits.insert(
                 owner,
                 TextHit {
                     paragraph,
                     origin,
-                    start: input
-                        .preedit()
-                        .is_none()
-                        .then(|| input.selection().head - caret),
+                    start: input.preedit().is_none().then_some(position.start),
+                    horizontal,
                 },
             );
         }

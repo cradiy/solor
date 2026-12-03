@@ -67,6 +67,13 @@ pub struct TextInputState {
     selection: TextSelection,
     preedit: Option<Preedit>,
     display_selection: Option<TextSelection>,
+    reveal_anchor: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InputLabelPosition {
+    pub(crate) start: usize,
+    pub(crate) reveal: usize,
 }
 
 impl TextInputState {
@@ -104,12 +111,14 @@ impl TextInputState {
             _ => self.destination(movement),
         };
         self.selection = TextSelection::caret(offset);
+        self.reveal_anchor = false;
     }
 
     /// Moves the head of the selection while keeping its anchor fixed.
     pub fn extend_selection(&mut self, movement: CaretMove) {
         if self.preedit.is_none() {
             self.selection.head = self.destination(movement);
+            self.reveal_anchor = false;
         }
     }
 
@@ -179,32 +188,39 @@ impl TextInputState {
         self.commit("");
     }
 
-    fn label_window(&self, segments: [&str; 3]) -> (usize, usize) {
-        let caret = self
+    fn label_window(&self, segments: [&str; 3]) -> (InputLabelPosition, usize) {
+        let reveal = self
             .display_selection()
-            .map_or(segments[0].len() + segments[1].len(), |s| s.head);
+            .map_or(segments[0].len() + segments[1].len(), |s| {
+                if self.reveal_anchor { s.anchor } else { s.head }
+            });
         let total = segments.iter().map(|s| s.len()).sum::<usize>();
-        let start = caret
+        let mut start = reveal
             .saturating_sub(super::MAX_TEXT_BYTES / 2)
             .min(total.saturating_sub(super::MAX_TEXT_BYTES));
-        (start, caret)
-    }
-
-    pub(crate) fn label_caret(&self) -> (usize, bool) {
-        let segments = self.display_segments();
-        let (mut start, caret) = self.label_window(segments);
+        let end = start.saturating_add(super::MAX_TEXT_BYTES);
         let mut skipped = 0;
         for segment in segments {
             skipped += segment.ceil_char_boundary(start.min(segment.len()));
             start = start.saturating_sub(segment.len());
         }
-        (caret - skipped, self.display_selection().is_some())
+        (
+            InputLabelPosition {
+                start: skipped,
+                reveal,
+            },
+            end,
+        )
+    }
+
+    pub(crate) fn label_position(&self) -> InputLabelPosition {
+        self.label_window(self.display_segments()).0
     }
 
     pub(crate) fn label_content(&self) -> crate::SharedString {
         let segments = self.display_segments();
-        let (start, _) = self.label_window(segments);
-        let end = start.saturating_add(super::MAX_TEXT_BYTES);
+        let (position, end) = self.label_window(segments);
+        let start = position.start;
         let mut pos = 0;
         let slices = segments.map(|s| {
             let from = s.ceil_char_boundary(start.saturating_sub(pos).min(s.len()));
@@ -226,6 +242,7 @@ impl TextInputState {
             text,
             preedit: None,
             display_selection: None,
+            reveal_anchor: false,
         }
     }
 
@@ -251,6 +268,7 @@ impl TextInputState {
                 anchor: 0,
                 head: self.text.len(),
             };
+            self.reveal_anchor = false;
         }
     }
 
@@ -259,6 +277,13 @@ impl TextInputState {
         selection.validate(&self.text)?;
         self.selection = selection;
         self.cancel_preedit();
+        Ok(())
+    }
+
+    /// Selects a range and keeps its anchor in view when moving that endpoint.
+    pub fn select_revealing_anchor(&mut self, selection: TextSelection) -> Result<()> {
+        self.select(selection)?;
+        self.reveal_anchor = true;
         Ok(())
     }
 
@@ -321,12 +346,14 @@ impl TextInputState {
     pub(super) fn replace_preedit(&mut self, preedit: Preedit) {
         self.preedit = (!preedit.text.is_empty()).then_some(preedit);
         self.display_selection = None;
+        self.reveal_anchor = false;
     }
 
     /// Discards provisional input and reveals the original text and selection.
     pub fn cancel_preedit(&mut self) {
         self.preedit = None;
         self.display_selection = None;
+        self.reveal_anchor = false;
     }
 
     /// Replaces the committed selection, ends composition and places the caret after the insertion.

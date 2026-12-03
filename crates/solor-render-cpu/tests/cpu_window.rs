@@ -7,7 +7,7 @@ use solor::{
     Styled, Ui, component, div,
     layout::{Origin, Size},
     platform::{WindowEvent, WindowHandler},
-    pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+    pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     px,
     raster::RasterScale,
     rgb,
@@ -257,16 +257,20 @@ fn text_input_scroll_reveals_clipped_lines_in_submitted_frames() -> Result<()> {
     window.event(WindowEvent::KeyboardFocus(true))?;
     present(&mut window)?;
     let session = focus(&mut window, 8.)?;
+    let vertical = |y| ScrollDelta {
+        y: px(y),
+        ..Default::default()
+    };
     let initial = window.text_input_scroll_bounds(session).unwrap();
     assert!(!initial.above && initial.below);
-    assert!(!window.scroll_text_input(session, px(-20.))?);
+    assert!(!window.scroll_text_input(session, vertical(-20.))?);
     let edge = Origin {
         x: px(4.),
         y: px(44.),
     };
     let initial_offset = window.text_input_offset(session, edge).unwrap();
 
-    assert!(window.scroll_text_input(session, px(32.))?);
+    assert!(window.scroll_text_input(session, vertical(32.))?);
     window.frame(extent, RasterScale::ONE)?;
     assert_eq!(window.text_input_scroll_bounds(session), Some(initial));
     assert_eq!(
@@ -277,12 +281,12 @@ fn text_input_scroll_reveals_clipped_lines_in_submitted_frames() -> Result<()> {
     assert!(window.text_input_offset(session, edge).unwrap() > initial_offset);
     assert!(window.text_input_scroll_bounds(session).unwrap().above);
 
-    assert!(window.scroll_text_input(session, px(200.))?);
+    assert!(window.scroll_text_input(session, vertical(200.))?);
     present(&mut window)?;
     assert!(!window.text_input_scroll_bounds(session).unwrap().below);
-    assert!(!window.scroll_text_input(session, px(1.))?);
+    assert!(!window.scroll_text_input(session, vertical(1.))?);
     assert!(window.text_input_offset(session, edge).unwrap() > initial_offset);
-    assert!(window.scroll_text_input(session, px(-200.))?);
+    assert!(window.scroll_text_input(session, vertical(-200.))?);
     present(&mut window)?;
     assert_eq!(window.text_input_scroll_bounds(session), Some(initial));
     assert_eq!(
@@ -291,10 +295,146 @@ fn text_input_scroll_reveals_clipped_lines_in_submitted_frames() -> Result<()> {
     );
     let short = focus(&mut window, 100.)?;
     assert_ne!(short, session);
-    assert!(!window.scroll_text_input(session, px(-10.))?);
+    assert!(!window.scroll_text_input(session, vertical(-10.))?);
     let visible = window.text_input_scroll_bounds(short).unwrap();
     assert!(!visible.above && !visible.below);
-    assert!(!window.scroll_text_input(short, px(10.))?);
+    assert!(!window.scroll_text_input(short, vertical(10.))?);
+    Ok(())
+}
+
+#[test]
+fn horizontal_text_scroll_keeps_the_moving_anchor_across_render_windows() -> Result<()> {
+    use solor::style::{TextOverflow, WhiteSpace};
+    use solor::text::{CaretMove, MAX_TEXT_BYTES, TextInputState, TextSelection};
+
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|cx| {
+            let input = cx.signal(TextInputState::new("éø".repeat(MAX_TEXT_BYTES / 2)));
+            div().h(px(28.)).overflow_hidden().text_input(input).child(
+                solor::text(input)
+                    .white_space(WhiteSpace::Pre)
+                    .text_overflow(TextOverflow::Clip),
+            )
+        }),
+    )?;
+    let extent = Size {
+        width: px(112.),
+        height: px(28.),
+    };
+    let render = |window: &mut CpuWindow| -> Result<()> {
+        window.frame(extent, RasterScale::ONE)?;
+        window.frame_submitted()
+    };
+    window.event(WindowEvent::KeyboardFocus(true))?;
+    render(&mut window)?;
+    let sample = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Touch,
+        position: Origin {
+            x: px(12.),
+            y: px(8.),
+        },
+        modifiers: Default::default(),
+    };
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        sample,
+        PointerButton::Primary,
+    )))?;
+    window.event(WindowEvent::Pointer(PointerInput::Up(
+        sample,
+        PointerButton::Primary,
+    )))?;
+    let session = window.text_input_session().unwrap();
+    window.edit_text_input(session, |state| {
+        state.select_revealing_anchor(TextSelection {
+            anchor: 0,
+            head: 64,
+        })?;
+        Ok(true)
+    })?;
+    render(&mut window)?;
+    let geometry = window.text_input_selection_bounds(session).unwrap();
+    assert!(geometry.anchor.is_some() && geometry.head.is_none());
+    window.edit_text_input(session, |state| {
+        state.select_revealing_anchor(TextSelection {
+            anchor: MAX_TEXT_BYTES - 8,
+            head: 0,
+        })?;
+        Ok(true)
+    })?;
+    render(&mut window)?;
+    let geometry = window.text_input_selection_bounds(session).unwrap();
+    assert!(geometry.anchor.is_some() && geometry.head.is_none());
+    let viewport = window.text_input_scroll_bounds(session).unwrap();
+    assert!(viewport.left && viewport.right);
+    let right = Origin {
+        x: viewport.bounds.origin.x + viewport.bounds.size.width - px(1.),
+        y: px(8.),
+    };
+    let scroll = |x| ScrollDelta {
+        x: px(x),
+        ..Default::default()
+    };
+    let mut offset = window.text_input_offset(session, right).unwrap();
+    let initial = offset;
+    for step in 0..8 {
+        assert!(window.scroll_text_input(session, scroll(32.))?);
+        let frame = window.frame(extent, RasterScale::ONE)?;
+        if step == 0 {
+            assert!(!frame.damage.is_empty());
+        }
+        assert_eq!(window.text_input_offset(session, right), Some(offset));
+        window.frame_submitted()?;
+        let next = window.text_input_offset(session, right).unwrap();
+        assert!(next > offset);
+        window.edit_text_input(session, |state| {
+            state.select_revealing_anchor(TextSelection {
+                anchor: next,
+                head: state.selection().head,
+            })?;
+            Ok(true)
+        })?;
+        // Apply the next edge tick before presenting the updated selection, as the Android host does.
+        offset = next;
+    }
+    render(&mut window)?;
+    assert!(offset > MAX_TEXT_BYTES && offset > initial);
+    assert_eq!(
+        window.text_input_state(session)?.unwrap().selection(),
+        TextSelection {
+            anchor: offset,
+            head: 0
+        }
+    );
+    assert!(
+        window
+            .text_input_selection_bounds(session)
+            .unwrap()
+            .anchor
+            .is_some()
+    );
+
+    window.edit_text_input(session, |state| {
+        state.move_caret(CaretMove::End);
+        Ok(true)
+    })?;
+    render(&mut window)?;
+    let end = window.text_input_state(session)?.unwrap().text().len();
+    assert_eq!(window.text_input_offset(session, right), Some(end));
+    assert!(!window.scroll_text_input(session, scroll(32.))?);
+    assert!(window.scroll_text_input(session, scroll(-32.))?);
+    render(&mut window)?;
+    assert!(window.text_input_offset(session, right).unwrap() < end);
+    window.frame(
+        Size {
+            width: px(96.),
+            ..extent
+        },
+        RasterScale::ONE,
+    )?;
+    window.frame_submitted()?;
+    assert!(window.caret_bounds().is_some());
     Ok(())
 }
 

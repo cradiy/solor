@@ -114,12 +114,11 @@ impl Element for Text {
     fn paint(&self, cx: &mut PaintContext) -> Result<()> {
         let paragraph = self.resolve(Query::Exact(cx.size.width))?;
         if let Some(input) = &self.input {
-            let (caret, _) = cx.state.read(input.source)?.label_caret();
-            let left = self.scroll_for_caret(&paragraph, cx.size.width, caret);
-            if left > px(0.) {
+            let position = cx.state.read(input.source)?.label_position();
+            if let Some(scroll) = self.scroll_for_caret(&paragraph, cx.size.width, position) {
                 return cx.with_clip(Origin::default(), cx.size, |cx| {
-                    cx.origin.x = cx.origin.x - left;
-                    cx.size.width += left;
+                    cx.origin.x = cx.origin.x - scroll.offset;
+                    cx.size.width += scroll.offset;
                     self.paint_paragraph(cx, paragraph)
                 });
             }
