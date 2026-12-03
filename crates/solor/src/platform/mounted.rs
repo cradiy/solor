@@ -231,6 +231,12 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
             .unwrap_or_default()
     }
 
+    fn text_input_multiline(&self) -> bool {
+        self.ui
+            .text_input_multiline(self.view)
+            .expect("mounted window view")
+    }
+
     fn poll_tasks(&mut self, waker: &std::task::Waker) -> Result<()> {
         self.ui.poll_tasks(waker)
     }

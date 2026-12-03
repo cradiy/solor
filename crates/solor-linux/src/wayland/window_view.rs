@@ -77,6 +77,7 @@ impl WindowView {
         fn pointer_cursor([&] self,id:PointerId)->Cursor;
         fn text_input_session([&] self)->Option<u64>;
         fn text_input_purpose([&] self)->TextInputPurpose;
+        fn text_input_multiline([&] self)->bool;
 
         fn caret_bounds([&] self)->Option<CaretBounds>;
         fn next_redraw([&] self)->Option<Instant>;

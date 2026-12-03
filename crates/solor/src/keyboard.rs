@@ -387,7 +387,8 @@ impl Ui {
 
     /// Delivers the transition to the focused element, then resolves bound actions on
     /// its focus path. An unconsumed Tab or Shift+Tab press moves focus through the view.
-    /// Returns true when a callback ran or Tab navigation found a focus target.
+    /// Enter inserts a line break in a multiline editor when available.
+    /// Returns true when a callback ran or a default action was performed.
     pub fn dispatch_key(&mut self, view: ViewId, event: &KeyEvent) -> Result<bool> {
         Ok(self.route_key(view, event, true)? != KeyDispatch::Ignored)
     }
@@ -477,6 +478,21 @@ impl Ui {
             return Ok(KeyDispatch::Consumed);
         }
         let mods = event.modifiers;
+        if event.state == KeyState::Down
+            && event.key == Key::Enter
+            && !mods.alt
+            && !mods.meta
+            && !mods.control
+            && let Some(input) = instance
+                .text_input_binding()
+                .filter(|input| input.multiline)
+        {
+            let state = self.state.get_mut();
+            if state.read(input.state)?.preedit().is_none() {
+                state.update_in_place(input.state, |editor| editor.commit("\n"))?;
+                return Ok(KeyDispatch::Consumed);
+            }
+        }
         if event.state == KeyState::Down
             && event.key == Key::Tab
             && !mods.alt

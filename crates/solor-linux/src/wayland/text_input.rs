@@ -160,6 +160,7 @@ impl SeatInput {
             ]
         });
         let input_purpose = window.view.text_input_purpose();
+        let multiline = window.view.text_input_multiline();
         let snapshot = Self::context(window);
         let context_changed = snapshot != self.surrounding;
         let position_changed = rectangle.is_some() && rectangle != self.rectangle;
@@ -190,7 +191,12 @@ impl SeatInput {
                 } => ContentPurpose::Digits,
                 TextInputPurpose::Number { .. } => ContentPurpose::Number,
             };
-            self.device.set_content_type(ContentHint::None, purpose);
+            let hint = if multiline {
+                ContentHint::Multiline
+            } else {
+                ContentHint::None
+            };
+            self.device.set_content_type(hint, purpose);
         }
         if enable || reset || context_changed {
             self.device.set_text_change_cause(cause);

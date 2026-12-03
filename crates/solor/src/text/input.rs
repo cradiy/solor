@@ -54,6 +54,7 @@ pub(crate) struct TextInputActionHandler {
 pub(crate) struct TextInputBinding {
     pub(crate) state: Signal<TextInputState>,
     pub(crate) purpose: TextInputPurpose,
+    pub(crate) multiline: bool,
 }
 
 /// Text edits delivered by the host to a view's focused input.
@@ -83,7 +84,7 @@ impl Instance {
         Some(handlers)
     }
 
-    fn text_input_binding(&self) -> Option<TextInputBinding> {
+    pub(crate) fn text_input_binding(&self) -> Option<TextInputBinding> {
         self.focused_text_input_handlers()?.text_input
     }
 
@@ -142,6 +143,14 @@ impl Ui {
             .instance(view)?
             .text_input_binding()
             .map(|input| input.purpose))
+    }
+
+    /// Returns whether the focused editor requests multiline text entry.
+    pub fn text_input_multiline(&self, view: ViewId) -> Result<bool> {
+        Ok(self
+            .instance(view)?
+            .text_input_binding()
+            .is_some_and(|input| input.multiline))
     }
 
     /// Returns the software keyboard action of the matching focus session.

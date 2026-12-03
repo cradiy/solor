@@ -14,6 +14,7 @@ pub(super) struct Ime {
     pub element: HtmlTextAreaElement,
     session: Option<u64>,
     input_mode: &'static str,
+    multiline: bool,
     composition: Option<u64>,
     anchor: Option<[f64; 3]>,
 }
@@ -45,6 +46,7 @@ impl Ime {
             element,
             session: None,
             input_mode: "text",
+            multiline: false,
             composition: None,
             anchor: None,
         })
@@ -168,8 +170,19 @@ impl State {
             self.ime.element.set_attribute("inputmode", input_mode)?;
             self.ime.input_mode = input_mode;
         }
+        let multiline = session.is_some() && self.mounted.text_input_multiline();
+        let multiline_changed = self.ime.multiline != multiline;
+        if multiline_changed {
+            if multiline {
+                self.ime.element.set_attribute("enterkeyhint", "enter")?;
+            } else {
+                self.ime.element.remove_attribute("enterkeyhint")?;
+            }
+            self.ime.multiline = multiline;
+        }
         self.ime.session = session;
-        let reset = self.ime.composition.take().is_some() || (previous.is_some() && mode_changed);
+        let reset = self.ime.composition.take().is_some()
+            || (previous.is_some() && (mode_changed || multiline_changed));
         self.ime.element.set_value("");
         Ok(if session.is_some() {
             Some(FocusRequest {
@@ -245,14 +258,16 @@ impl State {
         if self.ime.is_composing() || event.is_composing() {
             return Ok(());
         }
-        let text = event.data().unwrap_or_else(|| self.ime.element.value());
+        let text = match event.input_type().as_str() {
+            "insertText" | "insertReplacementText" => {
+                event.data().unwrap_or_else(|| self.ime.element.value())
+            }
+            "insertLineBreak" | "insertParagraph" if self.ime.multiline => "\n".into(),
+            _ => String::new(),
+        };
         self.ime.element.set_value("");
         if self.ime.session.is_some()
             && self.mounted.text_input_session() == self.ime.session
-            && matches!(
-                event.input_type().as_str(),
-                "insertText" | "insertReplacementText"
-            )
             && !text.is_empty()
             && self.edit_fits(&text)
         {

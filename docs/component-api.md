@@ -444,11 +444,18 @@ keyboard. Wayland sends the input purpose and requests the general numeric
 layout if either flag is set. Keyboard availability and exact keys depend on
 the platform. Applications handle validation of typed and pasted text.
 
+Use `multiline_text_input(state)` for an editor that accepts Enter as a line
+break. Key handlers and shortcuts run first, and active composition owns Enter.
+Android, Web, and Wayland request a newline key from their software keyboards.
+Use a label style that preserves line breaks, such as `WhiteSpace::Pre` or
+`WhiteSpace::PreWrap`.
+
 Use `on_text_input_action` on a bound editor to offer an action on the Android
 software keyboard. Supported actions are `Done`, `Go`, `Search`, `Send`, `Next`,
 and `Previous`. The callback can change focus with `Context::focus` and reads
-the value after any active composition has been committed. Handle physical
-Enter keys with the regular keyboard API.
+the value after any active composition has been committed. An explicit action
+asks Android to place that action on its keyboard. Physical Enter follows the
+regular keyboard API.
 
 ```rust
 use solor::text::{TextInputAction, TextInputState};

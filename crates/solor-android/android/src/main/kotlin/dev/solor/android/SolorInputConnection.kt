@@ -28,6 +28,7 @@ internal class AndroidImeEditor(
     val action: Int,
     private val decimal: Boolean,
     private val signed: Boolean,
+    private val multiline: Boolean,
     val surroundingText: String?,
     val surroundingOffset: Int,
     val textRevision: Long,
@@ -40,7 +41,7 @@ internal class AndroidImeEditor(
             4 -> InputType.TYPE_CLASS_NUMBER or
                 (if (decimal) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0) or
                 (if (signed) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
-            else -> InputType.TYPE_CLASS_TEXT
+            else -> InputType.TYPE_CLASS_TEXT or (if (multiline) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0)
         }
 
     val imeAction = when (action) {

@@ -146,6 +146,7 @@ extern "system" fn editor_info(
                 TextInputPurpose::Phone => (3, false, false),
                 TextInputPurpose::Number { decimal, signed } => (4, decimal, signed),
             };
+            let multiline = ui.text_input_multiline();
             let Some(state) = ui.text_input_state(token as u64)? else {
                 return Ok(JObject::null());
             };
@@ -161,7 +162,7 @@ extern "system" fn editor_info(
             };
             Ok(env.new_object(
                 "dev/solor/android/AndroidImeEditor",
-                "(IIIIZZLjava/lang/String;IJ)V",
+                "(IIIIZZZLjava/lang/String;IJ)V",
                 &[
                     JValue::Int(jint::try_from(anchor)?),
                     JValue::Int(jint::try_from(head)?),
@@ -169,6 +170,7 @@ extern "system" fn editor_info(
                     JValue::Int(action),
                     JValue::Bool(decimal.into()),
                     JValue::Bool(signed.into()),
+                    JValue::Bool(multiline.into()),
                     JValue::Object(&text),
                     JValue::Int(offset),
                     JValue::Long(state.text_revision().get() as jlong),

@@ -1639,13 +1639,31 @@ impl<E: Element> Node<E> {
 
     /// Binds a focused editor and requests a keyboard layout for its purpose.
     pub fn text_input_with_purpose(
-        mut self,
+        self,
         state: crate::Signal<crate::text::TextInputState>,
         purpose: crate::text::TextInputPurpose,
     ) -> Self {
+        self.bind_text_input(state, purpose, false)
+    }
+
+    /// Binds a multiline editor and allows Enter to insert a line break.
+    pub fn multiline_text_input(self, state: crate::Signal<crate::text::TextInputState>) -> Self {
+        self.bind_text_input(state, crate::text::TextInputPurpose::Text, true)
+    }
+
+    fn bind_text_input(
+        mut self,
+        state: crate::Signal<crate::text::TextInputState>,
+        purpose: crate::text::TextInputPurpose,
+        multiline: bool,
+    ) -> Self {
         self.handlers
             .get_or_insert_with(Default::default)
-            .text_input = Some(crate::text::TextInputBinding { state, purpose });
+            .text_input = Some(crate::text::TextInputBinding {
+            state,
+            purpose,
+            multiline,
+        });
         self.focusable()
     }
 

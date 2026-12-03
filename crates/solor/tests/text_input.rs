@@ -2,8 +2,65 @@
 use anyhow::Result;
 use solor::{
     Ui, component, div,
+    keyboard::{Key, KeyEvent, KeyState},
     text::{CaretMove, Preedit, TextInputEvent, TextInputPurpose, TextInputState, TextSelection},
 };
+
+#[test]
+fn multiline_enter_replaces_the_selection_after_key_handlers() -> Result<()> {
+    let mut ui = Ui::new();
+    let memo = ui.context().signal(TextInputState::new("a😀b"));
+    let single_line = ui.context().signal(TextInputState::new("Title"));
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(
+                div()
+                    .multiline_text_input(memo)
+                    .auto_focus()
+                    .on_key_down(|event, cx| {
+                        if event.key == Key::Enter && event.modifiers.shift {
+                            cx.prevent_default();
+                        }
+                        Ok(())
+                    }),
+            )
+            .child(div().text_input(single_line))
+    }))?;
+    let mut enter = KeyEvent {
+        key: Key::Enter,
+        state: KeyState::Down,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+
+    assert!(ui.text_input_multiline(view)?);
+    ui.context().update_in_place(memo, |editor| {
+        editor.select(TextSelection { anchor: 5, head: 1 })
+    })??;
+    enter.modifiers.shift = true;
+    ui.dispatch_key(view, &enter)?;
+    assert_eq!(ui.context().read(memo)?.text(), "a😀b");
+    enter.modifiers.shift = false;
+    assert!(ui.dispatch_key(view, &enter)?);
+    assert_eq!(ui.context().read(memo)?.text(), "a\nb");
+
+    ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "拼".into(),
+            selection: None,
+        }),
+    )?;
+    ui.dispatch_key(view, &enter)?;
+    assert_eq!(ui.context().read(memo)?.text(), "a\nb");
+    assert!(ui.context().read(memo)?.preedit().is_some());
+
+    ui.focus_next(view)?;
+    assert!(!ui.text_input_multiline(view)?);
+    assert!(!ui.dispatch_key(view, &enter)?);
+    assert_eq!(ui.context().read(single_line)?.text(), "Title");
+    Ok(())
+}
 
 #[test]
 fn word_navigation_preserves_unicode_boundaries_and_selection_direction() -> Result<()> {

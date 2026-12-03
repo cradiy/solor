@@ -660,6 +660,11 @@ pub trait WindowHandler<T: Presentation> {
         crate::text::TextInputPurpose::Text
     }
 
+    /// Returns whether the focused editor requests multiline text entry.
+    fn text_input_multiline(&self) -> bool {
+        false
+    }
+
     /// Returns the focused insertion point in logical window coordinates.
     fn caret_bounds(&self) -> Option<crate::text::CaretBounds> {
         None
