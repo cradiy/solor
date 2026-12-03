@@ -55,6 +55,7 @@ internal object Bridge {
     @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
     @JvmStatic external fun imeHandles(session: Long): AndroidTextHandles?
     @JvmStatic external fun imeSelectAt(session: Long, x: Float, y: Float, operation: Int): Boolean
+    @JvmStatic external fun imeTextAction(session: Long, operation: Int): Boolean
     @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
     @JvmStatic external fun imeEdit(session: Long, operation: Int, text: String?, a: Int, b: Int): Boolean
     @JvmStatic external fun back(): Boolean
@@ -110,6 +111,7 @@ open class SolorActivity : Activity() {
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
+        if (view.dismissTextEditMenu()) return
         if (!view.hasSession || Bridge.back()) super.onBackPressed()
     }
 }
@@ -125,6 +127,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private var imeSession = 0L
     private var inputConnection: SolorInputConnection? = null
     private val selectionHandles = TextSelectionHandles(this)
+    private val textEditMenu = TextEditMenu(this)
     private var imeSelectionDirty = false
     private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop
     private var tap = false
@@ -142,6 +145,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         longPressed = true
         cancelTouches()
         selectionHandles.open(imeSession)
+        openTextEditMenu(imeSession)
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         selectionChanged()
     }
@@ -153,7 +157,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             imeSelectionDirty = false
             syncIme(updateSelection = updateSelection)
             inputConnection?.updateCursorAnchor()
-            selectionHandles.update()
+            selectionHandles.update()?.let { textEditMenu.update(it, selectionHandles.editorBounds()) }
             if (delay == 0L) requestFrame()
             else if (delay > 0L) handler.postDelayed(delayedFrame, delay)
         }
@@ -196,7 +200,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun documentStore(): AndroidDocumentStore = AndroidDocumentStore(activity.applicationContext)
 
-    private val clipboard: ClipboardManager
+    internal val clipboard: ClipboardManager
         get() = checkNotNull(activity.getSystemService(ClipboardManager::class.java))
 
     fun readClipboard(): String? {
@@ -362,7 +366,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private fun forwardKey(event: KeyEvent): Boolean {
         if (!resumed || !attached || !hasWindowFocus() || !dispatchHardwareKey(event)) return false
-        selectionHandles.close()
+        closeTextEditing()
         syncIme(updateSelection = true)
         requestFrame()
         return true
@@ -376,8 +380,43 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         canAcceptIme() && inputConnection === connection
 
     internal fun imeChanged() {
-        selectionHandles.close()
+        closeTextEditing()
         selectionChanged()
+    }
+
+    internal fun closeTextEditing() {
+        textEditMenu.close()
+        selectionHandles.close()
+    }
+
+    internal fun dismissTextEditMenu(): Boolean {
+        if (!textEditMenu.isShowing()) return false
+        closeTextEditing()
+        return true
+    }
+
+    internal fun openTextEditMenu(session: Long) {
+        if (session != 0L && session == imeSession && canAcceptIme()) {
+            textEditMenu.open(session)
+            requestFrame()
+        }
+    }
+
+    internal fun textHandleDragging(dragging: Boolean) = textEditMenu.setDragging(dragging)
+
+    internal fun performTextAction(session: Long, item: Int): Boolean {
+        if (session == 0L || session != imeSession || !canAcceptIme()) return false
+        val operation = when (item) {
+            android.R.id.selectAll -> 0
+            android.R.id.copy -> 1
+            android.R.id.cut -> 2
+            android.R.id.paste, android.R.id.pasteAsPlainText -> 3
+            else -> return false
+        }
+        if (!Bridge.imeTextAction(session, operation)) return false
+        if (item != android.R.id.selectAll) closeTextEditing()
+        if (item != android.R.id.copy) selectionChanged()
+        return true
     }
 
     internal fun selectionChanged() {
@@ -389,7 +428,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         val next = if (canAcceptIme()) Bridge.imeSession() else 0L
         if (imeSession != next) {
             handler.removeCallbacks(longPress)
-            selectionHandles.close()
+            closeTextEditing()
             imeSession = next
             inputConnection?.invalidate()
             inputConnection = null
@@ -430,7 +469,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 tap = event.actionMasked == MotionEvent.ACTION_DOWN
                 if (tap) {
                     longPressed = false
-                    selectionHandles.close()
+                    closeTextEditing()
                     requestFocus()
                     tapX = event.getX(index)
                     tapY = event.getY(index)

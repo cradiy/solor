@@ -1,6 +1,82 @@
 use anyhow::Result;
-use solor::text::{TextInputState, TextSelection};
-use std::ops::Range;
+use solor::{
+    clipboard::Clipboard,
+    text::{TextInputState, TextSelection},
+};
+use std::{
+    ops::Range,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
+
+pub(super) enum TextAction {
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+}
+
+pub(super) enum TextActionEdit {
+    SelectAll,
+    ClipboardOnly,
+    Replace(String),
+}
+
+impl TextAction {
+    pub(super) fn prepare(
+        self,
+        state: &TextInputState,
+        clipboard: &Clipboard,
+    ) -> Result<Option<TextActionEdit>> {
+        match self {
+            Self::SelectAll => Ok(state
+                .display_segments()
+                .iter()
+                .any(|segment| !segment.is_empty())
+                .then_some(TextActionEdit::SelectAll)),
+            Self::Copy | Self::Cut => {
+                let editor = Editor::new(state);
+                let selection = editor.selection.range();
+                if selection.is_empty() {
+                    return Ok(None);
+                }
+                clipboard.write_text(editor.parts(selection).concat())?;
+                Ok(Some(if matches!(self, Self::Cut) {
+                    TextActionEdit::Replace(String::new())
+                } else {
+                    TextActionEdit::ClipboardOnly
+                }))
+            }
+            Self::Paste => {
+                let transfer = pin!(clipboard.read_text());
+                let Poll::Ready(text) = transfer.poll(&mut Context::from_waker(Waker::noop()))
+                else {
+                    anyhow::bail!("Android clipboard read did not complete synchronously");
+                };
+                Ok(text?
+                    .filter(|text| !text.is_empty())
+                    .map(TextActionEdit::Replace))
+            }
+        }
+    }
+}
+
+impl TextActionEdit {
+    pub(super) fn apply(self, state: &mut TextInputState) -> Result<bool> {
+        match self {
+            Self::SelectAll => {
+                finish(state)?;
+                state.select_all();
+            }
+            Self::Replace(text) => {
+                finish(state)?;
+                state.commit(&text);
+            }
+            Self::ClipboardOnly => return Ok(false),
+        }
+        Ok(true)
+    }
+}
 
 pub(super) enum TouchSelection {
     Word,

@@ -4,8 +4,16 @@
 mod ime_edit;
 
 use anyhow::Result;
-use ime_edit::{Editor, TouchSelection, delete, finish, mark_region, replace, select};
-use solor::text::{TextInputState, TextSelection};
+use ime_edit::{
+    Editor, TextAction, TextActionEdit, TouchSelection, delete, finish, mark_region, replace,
+    select,
+};
+use solor::{
+    Ui,
+    clipboard::{ClipboardRead, PlatformClipboard},
+    text::{TextInputState, TextSelection},
+};
+use std::{cell::RefCell, future::ready, rc::Rc};
 
 #[test]
 fn utf16_context_and_deletion_keep_surrogate_pairs_intact() -> Result<()> {
@@ -100,5 +108,85 @@ fn touch_selection_uses_unicode_segments_and_keeps_the_opposite_endpoint() -> Re
     assert_eq!(TouchSelection::Insertion.at(&state, 0), None);
     state.set_preedit("拼", None)?;
     assert_eq!(TouchSelection::Head.at(&state, 0), None);
+    Ok(())
+}
+
+#[derive(Default)]
+struct MemoryClipboard(RefCell<Option<String>>);
+
+impl PlatformClipboard for MemoryClipboard {
+    fn write_text(&self, text: String) -> Result<()> {
+        *self.0.borrow_mut() = Some(text);
+        Ok(())
+    }
+
+    fn read_text(&self, _max_bytes: Option<usize>) -> Result<ClipboardRead> {
+        Ok(Box::pin(ready(Ok(self.0.borrow().clone()))))
+    }
+}
+
+#[test]
+fn cut_preserves_the_selection_when_the_clipboard_rejects_the_write() -> Result<()> {
+    let mut ui = Ui::new();
+    let system = Rc::new(MemoryClipboard::default());
+    ui.set_clipboard(system.clone());
+    let clipboard = ui.clipboard();
+    let mut state = TextInputState::new("a😀b");
+    let selected = TextSelection { anchor: 5, head: 1 };
+    state.select(selected)?;
+
+    clipboard.set_text_limit(Some(3));
+    assert!(TextAction::Cut.prepare(&state, &clipboard).is_err());
+    assert!(system.0.borrow().is_none());
+    assert_eq!(state.selection(), selected);
+    assert_eq!(state.text(), "a😀b");
+
+    clipboard.set_text_limit(None);
+    assert!(matches!(
+        TextAction::Copy.prepare(&state, &clipboard)?,
+        Some(TextActionEdit::ClipboardOnly)
+    ));
+    assert_eq!(state.selection(), selected);
+    TextAction::Cut
+        .prepare(&state, &clipboard)?
+        .unwrap()
+        .apply(&mut state)?;
+    assert_eq!(system.0.borrow().as_deref(), Some("😀"));
+    assert_eq!(state.text(), "ab");
+    TextAction::Paste
+        .prepare(&state, &clipboard)?
+        .unwrap()
+        .apply(&mut state)?;
+    assert_eq!(state.text(), "a😀b");
+    assert_eq!(state.selection(), TextSelection::caret(5));
+    Ok(())
+}
+
+#[test]
+fn text_actions_use_the_visible_selection_during_composition() -> Result<()> {
+    let mut ui = Ui::new();
+    let system = Rc::new(MemoryClipboard::default());
+    ui.set_clipboard(system.clone());
+    let clipboard = ui.clipboard();
+    let mut state = TextInputState::new("a😀b");
+    state.select(TextSelection { anchor: 1, head: 5 })?;
+    state.set_preedit("拼音", Some(TextSelection { anchor: 0, head: 3 }))?;
+
+    TextAction::Cut
+        .prepare(&state, &clipboard)?
+        .unwrap()
+        .apply(&mut state)?;
+    assert_eq!(system.0.borrow().as_deref(), Some("拼"));
+    assert!(state.preedit().is_none());
+    assert_eq!(state.text(), "a音b");
+    assert_eq!(state.selection(), TextSelection::caret(1));
+
+    state.set_preedit("你", None)?;
+    TextAction::SelectAll
+        .prepare(&state, &clipboard)?
+        .unwrap()
+        .apply(&mut state)?;
+    assert_eq!(state.selected_text(), "a你音b");
+    assert!(state.preedit().is_none());
     Ok(())
 }

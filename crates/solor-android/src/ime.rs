@@ -1,6 +1,6 @@
 use crate::{
     SESSION, bridge,
-    ime_edit::{self, TouchSelection},
+    ime_edit::{self, TextAction, TextActionEdit, TouchSelection},
 };
 use anyhow::Result;
 use jni::{
@@ -15,7 +15,7 @@ use solor::{
 use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 8] {
+pub(super) fn methods() -> [NativeMethod; 9] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
@@ -31,6 +31,7 @@ pub(super) fn methods() -> [NativeMethod; 8] {
             handles as *mut c_void,
         ),
         bridge::method("imeSelectAt", "(JFFI)Z", select_at as *mut c_void),
+        bridge::method("imeTextAction", "(JI)Z", text_action as *mut c_void),
         bridge::method(
             "imeContext",
             "(JII)Ldev/solor/android/AndroidImeContext;",
@@ -201,6 +202,8 @@ extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> 
                 return Ok(ptr::null_mut());
             };
             let selection = state.selection();
+            let has_text = !state.text().is_empty();
+            let all_selected = has_text && selection.range().len() == state.text().len();
             let direction = match selection.anchor.cmp(&selection.head) {
                 std::cmp::Ordering::Less => 1,
                 std::cmp::Ordering::Equal => 0,
@@ -231,9 +234,11 @@ extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> 
             Ok(env
                 .new_object(
                     "dev/solor/android/AndroidTextHandles",
-                    "(I[F[F[F)V",
+                    "(IZZ[F[F[F)V",
                     &[
                         JValue::Int(direction),
+                        JValue::Bool(has_text.into()),
+                        JValue::Bool(all_selected.into()),
                         JValue::Object(&anchor),
                         JValue::Object(&head),
                         JValue::Object(&editor),
@@ -282,10 +287,12 @@ extern "system" fn select_at(
             if word && !ui.focused_text_input_hit(position) {
                 return Ok(JNI_FALSE);
             }
-            let Some(offset) = ui.text_input_offset(token, position) else {
+            let offset = ui.text_input_offset(token, position);
+            let Some(state) = ui.text_input_state(token)? else {
                 return Ok(JNI_FALSE);
             };
-            let Some(state) = ui.text_input_state(token)? else {
+            let Some(offset) = offset.or_else(|| (word && state.text().is_empty()).then_some(0))
+            else {
                 return Ok(JNI_FALSE);
             };
             let Some(selection) = mode.at(state, offset) else {
@@ -301,6 +308,36 @@ extern "system" fn select_at(
                 })?
                 .into())
         })
+    })
+}
+
+extern "system" fn text_action(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    token: jlong,
+    operation: jint,
+) -> jboolean {
+    bridge::call(&mut env, |_| {
+        let action = match operation {
+            0 => TextAction::SelectAll,
+            1 => TextAction::Copy,
+            2 => TextAction::Cut,
+            3 => TextAction::Paste,
+            _ => return Ok(JNI_FALSE),
+        };
+        let token = token as u64;
+        let handled = with_window(|ui| {
+            let clipboard = ui.clipboard();
+            let Some(state) = ui.text_input_state(token)? else {
+                return Ok(false);
+            };
+            match action.prepare(state, &clipboard)? {
+                Some(TextActionEdit::ClipboardOnly) => Ok(true),
+                Some(edit) => ui.edit_text_input(token, |state| edit.apply(state)),
+                None => Ok(false),
+            }
+        })?;
+        Ok(handled.unwrap_or(false).into())
     })
 }
 

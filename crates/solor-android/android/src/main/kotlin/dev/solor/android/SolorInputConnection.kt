@@ -161,6 +161,8 @@ internal class SolorInputConnection(private val view: SolorView, private val ses
 
     override fun sendKeyEvent(event: KeyEvent): Boolean = current() && view.dispatchKeyEvent(event)
 
+    override fun performContextMenuAction(id: Int): Boolean = current() && view.performTextAction(session, id)
+
     fun invalidate() {
         closed = true
         batches = 0

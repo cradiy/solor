@@ -113,8 +113,12 @@ can request one-time or monitored updates for the insertion point. On API 33 and
 newer they can also request editor bounds. These use the last submitted Solor
 frame and include the selection and composing text.
 Tapping text reveals a draggable insertion handle. Long-pressing selects a word
-and reveals two draggable selection handles. The handles use the Android theme
-and dismiss when the editor loses focus or the input method starts editing.
+and reveals two draggable selection handles. Long-pressing the editor or tapping
+the insertion handle opens Android's floating edit menu. Cut, copy, paste, and
+select all operate on the focused text input using the system clipboard. The menu
+follows the selection and hides while a handle is being dragged. The menu and
+handles dismiss when the editor loses focus or the input method starts editing.
+Back dismisses an open menu.
 On API 29 and newer it reads the device's system font catalog. On API 31 and
 newer the default sans-serif face comes from Android's text shaper. Earlier
 versions resolve the default from the legacy system font configuration when

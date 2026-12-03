@@ -55,6 +55,11 @@ impl<R: ViewRenderer> UiWindow<R> {
         &mut self.renderer
     }
 
+    /// Returns the mounted UI's configured system clipboard.
+    pub fn clipboard(&self) -> crate::clipboard::Clipboard {
+        self.ui.clipboard()
+    }
+
     /// Checks whether the presented hit target is the focused editor.
     pub fn focused_text_input_hit(&self, position: crate::layout::Origin) -> bool {
         self.ui.focused_text_input_hit(self.view, position)

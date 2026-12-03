@@ -14,6 +14,8 @@ import kotlin.math.roundToInt
 
 internal class AndroidTextHandles(
     val direction: Int,
+    val hasText: Boolean,
+    val allSelected: Boolean,
     val anchor: FloatArray?,
     val head: FloatArray?,
     val editor: FloatArray?,
@@ -40,6 +42,10 @@ internal class TextSelectionHandles(private val view: SolorView) {
 
     fun isOpen() = session != 0L
 
+    fun editorBounds(): RectF? = editor
+
+    private fun updateDragging() = view.textHandleDragging(anchor.dragging || head.dragging)
+
     fun close() {
         session = 0L
         editor = null
@@ -47,16 +53,16 @@ internal class TextSelectionHandles(private val view: SolorView) {
         head.hide()
     }
 
-    fun update() {
-        if (session == 0L) return
-        val state = Bridge.imeHandles(session) ?: return
+    fun update(): AndroidTextHandles? {
+        if (session == 0L) return null
+        val state = Bridge.imeHandles(session) ?: return null
         val bounds = state.editor?.let { (left, top, right, bottom) -> RectF(left, top, right, bottom) }
         if (bounds == null || !view.getLocalVisibleRect(visible) ||
             !bounds.intersect(visible.left.toFloat(), visible.top.toFloat(), visible.right.toFloat(), visible.bottom.toFloat())) {
             editor = null
             anchor.hide()
             head.hide()
-            return
+            return state
         }
         editor = bounds
         view.getLocationInWindow(location)
@@ -67,6 +73,7 @@ internal class TextSelectionHandles(private val view: SolorView) {
         } else state.direction > 0
         anchor.show(a, bounds, false, anchorOnLeft)
         head.show(h, bounds, state.direction == 0, !anchorOnLeft)
+        return state
     }
 
     private inner class Handle(private val endpoint: Int) : View(view.context) {
@@ -81,7 +88,8 @@ internal class TextSelectionHandles(private val view: SolorView) {
         private var drawable: Drawable? = null
         private var rect: FloatArray? = null
         private var insertion = false
-        private var dragging = false
+        var dragging = false
+            private set
         private var moved = false
         private var pointerOffsetX = 0f
         private var pointerOffsetY = 0f
@@ -135,7 +143,10 @@ internal class TextSelectionHandles(private val view: SolorView) {
         }
 
         fun hide() {
-            dragging = false
+            if (dragging) {
+                dragging = false
+                updateDragging()
+            }
             rect = null
             if (popup.isShowing) popup.dismiss()
         }
@@ -147,6 +158,7 @@ internal class TextSelectionHandles(private val view: SolorView) {
                 MotionEvent.ACTION_DOWN -> {
                     val caret = rect ?: return false
                     dragging = true
+                    updateDragging()
                     moved = false
                     pointerOffsetX = caret[0] - event.rawX
                     pointerOffsetY = (caret[1] + caret[3]) / 2 - event.rawY
@@ -157,6 +169,7 @@ internal class TextSelectionHandles(private val view: SolorView) {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragging && moved) move(event)
+                    if (dragging && !moved && insertion) view.openTextEditMenu(session)
                     stopDrag()
                 }
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> stopDrag()
@@ -167,6 +180,7 @@ internal class TextSelectionHandles(private val view: SolorView) {
         private fun stopDrag() {
             if (!dragging) return
             dragging = false
+            updateDragging()
             view.requestFrame()
         }
 
