@@ -6,10 +6,14 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.widget.Magnifier
 import android.widget.PopupWindow
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal class AndroidTextHandles(
@@ -33,8 +37,12 @@ internal class TextSelectionHandles(private val view: SolorView) {
     private val head = Handle(HEAD)
     private val visible = Rect()
     private val location = IntArray(2)
+    private val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
     private var session = 0L
     private var editor: RectF? = null
+    private var magnifier: Magnifier? = null
+    private var magnifierX = 0f
+    private var magnifierY = 0f
 
     fun selectWord(session: Long, x: Float, y: Float) = Bridge.imeSelectAt(session, x, y, WORD)
 
@@ -44,7 +52,16 @@ internal class TextSelectionHandles(private val view: SolorView) {
 
     fun editorBounds(): RectF? = editor
 
-    private fun updateDragging() = view.textHandleDragging(anchor.dragging || head.dragging)
+    private fun updateDragging() {
+        val dragging = anchor.dragging || head.dragging
+        if (!dragging) dismissMagnifier()
+        view.textHandleDragging(dragging)
+    }
+
+    fun dismissMagnifier() {
+        magnifier?.dismiss()
+        magnifier = null
+    }
 
     fun close() {
         session = 0L
@@ -73,7 +90,35 @@ internal class TextSelectionHandles(private val view: SolorView) {
         } else state.direction > 0
         anchor.show(a, bounds, false, anchorOnLeft)
         head.show(h, bounds, state.direction == 0, !anchorOnLeft)
+        updateMagnifier(when {
+            anchor.magnifying -> a
+            head.magnifying -> h
+            else -> null
+        }, bounds)
         return state
+    }
+
+    private fun updateMagnifier(caret: FloatArray?, bounds: RectF) {
+        if (Build.VERSION.SDK_INT < 29 || caret == null || !view.holder.surface.isValid) {
+            dismissMagnifier()
+            return
+        }
+        val (x, top, _, bottom) = caret
+        val visibleTop = maxOf(top, bounds.top)
+        val visibleBottom = minOf(bottom, bounds.bottom)
+        if (x < bounds.left || x >= bounds.right || visibleTop >= visibleBottom) {
+            dismissMagnifier()
+            return
+        }
+        val y = (visibleTop + visibleBottom) / 2
+        val lens = magnifier ?: Magnifier.Builder(view).build().also { magnifier = it }
+        if (x == magnifierX && y == magnifierY && lens.position != null) {
+            lens.update()
+        } else {
+            lens.show(x, y)
+            magnifierX = x
+            magnifierY = y
+        }
     }
 
     private inner class Handle(private val endpoint: Int) : View(view.context) {
@@ -91,6 +136,9 @@ internal class TextSelectionHandles(private val view: SolorView) {
         var dragging = false
             private set
         private var moved = false
+        val magnifying get() = dragging && moved
+        private var downX = 0f
+        private var downY = 0f
         private var pointerOffsetX = 0f
         private var pointerOffsetY = 0f
         private var placedX = 0
@@ -157,25 +205,36 @@ internal class TextSelectionHandles(private val view: SolorView) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     val caret = rect ?: return false
+                    if (anchor.dragging || head.dragging) return false
                     dragging = true
                     updateDragging()
                     moved = false
-                    pointerOffsetX = caret[0] - event.rawX
-                    pointerOffsetY = (caret[1] + caret[3]) / 2 - event.rawY
+                    downX = event.rawX
+                    downY = event.rawY
+                    pointerOffsetX = caret[0] - downX
+                    pointerOffsetY = (caret[1] + caret[3]) / 2 - downY
                 }
                 MotionEvent.ACTION_MOVE -> if (dragging) {
-                    moved = true
-                    move(event)
+                    if (!moved && passedTouchSlop(event)) {
+                        moved = true
+                        view.requestFrame()
+                    }
+                    if (moved) move(event)
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (dragging && moved) move(event)
-                    if (dragging && !moved && insertion) view.openTextEditMenu(session)
+                    if (dragging) {
+                        if (moved || passedTouchSlop(event)) move(event)
+                        else if (insertion) view.openTextEditMenu(session)
+                    }
                     stopDrag()
                 }
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> stopDrag()
             }
             return true
         }
+
+        private fun passedTouchSlop(event: MotionEvent) =
+            abs(event.rawX - downX) > touchSlop || abs(event.rawY - downY) > touchSlop
 
         private fun stopDrag() {
             if (!dragging) return

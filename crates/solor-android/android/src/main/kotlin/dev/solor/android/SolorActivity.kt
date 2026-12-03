@@ -307,7 +307,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (changed && (inputConnection != null || selectionHandles.isOpen())) requestFrame()
+        if (changed && (inputConnection != null || selectionHandles.isOpen())) {
+            selectionHandles.dismissMagnifier()
+            requestFrame()
+        }
     }
 
     fun resume() {
@@ -335,6 +338,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (disposed || width <= 0 || height <= 0) return
+        selectionHandles.dismissMagnifier()
         Bridge.attach(this, holder.surface, width, height, resources.displayMetrics.density)
         hasSession = true
         attached = true

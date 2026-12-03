@@ -118,7 +118,8 @@ the insertion handle opens Android's floating edit menu. Cut, copy, paste, and
 select all operate on the focused text input using the system clipboard. The menu
 follows the selection and hides while a handle is being dragged. The menu and
 handles dismiss when the editor loses focus or the input method starts editing.
-Back dismisses an open menu.
+Back dismisses an open menu. On API 29 and newer, dragging a handle shows
+Android's magnifier at the moving endpoint while it is visible.
 On API 29 and newer it reads the device's system font catalog. On API 31 and
 newer the default sans-serif face comes from Android's text shaper. Earlier
 versions resolve the default from the legacy system font configuration when
