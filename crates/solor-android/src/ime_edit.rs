@@ -4,10 +4,22 @@ use solor::{
     text::{TextInputState, TextSelection},
 };
 use std::{
+    num::NonZeroU64,
     ops::Range,
     pin::pin,
     task::{Context, Poll, Waker},
 };
+
+pub(super) fn edit_at_revision(
+    state: &mut TextInputState,
+    expected: Option<NonZeroU64>,
+    edit: impl FnOnce(&mut TextInputState) -> Result<bool>,
+) -> Result<Option<NonZeroU64>> {
+    if expected.is_some_and(|expected| expected != state.text_revision()) {
+        return Ok(None);
+    }
+    Ok(edit(state)?.then(|| state.text_revision()))
+}
 
 pub(super) enum TextAction {
     SelectAll,

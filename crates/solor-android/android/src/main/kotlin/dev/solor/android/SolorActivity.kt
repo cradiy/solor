@@ -51,6 +51,7 @@ internal object Bridge {
     @JvmStatic external fun imeSession(): Long
     @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
     @JvmStatic external fun imeSelection(session: Long): IntArray?
+    @JvmStatic external fun imeTextRevision(session: Long): Long
     @JvmStatic external fun imeEditor(session: Long, includeText: Boolean): AndroidImeEditor?
     @JvmStatic external fun imePerformEditorAction(session: Long, action: Int): Boolean
     @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
@@ -59,8 +60,8 @@ internal object Bridge {
     @JvmStatic external fun imeScroll(session: Long, x: Float, y: Float): Boolean
     @JvmStatic external fun imeTextAction(session: Long, operation: Int): Boolean
     @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
-    @JvmStatic external fun imeEdit(session: Long, operation: Int, text: String?, a: Int, b: Int): Boolean
-    @JvmStatic external fun imeReplaceText(session: Long, start: Int, end: Int, text: String, cursor: Int): Boolean
+    @JvmStatic external fun imeEdit(session: Long, expectedRevision: Long, operation: Int, text: String?, a: Int, b: Int): Long
+    @JvmStatic external fun imeReplaceText(session: Long, expectedRevision: Long, start: Int, end: Int, text: String, cursor: Int): Long
     @JvmStatic external fun back(): Boolean
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
 }
@@ -444,7 +445,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             if (next == 0L) windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
         }
         if (next != 0L) {
-            if (updateSelection) inputConnection?.updateSelection()
+            inputConnection?.let { connection ->
+                connection.refreshTextContext()
+                if (updateSelection) connection.updateSelection()
+            }
             if (show) inputManager().showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
         }
     }

@@ -12,16 +12,17 @@ use solor::{
     layout::{Origin, Size},
     platform::WindowHandler,
     pointer::ScrollDelta,
-    text::{TextInputAction, TextInputPurpose},
+    text::{TextInputAction, TextInputPurpose, TextInputState},
 };
 use solor_render_cpu::CpuWindow;
-use std::{ffi::c_void, ptr};
+use std::{ffi::c_void, num::NonZeroU64, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 13] {
+pub(super) fn methods() -> [NativeMethod; 14] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
         bridge::method("imeSelection", "(J)[I", selection as *mut c_void),
+        bridge::method("imeTextRevision", "(J)J", text_revision as *mut c_void),
         bridge::method(
             "imeEditor",
             "(JZ)Ldev/solor/android/AndroidImeEditor;",
@@ -50,10 +51,10 @@ pub(super) fn methods() -> [NativeMethod; 13] {
             "(JII)Ldev/solor/android/AndroidImeContext;",
             context as *mut c_void,
         ),
-        bridge::method("imeEdit", "(JILjava/lang/String;II)Z", edit as *mut c_void),
+        bridge::method("imeEdit", "(JJILjava/lang/String;II)J", edit as *mut c_void),
         bridge::method(
             "imeReplaceText",
-            "(JIILjava/lang/String;I)Z",
+            "(JJIILjava/lang/String;I)J",
             replace_text as *mut c_void,
         ),
     ]
@@ -160,7 +161,7 @@ extern "system" fn editor_info(
             };
             Ok(env.new_object(
                 "dev/solor/android/AndroidImeEditor",
-                "(IIIIZZLjava/lang/String;I)V",
+                "(IIIIZZLjava/lang/String;IJ)V",
                 &[
                     JValue::Int(jint::try_from(anchor)?),
                     JValue::Int(jint::try_from(head)?),
@@ -170,10 +171,22 @@ extern "system" fn editor_info(
                     JValue::Bool(signed.into()),
                     JValue::Object(&text),
                     JValue::Int(offset),
+                    JValue::Long(state.text_revision().get() as jlong),
                 ],
             )?)
         })?;
         Ok(object.map_or(ptr::null_mut(), JObject::into_raw))
+    })
+}
+
+extern "system" fn text_revision(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> jlong {
+    bridge::call(&mut env, |_| {
+        Ok(with_window(|ui| {
+            Ok(ui
+                .text_input_state(token as u64)?
+                .map_or(0, |state| state.text_revision().get() as jlong))
+        })?
+        .unwrap_or(0))
     })
 }
 
@@ -528,34 +541,31 @@ extern "system" fn edit(
     mut env: JNIEnv<'_>,
     _: JClass<'_>,
     token: jlong,
+    expected: jlong,
     operation: jint,
     text: JString<'_>,
     a: jint,
     b: jint,
-) -> jboolean {
+) -> jlong {
     bridge::call(&mut env, |env| {
-        let accepted = with_window(|ui| {
-            ui.edit_text_input(token as u64, |state| {
-                match operation {
-                    0 | 1 if !text.is_null() => {
-                        ime_edit::replace(state, env.get_string(&text)?.into(), a, operation == 1)?
-                    }
-                    2 => state.finish_preedit()?,
-                    3..=6 if a >= 0 && b >= 0 => {
-                        let (a, b) = (a as usize, b as usize);
-                        match operation {
-                            3 => return ime_edit::select(state, a, b),
-                            4 => return ime_edit::mark_region(state, a, b),
-                            _ => ime_edit::delete(state, a, b, operation == 6)?,
-                        }
-                    }
-                    _ => return Ok(false),
+        edit_window(token, expected, |state| {
+            match operation {
+                0 | 1 if !text.is_null() => {
+                    ime_edit::replace(state, env.get_string(&text)?.into(), a, operation == 1)?
                 }
-                Ok(true)
-            })
-        })?
-        .unwrap_or(false);
-        Ok(if accepted { 1 } else { JNI_FALSE })
+                2 => state.finish_preedit()?,
+                3..=6 if a >= 0 && b >= 0 => {
+                    let (a, b) = (a as usize, b as usize);
+                    match operation {
+                        3 => return ime_edit::select(state, a, b),
+                        4 => return ime_edit::mark_region(state, a, b),
+                        _ => ime_edit::delete(state, a, b, operation == 6)?,
+                    }
+                }
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })
     })
 }
 
@@ -563,20 +573,33 @@ extern "system" fn replace_text(
     mut env: JNIEnv<'_>,
     _: JClass<'_>,
     token: jlong,
+    expected: jlong,
     start: jint,
     end: jint,
     text: JString<'_>,
     cursor: jint,
-) -> jboolean {
+) -> jlong {
     bridge::call(&mut env, |env| {
         let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
-            return Ok(JNI_FALSE);
+            return Ok(0);
         };
-        let accepted = with_window(|ui| {
-            ui.edit_text_input(token as u64, |state| {
-                ime_edit::replace_range(state, start, end, env.get_string(&text)?.into(), cursor)
-            })
-        })?;
-        Ok(accepted.unwrap_or(false).into())
+        edit_window(token, expected, |state| {
+            ime_edit::replace_range(state, start, end, env.get_string(&text)?.into(), cursor)
+        })
     })
+}
+
+fn edit_window(
+    token: jlong,
+    expected: jlong,
+    edit: impl FnOnce(&mut TextInputState) -> Result<bool>,
+) -> Result<jlong> {
+    let mut revision = None;
+    with_window(|ui| {
+        ui.edit_text_input(token as u64, |state| {
+            revision = ime_edit::edit_at_revision(state, NonZeroU64::new(expected as u64), edit)?;
+            Ok(revision.is_some())
+        })
+    })?;
+    Ok(revision.map_or(0, |revision| revision.get() as jlong))
 }

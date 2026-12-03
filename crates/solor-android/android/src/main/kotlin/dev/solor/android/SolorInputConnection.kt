@@ -17,6 +17,7 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.SurroundingText
 import android.view.inputmethod.TextAttribute
+import android.view.inputmethod.TextSnapshot
 
 internal data class AndroidImeContext(val text: String, val anchor: Int, val head: Int, val offset: Int)
 
@@ -29,6 +30,7 @@ internal class AndroidImeEditor(
     private val signed: Boolean,
     val surroundingText: String?,
     val surroundingOffset: Int,
+    val textRevision: Long,
 ) {
     val inputType: Int
         get() = when (purpose) {
@@ -72,6 +74,7 @@ internal class SolorInputConnection(
 ) : BaseInputConnection(view, true) {
     private val action = editor.action
     private val imeAction = editor.imeAction
+    private var textRevision = editor.textRevision
     private var closed = false
     private var batches = 0
     private var extractedToken: Int? = null
@@ -82,11 +85,31 @@ internal class SolorInputConnection(
 
     override fun getEditable(): Editable? = null
 
-    private fun edit(operation: Int, text: String? = null, a: Int = 0, b: Int = 0): Boolean {
-        if (!current() || !Bridge.imeEdit(session, operation, text, a, b)) return false
+    fun refreshTextContext(): Boolean {
+        if (Build.VERSION.SDK_INT < 33 || !current()) return false
+        val revision = Bridge.imeTextRevision(session)
+        if (revision == 0L || revision == textRevision) return false
+        textRevision = revision
+        view.inputManager().invalidateInput(view)
+        return true
+    }
+
+    private fun expectedRevision() = if (Build.VERSION.SDK_INT >= 33) textRevision else 0L
+
+    private inline fun editFromIme(apply: () -> Long): Boolean {
+        if (!current()) return false
+        val revision = apply()
+        if (revision == 0L) {
+            refreshTextContext()
+            return false
+        }
+        textRevision = revision
         view.imeChanged()
         return true
     }
+
+    private fun edit(operation: Int, text: String? = null, a: Int = 0, b: Int = 0): Boolean =
+        editFromIme { Bridge.imeEdit(session, expectedRevision(), operation, text, a, b) }
 
     override fun commitText(text: CharSequence, newCursorPosition: Int) = edit(0, text.toString(), newCursorPosition)
     override fun setComposingText(text: CharSequence, newCursorPosition: Int) = edit(1, text.toString(), newCursorPosition)
@@ -102,10 +125,8 @@ internal class SolorInputConnection(
         text: CharSequence,
         newCursorPosition: Int,
         textAttribute: TextAttribute?,
-    ): Boolean {
-        if (!current() || !Bridge.imeReplaceText(session, start, end, text.toString(), newCursorPosition)) return false
-        view.imeChanged()
-        return true
+    ): Boolean = editFromIme {
+        Bridge.imeReplaceText(session, expectedRevision(), start, end, text.toString(), newCursorPosition)
     }
 
     override fun beginBatchEdit(): Boolean {
@@ -138,6 +159,18 @@ internal class SolorInputConnection(
 
     override fun getCursorCapsMode(reqModes: Int): Int =
         context(Int.MAX_VALUE, 0)?.let { TextUtils.getCapsMode(it.text, maxOf(it.anchor, it.head), reqModes) } ?: 0
+
+    override fun takeSnapshot(): TextSnapshot? {
+        if (!current()) return null
+        val editor = Bridge.imeEditor(session, true) ?: return null
+        val text = editor.surroundingText ?: return null
+        val (_, _, composingStart, composingEnd) = Bridge.imeSelection(session) ?: return null
+        val offset = editor.surroundingOffset
+        val surrounding = SurroundingText(text, editor.anchor - offset, editor.head - offset, offset)
+        val capsFlags = TextUtils.CAP_MODE_CHARACTERS or TextUtils.CAP_MODE_WORDS or TextUtils.CAP_MODE_SENTENCES
+        val caps = TextUtils.getCapsMode(text, maxOf(editor.anchor, editor.head) - offset, capsFlags)
+        return TextSnapshot(surrounding, composingStart, composingEnd, caps)
+    }
 
     override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
         if (request == null || !current()) return null
@@ -215,12 +248,14 @@ internal class SolorInputConnection(
         cursorMode = cursorMode and InputConnection.CURSOR_UPDATE_IMMEDIATE.inv()
     }
 
-    override fun sendKeyEvent(event: KeyEvent): Boolean = current() && view.dispatchKeyEvent(event)
+    override fun sendKeyEvent(event: KeyEvent): Boolean =
+        current() && !refreshTextContext() && view.dispatchKeyEvent(event)
 
     override fun performEditorAction(actionCode: Int): Boolean {
         val expected = imeAction
         if (!current() || expected == EditorInfo.IME_ACTION_NONE ||
             (actionCode != expected && actionCode != EditorInfo.IME_ACTION_UNSPECIFIED)) return false
+        if (refreshTextContext()) return false
         val handled = Bridge.imePerformEditorAction(session, action)
         view.imeChanged()
         if (handled && expected == EditorInfo.IME_ACTION_DONE && current()) {
@@ -229,7 +264,8 @@ internal class SolorInputConnection(
         return handled
     }
 
-    override fun performContextMenuAction(id: Int): Boolean = current() && view.performTextAction(session, id)
+    override fun performContextMenuAction(id: Int): Boolean =
+        current() && !refreshTextContext() && view.performTextAction(session, id)
 
     fun invalidate() {
         closed = true
@@ -243,7 +279,7 @@ internal class SolorInputConnection(
         val wasCurrent = current()
         invalidate()
         if (wasCurrent) {
-            Bridge.imeEdit(session, 2, null, 0, 0)
+            Bridge.imeEdit(session, expectedRevision(), 2, null, 0, 0)
             view.imeChanged()
         }
         super.closeConnection()

@@ -1,5 +1,9 @@
 use anyhow::{Result, ensure};
-use std::ops::Range;
+use std::{
+    num::NonZeroU64,
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// Destination for moving a logical insertion point in committed text.
@@ -61,13 +65,25 @@ pub struct Preedit {
 }
 
 /// Editable UTF-8 text with a directed selection and optional IME composition.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TextInputState {
     text: String,
+    text_revision: NonZeroU64,
     selection: TextSelection,
     preedit: Option<Preedit>,
     display_selection: Option<TextSelection>,
     reveal_anchor: bool,
+}
+
+impl Default for TextInputState {
+    fn default() -> Self {
+        Self::new(String::new())
+    }
+}
+
+fn next_text_revision() -> NonZeroU64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NonZeroU64::new(NEXT.fetch_add(1, Ordering::Relaxed)).expect("text revisions start at one")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -240,6 +256,7 @@ impl TextInputState {
         Self {
             selection: TextSelection::caret(text.len()),
             text,
+            text_revision: next_text_revision(),
             preedit: None,
             display_selection: None,
             reveal_anchor: false,
@@ -249,6 +266,12 @@ impl TextInputState {
     /// Returns the committed value throughout composition.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Identifies the committed text for host input sessions. Selection and
+    /// provisional edits keep the same revision until the committed text changes.
+    pub fn text_revision(&self) -> NonZeroU64 {
+        self.text_revision
     }
 
     /// Returns the selection in the committed value.
@@ -372,7 +395,10 @@ impl TextInputState {
     pub fn commit(&mut self, text: &str) {
         let range = self.selection.range();
         let start = range.start;
-        self.text.replace_range(range, text);
+        if self.text[range.clone()] != *text {
+            self.text.replace_range(range, text);
+            self.text_revision = next_text_revision();
+        }
         self.selection = TextSelection::caret(start + text.len());
         self.cancel_preedit();
     }
@@ -390,8 +416,11 @@ impl TextInputState {
             self.text.is_char_boundary(start) && self.text.is_char_boundary(end),
             "surrounding deletion must end at UTF-8 boundaries within the text"
         );
-        self.text.replace_range(selected.end..end, "");
-        self.text.replace_range(start..selected.start, "");
+        if before != 0 || after != 0 {
+            self.text.replace_range(selected.end..end, "");
+            self.text.replace_range(start..selected.start, "");
+            self.text_revision = next_text_revision();
+        }
         self.selection.anchor -= before;
         self.selection.head -= before;
         self.cancel_preedit();

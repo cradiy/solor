@@ -5,8 +5,8 @@ mod ime_edit;
 
 use anyhow::Result;
 use ime_edit::{
-    Editor, TextAction, TextActionEdit, TouchSelection, delete, mark_region, replace,
-    replace_range, select,
+    Editor, TextAction, TextActionEdit, TouchSelection, delete, edit_at_revision, mark_region,
+    replace, replace_range, select,
 };
 use solor::{
     Ui,
@@ -14,6 +14,61 @@ use solor::{
     text::{TextInputState, TextSelection},
 };
 use std::{cell::RefCell, future::ready, rc::Rc};
+
+#[test]
+fn stale_input_method_commands_cannot_edit_an_externally_replaced_value() -> Result<()> {
+    let mut state = TextInputState::new("a😀");
+    let initial = state.text_revision();
+    let typed = edit_at_revision(&mut state, Some(initial), |state| {
+        replace(state, "b".into(), 1, false)?;
+        Ok(true)
+    })?
+    .unwrap();
+    assert_ne!(typed, initial);
+
+    // The replacement occupies the same number of UTF-16 units and keeps the
+    // caret at the same offset, so selection updates alone cannot detect it.
+    state = TextInputState::new("x😀y");
+    let refreshed = state.text_revision();
+    assert_ne!(refreshed, typed);
+    assert_eq!(
+        edit_at_revision(&mut state, Some(typed), |state| {
+            replace_range(state, 3, 4, "z".into(), 1)
+        })?,
+        None
+    );
+    assert_eq!(state.text(), "x😀y");
+    assert_eq!(Editor::new(&state).selection(), [4, 4]);
+
+    let updated = edit_at_revision(&mut state, Some(refreshed), |state| {
+        replace_range(state, 3, 4, "z".into(), 1)
+    })?
+    .unwrap();
+    assert_ne!(updated, refreshed);
+    assert_eq!(state.text(), "x😀z");
+    Ok(())
+}
+
+#[test]
+fn committed_text_revision_ignores_selection_and_provisional_edits() -> Result<()> {
+    let mut state = TextInputState::new("ab");
+    let revision = state.text_revision();
+    assert!(select(&mut state, 1, 2)?);
+    replace(&mut state, "拼".into(), 1, true)?;
+    assert_eq!(state.text_revision(), revision);
+    state.finish_preedit()?;
+    let committed = state.text_revision();
+    assert_ne!(committed, revision);
+    assert_eq!(state.text(), "a拼");
+
+    assert!(select(&mut state, 1, 2)?);
+    state.commit("拼");
+    assert_eq!(state.text_revision(), committed);
+    state.delete_surrounding("拼".len(), 0)?;
+    assert_ne!(state.text_revision(), committed);
+    assert_eq!(state.text(), "a");
+    Ok(())
+}
 
 #[test]
 fn utf16_context_and_deletion_keep_surrogate_pairs_intact() -> Result<()> {
