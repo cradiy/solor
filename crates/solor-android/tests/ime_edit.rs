@@ -5,7 +5,8 @@ mod ime_edit;
 
 use anyhow::Result;
 use ime_edit::{
-    Editor, TextAction, TextActionEdit, TouchSelection, delete, mark_region, replace, select,
+    Editor, TextAction, TextActionEdit, TouchSelection, delete, mark_region, replace,
+    replace_range, select,
 };
 use solor::{
     Ui,
@@ -53,6 +54,26 @@ fn composition_keeps_its_replacement_when_selection_is_outside() -> Result<()> {
     state.finish_preedit()?;
     assert_eq!(state.text(), "a你b");
     assert_eq!(Editor::new(&state).composition(), None);
+    Ok(())
+}
+
+#[test]
+fn suggested_replacement_validates_the_visible_range_before_finishing_composition() -> Result<()> {
+    let mut state = TextInputState::new("a😀old z");
+    assert!(select(&mut state, 3, 6)?);
+    replace(&mut state, "拼音".into(), 1, true)?;
+    let composing = Editor::new(&state).composition();
+
+    assert!(!replace_range(&mut state, 2, 4, "新".into(), 1)?);
+    assert!(!replace_range(&mut state, 3, 8, "新".into(), 1)?);
+    assert_eq!(state.text(), "a😀old z");
+    assert_eq!(Editor::new(&state).composition(), composing);
+    assert_eq!(Editor::new(&state).selection(), [5, 5]);
+
+    assert!(replace_range(&mut state, 4, 3, "新".into(), 2)?);
+    assert_eq!(state.text(), "a😀新音 z");
+    assert!(state.preedit().is_none());
+    assert_eq!(Editor::new(&state).selection(), [5, 5]);
     Ok(())
 }
 

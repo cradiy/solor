@@ -16,6 +16,7 @@ import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.SurroundingText
+import android.view.inputmethod.TextAttribute
 
 internal data class AndroidImeContext(val text: String, val anchor: Int, val head: Int, val offset: Int)
 
@@ -90,6 +91,18 @@ internal class SolorInputConnection(
     override fun setComposingRegion(start: Int, end: Int) = edit(4, a = start, b = end)
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) = edit(5, a = beforeLength, b = afterLength)
     override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int) = edit(6, a = beforeLength, b = afterLength)
+
+    override fun replaceText(
+        start: Int,
+        end: Int,
+        text: CharSequence,
+        newCursorPosition: Int,
+        textAttribute: TextAttribute?,
+    ): Boolean {
+        if (!current() || !Bridge.imeReplaceText(session, start, end, text.toString(), newCursorPosition)) return false
+        view.imeChanged()
+        return true
+    }
 
     override fun beginBatchEdit(): Boolean {
         if (!current()) return false

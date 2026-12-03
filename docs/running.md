@@ -108,6 +108,9 @@ desktop windows, including key releases, modifiers, and held-key repeat.
 Tapping a focused text input opens the system keyboard. The Android input
 connection edits the same `TextInputState` used on desktop, including
 composition, text selection, surrounding text, and Unicode-aware deletion.
+On API 34 and newer, the input method can replace a specified range with a
+suggestion. A successful replacement finishes composition and applies the
+requested cursor position in the same edit.
 The viewport resizes when the keyboard opens. On API 29 and newer, input methods
 can request one-time or monitored updates for the insertion point. On API 33 and
 newer they can also request editor bounds. These use the last submitted Solor

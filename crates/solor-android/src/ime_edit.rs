@@ -250,6 +250,24 @@ pub(super) fn replace(
     state.set_display_selection(TextSelection::caret(caret))
 }
 
+pub(super) fn replace_range(
+    state: &mut TextInputState,
+    start: usize,
+    end: usize,
+    text: String,
+    cursor: i32,
+) -> Result<bool> {
+    // Android's indices refer to the visible buffer, including composing text.
+    let editor = Editor::new(state);
+    let (Some(anchor), Some(head)) = (editor.byte_at(start), editor.byte_at(end)) else {
+        return Ok(false);
+    };
+    state.finish_preedit()?;
+    state.select(TextSelection { anchor, head })?;
+    replace(state, text, cursor, false)?;
+    Ok(true)
+}
+
 pub(super) fn select(state: &mut TextInputState, anchor: usize, head: usize) -> Result<bool> {
     let editor = Editor::new(state);
     let (Some(anchor), Some(head)) = (editor.byte_at(anchor), editor.byte_at(head)) else {

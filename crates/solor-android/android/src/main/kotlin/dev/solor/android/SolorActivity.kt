@@ -60,6 +60,7 @@ internal object Bridge {
     @JvmStatic external fun imeTextAction(session: Long, operation: Int): Boolean
     @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
     @JvmStatic external fun imeEdit(session: Long, operation: Int, text: String?, a: Int, b: Int): Boolean
+    @JvmStatic external fun imeReplaceText(session: Long, start: Int, end: Int, text: String, cursor: Int): Boolean
     @JvmStatic external fun back(): Boolean
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
 }

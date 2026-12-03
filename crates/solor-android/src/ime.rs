@@ -17,7 +17,7 @@ use solor::{
 use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 12] {
+pub(super) fn methods() -> [NativeMethod; 13] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
@@ -51,6 +51,11 @@ pub(super) fn methods() -> [NativeMethod; 12] {
             context as *mut c_void,
         ),
         bridge::method("imeEdit", "(JILjava/lang/String;II)Z", edit as *mut c_void),
+        bridge::method(
+            "imeReplaceText",
+            "(JIILjava/lang/String;I)Z",
+            replace_text as *mut c_void,
+        ),
     ]
 }
 
@@ -535,5 +540,27 @@ extern "system" fn edit(
         })?
         .unwrap_or(false);
         Ok(if accepted { 1 } else { JNI_FALSE })
+    })
+}
+
+extern "system" fn replace_text(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    token: jlong,
+    start: jint,
+    end: jint,
+    text: JString<'_>,
+    cursor: jint,
+) -> jboolean {
+    bridge::call(&mut env, |env| {
+        let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+            return Ok(JNI_FALSE);
+        };
+        let accepted = with_window(|ui| {
+            ui.edit_text_input(token as u64, |state| {
+                ime_edit::replace_range(state, start, end, env.get_string(&text)?.into(), cursor)
+            })
+        })?;
+        Ok(accepted.unwrap_or(false).into())
     })
 }
