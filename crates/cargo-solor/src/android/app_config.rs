@@ -20,6 +20,13 @@ pub(super) struct AppConfig {
     permissions: BTreeMap<String, Option<i32>>,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct FeatureManifest {
+    receivers: BTreeSet<String>,
+    permissions: BTreeSet<String>,
+    services: BTreeMap<String, String>,
+}
+
 enum Icon {
     Resource(String),
     Png(Vec<u8>),
@@ -175,7 +182,7 @@ impl AppConfig {
     pub(super) fn configure(
         &self,
         project: &Path,
-        receivers: &BTreeSet<String>,
+        features: &FeatureManifest,
         gradle: &mut Command,
     ) -> Result<()> {
         gradle.arg(format!("-PsolorActivity={}", self.activity()));
@@ -201,27 +208,39 @@ impl AppConfig {
             Some(Icon::Resource(resource)) => Some(resource.as_str()),
             None => None,
         };
-        if icon.is_some() || !self.permissions.is_empty() || !receivers.is_empty() {
+        if icon.is_some() || !self.permissions.is_empty() || *features != FeatureManifest::default()
+        {
             fs::create_dir_all(&generated)?;
             let overlay = generated.join("AndroidManifest.xml");
-            write_changed(&overlay, self.manifest_overlay(icon, receivers)?.as_bytes())?;
+            write_changed(&overlay, self.manifest_overlay(icon, features)?.as_bytes())?;
             property(gradle, "solorAppManifest", &overlay);
         }
         Ok(())
     }
 
-    fn manifest_overlay(&self, icon: Option<&str>, receivers: &BTreeSet<String>) -> Result<String> {
+    fn manifest_overlay(&self, icon: Option<&str>, features: &FeatureManifest) -> Result<String> {
         let mut xml = String::from(
             "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
         );
-        for (name, max_sdk) in &self.permissions {
+        let mut permissions: BTreeMap<&str, Option<i32>> = features
+            .permissions
+            .iter()
+            .map(|name| (name.as_str(), None))
+            .collect();
+        permissions.extend(
+            self.permissions
+                .iter()
+                .map(|(name, api)| (name.as_str(), *api)),
+        );
+        for (name, max_sdk) in permissions {
             write!(xml, "    <uses-permission android:name=\"{name}\"")?;
             if let Some(max_sdk) = max_sdk {
                 write!(xml, " android:maxSdkVersion=\"{max_sdk}\"")?;
             }
             xml.push_str(" />\n");
         }
-        if icon.is_some() || !receivers.is_empty() {
+        let components = !features.receivers.is_empty() || !features.services.is_empty();
+        if icon.is_some() || components {
             xml.push_str("    <application");
             if let Some(icon) = icon {
                 let icon = icon
@@ -230,14 +249,20 @@ impl AppConfig {
                     .replace('<', "&lt;");
                 write!(xml, " android:icon=\"{icon}\"")?;
             }
-            if receivers.is_empty() {
+            if !components {
                 xml.push_str(" />\n");
             } else {
                 xml.push_str(">\n");
-                for name in receivers {
+                for name in &features.receivers {
                     writeln!(
                         xml,
                         "        <receiver android:name=\"{name}\" android:exported=\"false\" />"
+                    )?;
+                }
+                for (name, service_type) in &features.services {
+                    writeln!(
+                        xml,
+                        "        <service android:name=\"{name}\" android:exported=\"false\" android:foregroundServiceType=\"{service_type}\" />"
                     )?;
                 }
                 xml.push_str("    </application>\n");
@@ -248,31 +273,68 @@ impl AppConfig {
     }
 }
 
-pub(super) fn feature_receivers(
-    host: &Package,
-    features: &BTreeSet<String>,
-) -> Result<BTreeSet<String>> {
-    let mut receivers = BTreeSet::new();
-    if let Some(config) = host.metadata.pointer("/solor/android/feature-receivers") {
-        let config = config
-            .as_object()
-            .context("Android feature receivers must be a table")?;
-        for feature in features {
-            if let Some(names) = config.get(feature) {
-                for name in names
-                    .as_array()
-                    .context("Android feature receivers must be an array")?
-                {
-                    let name = name
-                        .as_str()
-                        .filter(|name| qualified_name(name))
-                        .context("Android feature receivers require fully qualified class names")?;
-                    receivers.insert(name.to_owned());
+impl FeatureManifest {
+    pub(super) fn read(host: &Package, features: &BTreeSet<String>) -> Result<Self> {
+        let mut manifest = Self::default();
+        let Some(config) = host.metadata.pointer("/solor/android") else {
+            return Ok(manifest);
+        };
+        for (key, entries) in [
+            ("feature-receivers", &mut manifest.receivers),
+            ("feature-permissions", &mut manifest.permissions),
+        ] {
+            if let Some(table) = config.get(key) {
+                let table = table
+                    .as_object()
+                    .with_context(|| format!("Android {key} must be a table"))?;
+                for names in features.iter().filter_map(|feature| table.get(feature)) {
+                    for name in names
+                        .as_array()
+                        .with_context(|| format!("Android {key} entries must be arrays"))?
+                    {
+                        let name = name
+                            .as_str()
+                            .filter(|name| qualified_name(name))
+                            .with_context(|| {
+                                format!("Android {key} requires fully qualified names")
+                            })?;
+                        entries.insert(name.to_owned());
+                    }
                 }
             }
         }
+        if let Some(table) = config.get("feature-services") {
+            let table = table
+                .as_object()
+                .context("Android feature-services must be a table")?;
+            for services in features.iter().filter_map(|feature| table.get(feature)) {
+                for (name, service_type) in services
+                    .as_object()
+                    .context("Android feature service declarations must be tables")?
+                {
+                    ensure!(
+                        qualified_name(name),
+                        "invalid Android feature service name {name:?}"
+                    );
+                    let service_type = service_type
+                        .as_str()
+                        .filter(|types| {
+                            types.split('|').all(|kind| {
+                                !kind.is_empty()
+                                    && kind.bytes().all(|ch| ch.is_ascii_alphanumeric())
+                            })
+                        })
+                        .context("invalid Android foreground service type")?;
+                    let previous = manifest.services.insert(name.clone(), service_type.into());
+                    ensure!(
+                        previous.is_none_or(|previous| previous == service_type),
+                        "conflicting declarations for Android service {name}"
+                    );
+                }
+            }
+        }
+        Ok(manifest)
     }
-    Ok(receivers)
 }
 
 fn qualified_name(value: &str) -> bool {

@@ -24,14 +24,18 @@ import android.util.Log
 import java.io.IOException
 import java.util.UUID
 
-internal class MediaNotificationHost(private val context: Context) {
+internal class MediaNotificationHost(
+    private val context: Context,
+    private val audio: AudioPlaybackHost,
+) {
     private val sessions = mutableSetOf<MediaNotification>()
     private var closed = false
 
-    fun open(id: Long, name: String): MediaNotification? {
+    fun open(id: Long, name: String, background: Boolean): MediaNotification? {
         if (closed) return null
         check(Build.VERSION.SDK_INT >= 26) { "Android media notifications require API level 26" }
-        return MediaNotification(context, id, name) { sessions.remove(it) }.also(sessions::add)
+        val backgroundAudio = audio.takeIf { background }
+        return MediaNotification(context, id, name, backgroundAudio) { sessions.remove(it) }.also(sessions::add)
     }
 
     fun close() {
@@ -44,6 +48,7 @@ internal class MediaNotification(
     private val context: Context,
     private val id: Long,
     name: String,
+    private val backgroundAudio: AudioPlaybackHost?,
     private val onClose: (MediaNotification) -> Unit,
 ) {
     private val tag = "solor.media:${UUID.randomUUID()}"
@@ -63,6 +68,7 @@ internal class MediaNotification(
     private var artwork: Bitmap? = null
     private var artworkGeneration = 0L
     private var decodingArtwork = false
+    private var notification: Notification? = null
 
     init {
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Media playback", NotificationManager.IMPORTANCE_LOW))
@@ -120,6 +126,7 @@ internal class MediaNotification(
             else -> PlaybackState.STATE_STOPPED
         }
         val wasVisible = visible
+        val wasPlaying = playing
         val refresh = state != nextState || this.actions != actions
         state = nextState
         this.actions = actions
@@ -146,18 +153,28 @@ internal class MediaNotification(
         }
         session.setPlaybackState(builder.setActions(nativeActions).build())
         if (visible != wasVisible) session.isActive = visible
+        if (backgroundAudio != null && (!visible || wasPlaying && !playing)) {
+            MediaPlaybackService.release(this)
+        }
         if (refresh) {
-            if (visible) refreshNotification() else if (wasVisible) manager.cancel(tag, NOTIFICATION_ID)
+            if (visible) {
+                refreshNotification()
+            } else if (wasVisible) {
+                notification = null
+                hideStandaloneNotification()
+            }
         }
     }
 
     fun close() {
         if (closed) return
         closed = true
+        if (backgroundAudio != null) MediaPlaybackService.release(this)
         sessions.remove(tag)
         if (decodingArtwork) artworkHandler.removeCallbacksAndMessages(this)
         handler.removeCallbacksAndMessages(null)
-        manager.cancel(tag, NOTIFICATION_ID)
+        notification = null
+        hideStandaloneNotification()
         session.isActive = false
         session.setCallback(null)
         session.release()
@@ -170,7 +187,22 @@ internal class MediaNotification(
     private fun has(action: Int) = actions and action != 0
 
     private fun send(action: Int, position: Long = 0, rate: Float = 0f) {
-        if (!closed && visible && has(action)) Bridge.mediaNotificationCommand(id, action, position, rate)
+        if (closed || !visible || !has(action)) return
+        val audio = backgroundAudio
+        if (action == PLAY && audio != null && !audio.canPlay) {
+            val current = notification ?: return
+            MediaPlaybackService.publish(context, this, audio, current) {
+                if (!closed && visible && has(PLAY)) {
+                    Bridge.mediaNotificationCommand(id, PLAY, 0, 0f)
+                }
+            }
+            return
+        }
+        if (audio != null && !playing && (action == PAUSE || action == STOP)) {
+            MediaPlaybackService.release(this)
+            restoreStandaloneNotification()
+        }
+        Bridge.mediaNotificationCommand(id, action, position, rate)
     }
 
     private fun refreshMetadata() {
@@ -218,7 +250,22 @@ internal class MediaNotification(
         if (has(STOP)) button(STOP, "Stop", android.R.drawable.ic_menu_close_clear_cancel)
         builder.setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)
             .setShowActionsInCompactView(*IntArray(compact) { it }))
-        manager.notify(tag, NOTIFICATION_ID, builder.build())
+        val built = builder.build()
+        notification = built
+        val audio = backgroundAudio
+        if (audio != null && (playing || MediaPlaybackService.owns(this))) {
+            MediaPlaybackService.publish(context, this, audio, built)
+            if (MediaPlaybackService.isForeground(this)) return
+        }
+        restoreStandaloneNotification()
+    }
+
+    internal fun hideStandaloneNotification() {
+        manager.cancel(tag, NOTIFICATION_ID)
+    }
+
+    internal fun restoreStandaloneNotification() {
+        if (!closed && visible) notification?.let { manager.notify(tag, NOTIFICATION_ID, it) }
     }
 
     private fun pendingAction(action: Int): PendingIntent {

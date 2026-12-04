@@ -86,8 +86,12 @@ impl MediaNotification {
                 .call_method(
                     activity,
                     "openMediaNotification",
-                    "(JLjava/lang/String;)Ldev/solor/android/MediaNotification;",
-                    &[JValue::Long(id), JValue::Object(&name)],
+                    "(JLjava/lang/String;Z)Ldev/solor/android/MediaNotification;",
+                    &[
+                        JValue::Long(id),
+                        JValue::Object(&name),
+                        JValue::Bool(cfg!(feature = "background-playback").into()),
+                    ],
                 )?
                 .l()?;
             ensure!(!host.is_null(), "Android media notification host is closed");

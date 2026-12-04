@@ -12,9 +12,16 @@ workspace = true
 [features]
 audio = ["dep:solor-media-core", "solor-media-core/audio"]
 system-controls = ["dep:solor-media-core", "solor-media-core/controls"]
+background-playback = ["system-controls"]
 
 [package.metadata.solor.android.feature-receivers]
 system-controls = ["dev.solor.android.MediaNotificationReceiver"]
+
+[package.metadata.solor.android.feature-permissions]
+background-playback = ["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"]
+
+[package.metadata.solor.android.feature-services.background-playback]
+"dev.solor.android.MediaPlaybackService" = "mediaPlayback"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }

@@ -96,7 +96,7 @@ open class SolorActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         audioPlaybackHost = AudioPlaybackHost(applicationContext)
-        mediaNotificationHost = MediaNotificationHost(applicationContext)
+        mediaNotificationHost = MediaNotificationHost(applicationContext, audioPlaybackHost)
         view = SolorView(this)
         val container = FrameLayout(this)
         container.addView(view, FrameLayout.LayoutParams(-1, -1))
@@ -168,8 +168,8 @@ open class SolorActivity : Activity() {
 
     @Suppress("unused") // Called from Rust.
     @JvmName("openMediaNotification")
-    internal fun openMediaNotification(id: Long, name: String): MediaNotification? =
-        mediaNotificationHost.open(id, name)
+    internal fun openMediaNotification(id: Long, name: String, background: Boolean): MediaNotification? =
+        mediaNotificationHost.open(id, name, background)
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

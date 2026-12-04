@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 default = []
+background-playback = ["system-controls", "solor-android?/background-playback"]
 audio = ["dep:anyhow", "dep:log", "dep:event-listener", "dep:futures-channel", "dep:futures-util", "dep:solor", "dep:solor-media-core", "solor-media-core/audio"]
 video = ["dep:anyhow", "dep:futures-channel", "dep:futures-util", "dep:event-listener", "dep:image", "dep:log", "dep:solor", "dep:wasm-bindgen", "dep:web-sys", "solor-media-core/video"]
 system-controls = [

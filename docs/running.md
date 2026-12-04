@@ -658,8 +658,8 @@ with `AudioPlayer::timeline`.
 
 On Android, the system decoder opens document handles and app-readable file
 paths directly. Playback requires API 26 or newer and pauses when Android
-withdraws audio focus or stops the Activity. The Activity releases its audio
-sessions when destroyed. Android audio currently supports local playback.
+withdraws audio focus. Foreground-only playback also pauses when the Activity
+stops. The Activity releases its audio sessions when destroyed.
 The Android backend reads title, artist, album, and embedded artwork from
 local audio in the background. Supported tags and artwork depend on the
 Android media extractor for the file's format.
@@ -681,6 +681,18 @@ merge the notification receiver only when the compiled host enables the
 `system-controls` Cargo feature. An app-owned Android
 project using the Solor host declares `dev.solor.android.MediaNotificationReceiver`
 as a non-exported receiver.
+
+Enable the `solor-media/background-playback` feature to keep the active
+local audio session playing when the Activity goes into the background or
+the screen locks. The foreground service uses the published media session
+and notification. Pausing, stopping, finishing the track, or closing the
+Activity releases the service. To try it in Gallery, run
+`cargo solor run android -p solor-gallery --features background-playback`.
+Solor-managed builds add the service and its permissions with the feature.
+An app-owned Gradle build declares `dev.solor.android.MediaPlaybackService`
+as a non-exported `mediaPlayback` foreground service with the
+`android.permission.FOREGROUND_SERVICE` and
+`android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK` permissions.
 
 Linux uses MPRIS and Web uses the browser's Media Session API. One Solor media
 session can publish per browser document. Web uses the same Symphonia tag

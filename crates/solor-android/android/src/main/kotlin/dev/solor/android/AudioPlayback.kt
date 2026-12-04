@@ -18,9 +18,13 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class AudioPlaybackHost(private val context: Context) {
+    enum class Background { INACTIVE, STARTING, READY }
+
     private val sessions = mutableSetOf<AudioPlayback>()
     @Volatile var foreground = false
         private set
+    @Volatile private var background = Background.INACTIVE
+    val canPlay get() = foreground || background == Background.READY
     private var closed = false
     private var metadataThread: HandlerThread? = null
     private var metadataHandler: Handler? = null
@@ -42,6 +46,22 @@ internal class AudioPlaybackHost(private val context: Context) {
     @Synchronized
     fun stop() {
         foreground = false
+        if (background == Background.INACTIVE) pauseAll()
+    }
+
+    @Synchronized
+    fun setBackground(state: Background) {
+        if (background == state) return
+        background = state
+        when (state) {
+            Background.INACTIVE -> if (!foreground) pauseAll()
+            Background.STARTING -> Unit
+            Background.READY -> sessions.forEach { it.startPendingPlayback() }
+        }
+    }
+
+    @Synchronized
+    fun pauseAll() {
         sessions.forEach { it.pauseInBackground() }
     }
 
@@ -49,6 +69,7 @@ internal class AudioPlaybackHost(private val context: Context) {
     fun close() {
         closed = true
         foreground = false
+        background = Background.INACTIVE
         sessions.toList().forEach { it.close() }
         metadataThread?.quitSafely()
         metadataThread = null
@@ -271,7 +292,7 @@ internal class AudioPlayback(
     private fun play() {
         val media = player ?: return
         playRequested = true
-        if (!host.foreground) {
+        if (!host.canPlay) {
             if (prepared && state == State.LOADING) {
                 state = State.PAUSED
                 report()

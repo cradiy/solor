@@ -1,4 +1,4 @@
-use super::{AppConfig, DEFAULT_ACTIVITY, feature_receivers};
+use super::{AppConfig, DEFAULT_ACTIVITY, FeatureManifest};
 use cargo_metadata::{MetadataCommand, Package};
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
@@ -42,7 +42,7 @@ permissions = [
     let project = root.join("target/gradle");
     let mut command = Command::new("gradle");
     config
-        .configure(&project, &BTreeSet::new(), &mut command)
+        .configure(&project, &FeatureManifest::default(), &mut command)
         .unwrap();
     let args = command.get_args().collect::<Vec<_>>();
     assert!(
@@ -79,7 +79,11 @@ icon = "icon.png"
     .unwrap();
     let project = root.join("target/gradle");
     config
-        .configure(&project, &BTreeSet::new(), &mut Command::new("gradle"))
+        .configure(
+            &project,
+            &FeatureManifest::default(),
+            &mut Command::new("gradle"),
+        )
         .unwrap();
     assert_eq!(
         fs::read(project.join("solor-app/res/mipmap-nodpi/solor_app_icon.png")).unwrap(),
@@ -90,7 +94,7 @@ icon = "icon.png"
     assert_eq!(config.activity(), DEFAULT_ACTIVITY);
     let mut command = Command::new("gradle");
     config
-        .configure(&project, &BTreeSet::new(), &mut command)
+        .configure(&project, &FeatureManifest::default(), &mut command)
         .unwrap();
     let expected = format!("-PsolorActivity={DEFAULT_ACTIVITY}");
     assert_eq!(
@@ -100,7 +104,7 @@ icon = "icon.png"
 }
 
 #[test]
-fn only_enabled_host_features_contribute_receivers_to_the_manifest() {
+fn only_enabled_host_features_contribute_to_the_manifest() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let host = package(
@@ -109,6 +113,12 @@ fn only_enabled_host_features_contribute_receivers_to_the_manifest() {
 [package.metadata.solor.android.feature-receivers]
 system-controls = ["dev.solor.android.MediaNotificationReceiver"]
 other = ["dev.solor.android.OtherReceiver"]
+
+[package.metadata.solor.android.feature-permissions]
+background-playback = ["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"]
+
+[package.metadata.solor.android.feature-services.background-playback]
+"dev.solor.android.MediaPlaybackService" = "mediaPlayback"
 "#,
     );
     let app = AppConfig::read(&package(
@@ -121,9 +131,9 @@ permissions = ["android.permission.INTERNET"]
     ))
     .unwrap();
     let project = root.join("target/gradle");
-    let enabled = BTreeSet::from(["system-controls".into()]);
-    let receivers = feature_receivers(&host, &enabled).unwrap();
-    app.configure(&project, &receivers, &mut Command::new("gradle"))
+    let enabled = BTreeSet::from(["system-controls".into(), "background-playback".into()]);
+    let features = FeatureManifest::read(&host, &enabled).unwrap();
+    app.configure(&project, &features, &mut Command::new("gradle"))
         .unwrap();
     let overlay = project.join("solor-app/AndroidManifest.xml");
     let xml = fs::read_to_string(&overlay).unwrap();
@@ -133,12 +143,20 @@ permissions = ["android.permission.INTERNET"]
         "android:name=\"dev.solor.android.MediaNotificationReceiver\" android:exported=\"false\""
     ));
     assert!(!xml.contains("OtherReceiver"));
+    assert!(xml.contains(
+        "android:name=\"dev.solor.android.MediaPlaybackService\" android:exported=\"false\" android:foregroundServiceType=\"mediaPlayback\""
+    ));
+    assert!(xml.contains("android.permission.FOREGROUND_SERVICE\""));
+    assert!(xml.contains("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK\""));
 
-    let receivers = feature_receivers(&host, &BTreeSet::new()).unwrap();
-    app.configure(&project, &receivers, &mut Command::new("gradle"))
+    let features =
+        FeatureManifest::read(&host, &BTreeSet::from(["system-controls".into()])).unwrap();
+    app.configure(&project, &features, &mut Command::new("gradle"))
         .unwrap();
     let xml = fs::read_to_string(overlay).unwrap();
-    assert!(!xml.contains("MediaNotificationReceiver"));
+    assert!(xml.contains("MediaNotificationReceiver"));
+    assert!(!xml.contains("MediaPlaybackService"));
+    assert!(!xml.contains("android.permission.FOREGROUND_SERVICE"));
     assert!(xml.contains("android.permission.INTERNET"));
 }
 

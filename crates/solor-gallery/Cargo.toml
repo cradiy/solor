@@ -10,6 +10,7 @@ description = "An interactive gallery of Solor interface primitives"
 workspace = true
 
 [features]
+background-playback = ["media", "solor-media/background-playback"]
 media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network"]
 video = ["dep:solor-media", "dep:solor-media-backend", "solor-media/video", "solor-media/system-controls", "solor-media-backend/video"]
 network = ["solor-media-backend?/network"]

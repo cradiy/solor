@@ -1,6 +1,6 @@
 use super::{
     KEY_PASSWORD, Launcher, STORE_PASSWORD, Tools,
-    app_config::{AppConfig, feature_receivers},
+    app_config::{AppConfig, FeatureManifest},
     app_project, manifest,
     signing::Signing,
     toolchain,
@@ -195,7 +195,7 @@ pub(super) fn build(
     let root = app.join(&architectures);
     let libraries = root.join("jni").join(variant);
     let workspace = metadata.workspace_root.as_std_path();
-    let mut receivers = None;
+    let mut feature_manifest = None;
     for &abi in packaging.abis {
         let abi_root = app.join(abi.name());
         let rust = abi_root.join("rust");
@@ -214,11 +214,11 @@ pub(super) fn build(
                 host: &host_package.id,
             },
         )?;
-        let abi_receivers = feature_receivers(&host_package, &features)?;
-        let receivers = receivers.get_or_insert_with(|| abi_receivers.clone());
+        let abi_manifest = FeatureManifest::read(&host_package, &features)?;
+        let configured = feature_manifest.get_or_insert_with(|| abi_manifest.clone());
         ensure!(
-            *receivers == abi_receivers,
-            "the selected Android ABIs must enable the same feature receivers"
+            *configured == abi_manifest,
+            "the selected Android ABIs must enable the same manifest features"
         );
         if options.project.locked {
             manifest::check_locked(&workspace.join("Cargo.lock"), &rust.join("Cargo.lock"))?;
@@ -290,7 +290,11 @@ pub(super) fn build(
     property(&mut command, "solorHost", &host);
     property(&mut command, "solorLibraries", &libraries);
     property(&mut command, "solorNdk", &ndk);
-    app_config.configure(&project, &receivers.unwrap_or_default(), &mut command)?;
+    app_config.configure(
+        &project,
+        &feature_manifest.unwrap_or_default(),
+        &mut command,
+    )?;
     let app_name = packaging
         .app
         .app_name
