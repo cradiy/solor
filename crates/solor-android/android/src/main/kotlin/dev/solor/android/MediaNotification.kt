@@ -51,7 +51,9 @@ internal class MediaNotification(
     private val backgroundAudio: AudioPlaybackHost?,
     private val onClose: (MediaNotification) -> Unit,
 ) {
-    private val tag = "solor.media:${UUID.randomUUID()}"
+    private val token = UUID.randomUUID().toString()
+    // A foreground service and a standalone notification update the same untagged record.
+    internal val notificationId = nextNotificationId++
     private val handler = Handler(Looper.getMainLooper())
     private val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
     private val session = MediaSession(context, name)
@@ -85,7 +87,7 @@ internal class MediaNotification(
                 if (action == STOP_ACTION) send(STOP)
             }
         }, handler)
-        sessions[tag] = this
+        sessions[token] = this
     }
 
     @Suppress("unused") // Called from Rust.
@@ -154,14 +156,14 @@ internal class MediaNotification(
         session.setPlaybackState(builder.setActions(nativeActions).build())
         if (visible != wasVisible) session.isActive = visible
         if (backgroundAudio != null && (!visible || wasPlaying && !playing)) {
-            MediaPlaybackService.release(this)
+            MediaPlaybackService.release(this, keepNotification = visible)
         }
         if (refresh) {
             if (visible) {
                 refreshNotification()
             } else if (wasVisible) {
                 notification = null
-                hideStandaloneNotification()
+                manager.cancel(notificationId)
             }
         }
     }
@@ -170,11 +172,11 @@ internal class MediaNotification(
         if (closed) return
         closed = true
         if (backgroundAudio != null) MediaPlaybackService.release(this)
-        sessions.remove(tag)
+        sessions.remove(token)
         if (decodingArtwork) artworkHandler.removeCallbacksAndMessages(this)
         handler.removeCallbacksAndMessages(null)
         notification = null
-        hideStandaloneNotification()
+        manager.cancel(notificationId)
         session.isActive = false
         session.setCallback(null)
         session.release()
@@ -199,7 +201,7 @@ internal class MediaNotification(
             return
         }
         if (audio != null && !playing && (action == PAUSE || action == STOP)) {
-            MediaPlaybackService.release(this)
+            MediaPlaybackService.release(this, keepNotification = true)
             restoreStandaloneNotification()
         }
         Bridge.mediaNotificationCommand(id, action, position, rate)
@@ -224,6 +226,9 @@ internal class MediaNotification(
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setOngoing(playing)
+        if (backgroundAudio != null && Build.VERSION.SDK_INT >= 31) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
         artwork?.let { builder.setLargeIcon(it) }
 
         fun button(action: Int, label: String, icon: Int) {
@@ -260,18 +265,17 @@ internal class MediaNotification(
         restoreStandaloneNotification()
     }
 
-    internal fun hideStandaloneNotification() {
-        manager.cancel(tag, NOTIFICATION_ID)
-    }
+    internal fun visibleNotification(): Notification? =
+        notification.takeIf { !closed && visible }
 
     internal fun restoreStandaloneNotification() {
-        if (!closed && visible) notification?.let { manager.notify(tag, NOTIFICATION_ID, it) }
+        visibleNotification()?.let { manager.notify(notificationId, it) }
     }
 
     private fun pendingAction(action: Int): PendingIntent {
         val intent = Intent(context, MediaNotificationReceiver::class.java)
             .setData(Uri.Builder().scheme("solor-media").authority(context.packageName)
-                .appendPath(tag).appendPath(action.toString()).build())
+                .appendPath(token).appendPath(notificationId.toString()).appendPath(action.toString()).build())
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
     }
 
@@ -309,7 +313,7 @@ internal class MediaNotification(
 
     companion object {
         private const val CHANNEL = "solor.media"
-        private const val NOTIFICATION_ID = 1
+        private var nextNotificationId = 0x534f0000
         private const val STOP_ACTION = "dev.solor.android.media.STOP"
         private const val PLAY = 1
         private const val PAUSE = 2
@@ -326,13 +330,14 @@ internal class MediaNotification(
         fun receive(context: Context, intent: Intent) {
             val uri = intent.data ?: return
             if (uri.scheme != "solor-media" || uri.authority != context.packageName) return
-            val (tag, command) = uri.pathSegments.takeIf { it.size == 2 } ?: return
+            val (token, identifier, command) = uri.pathSegments.takeIf { it.size == 3 } ?: return
             val action = command.toIntOrNull() ?: return
-            val session = sessions[tag]
+            val notificationId = identifier.toIntOrNull() ?: return
+            val session = sessions[token]
             if (session != null) {
-                session.send(action)
-            } else {
-                context.getSystemService(NotificationManager::class.java)?.cancel(tag, NOTIFICATION_ID)
+                if (session.notificationId == notificationId) session.send(action)
+            } else if (sessions.values.none { it.notificationId == notificationId }) {
+                context.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
             }
         }
     }

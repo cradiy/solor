@@ -10,6 +10,8 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
         let track = cx.signal(SharedString::from("Choose an audio file"));
         let status = cx.signal(SharedString::from("Idle"));
         let gain = cx.signal(SharedString::from("100%"));
+        let rate = cx.signal(SharedString::from("1.00×"));
+        let adjustable_rate = cx.signal(false);
         let picking = cx.signal(false);
         player.observe(cx, move |playback, cx| {
             if let Some(source) = &playback.source {
@@ -22,6 +24,12 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 } else {
                     format!("{:.0}%", playback.volume * 100.).into()
                 },
+            )?;
+            cx.set(rate, format!("{:.2}×", playback.rate).into())?;
+            cx.set(
+                adjustable_rate,
+                playback.rate_range.start() < playback.rate_range.end()
+                    && !matches!(playback.state, PlaybackState::Failed(_)),
             )?;
             let label = match &playback.state {
                 PlaybackState::Idle => "Idle",
@@ -120,7 +128,7 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             .child(transport("Stop", player.clone(), AudioPlayer::stop, status))
             .child(transport(
                 "Rewind to start",
-                player,
+                player.clone(),
                 |player| player.seek(Duration::ZERO),
                 status,
             ));
@@ -142,6 +150,16 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             .child(sources)
             .child(controls)
             .child(volume)
+            .child_when(adjustable_rate, move || {
+                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(rate_button("Slower", player.clone(), -0.25, status))
+                    .child(text(rate))
+                    .child(rate_button("Faster", player.clone(), 0.25, status))
+            })
     })
 }
 
@@ -156,6 +174,29 @@ fn transport(
             && let Err(error) = action(&player)
         {
             cx.set(status, error.to_string().into())?;
+        }
+        Ok(())
+    })
+}
+
+fn rate_button(
+    caption: &'static str,
+    player: AudioPlayer,
+    step: f64,
+    status: solor::Signal<SharedString>,
+) -> Div {
+    button(caption, false, move |cx| {
+        let playback = player.playback();
+        let rate =
+            (playback.rate + step).clamp(*playback.rate_range.start(), *playback.rate_range.end());
+        if playback.source.is_some() && rate != playback.rate {
+            let player = player.clone();
+            cx.spawn(move |cx| async move {
+                if let Err(error) = player.set_playback_rate(rate).await {
+                    cx.set(status, error.to_string().into())?;
+                }
+                Ok(())
+            });
         }
         Ok(())
     })

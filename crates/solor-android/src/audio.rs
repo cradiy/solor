@@ -367,6 +367,28 @@ impl AudioSession for Session {
         self.state.snapshot.lock().unwrap().timeline
     }
 
+    fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
+        // Android's Sonic time-stretch range. Individual native outputs can reject a rate.
+        0.1..=6.0
+    }
+
+    fn set_playback_rate(&mut self, rate: f64) -> Result<()> {
+        ensure!(
+            self.playback_rate_range().contains(&rate),
+            "unsupported Android audio playback rate {rate}"
+        );
+        let mut env = self.host.vm.attach_current_thread()?;
+        scoped_jni(&mut env, "setting Android audio playback rate", |env| {
+            env.call_method(
+                &self.player,
+                "setPlaybackRate",
+                "(F)V",
+                &[JValue::Float(rate as f32)],
+            )?;
+            Ok(())
+        })
+    }
+
     fn observe_timeline(&mut self, notify: Box<dyn Fn(PlaybackTimeline) + Send + Sync>) {
         self.state.snapshot.lock().unwrap().timeline_observer = Some(notify.into());
     }

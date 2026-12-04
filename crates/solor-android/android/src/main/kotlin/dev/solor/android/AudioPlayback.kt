@@ -7,15 +7,21 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal class AudioPlaybackHost(private val context: Context) {
     enum class Background { INACTIVE, STARTING, READY }
@@ -108,6 +114,7 @@ internal class AudioPlayback(
     private val thread = HandlerThread("Solor audio").apply { start() }
     private val handler = Handler(thread.looper)
     private val closed = AtomicBoolean()
+    private val pendingRate = AtomicReference<FutureTask<Unit>?>(null)
 
     // Player state and all native media operations belong to the playback Looper.
     private var player: MediaPlayer? = null
@@ -120,6 +127,8 @@ internal class AudioPlayback(
     private var unseekable = false
     private val seekable get() = duration > 0 && !unseekable
     private var gain = 1f
+    private var requestedRate = 1f
+    private var appliedRate = 1f
     private var focus: AudioFocusRequest? = null
     private var focusGeneration = 0L
     private val audioManager = context.getSystemService(AudioManager::class.java)
@@ -233,6 +242,45 @@ internal class AudioPlayback(
         }
     }
 
+    @Suppress("unused") // Called from the Rust audio worker.
+    fun setPlaybackRate(rate: Float) {
+        if (Looper.myLooper() == handler.looper) {
+            changePlaybackRate(rate)
+            return
+        }
+        val task = FutureTask { changePlaybackRate(rate) }
+        check(pendingRate.compareAndSet(null, task)) { "Android audio already has a pending rate change" }
+        try {
+            check(!closed.get() && handler.post(task)) { "Android audio session is closed" }
+            task.get()
+        } catch (_: CancellationException) {
+            error("Android audio session is closed")
+        } catch (error: ExecutionException) {
+            throw error.cause ?: error
+        } finally {
+            pendingRate.compareAndSet(task, null)
+        }
+    }
+
+    private fun changePlaybackRate(rate: Float) {
+        check(!closed.get()) { "Android audio session is closed" }
+        if (requestedRate == rate) return
+        // Applying nonzero PlaybackParams starts a prepared MediaPlayer.
+        if (state == State.PLAYING && appliedRate != rate) {
+            applyPlaybackRate(checkNotNull(player), rate)
+            operate { report() }
+        }
+        requestedRate = rate
+    }
+
+    private fun applyPlaybackRate(media: MediaPlayer, rate: Float) {
+        media.playbackParams = PlaybackParams()
+            .setSpeed(rate)
+            .setPitch(1f)
+            .setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL)
+        appliedRate = rate
+    }
+
     fun pauseInBackground() {
         post { pause() }
     }
@@ -243,6 +291,7 @@ internal class AudioPlayback(
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
+        pendingRate.getAndSet(null)?.cancel(false)
         host.remove(this)
         handler.post { release() }
     }
@@ -308,7 +357,17 @@ internal class AudioPlayback(
             fail("Android audio focus is unavailable")
             return
         }
-        media.start()
+        if (requestedRate == 1f && appliedRate == 1f) {
+            media.start()
+        } else {
+            try {
+                applyPlaybackRate(media, requestedRate)
+            } catch (_: IllegalArgumentException) {
+                fail("Android could not play this source at ${requestedRate}×")
+                return
+            }
+            if (state == State.ENDED) media.start()
+        }
         state = State.PLAYING
         samplePlayback()
     }
@@ -402,9 +461,11 @@ internal class AudioPlayback(
     }
 
     private fun fail(error: String) {
+        if (!closed.compareAndSet(false, true)) return
         state = State.FAILED
+        pendingRate.getAndSet(null)?.cancel(false)
         try {
-            if (!closed.get()) Bridge.audioState(id, state.code, -1L, -1L, false, false, error)
+            Bridge.audioState(id, state.code, -1L, -1L, false, false, error)
         } finally {
             host.remove(this)
             release()

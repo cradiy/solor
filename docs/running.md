@@ -664,6 +664,10 @@ The Android backend reads title, artist, album, and embedded artwork from
 local audio in the background. Supported tags and artwork depend on the
 Android media extractor for the file's format.
 
+Use the Gallery speed controls or `AudioPlayer::set_playback_rate` to
+change playback speed. Android preserves pitch and applies changes made
+while paused on the next play. Each new source opens at normal speed.
+
 Pass encoded PNG or JPEG bytes or an image URL to
 `AudioPlayer::open_with_artwork` or `AudioPlayer::set_artwork` to publish a
 cover for the selected track.
@@ -686,7 +690,8 @@ Enable the `solor-media/background-playback` feature to keep the active
 local audio session playing when the Activity goes into the background or
 the screen locks. The foreground service uses the published media session
 and notification. Pausing, stopping, finishing the track, or closing the
-Activity releases the service. To try it in Gallery, run
+Activity releases the service. A paused notification stays available to
+resume the current track. To try it in Gallery, run
 `cargo solor run android -p solor-gallery --features background-playback`.
 Solor-managed builds add the service and its permissions with the feature.
 An app-owned Gradle build declares `dev.solor.android.MediaPlaybackService`

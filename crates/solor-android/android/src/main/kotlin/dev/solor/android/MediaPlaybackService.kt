@@ -21,12 +21,15 @@ class MediaPlaybackService : Service() {
             return START_NOT_STICKY
         }
         val desired = request
+        val next = desired ?: starting
+        val retained = if (desired == null) starting.owner.visibleNotification() else null
+        if (retained != null) next.notification = retained
         // A start cancelled before delivery still needs foreground promotion before stopping.
         service = this
-        if (promote(desired ?: starting)) {
-            if (desired == null) finish()
+        if (promote(next)) {
+            if (desired == null) finish(keepNotification = retained != null)
         } else {
-            desired?.owner?.restoreStandaloneNotification()
+            next.owner.restoreStandaloneNotification()
         }
         return START_NOT_STICKY
     }
@@ -51,18 +54,17 @@ class MediaPlaybackService : Service() {
     private fun promote(next: Request): Boolean {
         try {
             if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION_ID, next.notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                startForeground(next.owner.notificationId, next.notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } else {
-                startForeground(NOTIFICATION_ID, next.notification)
+                startForeground(next.owner.notificationId, next.notification)
             }
         } catch (error: RuntimeException) {
             Log.w("Solor", "Could not promote Android media playback service", error)
-            finish()
+            finish(keepNotification = next.owner.visibleNotification() != null)
             return false
         }
         if (request === next) {
             next.audio.setBackground(AudioPlaybackHost.Background.READY)
-            next.owner.hideStandaloneNotification()
             val ready = next.onReady
             next.onReady = null
             ready?.invoke()
@@ -70,10 +72,10 @@ class MediaPlaybackService : Service() {
         return true
     }
 
-    private fun finish() {
+    private fun finish(keepNotification: Boolean = false) {
         if (service === this) service = null
         clearRequest()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopForeground(if (keepNotification) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -85,7 +87,6 @@ class MediaPlaybackService : Service() {
     )
 
     companion object {
-        private const val NOTIFICATION_ID = 0x534f4c4f
         // The service, notification callbacks, and requests are confined to the main Looper.
         private var service: MediaPlaybackService? = null
         private var pending: Request? = null
@@ -107,12 +108,14 @@ class MediaPlaybackService : Service() {
                 Request(owner, audio, notification, onReady)
             }
             request = next
-            if (previous != null && previous.owner !== owner) {
-                if (previous.audio !== audio) previous.audio.setBackground(AudioPlaybackHost.Background.INACTIVE)
-                previous.owner.restoreStandaloneNotification()
+            if (previous != null && previous.audio !== audio) {
+                previous.audio.setBackground(AudioPlaybackHost.Background.INACTIVE)
             }
             service?.let {
                 if (!it.promote(next)) owner.restoreStandaloneNotification()
+                if (previous != null && previous.owner !== owner) {
+                    previous.owner.restoreStandaloneNotification()
+                }
                 return
             }
 
@@ -135,10 +138,10 @@ class MediaPlaybackService : Service() {
 
         internal fun isForeground(owner: MediaNotification): Boolean = service != null && owns(owner)
 
-        internal fun release(owner: MediaNotification) {
+        internal fun release(owner: MediaNotification, keepNotification: Boolean = false) {
             if (!owns(owner)) return
             val active = service
-            if (active != null) active.finish() else clearRequest()
+            if (active != null) active.finish(keepNotification) else clearRequest()
         }
 
         private fun clearRequest(): Request? {
