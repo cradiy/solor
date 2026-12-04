@@ -14,8 +14,8 @@ use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{
-        ScreenOrientation, SystemBarAppearance, SystemBarStyle, WindowEvent, WindowHandler,
-        WindowInsets,
+        HapticFeedback, ScreenOrientation, SystemBarAppearance, SystemBarStyle, WindowEvent,
+        WindowHandler, WindowInsets,
     },
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
@@ -169,6 +169,27 @@ impl WakeHost {
                 "application-managed insets require Android 11 or newer",
             ))
         }
+    }
+
+    pub(super) fn haptic_feedback(&self, feedback: HapticFeedback) -> Result<bool> {
+        let code = match feedback {
+            HapticFeedback::Selection => 0,
+            HapticFeedback::Confirm => 1,
+            HapticFeedback::Reject => 2,
+            HapticFeedback::LongPress => 3,
+            HapticFeedback::GestureStart => 4,
+            HapticFeedback::GestureEnd => 5,
+        };
+        self.with_view("requesting Android haptic feedback", |env, view| {
+            Ok(env
+                .call_method(
+                    view,
+                    "performSolorHapticFeedback",
+                    "(I)Z",
+                    &[JValue::Int(code)],
+                )?
+                .z()?)
+        })
     }
 
     fn sync_pointer_icon(

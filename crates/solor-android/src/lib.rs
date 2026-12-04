@@ -18,8 +18,8 @@ use solor::{
     Render, Ui,
     layout::Size,
     platform::{
-        InsetHandling, PlatformWindow, ScreenOrientation, SystemBarAppearance, WindowHandle,
-        WindowInsets, WindowOptions, WindowState, WindowSubscription,
+        HapticFeedback, InsetHandling, PlatformWindow, ScreenOrientation, SystemBarAppearance,
+        WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
     },
     raster::RasterScale,
 };
@@ -139,6 +139,14 @@ impl PlatformWindow for WindowLife {
     }
     fn set_screen_orientation(&self, orientation: ScreenOrientation) -> std::io::Result<()> {
         self.wake.screen_orientation(orientation)
+    }
+    fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
+        self.is_open()
+            && self.is_active()
+            && self.wake.haptic_feedback(feedback).unwrap_or_else(|error| {
+                log::warn!("{error:#}");
+                false
+            })
     }
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.close_guard.replace(Some(handler));

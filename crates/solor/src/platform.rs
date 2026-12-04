@@ -152,6 +152,23 @@ pub enum ScreenOrientation {
     Locked,
 }
 
+/// Touch feedback for an interaction. The host chooses the effect and respects system settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HapticFeedback {
+    /// Moving between discrete choices.
+    Selection,
+    /// Confirming an interaction.
+    Confirm,
+    /// Rejecting an interaction.
+    Reject,
+    /// Recognizing a long press.
+    LongPress,
+    /// Starting a continuous gesture.
+    GestureStart,
+    /// Ending a continuous gesture.
+    GestureEnd,
+}
+
 /// A UI-thread observation that is cancelled when its owner drops it.
 #[must_use = "keep the subscription or bind it to a component"]
 #[derive(Default)]
@@ -217,6 +234,10 @@ pub trait PlatformWindow: std::any::Any {
     /// Requests a screen orientation on the host.
     fn set_screen_orientation(&self, _orientation: ScreenOrientation) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Requests system touch feedback. Returns whether the host accepted the request.
+    fn perform_haptic_feedback(&self, _feedback: HapticFeedback) -> bool {
+        false
     }
     /// Reads the current page identifier from the host location, if any.
     fn current_route(&self) -> std::io::Result<Option<String>> {
@@ -350,6 +371,15 @@ impl WindowHandle {
             .filter(|window| window.is_open())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
             .set_screen_orientation(orientation)
+    }
+
+    /// Requests system touch feedback for an interaction in this window.
+    /// Returns whether the host accepted the request. The system controls the effect and playback.
+    pub fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .is_some_and(|window| window.perform_haptic_feedback(feedback))
     }
 
     /// Borrows the open host for a platform-specific window extension.

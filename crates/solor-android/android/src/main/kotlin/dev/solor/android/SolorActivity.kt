@@ -287,6 +287,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         return true
     }
 
+    fun performSolorHapticFeedback(code: Int): Boolean {
+        if (!resumed || !attached || disposed || !hasWindowFocus() || !isShown) return false
+        val feedback = HapticFeedback.fromCode(code, Build.VERSION.SDK_INT) ?: return false
+        return performHapticFeedback(feedback.constant)
+    }
+
     fun useApplicationInsets(): Boolean {
         if (disposed || !activity.useApplicationInsets()) return false
         waitingForInsetLayout = true

@@ -150,6 +150,14 @@ to hide the pointer over an element. The default icon is restored when the point
 leaves the view or the window loses focus.
 Physical keyboard input uses the same `KeyEvent` and shortcut handling as
 desktop windows, including key releases, modifiers, and held-key repeat.
+
+Call `WindowHandle::perform_haptic_feedback` from an interaction in the focused
+window. Android uses system touch feedback and honors the user's settings without
+requiring the `VIBRATE` permission. Long-press feedback is available throughout
+the supported Android range. Confirmation, rejection, and gesture feedback
+require API 30. Selection feedback requires API 34. The return value reports
+whether the host accepted the request.
+
 Tapping a focused text input opens the system keyboard. The Android input
 connection edits the same `TextInputState` used on desktop, including
 composition, text selection, surrounding text, and Unicode-aware deletion.
