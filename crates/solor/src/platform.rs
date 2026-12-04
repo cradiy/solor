@@ -69,6 +69,27 @@ pub struct WindowState {
     pub fullscreen: bool,
 }
 
+/// Foreground color of system bar icons and text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SystemBarStyle {
+    /// Follow the system light or dark appearance.
+    #[default]
+    Automatic,
+    /// Light foreground for a dark background.
+    Light,
+    /// Dark foreground for a light background.
+    Dark,
+}
+
+/// Foreground appearance of a window's status and navigation bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemBarAppearance {
+    /// Status bar text and icons.
+    pub status: SystemBarStyle,
+    /// Navigation buttons or gesture indicator.
+    pub navigation: SystemBarStyle,
+}
+
 /// A UI-thread observation that is cancelled when its owner drops it.
 #[must_use = "keep the subscription or bind it to a component"]
 #[derive(Default)]
@@ -125,6 +146,10 @@ pub trait PlatformWindow: std::any::Any {
     }
     /// Requests fullscreen presentation on the host.
     fn set_fullscreen(&self, _fullscreen: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Sets the foreground appearance of the host's system bars.
+    fn set_system_bar_appearance(&self, _appearance: SystemBarAppearance) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Reads the current page identifier from the host location, if any.
@@ -228,6 +253,19 @@ impl WindowHandle {
             .filter(|window| window.is_open())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
             .set_fullscreen(fullscreen)
+    }
+
+    /// Sets the foreground appearance of the status and navigation bars independently.
+    /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
+    pub fn set_system_bar_appearance(
+        &self,
+        appearance: SystemBarAppearance,
+    ) -> std::io::Result<()> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
+            .set_system_bar_appearance(appearance)
     }
 
     /// Borrows the open host for a platform-specific window extension.

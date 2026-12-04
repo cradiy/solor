@@ -121,6 +121,12 @@ reveal them temporarily by swiping from an edge. Observe `WindowState::fullscree
 for confirmation. Call `set_fullscreen(false)` to restore the prior system bar
 visibility and behavior. The viewport continues to respect the display cutout,
 window caption, and on-screen keyboard.
+On Android 11 and newer, `WindowHandle::set_system_bar_appearance` sets the
+foreground for the status bar and navigation bar independently. The default host
+uses dark icons for its light window theme. Choose `SystemBarStyle::Light` or
+`Dark` for a known background, or `Automatic` to follow Android's light or dark
+appearance. A custom Activity that handles `uiMode` changes should call
+`super.onConfigurationChanged` to reapply these styles.
 Mouse and trackpad input reported as a cursor uses the same pointer events as
 desktop, including hover, mouse buttons, drag capture, and two-axis scrolling.
 On API 34 and newer, Android's two-finger trackpad scroll gestures are routed

@@ -13,7 +13,7 @@ use jni::{
 use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
-    platform::{WindowEvent, WindowHandler},
+    platform::{SystemBarAppearance, SystemBarStyle, WindowEvent, WindowHandler},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
     style::Cursor,
@@ -84,6 +84,37 @@ impl WakeHost {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Android immersive fullscreen is unavailable",
+            ))
+        }
+    }
+
+    pub(super) fn system_bar_appearance(&self, appearance: SystemBarAppearance) -> io::Result<()> {
+        let encode = |style| match style {
+            SystemBarStyle::Automatic => 0,
+            SystemBarStyle::Light => 1,
+            SystemBarStyle::Dark => 2,
+        };
+        let accepted = self
+            .with_view("setting Android system bar appearance", |env, view| {
+                Ok(env
+                    .call_method(
+                        view,
+                        "setSystemBarAppearance",
+                        "(II)Z",
+                        &[
+                            JValue::Int(encode(appearance.status)),
+                            JValue::Int(encode(appearance.navigation)),
+                        ],
+                    )?
+                    .z()?)
+            })
+            .map_err(io::Error::other)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Android system bar appearance is unavailable",
             ))
         }
     }

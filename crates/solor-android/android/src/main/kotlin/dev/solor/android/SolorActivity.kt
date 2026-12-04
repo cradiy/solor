@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.PixelFormat
@@ -30,7 +31,6 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewConfiguration
 import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -79,6 +79,7 @@ internal object Bridge {
 open class SolorActivity : Activity() {
     private lateinit var view: SolorView
     private var fullscreenHost: FullscreenHost? = null
+    private var systemBarHost: SystemBarHost? = null
     private var closeGuardBackCallback: OnBackInvokedCallback? = null
     internal val filePicker = FilePicker(this)
     internal val runtimePermissions = RuntimePermissions(this)
@@ -92,13 +93,13 @@ open class SolorActivity : Activity() {
             @Suppress("DEPRECATION")
             window.setDecorFitsSystemWindows(false)
             val fullscreen = FullscreenHost(container, view::reportFullscreen)
+            val systemBars = SystemBarHost(container)
             fullscreenHost = fullscreen
-            val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            systemBarHost = systemBars
             container.setOnApplyWindowInsetsListener { host, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 host.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-                host.windowInsetsController?.setSystemBarsAppearance(lightBars, lightBars)
+                systemBars.apply()
                 fullscreen.onInsets(insets)
                 insets
             }
@@ -114,6 +115,14 @@ open class SolorActivity : Activity() {
 
     internal fun setFullscreen(enabled: Boolean): Boolean =
         fullscreenHost?.setEnabled(enabled) ?: false
+
+    internal fun setSystemBarAppearance(status: Int, navigation: Int): Boolean =
+        systemBarHost?.setAppearance(status, navigation) ?: false
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        systemBarHost?.apply()
+    }
 
     override fun onPause() {
         view.pause()
@@ -244,6 +253,9 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun setFullscreen(enabled: Boolean): Boolean =
         !disposed && !activity.isFinishing && activity.setFullscreen(enabled)
+
+    fun setSystemBarAppearance(status: Int, navigation: Int): Boolean =
+        !disposed && !activity.isFinishing && activity.setSystemBarAppearance(status, navigation)
 
     fun reportFullscreen(fullscreen: Boolean) {
         pendingFullscreen = fullscreen

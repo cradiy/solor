@@ -17,7 +17,10 @@ use anyhow::{Context, Result, ensure};
 use solor::{
     Render, Ui,
     layout::Size,
-    platform::{PlatformWindow, WindowHandle, WindowOptions, WindowState, WindowSubscription},
+    platform::{
+        PlatformWindow, SystemBarAppearance, WindowHandle, WindowOptions, WindowState,
+        WindowSubscription,
+    },
     raster::RasterScale,
 };
 use solor_render_cpu::{CpuRenderer, CpuWindow};
@@ -124,6 +127,9 @@ impl PlatformWindow for WindowLife {
     }
     fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
         self.wake.fullscreen(fullscreen)
+    }
+    fn set_system_bar_appearance(&self, appearance: SystemBarAppearance) -> std::io::Result<()> {
+        self.wake.system_bar_appearance(appearance)
     }
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.close_guard.replace(Some(handler));
