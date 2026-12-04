@@ -20,6 +20,7 @@ import android.os.Looper
 import android.util.Xml
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -49,6 +50,7 @@ internal object Bridge {
     @JvmStatic external fun poll(): Boolean
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
+    @JvmStatic external fun mouse(action: Int, device: Int, buttons: Int, modifiers: Int, x: Float, y: Float, scrollX: Float, scrollY: Float)
     @JvmStatic external fun key(name: String?, character: Int, modifiers: Int, down: Boolean, repeat: Boolean): Boolean
     @JvmStatic external fun imeSession(): Long
     @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
@@ -166,7 +168,9 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val selectionHandles = TextSelectionHandles(this)
     private val textEditMenu = TextEditMenu(this)
     private var imeSelectionDirty = false
-    private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop
+    private val viewConfiguration = ViewConfiguration.get(activity)
+    private val mouse = MouseInput(viewConfiguration)
+    private val touchSlop = viewConfiguration.scaledTouchSlop
     private var tap = false
     private var longPressed = false
     private var tapX = 0f
@@ -340,7 +344,9 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     private fun focusChanged() {
-        if (hasSession) Bridge.active(resumed && attached && hasWindowFocus())
+        val active = resumed && attached && hasWindowFocus()
+        if (!active) mouse.reset()
+        if (hasSession) Bridge.active(active)
         syncIme()
     }
 
@@ -521,8 +527,24 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         return SolorInputConnection(this, imeSession, editor).also { inputConnection = it }
     }
 
+    override fun onHoverEvent(event: MotionEvent): Boolean =
+        forwardMouse(event) || super.onHoverEvent(event)
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+        forwardMouse(event) || super.onGenericMotionEvent(event)
+
+    private fun forwardMouse(event: MotionEvent): Boolean {
+        if (!resumed || !attached || disposed || !hasWindowFocus() ||
+            !event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && event.buttonState != 0) requestFocus()
+        if (!mouse.dispatch(event)) return false
+        requestFrame()
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!resumed || !attached) return false
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return forwardMouse(event)
         if (longPressed && event.actionMasked != MotionEvent.ACTION_DOWN) {
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                 longPressed = false

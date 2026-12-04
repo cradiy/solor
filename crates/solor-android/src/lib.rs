@@ -6,6 +6,7 @@ mod bridge;
 mod documents;
 mod ime;
 mod ime_edit;
+mod mouse;
 mod permissions;
 mod services;
 mod surface;
@@ -56,6 +57,7 @@ struct Session {
     size: Size,
     scale: RasterScale,
     animation_origin: Option<i64>,
+    mouse: mouse::Mouse,
 }
 
 impl Session {

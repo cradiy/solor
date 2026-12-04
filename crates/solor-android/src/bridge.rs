@@ -1,7 +1,8 @@
 pub use jni;
 
 use super::{
-    SESSION, Session, WindowLife, documents, elapsed, permissions, services, surface::Surface,
+    SESSION, Session, WindowLife, documents, elapsed, mouse, permissions, services,
+    surface::Surface,
 };
 use anyhow::{Context, Result, ensure};
 use jni::{
@@ -13,7 +14,7 @@ use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{WindowEvent, WindowHandler},
-    pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+    pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
 };
 use std::{
@@ -131,6 +132,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("poll", "()Z", poll as *mut c_void),
         method("draw", "(J)J", draw as *mut c_void),
         method("touch", "(IIFF)V", touch as *mut c_void),
+        method("mouse", "(IIIIFFFF)V", mouse as *mut c_void),
         method("key", "(Ljava/lang/String;IIZZ)Z", key as *mut c_void),
         method("back", "()Z", back as *mut c_void),
         method(
@@ -206,6 +208,7 @@ extern "system" fn attach(
                     size: Default::default(),
                     scale: RasterScale::ONE,
                     animation_origin: None,
+                    mouse: Default::default(),
                 });
             }
             let session = current.as_mut().context("missing Android session")?;
@@ -291,6 +294,9 @@ extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) 
             {
                 let active = active != JNI_FALSE;
                 if session.life.open.get() && session.life.active.set(active) {
+                    if !active && let Some(cancel) = session.mouse.cancel() {
+                        ui.event(WindowEvent::Pointer(cancel))?;
+                    }
                     ui.event(WindowEvent::KeyboardFocus(active))?;
                     ui.event(WindowEvent::StateChanged(session.life.active.state()))?;
                     session.life.wake.request();
@@ -400,6 +406,49 @@ extern "system" fn touch(
     })
 }
 
+extern "system" fn mouse(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    action: jint,
+    device: jint,
+    buttons: jint,
+    modifier_bits: jint,
+    x: jfloat,
+    y: jfloat,
+    scroll_x: jfloat,
+    scroll_y: jfloat,
+) {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(session) = session
+                && session.life.open.get()
+                && session.life.active.get()
+                && let Some(ui) = &mut session.ui
+            {
+                let logical = |pixels| solor::px(pixels / session.scale.0 as f32);
+                let delta = ScrollDelta {
+                    x: logical(scroll_x),
+                    y: logical(scroll_y),
+                };
+                if let Some(action) = mouse::Action::from_android(action, buttons, delta) {
+                    let position = Origin {
+                        x: logical(x),
+                        y: logical(y),
+                    };
+                    session.mouse.input(
+                        device,
+                        action,
+                        position,
+                        modifiers(modifier_bits),
+                        |event| ui.event(WindowEvent::Pointer(event)).map(|_| ()),
+                    )?;
+                }
+            }
+            Ok(())
+        })
+    });
+}
+
 extern "system" fn back(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
     call(&mut env, |_| {
         let guard = SESSION.with_borrow(|session| {
@@ -420,7 +469,7 @@ extern "system" fn key(
     _: JClass<'_>,
     name: JString<'_>,
     character: jint,
-    modifiers: jint,
+    modifier_bits: jint,
     down: jboolean,
     repeat: jboolean,
 ) -> jboolean {
@@ -452,14 +501,18 @@ extern "system" fn key(
                     KeyState::Up
                 },
                 repeat: repeat != JNI_FALSE,
-                modifiers: Modifiers {
-                    shift: modifiers & 1 != 0,
-                    control: modifiers & 2 != 0,
-                    alt: modifiers & 4 != 0,
-                    meta: modifiers & 8 != 0,
-                },
+                modifiers: modifiers(modifier_bits),
             }))?;
             Ok(JNI_TRUE)
         })
     })
+}
+
+fn modifiers(bits: jint) -> Modifiers {
+    Modifiers {
+        shift: bits & 1 != 0,
+        control: bits & 2 != 0,
+        alt: bits & 4 != 0,
+        meta: bits & 8 != 0,
+    }
 }

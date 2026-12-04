@@ -115,6 +115,10 @@ window open. Windows without a guard use Android's system Back behavior.
 resumed, has a rendering surface, and holds window focus. Use `observe_state`
 to receive changes on the UI thread. Changes within one event-loop turn are
 coalesced.
+Mouse and trackpad input reported as a cursor uses the same pointer events as
+desktop, including hover, mouse buttons, drag capture, and two-axis scrolling.
+On API 34 and newer, Android's two-finger trackpad scroll gestures are routed
+at the cursor position where the gesture started.
 Physical keyboard input uses the same `KeyEvent` and shortcut handling as
 desktop windows, including key releases, modifiers, and held-key repeat.
 Tapping a focused text input opens the system keyboard. The Android input
