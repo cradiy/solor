@@ -115,6 +115,12 @@ window open. Windows without a guard use Android's system Back behavior.
 resumed, has a rendering surface, and holds window focus. Use `observe_state`
 to receive changes on the UI thread. Changes within one event-loop turn are
 coalesced.
+On Android 11 and newer, `WindowHandle::set_fullscreen(true)` requests immersive
+fullscreen. Android hides the status and navigation bars and lets the user
+reveal them temporarily by swiping from an edge. Observe `WindowState::fullscreen`
+for confirmation. Call `set_fullscreen(false)` to restore the prior system bar
+visibility and behavior. The viewport continues to respect the display cutout,
+window caption, and on-screen keyboard.
 Mouse and trackpad input reported as a cursor uses the same pointer events as
 desktop, including hover, mouse buttons, drag capture, and two-axis scrolling.
 On API 34 and newer, Android's two-finger trackpad scroll gestures are routed

@@ -65,7 +65,7 @@ pub struct WindowState {
     pub active: bool,
     /// The compositor has maximized the window.
     pub maximized: bool,
-    /// The window occupies its output in fullscreen mode.
+    /// The host has entered fullscreen presentation for this window.
     pub fullscreen: bool,
 }
 
@@ -121,6 +121,10 @@ pub trait PlatformWindow: std::any::Any {
     fn activate(&self) {}
     /// Requests a title update on the host.
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Requests fullscreen presentation on the host.
+    fn set_fullscreen(&self, _fullscreen: bool) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Reads the current page identifier from the host location, if any.
@@ -214,6 +218,16 @@ impl WindowHandle {
             ));
         }
         window.set_title(title)
+    }
+
+    /// Requests fullscreen presentation. Read or observe [`WindowState`] for the confirmed state.
+    /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
+    pub fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
+            .set_fullscreen(fullscreen)
     }
 
     /// Borrows the open host for a platform-specific window extension.

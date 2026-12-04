@@ -49,6 +49,7 @@ internal object Bridge {
     @JvmStatic external fun detachSurface()
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
+    @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
     @JvmStatic external fun poll(): Boolean
     @JvmStatic external fun draw(timestamp: Long): Long
     @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
@@ -77,6 +78,7 @@ internal object Bridge {
 
 open class SolorActivity : Activity() {
     private lateinit var view: SolorView
+    private var fullscreenHost: FullscreenHost? = null
     private var closeGuardBackCallback: OnBackInvokedCallback? = null
     internal val filePicker = FilePicker(this)
     internal val runtimePermissions = RuntimePermissions(this)
@@ -89,12 +91,15 @@ open class SolorActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) {
             @Suppress("DEPRECATION")
             window.setDecorFitsSystemWindows(false)
+            val fullscreen = FullscreenHost(container, view::reportFullscreen)
+            fullscreenHost = fullscreen
             val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             container.setOnApplyWindowInsetsListener { host, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 host.setPadding(safe.left, safe.top, safe.right, safe.bottom)
                 host.windowInsetsController?.setSystemBarsAppearance(lightBars, lightBars)
+                fullscreen.onInsets(insets)
                 insets
             }
         }
@@ -106,6 +111,9 @@ open class SolorActivity : Activity() {
         super.onResume()
         view.resume()
     }
+
+    internal fun setFullscreen(enabled: Boolean): Boolean =
+        fullscreenHost?.setEnabled(enabled) ?: false
 
     override fun onPause() {
         view.pause()
@@ -165,6 +173,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
     private var closeGuardEnabled = false
+    private var pendingFullscreen: Boolean? = null
     private var attached = false
     private var queued = false
     private var imeSession = 0L
@@ -220,6 +229,9 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         handler.post {
             wakeQueued.set(false)
             if (hasSession && !disposed) {
+                val fullscreen = pendingFullscreen
+                pendingFullscreen = null
+                fullscreen?.let(Bridge::fullscreenChanged)
                 if (Bridge.poll()) {
                     syncIme(updateSelection = true)
                     requestFrame()
@@ -229,6 +241,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun updateTitle(title: String) { activity.title = title }
+
+    fun setFullscreen(enabled: Boolean): Boolean =
+        !disposed && !activity.isFinishing && activity.setFullscreen(enabled)
+
+    fun reportFullscreen(fullscreen: Boolean) {
+        pendingFullscreen = fullscreen
+        wake()
+    }
 
     fun updatePointerIcon(type: Int) {
         pointerIcon = if (type == PointerIcon.TYPE_ARROW) null else PointerIcon.getSystemIcon(context, type)

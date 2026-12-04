@@ -1,7 +1,6 @@
 //! Mounts Solor UI on the Android main Looper and presents it to a SurfaceView.
 #![cfg(target_os = "android")]
 
-mod activation;
 mod bridge;
 mod cursor;
 mod documents;
@@ -12,8 +11,8 @@ mod mouse;
 mod permissions;
 mod services;
 mod surface;
+mod window_state;
 
-use activation::Activation;
 use anyhow::{Context, Result, ensure};
 use solor::{
     Render, Ui,
@@ -28,6 +27,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use window_state::PresentationState;
 
 pub use bridge::{initialize, jni};
 pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_file};
@@ -90,17 +90,21 @@ impl Session {
 
 struct WindowLife {
     open: Cell<bool>,
-    active: Activation,
+    state: PresentationState,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     wake: Arc<bridge::WakeHost>,
 }
 
 impl WindowLife {
+    fn is_active(&self) -> bool {
+        self.state.get().active
+    }
+
     fn retire(&self) -> bool {
         if !self.open.replace(false) {
             return false;
         }
-        self.active.clear();
+        self.state.clear();
         true
     }
 }
@@ -110,13 +114,16 @@ impl PlatformWindow for WindowLife {
         self.open.get()
     }
     fn state(&self) -> Option<WindowState> {
-        self.is_open().then(|| self.active.state())
+        self.is_open().then(|| self.state.get())
     }
     fn observe_state(&self, listener: Box<dyn FnMut(WindowState)>) -> WindowSubscription {
-        self.active.observe(listener)
+        self.state.observe(listener)
     }
     fn set_title(&self, title: &str) -> std::io::Result<()> {
         self.wake.title(title).map_err(std::io::Error::other)
+    }
+    fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
+        self.wake.fullscreen(fullscreen)
     }
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.close_guard.replace(Some(handler));

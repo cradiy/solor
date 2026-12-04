@@ -64,7 +64,7 @@ fn with_window<T>(action: impl FnOnce(&mut CpuWindow) -> Result<T>) -> Result<Op
     SESSION.with_borrow_mut(|session| {
         session
             .as_mut()
-            .filter(|session| session.life.active.get() && session.life.open.get())
+            .filter(|session| session.life.is_active() && session.life.open.get())
             .and_then(|session| session.ui.as_mut())
             .map(action)
             .transpose()
@@ -84,7 +84,7 @@ extern "system" fn hit(mut env: JNIEnv<'_>, _: JClass<'_>, x: jfloat, y: jfloat)
         Ok(SESSION
             .with_borrow(|session| {
                 session.as_ref().is_some_and(|session| {
-                    session.life.active.get()
+                    session.life.is_active()
                         && session.ui.as_ref().is_some_and(|ui| {
                             let scale = session.scale.0 as f32;
                             ui.focused_text_input_hit(Origin {
@@ -234,7 +234,7 @@ extern "system" fn anchor(
     bridge::call(&mut env, |env| {
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session.as_mut().filter(|session| {
-                session.ime_geometry_ready && session.life.active.get() && session.life.open.get()
+                session.ime_geometry_ready && session.life.is_active() && session.life.open.get()
             }) else {
                 return Ok(ptr::null_mut());
             };
@@ -303,7 +303,7 @@ extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> 
     bridge::call(&mut env, |env| {
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session.as_mut().filter(|session| {
-                session.ime_geometry_ready && session.life.active.get() && session.life.open.get()
+                session.ime_geometry_ready && session.life.is_active() && session.life.open.get()
             }) else {
                 return Ok(ptr::null_mut());
             };
@@ -381,7 +381,7 @@ extern "system" fn scroll(
     bridge::call(&mut env, |_| {
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session.as_mut().filter(|session| {
-                session.ime_geometry_ready && session.life.active.get() && session.life.open.get()
+                session.ime_geometry_ready && session.life.is_active() && session.life.open.get()
             }) else {
                 return Ok(JNI_FALSE);
             };
@@ -430,7 +430,7 @@ extern "system" fn select_at(
         }
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session.as_mut().filter(|session| {
-                session.life.active.get() && session.life.open.get() && session.surface.is_some()
+                session.life.is_active() && session.life.open.get() && session.surface.is_some()
             }) else {
                 return Ok(JNI_FALSE);
             };

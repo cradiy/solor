@@ -21,6 +21,7 @@ use solor::{
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
+    io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     process::ExitCode,
@@ -62,6 +63,29 @@ impl WakeHost {
             &[JValue::Object(&title)],
         )?;
         Ok(())
+    }
+
+    pub(super) fn fullscreen(&self, enabled: bool) -> io::Result<()> {
+        let accepted = self
+            .with_view("setting Android fullscreen", |env, view| {
+                Ok(env
+                    .call_method(
+                        view,
+                        "setFullscreen",
+                        "(Z)Z",
+                        &[JValue::Bool(enabled.into())],
+                    )?
+                    .z()?)
+            })
+            .map_err(io::Error::other)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Android immersive fullscreen is unavailable",
+            ))
+        }
     }
 
     fn sync_pointer_icon(
@@ -150,6 +174,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("detachSurface", "()V", detach_surface as *mut c_void),
         method("destroy", "()V", destroy as *mut c_void),
         method("active", "(Z)V", active as *mut c_void),
+        method(
+            "fullscreenChanged",
+            "(Z)V",
+            fullscreen_changed as *mut c_void,
+        ),
         method("poll", "()Z", poll as *mut c_void),
         method("draw", "(J)J", draw as *mut c_void),
         method("touch", "(IIFF)V", touch as *mut c_void),
@@ -222,7 +251,7 @@ extern "system" fn attach(
                     ui: None,
                     life: Rc::new(WindowLife {
                         open: Cell::new(true),
-                        active: Default::default(),
+                        state: Default::default(),
                         close_guard: RefCell::default(),
                         wake: Arc::new(WakeHost {
                             vm: env.get_java_vm()?,
@@ -322,12 +351,12 @@ extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) 
                 && let Some(ui) = &mut session.ui
             {
                 let active = active != JNI_FALSE;
-                if session.life.open.get() && session.life.active.set(active) {
+                if session.life.open.get() && session.life.state.set_active(active) {
                     if !active && let Some(cancel) = session.mouse.cancel() {
                         ui.event(WindowEvent::Pointer(cancel))?;
                     }
                     ui.event(WindowEvent::KeyboardFocus(active))?;
-                    ui.event(WindowEvent::StateChanged(session.life.active.state()))?;
+                    ui.event(WindowEvent::StateChanged(session.life.state.get()))?;
                     if !active {
                         session.life.wake.sync_pointer_icon(
                             env,
@@ -343,6 +372,21 @@ extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) 
     })
 }
 
+extern "system" fn fullscreen_changed(mut env: JNIEnv<'_>, _: JClass<'_>, fullscreen: jboolean) {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(session) = session
+                && session.life.open.get()
+                && let Some(ui) = &mut session.ui
+                && session.life.state.set_fullscreen(fullscreen != JNI_FALSE)
+            {
+                ui.event(WindowEvent::StateChanged(session.life.state.get()))?;
+            }
+            Ok(())
+        })
+    });
+}
+
 extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
     call(&mut env, |_| {
         let life = SESSION.with_borrow(|session| session.as_ref().map(|s| s.life.clone()));
@@ -350,7 +394,7 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
         if let Some(life) = life
             && life.open.get()
         {
-            life.active.publish();
+            life.state.publish();
         }
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session else {
@@ -470,7 +514,7 @@ extern "system" fn mouse(
         SESSION.with_borrow_mut(|session| {
             if let Some(session) = session
                 && session.life.open.get()
-                && session.life.active.get()
+                && session.life.is_active()
                 && let Some(ui) = &mut session.ui
             {
                 let logical = |pixels| solor::px(pixels / session.scale.0 as f32);
@@ -544,7 +588,7 @@ extern "system" fn key(
             Key::Named(name)
         };
         SESSION.with_borrow_mut(|session| {
-            let Some(session) = session.as_mut().filter(|session| session.life.active.get()) else {
+            let Some(session) = session.as_mut().filter(|session| session.life.is_active()) else {
                 return Ok(JNI_FALSE);
             };
             let Some(ui) = &mut session.ui else {
