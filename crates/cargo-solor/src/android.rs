@@ -1,6 +1,7 @@
 mod app_config;
 mod app_project;
 mod build;
+mod logs;
 mod manifest;
 mod signing;
 mod toolchain;
@@ -616,20 +617,33 @@ pub(crate) fn run_app(
         "{}/{}",
         launcher.application_id, launcher.activity
     ));
-    let reply = output(
+    let log_start = options.log.then(|| logs::device_time(adb, &serial));
+    let launched = output(
         Command::new(adb).args([
             "-s", &serial, "shell", "am", "start", "-W", "-n", &component,
         ]),
         Instant::now() + Duration::from_secs(30),
-    )?;
-    ensure!(
-        reply.lines().any(|line| line.trim() == "Status: ok"),
-        "Android activity did not start:\n{reply}"
-    );
+    )
+    .and_then(|reply| {
+        ensure!(
+            reply.lines().any(|line| line.trim() == "Status: ok"),
+            "Android activity did not start:\n{reply}"
+        );
+        Ok(reply)
+    });
+    let reply = match launched {
+        Ok(reply) => reply,
+        Err(error) => {
+            if let Some(start) = &log_start {
+                logs::report_crashes(adb, &serial, &launcher.application_id, start);
+            }
+            return Err(error);
+        }
+    };
     drop(apk);
     println!("{reply}");
-    if options.log {
-        follow_logs(adb, &serial, &launcher.application_id)?;
+    if let Some(start) = &log_start {
+        logs::follow(adb, &serial, &launcher.application_id, start)?;
     }
     Ok(())
 }
@@ -641,24 +655,4 @@ struct Launcher {
 
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn follow_logs(adb: &Path, serial: &str, application_id: &str) -> Result<()> {
-    let package = shell_quote(application_id);
-    let reply = output(
-        Command::new(adb).args(["-s", serial, "shell", "pidof", "-s", &package]),
-        probe_deadline(),
-    )
-    .with_context(|| format!("finding the main process of {application_id} on {serial}"))?;
-    let pid = reply
-        .parse::<std::num::NonZeroU32>()
-        .with_context(|| format!("invalid Android process ID for {application_id}: {reply:?}"))?;
-    eprintln!("Following Android logs for {application_id} (PID {pid}). Press Ctrl+C to stop.");
-    let status = Command::new(adb)
-        .args(["-s", serial, "logcat", &format!("--pid={pid}")])
-        .stdin(Stdio::null())
-        .status()
-        .context("starting Android logcat")?;
-    ensure!(status.success(), "Android logcat exited with {status}");
-    Ok(())
 }
