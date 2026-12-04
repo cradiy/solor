@@ -151,3 +151,34 @@ fn inset_observers_receive_latest_host_geometry_and_skip_unchanged_reports() -> 
     assert_eq!(*seen.borrow(), [open]);
     Ok(())
 }
+
+#[test]
+fn reduced_motion_is_readable_at_mount_and_observers_receive_only_new_values() {
+    let state = PresentationState::default();
+    state.set_reduced_motion(true);
+    state.publish();
+    assert!(state.prefers_reduced_motion());
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observer = seen.clone();
+    let _subscription = state.observe_reduced_motion(Box::new(move |reduced| {
+        observer.borrow_mut().push(reduced);
+    }));
+
+    state.set_reduced_motion(false);
+    state.set_reduced_motion(true);
+    state.set_active(true);
+    state.publish();
+    assert!(seen.borrow().is_empty());
+
+    state.set_reduced_motion(false);
+    assert!(!state.prefers_reduced_motion());
+    state.publish();
+    state.publish();
+    assert_eq!(*seen.borrow(), [false]);
+
+    state.set_reduced_motion(true);
+    state.clear();
+    state.publish();
+    assert_eq!(*seen.borrow(), [false]);
+}

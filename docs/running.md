@@ -158,6 +158,11 @@ the supported Android range. Confirmation, rejection, and gesture feedback
 require API 30. Selection feedback requires API 34. The return value reports
 whether the host accepted the request.
 
+`WindowHandle::prefers_reduced_motion` reports whether Android's animator
+duration scale is zero. Use `observe_reduced_motion` to update the application's
+animations when this preference changes. Android is observed while the Activity
+is resumed, and the preference is refreshed when the Activity resumes.
+
 Tapping a focused text input opens the system keyboard. The Android input
 connection edits the same `TextInputState` used on desktop, including
 composition, text selection, surrounding text, and Unicode-aware deletion.

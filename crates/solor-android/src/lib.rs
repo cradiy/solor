@@ -128,6 +128,12 @@ impl PlatformWindow for WindowLife {
     fn observe_insets(&self, listener: Box<dyn FnMut(WindowInsets)>) -> WindowSubscription {
         self.state.observe_insets(listener)
     }
+    fn prefers_reduced_motion(&self) -> bool {
+        self.is_open() && self.state.prefers_reduced_motion()
+    }
+    fn observe_reduced_motion(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
+        self.state.observe_reduced_motion(listener)
+    }
     fn set_title(&self, title: &str) -> std::io::Result<()> {
         self.wake.title(title).map_err(std::io::Error::other)
     }

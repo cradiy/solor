@@ -279,6 +279,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("destroy", "()V", destroy as *mut c_void),
         method("active", "(Z)V", active as *mut c_void),
         method(
+            "reducedMotionChanged",
+            "(Z)V",
+            reduced_motion_changed as *mut c_void,
+        ),
+        method(
             "windowInsetsChanged",
             "(F[I)V",
             window_insets_changed as *mut c_void,
@@ -390,6 +395,10 @@ extern "system" fn attach(
             Ok::<_, anyhow::Error>(first.then(|| session.life.clone()))
         })?;
         if let Some(life) = opened {
+            let reduced = env
+                .call_method(&view, "prefersReducedMotion", "()Z", &[])?
+                .z()?;
+            life.state.set_reduced_motion(reduced);
             life.state.publish();
             services::bind(&life);
             documents::install_filesystem(env, &view)?;
@@ -404,6 +413,17 @@ extern "system" fn attach(
                 "Solor Android entry did not mount a window"
             );
         }
+        Ok(())
+    });
+}
+
+extern "system" fn reduced_motion_changed(mut env: JNIEnv<'_>, _: JClass<'_>, reduced: jboolean) {
+    call(&mut env, |_| {
+        SESSION.with_borrow(|session| {
+            if let Some(session) = session.as_ref().filter(|session| session.life.open.get()) {
+                session.life.state.set_reduced_motion(reduced != JNI_FALSE);
+            }
+        });
         Ok(())
     });
 }

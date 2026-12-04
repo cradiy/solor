@@ -49,6 +49,7 @@ internal object Bridge {
     @JvmStatic external fun detachSurface()
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
+    @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
     @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
     @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
     @JvmStatic external fun poll(): Boolean
@@ -190,10 +191,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val choreographer = Choreographer.getInstance()
     private val wakeQueued = AtomicBoolean()
     private val screenOrientation = ScreenOrientationHost(activity)
+    private val motionPreferences = MotionPreferences(activity.applicationContext.contentResolver, handler, ::reportReducedMotion)
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
     private var closeGuardEnabled = false
     private var pendingFullscreen: Boolean? = null
+    private var pendingReducedMotion: Boolean? = null
     private var latestInsets: IntArray? = null
     private var insetsDirty = false
     private var waitingForInsetLayout = false
@@ -260,6 +263,9 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 val fullscreen = pendingFullscreen
                 pendingFullscreen = null
                 fullscreen?.let(Bridge::fullscreenChanged)
+                val reducedMotion = pendingReducedMotion
+                pendingReducedMotion = null
+                reducedMotion?.let(Bridge::reducedMotionChanged)
                 if (insetsDirty) {
                     insetsDirty = false
                     latestInsets?.let { Bridge.windowInsetsChanged(resources.displayMetrics.density, it) }
@@ -274,6 +280,13 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun updateTitle(title: String) { activity.title = title }
+
+    fun prefersReducedMotion(): Boolean = motionPreferences.reduced
+
+    private fun reportReducedMotion(reduced: Boolean) {
+        pendingReducedMotion = reduced
+        wake()
+    }
 
     fun setFullscreen(enabled: Boolean): Boolean =
         !disposed && !activity.isFinishing && activity.setFullscreen(enabled)
@@ -469,6 +482,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun resume() {
         resumed = true
+        motionPreferences.resume()
         activity.updateCloseGuardBack(closeGuardEnabled)
         focusChanged()
         wake()
@@ -477,6 +491,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     fun pause() {
         clearFileDrag()
         resumed = false
+        motionPreferences.pause()
         activity.updateCloseGuardBack(false)
         cancelTouches()
         focusChanged()
@@ -485,6 +500,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun dispose() {
         disposed = true
+        motionPreferences.pause()
         if (pointerIcon != null) pointerIcon = null
         activity.updateCloseGuardBack(false)
         syncIme()

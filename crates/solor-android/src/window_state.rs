@@ -13,6 +13,9 @@ pub(super) struct PresentationState {
     insets: Cell<Option<WindowInsets>>,
     reported_insets: Cell<Option<WindowInsets>>,
     inset_listeners: WindowListeners<WindowInsets>,
+    reduced_motion: Cell<bool>,
+    reported_reduced_motion: Cell<bool>,
+    motion_listeners: WindowListeners<bool>,
 }
 
 impl PresentationState {
@@ -57,6 +60,21 @@ impl PresentationState {
         self.inset_listeners.observe(listener)
     }
 
+    pub(super) fn prefers_reduced_motion(&self) -> bool {
+        self.reduced_motion.get()
+    }
+
+    pub(super) fn set_reduced_motion(&self, reduced: bool) {
+        self.reduced_motion.set(reduced);
+    }
+
+    pub(super) fn observe_reduced_motion(
+        &self,
+        listener: Box<dyn FnMut(bool)>,
+    ) -> WindowSubscription {
+        self.motion_listeners.observe(listener)
+    }
+
     pub(super) fn publish(&self) {
         let state = self.get();
         if self.reported.replace(state) != state {
@@ -67,11 +85,16 @@ impl PresentationState {
         {
             self.inset_listeners.notify(insets);
         }
+        let reduced = self.prefers_reduced_motion();
+        if self.reported_reduced_motion.replace(reduced) != reduced {
+            self.motion_listeners.notify(reduced);
+        }
     }
 
     pub(super) fn clear(&self) {
         self.listeners.clear();
         self.inset_listeners.clear();
+        self.motion_listeners.clear();
     }
 }
 

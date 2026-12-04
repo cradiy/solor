@@ -282,6 +282,14 @@ pub trait PlatformWindow: std::any::Any {
     fn observe_insets(&self, _listener: Box<dyn FnMut(WindowInsets)>) -> WindowSubscription {
         WindowSubscription::default()
     }
+    /// Whether the host reports a preference for reduced motion.
+    fn prefers_reduced_motion(&self) -> bool {
+        false
+    }
+    /// Observes the host's reduced-motion preference on the UI thread.
+    fn observe_reduced_motion(&self, _listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
+        WindowSubscription::default()
+    }
     /// Sets the predicate for user-initiated top-level close requests.
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>);
     /// Marks the window closed and schedules native teardown before the event loop sleeps.
@@ -459,6 +467,26 @@ impl WindowHandle {
             .upgrade()
             .filter(|window| window.is_open())
             .map(|window| window.observe_insets(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Whether the host asks the application to reduce nonessential motion.
+    pub fn prefers_reduced_motion(&self) -> bool {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .is_some_and(|window| window.prefers_reduced_motion())
+    }
+
+    /// Receives subsequent changes to the reduced-motion preference on the UI thread.
+    pub fn observe_reduced_motion(
+        &self,
+        listener: impl FnMut(bool) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_reduced_motion(Box::new(listener)))
             .unwrap_or_default()
     }
 
