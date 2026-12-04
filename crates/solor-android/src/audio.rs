@@ -2,11 +2,12 @@ use crate::bridge::{call, method, scoped_jni};
 use anyhow::{Context, Result, bail, ensure};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
-    objects::{GlobalRef, JClass, JObject, JString, JValue},
+    objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue},
     sys::{jboolean, jint, jlong},
 };
 use solor_media_core::{
     AudioBackend, AudioSession, MediaSource, PlaybackObserver, PlaybackState, PlaybackTimeline,
+    TrackMetadata,
 };
 use std::{
     collections::HashMap,
@@ -50,12 +51,19 @@ pub(super) fn unbind() {
     HOST.lock().unwrap().take();
 }
 
-pub(super) fn methods() -> [NativeMethod; 1] {
-    [method(
-        "audioState",
-        "(JIJJZLjava/lang/String;)V",
-        audio_state as *mut c_void,
-    )]
+pub(super) fn methods() -> [NativeMethod; 2] {
+    [
+        method(
+            "audioState",
+            "(JIJJZZLjava/lang/String;)V",
+            audio_state as *mut c_void,
+        ),
+        method(
+            "audioMetadata",
+            "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)V",
+            audio_metadata as *mut c_void,
+        ),
+    ]
 }
 
 /// Plays local audio using the Android Activity's native media host.
@@ -79,6 +87,9 @@ impl AudioBackend for SystemAudioBackend {
                 state: PlaybackState::Loading,
                 timeline: None,
                 timeline_observer: None,
+                seek_observer: None,
+                metadata: None,
+                metadata_observer: None,
             }),
         });
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -143,11 +154,15 @@ fn audio_location(source: &MediaSource) -> Result<(String, bool)> {
 }
 
 type TimelineObserver = Arc<dyn Fn(PlaybackTimeline) + Send + Sync>;
+type MetadataObserver = Arc<dyn Fn(Arc<TrackMetadata>) + Send + Sync>;
 
 struct Snapshot {
     state: PlaybackState,
     timeline: Option<PlaybackTimeline>,
     timeline_observer: Option<TimelineObserver>,
+    seek_observer: Option<TimelineObserver>,
+    metadata: Option<Arc<TrackMetadata>>,
+    metadata_observer: Option<MetadataObserver>,
 }
 
 struct SessionState {
@@ -156,8 +171,13 @@ struct SessionState {
 }
 
 impl SessionState {
-    fn report(&self, state: PlaybackState, timeline: Option<PlaybackTimeline>) {
-        let (state_changed, timeline_observer) = {
+    fn report(
+        &self,
+        state: PlaybackState,
+        timeline: Option<PlaybackTimeline>,
+        seek_completed: bool,
+    ) {
+        let (state_changed, timeline_observer, seek_observer) = {
             let mut snapshot = self.snapshot.lock().unwrap();
             let state_changed = snapshot.state != state;
             let new_capabilities = |reading: PlaybackTimeline| (reading.duration, reading.seekable);
@@ -172,13 +192,21 @@ impl SessionState {
             } else {
                 None
             };
-            (state_changed, timeline_observer)
+            let seek_observer = if seek_completed {
+                snapshot.seek_observer.clone()
+            } else {
+                None
+            };
+            (state_changed, timeline_observer, seek_observer)
         };
         if let (Some(notify), Some(timeline)) = (timeline_observer, timeline) {
             notify(timeline);
         }
         if state_changed {
             (self.notify)(state);
+        }
+        if let (Some(notify), Some(timeline)) = (seek_observer, timeline) {
+            notify(timeline);
         }
     }
 }
@@ -191,6 +219,7 @@ extern "system" fn audio_state(
     position: jlong,
     duration: jlong,
     seekable: jboolean,
+    seek_completed: jboolean,
     error: JString<'_>,
 ) {
     call(&mut env, |env| {
@@ -215,7 +244,49 @@ extern "system" fn audio_state(
             duration: millis(duration),
             seekable: seekable != 0,
         });
-        session.report(state, timeline);
+        session.report(state, timeline, seek_completed != 0);
+        Ok(())
+    });
+}
+
+extern "system" fn audio_metadata(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    id: jlong,
+    title: JString<'_>,
+    artist: JString<'_>,
+    album: JString<'_>,
+    cover: JByteArray<'_>,
+) {
+    call(&mut env, |env| {
+        let session = SESSIONS.lock().unwrap().get(&id).and_then(Weak::upgrade);
+        let Some(session) = session else {
+            return Ok(());
+        };
+        let mut text = |value: &JString<'_>| -> Result<Option<String>> {
+            if value.is_null() {
+                return Ok(None);
+            }
+            let value: String = env.get_string(value)?.into();
+            Ok((!value.trim().is_empty()).then_some(value))
+        };
+        let metadata = Arc::new(TrackMetadata {
+            title: text(&title)?,
+            artists: text(&artist)?.into_iter().collect(),
+            album: text(&album)?,
+            cover: (!cover.is_null())
+                .then(|| env.convert_byte_array(&cover).map(Vec::into_boxed_slice))
+                .transpose()?
+                .filter(|bytes| !bytes.is_empty()),
+        });
+        let notify = {
+            let mut snapshot = session.snapshot.lock().unwrap();
+            snapshot.metadata = Some(metadata.clone());
+            snapshot.metadata_observer.clone()
+        };
+        if let Some(notify) = notify {
+            notify(metadata);
+        }
         Ok(())
     });
 }
@@ -265,12 +336,43 @@ impl Session {
 }
 
 impl AudioSession for Session {
+    fn metadata(&self) -> Option<Arc<TrackMetadata>> {
+        self.state.snapshot.lock().unwrap().metadata.clone()
+    }
+
+    fn observe_metadata(&mut self, notify: Box<dyn Fn(Arc<TrackMetadata>) + Send + Sync>) {
+        let notify: MetadataObserver = notify.into();
+        let metadata = {
+            let mut snapshot = self.state.snapshot.lock().unwrap();
+            snapshot.metadata_observer = Some(notify.clone());
+            snapshot.metadata.clone()
+        };
+        if let Some(metadata) = metadata {
+            notify(metadata);
+            return;
+        }
+        let read = || -> Result<()> {
+            let mut env = self.host.vm.attach_current_thread()?;
+            scoped_jni(&mut env, "reading Android audio metadata", |env| {
+                env.call_method(&self.player, "readMetadata", "()V", &[])?;
+                Ok(())
+            })
+        };
+        if let Err(error) = read() {
+            log::warn!("Could not read Android audio metadata: {error:#}");
+        }
+    }
+
     fn timeline(&self) -> Option<PlaybackTimeline> {
         self.state.snapshot.lock().unwrap().timeline
     }
 
     fn observe_timeline(&mut self, notify: Box<dyn Fn(PlaybackTimeline) + Send + Sync>) {
         self.state.snapshot.lock().unwrap().timeline_observer = Some(notify.into());
+    }
+
+    fn observe_seek_completion(&mut self, notify: Box<dyn Fn(PlaybackTimeline) + Send + Sync>) {
+        self.state.snapshot.lock().unwrap().seek_observer = Some(notify.into());
     }
 
     fn set_volume(&mut self, volume: f32) {

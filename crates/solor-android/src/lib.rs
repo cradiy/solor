@@ -9,6 +9,8 @@ mod documents;
 mod file_drop;
 mod ime;
 mod ime_edit;
+#[cfg(feature = "system-controls")]
+mod media_notification;
 mod mouse;
 mod permissions;
 mod services;
@@ -38,6 +40,8 @@ use window_state::PresentationState;
 pub use audio::SystemAudioBackend;
 pub use bridge::{initialize, jni};
 pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_file};
+#[cfg(feature = "system-controls")]
+pub use media_notification::MediaNotification;
 pub use permissions::{PermissionStatus, permission_status, request_permissions};
 pub use services::{open_url, with_activity};
 

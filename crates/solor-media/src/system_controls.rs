@@ -4,6 +4,8 @@ use futures_util::{Stream, StreamExt, future::LocalBoxFuture};
 use solor_media_core::{MediaCommand, MediaControls, Playback, PlaybackTimeline};
 use std::rc::Rc;
 
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -58,6 +60,10 @@ impl MediaSession {
         on_command: impl Fn(MediaCommand) -> Result<()> + 'static,
         is_current: impl Fn(&Playback) -> bool + 'static,
     ) -> Result<()> {
+        #[cfg(target_os = "android")]
+        {
+            android::publish(self, updates, on_command, is_current).await
+        }
         #[cfg(target_os = "linux")]
         {
             linux::publish(self, updates, on_command, is_current).await
@@ -68,6 +74,7 @@ impl MediaSession {
         }
         #[cfg(not(any(
             target_os = "linux",
+            target_os = "android",
             all(target_arch = "wasm32", target_os = "unknown")
         )))]
         {

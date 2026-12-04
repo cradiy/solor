@@ -22,6 +22,7 @@ system-controls = [
     "dep:js-sys",
     "dep:log",
     "dep:mpris-server",
+    "dep:solor-android",
     "dep:tempfile",
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
@@ -42,6 +43,9 @@ blocking = { version = "1", optional = true }
 futures-lite = { version = "2", optional = true }
 mpris-server = { version = "0.11", optional = true }
 tempfile = { version = "3", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+solor-android = { workspace = true, features = ["system-controls"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { version = "0.3", optional = true }

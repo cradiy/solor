@@ -3162,6 +3162,7 @@ dependencies = [
  "log",
  "mpris-server",
  "solor",
+ "solor-android",
  "solor-media-core",
  "tempfile",
  "wasm-bindgen",

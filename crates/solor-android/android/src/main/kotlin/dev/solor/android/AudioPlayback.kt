@@ -1,14 +1,18 @@
 package dev.solor.android
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Log
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -18,6 +22,8 @@ internal class AudioPlaybackHost(private val context: Context) {
     @Volatile var foreground = false
         private set
     private var closed = false
+    private var metadataThread: HandlerThread? = null
+    private var metadataHandler: Handler? = null
 
     @Synchronized
     @Suppress("unused") // Called from Rust.
@@ -44,11 +50,25 @@ internal class AudioPlaybackHost(private val context: Context) {
         closed = true
         foreground = false
         sessions.toList().forEach { it.close() }
+        metadataThread?.quitSafely()
+        metadataThread = null
+        metadataHandler = null
     }
 
     @Synchronized
     fun remove(session: AudioPlayback) {
         sessions.remove(session)
+        metadataHandler?.removeCallbacksAndMessages(session)
+    }
+
+    @Synchronized
+    fun readMetadata(session: AudioPlayback, read: Runnable) {
+        if (closed || session !in sessions) return
+        val handler = metadataHandler ?: Handler(
+            HandlerThread("Solor audio metadata").apply { start() }.also { metadataThread = it }.looper,
+        ).also { metadataHandler = it }
+        handler.removeCallbacksAndMessages(session)
+        handler.postAtTime(read, session, SystemClock.uptimeMillis())
     }
 }
 
@@ -56,8 +76,8 @@ internal class AudioPlayback(
     private val host: AudioPlaybackHost,
     private val context: Context,
     private val id: Long,
-    location: String,
-    document: Boolean,
+    private val location: String,
+    private val document: Boolean,
 ) {
     // These values are shared with the Rust session's JNI bridge.
     private enum class State(val code: Int) {
@@ -94,7 +114,7 @@ internal class AudioPlayback(
             player = media
             media.setAudioAttributes(attributes)
             media.setOnPreparedListener { operate { onPrepared(it) } }
-            media.setOnSeekCompleteListener { operate { report() } }
+            media.setOnSeekCompleteListener { operate { report(seekCompleted = true) } }
             media.setOnCompletionListener { operate { complete() } }
             media.setOnErrorListener { _, what, extra ->
                 operate { fail("Android audio playback failed ($what, $extra)") }
@@ -112,15 +132,69 @@ internal class AudioPlayback(
                 }
             }
             if (document) {
-                val asset = context.contentResolver.openAssetFileDescriptor(Uri.parse(location), "r")
-                    ?: throw FileNotFoundException("Audio document is unavailable")
-                asset.use { media.setDataSource(it) }
+                openDocument().use { media.setDataSource(it) }
             } else {
                 media.setDataSource(location)
             }
             prepare(media)
         }
     }
+
+    @Suppress("unused") // Called from Rust.
+    fun readMetadata() {
+        host.readMetadata(this) read@{
+            if (closed.get()) return@read
+            val tags = try {
+                loadMetadata()
+            } catch (_: IOException) {
+                Log.d("Solor", "Could not read Android audio metadata")
+                return@read
+            } catch (_: RuntimeException) {
+                Log.d("Solor", "Android could not extract metadata from this audio source")
+                return@read
+            }
+            if (!closed.get() && tags != null) {
+                Bridge.audioMetadata(id, tags.title, tags.artist, tags.album, tags.cover)
+            }
+        }
+    }
+
+    private fun openDocument(): AssetFileDescriptor =
+        context.contentResolver.openAssetFileDescriptor(Uri.parse(location), "r")
+            ?: throw FileNotFoundException("Audio document is unavailable")
+
+    private fun loadMetadata(): AudioTrackMetadata? {
+        val retriever = MediaMetadataRetriever()
+        try {
+            if (document) {
+                openDocument().use { asset ->
+                    val length = asset.declaredLength
+                    if (length < 0) {
+                        retriever.setDataSource(asset.fileDescriptor)
+                    } else {
+                        retriever.setDataSource(asset.fileDescriptor, asset.startOffset, length)
+                    }
+                }
+            } else {
+                retriever.setDataSource(location)
+            }
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+            val cover = retriever.embeddedPicture
+            if (title == null && artist == null && album == null && cover == null) return null
+            return AudioTrackMetadata(title, artist, album, cover)
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private class AudioTrackMetadata(
+        val title: String?,
+        val artist: String?,
+        val album: String?,
+        val cover: ByteArray?,
+    )
 
     @Suppress("unused") // Called from Rust.
     fun command(command: Int, position: Long, volume: Float): Boolean = post {
@@ -295,7 +369,7 @@ internal class AudioPlayback(
         handler.postDelayed(tick, 200L)
     }
 
-    private fun report() {
+    private fun report(seekCompleted: Boolean = false) {
         if (closed.get()) return
         val position = when {
             state == State.STOPPED -> 0L
@@ -303,13 +377,13 @@ internal class AudioPlayback(
             prepared -> player?.currentPosition?.coerceAtLeast(0)?.toLong() ?: -1L
             else -> -1L
         }
-        Bridge.audioState(id, state.code, position, duration, seekable, null)
+        Bridge.audioState(id, state.code, position, duration, seekable, seekCompleted, null)
     }
 
     private fun fail(error: String) {
         state = State.FAILED
         try {
-            if (!closed.get()) Bridge.audioState(id, state.code, -1L, -1L, false, error)
+            if (!closed.get()) Bridge.audioState(id, state.code, -1L, -1L, false, false, error)
         } finally {
             host.remove(this)
             release()

@@ -50,7 +50,9 @@ internal object Bridge {
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
     @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
-    @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, error: String?)
+    @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, error: String?)
+    @JvmStatic external fun audioMetadata(id: Long, title: String?, artist: String?, album: String?, cover: ByteArray?)
+    @JvmStatic external fun mediaNotificationCommand(id: Long, action: Int, position: Long, rate: Float)
     @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
     @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
     @JvmStatic external fun poll(): Boolean
@@ -89,10 +91,12 @@ open class SolorActivity : Activity() {
     internal val runtimePermissions = RuntimePermissions(this)
     internal lateinit var audioPlaybackHost: AudioPlaybackHost
         private set
+    private lateinit var mediaNotificationHost: MediaNotificationHost
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         audioPlaybackHost = AudioPlaybackHost(applicationContext)
+        mediaNotificationHost = MediaNotificationHost(applicationContext)
         view = SolorView(this)
         val container = FrameLayout(this)
         container.addView(view, FrameLayout.LayoutParams(-1, -1))
@@ -156,10 +160,16 @@ open class SolorActivity : Activity() {
 
     override fun onDestroy() {
         runtimePermissions.close()
+        mediaNotificationHost.close()
         audioPlaybackHost.close()
         view.dispose()
         super.onDestroy()
     }
+
+    @Suppress("unused") // Called from Rust.
+    @JvmName("openMediaNotification")
+    internal fun openMediaNotification(id: Long, name: String): MediaNotification? =
+        mediaNotificationHost.open(id, name)
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

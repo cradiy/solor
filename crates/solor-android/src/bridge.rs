@@ -319,6 +319,8 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     methods.extend(super::ime::methods());
     #[cfg(feature = "audio")]
     methods.extend(super::audio::methods());
+    #[cfg(feature = "system-controls")]
+    methods.push(super::media_notification::command_method());
     env.register_native_methods("dev/solor/android/Bridge", &methods)
         .context("registering the Solor Android host")?;
     ENTRY

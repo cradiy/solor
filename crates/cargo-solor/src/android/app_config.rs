@@ -2,7 +2,7 @@ use super::{app_project::GradleProject, build::property, manifest::write_changed
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::Package;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -172,7 +172,12 @@ impl AppConfig {
         self.activity.as_deref().unwrap_or(DEFAULT_ACTIVITY)
     }
 
-    pub(super) fn configure(&self, project: &Path, gradle: &mut Command) -> Result<()> {
+    pub(super) fn configure(
+        &self,
+        project: &Path,
+        receivers: &BTreeSet<String>,
+        gradle: &mut Command,
+    ) -> Result<()> {
         gradle.arg(format!("-PsolorActivity={}", self.activity()));
         for (directory, key) in [
             ("android/kotlin", "solorAppKotlin"),
@@ -196,16 +201,16 @@ impl AppConfig {
             Some(Icon::Resource(resource)) => Some(resource.as_str()),
             None => None,
         };
-        if icon.is_some() || !self.permissions.is_empty() {
+        if icon.is_some() || !self.permissions.is_empty() || !receivers.is_empty() {
             fs::create_dir_all(&generated)?;
             let overlay = generated.join("AndroidManifest.xml");
-            write_changed(&overlay, self.manifest_overlay(icon)?.as_bytes())?;
+            write_changed(&overlay, self.manifest_overlay(icon, receivers)?.as_bytes())?;
             property(gradle, "solorAppManifest", &overlay);
         }
         Ok(())
     }
 
-    fn manifest_overlay(&self, icon: Option<&str>) -> Result<String> {
+    fn manifest_overlay(&self, icon: Option<&str>, receivers: &BTreeSet<String>) -> Result<String> {
         let mut xml = String::from(
             "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
         );
@@ -216,16 +221,58 @@ impl AppConfig {
             }
             xml.push_str(" />\n");
         }
-        if let Some(icon) = icon {
-            let icon = icon
-                .replace('&', "&amp;")
-                .replace('"', "&quot;")
-                .replace('<', "&lt;");
-            writeln!(xml, "    <application android:icon=\"{icon}\" />")?;
+        if icon.is_some() || !receivers.is_empty() {
+            xml.push_str("    <application");
+            if let Some(icon) = icon {
+                let icon = icon
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;");
+                write!(xml, " android:icon=\"{icon}\"")?;
+            }
+            if receivers.is_empty() {
+                xml.push_str(" />\n");
+            } else {
+                xml.push_str(">\n");
+                for name in receivers {
+                    writeln!(
+                        xml,
+                        "        <receiver android:name=\"{name}\" android:exported=\"false\" />"
+                    )?;
+                }
+                xml.push_str("    </application>\n");
+            }
         }
         xml.push_str("</manifest>\n");
         Ok(xml)
     }
+}
+
+pub(super) fn feature_receivers(
+    host: &Package,
+    features: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    let mut receivers = BTreeSet::new();
+    if let Some(config) = host.metadata.pointer("/solor/android/feature-receivers") {
+        let config = config
+            .as_object()
+            .context("Android feature receivers must be a table")?;
+        for feature in features {
+            if let Some(names) = config.get(feature) {
+                for name in names
+                    .as_array()
+                    .context("Android feature receivers must be an array")?
+                {
+                    let name = name
+                        .as_str()
+                        .filter(|name| qualified_name(name))
+                        .context("Android feature receivers require fully qualified class names")?;
+                    receivers.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    Ok(receivers)
 }
 
 fn qualified_name(value: &str) -> bool {

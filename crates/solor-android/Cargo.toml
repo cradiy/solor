@@ -11,6 +11,10 @@ workspace = true
 
 [features]
 audio = ["dep:solor-media-core", "solor-media-core/audio"]
+system-controls = ["dep:solor-media-core", "solor-media-core/controls"]
+
+[package.metadata.solor.android.feature-receivers]
+system-controls = ["dev.solor.android.MediaNotificationReceiver"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }

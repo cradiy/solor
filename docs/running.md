@@ -660,6 +660,9 @@ On Android, the system decoder opens document handles and app-readable file
 paths directly. Playback requires API 26 or newer and pauses when Android
 withdraws audio focus or stops the Activity. The Activity releases its audio
 sessions when destroyed. Android audio currently supports local playback.
+The Android backend reads title, artist, album, and embedded artwork from
+local audio in the background. Supported tags and artwork depend on the
+Android media extractor for the file's format.
 
 Pass encoded PNG or JPEG bytes or an image URL to
 `AudioPlayer::open_with_artwork` or `AudioPlayer::set_artwork` to publish a
@@ -668,10 +671,20 @@ When loading a cover asynchronously, pass the opening's snapshot to
 `set_artwork_if_current` so the cover stays with the selected track.
 
 Enable `solor-media`'s `system-controls` feature and run
-`system_controls::publish` for the life of the player. Linux uses MPRIS and Web
-uses the browser's Media Session API. One Solor media session can publish per
-browser document. Web uses the same Symphonia tag parser as desktop for
-local audio files, fetching file blocks requested by the parser. For M4A it
+`system_controls::publish` for the life of the player. Android publishes a
+media session and a playback notification with transport controls. Android
+displays title, artist, album, duration and available cover data. Cover images
+can be encoded bytes or app-readable `content:` and `file:` URLs. A media
+notification does not require the general notification permission. Tap the
+notification to reopen the app after the Activity stops. Solor-managed builds
+merge the notification receiver only when the compiled host enables the
+`system-controls` Cargo feature. An app-owned Android
+project using the Solor host declares `dev.solor.android.MediaNotificationReceiver`
+as a non-exported receiver.
+
+Linux uses MPRIS and Web uses the browser's Media Session API. One Solor media
+session can publish per browser document. Web uses the same Symphonia tag
+parser as desktop for local audio files, fetching blocks on demand. For M4A it
 seeks over media data to locate the movie box. WAV tags are read from RIFF
 INFO and ID3 chunks. Pass artwork explicitly for streams.
 

@@ -1,6 +1,6 @@
-use super::{AppConfig, DEFAULT_ACTIVITY};
+use super::{AppConfig, DEFAULT_ACTIVITY, feature_receivers};
 use cargo_metadata::{MetadataCommand, Package};
-use std::{fs, path::Path, process::Command};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 fn package(root: &Path, metadata: &str) -> Package {
     fs::write(root.join("Cargo.toml"), format!(
@@ -41,7 +41,9 @@ permissions = [
     let config = AppConfig::read(&package).unwrap();
     let project = root.join("target/gradle");
     let mut command = Command::new("gradle");
-    config.configure(&project, &mut command).unwrap();
+    config
+        .configure(&project, &BTreeSet::new(), &mut command)
+        .unwrap();
     let args = command.get_args().collect::<Vec<_>>();
     assert!(
         args.iter()
@@ -77,7 +79,7 @@ icon = "icon.png"
     .unwrap();
     let project = root.join("target/gradle");
     config
-        .configure(&project, &mut Command::new("gradle"))
+        .configure(&project, &BTreeSet::new(), &mut Command::new("gradle"))
         .unwrap();
     assert_eq!(
         fs::read(project.join("solor-app/res/mipmap-nodpi/solor_app_icon.png")).unwrap(),
@@ -87,12 +89,57 @@ icon = "icon.png"
     let config = AppConfig::read(&package(root, "")).unwrap();
     assert_eq!(config.activity(), DEFAULT_ACTIVITY);
     let mut command = Command::new("gradle");
-    config.configure(&project, &mut command).unwrap();
+    config
+        .configure(&project, &BTreeSet::new(), &mut command)
+        .unwrap();
     let expected = format!("-PsolorActivity={DEFAULT_ACTIVITY}");
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
         [std::ffi::OsStr::new(&expected)]
     );
+}
+
+#[test]
+fn only_enabled_host_features_contribute_receivers_to_the_manifest() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let host = package(
+        root,
+        r#"
+[package.metadata.solor.android.feature-receivers]
+system-controls = ["dev.solor.android.MediaNotificationReceiver"]
+other = ["dev.solor.android.OtherReceiver"]
+"#,
+    );
+    let app = AppConfig::read(&package(
+        root,
+        r#"
+[package.metadata.solor.android]
+icon = "@mipmap/ic_launcher"
+permissions = ["android.permission.INTERNET"]
+"#,
+    ))
+    .unwrap();
+    let project = root.join("target/gradle");
+    let enabled = BTreeSet::from(["system-controls".into()]);
+    let receivers = feature_receivers(&host, &enabled).unwrap();
+    app.configure(&project, &receivers, &mut Command::new("gradle"))
+        .unwrap();
+    let overlay = project.join("solor-app/AndroidManifest.xml");
+    let xml = fs::read_to_string(&overlay).unwrap();
+    assert!(xml.contains("<application android:icon=\"@mipmap/ic_launcher\">"));
+    assert!(xml.contains("android.permission.INTERNET"));
+    assert!(xml.contains(
+        "android:name=\"dev.solor.android.MediaNotificationReceiver\" android:exported=\"false\""
+    ));
+    assert!(!xml.contains("OtherReceiver"));
+
+    let receivers = feature_receivers(&host, &BTreeSet::new()).unwrap();
+    app.configure(&project, &receivers, &mut Command::new("gradle"))
+        .unwrap();
+    let xml = fs::read_to_string(overlay).unwrap();
+    assert!(!xml.contains("MediaNotificationReceiver"));
+    assert!(xml.contains("android.permission.INTERNET"));
 }
 
 #[test]

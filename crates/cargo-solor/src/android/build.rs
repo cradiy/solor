@@ -1,6 +1,10 @@
 use super::{
-    KEY_PASSWORD, Launcher, STORE_PASSWORD, Tools, app_config::AppConfig, app_project, manifest,
-    signing::Signing, toolchain, tools::executable,
+    KEY_PASSWORD, Launcher, STORE_PASSWORD, Tools,
+    app_config::{AppConfig, feature_receivers},
+    app_project, manifest,
+    signing::Signing,
+    toolchain,
+    tools::executable,
 };
 use crate::{AndroidAppOptions, BuildOptions, Choice, Project};
 use anyhow::{Context, Result, ensure};
@@ -124,13 +128,19 @@ pub(super) fn build(
         .iter()
         .copied()
         .map(|abi| resolve_host(&options.project, choice.package, abi));
-    let host = hosts.next().context("select an Android ABI")??;
+    let host_package = hosts.next().context("select an Android ABI")??;
     for candidate in hosts {
         ensure!(
-            candidate? == host,
+            candidate?.id == host_package.id,
             "the selected Android ABIs must resolve the same solor-android host"
         );
     }
+    let host = host_package
+        .manifest_path
+        .as_std_path()
+        .parent()
+        .context("solor-android has no package directory")?
+        .join("android");
     let sdk = tools.sdk()?;
     let (managed_min_sdk, target_sdk) = sdk_levels(packaging.app);
     let min_sdk = packaging
@@ -185,13 +195,31 @@ pub(super) fn build(
     let root = app.join(&architectures);
     let libraries = root.join("jni").join(variant);
     let workspace = metadata.workspace_root.as_std_path();
+    let mut receivers = None;
     for &abi in packaging.abis {
         let abi_root = app.join(abi.name());
         let rust = abi_root.join("rust");
         manifest::prepare(metadata, choice.package, choice.target, &rust)?;
         let linker =
             toolchain::linker(&llvm, abi, min_sdk).context("NDK clang launcher is missing")?;
-        let library = compile(options, choice, abi, &abi_root, workspace, &linker, sdk)?;
+        let (library, features) = compile(
+            options,
+            choice,
+            NativeTarget {
+                abi,
+                root: &abi_root,
+                workspace,
+                linker: &linker,
+                sdk,
+                host: &host_package.id,
+            },
+        )?;
+        let abi_receivers = feature_receivers(&host_package, &features)?;
+        let receivers = receivers.get_or_insert_with(|| abi_receivers.clone());
+        ensure!(
+            *receivers == abi_receivers,
+            "the selected Android ABIs must enable the same feature receivers"
+        );
         if options.project.locked {
             manifest::check_locked(&workspace.join("Cargo.lock"), &rust.join("Cargo.lock"))?;
         }
@@ -262,7 +290,7 @@ pub(super) fn build(
     property(&mut command, "solorHost", &host);
     property(&mut command, "solorLibraries", &libraries);
     property(&mut command, "solorNdk", &ndk);
-    app_config.configure(&project, &mut command)?;
+    app_config.configure(&project, &receivers.unwrap_or_default(), &mut command)?;
     let app_name = packaging
         .app
         .app_name
@@ -320,15 +348,30 @@ pub(super) fn build(
     })
 }
 
+struct NativeTarget<'a> {
+    abi: Abi,
+    root: &'a Path,
+    workspace: &'a Path,
+    linker: &'a Path,
+    sdk: &'a Path,
+    host: &'a PackageId,
+}
+
 fn compile(
     options: &BuildOptions,
     choice: Choice<'_>,
-    abi: Abi,
-    root: &Path,
-    workspace: &Path,
-    linker: &Path,
-    sdk: &Path,
-) -> Result<PathBuf> {
+    target: NativeTarget<'_>,
+) -> Result<(PathBuf, BTreeSet<String>)> {
+    let NativeTarget {
+        abi,
+        root,
+        workspace,
+        linker,
+        sdk,
+        host,
+    } = target;
+    let target_dir = root.join("cargo");
+    let abi_dir = target_dir.join(abi.target());
     let cargo_key = abi.target().replace('-', "_").to_ascii_uppercase();
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command
@@ -343,7 +386,7 @@ fn compile(
             "--message-format=json-render-diagnostics",
         ])
         .arg("--target-dir")
-        .arg(root.join("cargo"))
+        .arg(&target_dir)
         .env(format!("CARGO_TARGET_{cargo_key}_LINKER"), linker)
         .env(format!("CC_{}", abi.target().replace('-', "_")), linker)
         .env("ANDROID_HOME", sdk)
@@ -371,6 +414,7 @@ fn compile(
         .context("building Android shared library")?;
     let reader = BufReader::new(child.stdout.take().context("missing Cargo output")?);
     let mut libraries = BTreeSet::new();
+    let mut host_features = None;
     for message in Message::parse_stream(reader) {
         match message? {
             Message::CompilerArtifact(artifact)
@@ -382,6 +426,16 @@ fn compile(
                         .into_iter()
                         .filter(|path| path.extension() == Some("so")),
                 );
+            }
+            Message::CompilerArtifact(artifact)
+                if artifact.package_id == *host
+                    && artifact.target.is_lib()
+                    && artifact
+                        .filenames
+                        .iter()
+                        .any(|path| path.as_std_path().starts_with(&abi_dir)) =>
+            {
+                host_features = Some(artifact.features.into_iter().collect());
             }
             Message::CompilerMessage(message) => {
                 if let Some(rendered) = message.message.rendered {
@@ -418,10 +472,13 @@ fn compile(
             .any(|line| line.split_whitespace().last() == Some("JNI_OnLoad")),
         "the Android entry is missing; add #[solor_platform::main] to this target's main function"
     );
-    Ok(library)
+    Ok((
+        library,
+        host_features.context("Cargo omitted the compiled Android host")?,
+    ))
 }
 
-fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<PathBuf> {
+fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<Package> {
     let metadata = project
         .metadata(Some(abi.target()))
         .env_remove(STORE_PASSWORD)
@@ -433,7 +490,7 @@ fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<PathBu
         .context("Cargo omitted the Android dependency graph")?;
     let mut pending = vec![&package.id];
     let mut visited: HashSet<&PackageId> = HashSet::new();
-    let mut hosts = BTreeSet::new();
+    let mut hosts = Vec::new();
     while let Some(id) = pending.pop() {
         if !visited.insert(id) {
             continue;
@@ -443,14 +500,7 @@ fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<PathBu
             .iter()
             .find(|package| &package.id == id && package.name.as_str() == "solor-android")
         {
-            hosts.insert(
-                package
-                    .manifest_path
-                    .as_std_path()
-                    .parent()
-                    .context("solor-android has no package directory")?
-                    .join("android"),
-            );
+            hosts.push(package);
         }
         if let Some(node) = graph.nodes.iter().find(|node| &node.id == id) {
             pending.extend(node.deps.iter().map(|dep| &dep.pkg));
@@ -460,7 +510,7 @@ fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<PathBu
         hosts.len() == 1,
         "the target must resolve exactly one solor-android host through solor-platform"
     );
-    hosts.into_iter().next().context("missing Android host")
+    hosts.pop().cloned().context("missing Android host")
 }
 
 fn application_id(
