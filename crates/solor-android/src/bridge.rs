@@ -12,7 +12,7 @@ use jni::{
 use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
-    platform::{WindowEvent, WindowHandler, WindowState},
+    platform::{WindowEvent, WindowHandler},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
     raster::RasterScale,
 };
@@ -193,7 +193,7 @@ extern "system" fn attach(
                     ui: None,
                     life: Rc::new(WindowLife {
                         open: Cell::new(true),
-                        active: Cell::new(false),
+                        active: Default::default(),
                         close_guard: RefCell::default(),
                         wake: Arc::new(WakeHost {
                             vm: env.get_java_vm()?,
@@ -271,13 +271,16 @@ extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
     });
 }
 
-extern "system" fn destroy(_: JNIEnv<'_>, _: JClass<'_>) {
-    documents::close();
-    permissions::close();
-    services::unbind();
-    SESSION.with_borrow_mut(|session| {
-        session.take();
-    });
+extern "system" fn destroy(mut env: JNIEnv<'_>, _: JClass<'_>) {
+    call(&mut env, |_| {
+        documents::close();
+        permissions::close();
+        services::unbind();
+        if let Some(session) = SESSION.with_borrow_mut(Option::take) {
+            session.life.retire();
+        }
+        Ok(())
+    })
 }
 
 extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) {
@@ -287,12 +290,10 @@ extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) 
                 && let Some(ui) = &mut session.ui
             {
                 let active = active != JNI_FALSE;
-                if session.life.active.replace(active) != active {
+                if session.life.open.get() && session.life.active.set(active) {
                     ui.event(WindowEvent::KeyboardFocus(active))?;
-                    ui.event(WindowEvent::StateChanged(WindowState {
-                        active,
-                        ..WindowState::default()
-                    }))?;
+                    ui.event(WindowEvent::StateChanged(session.life.active.state()))?;
+                    session.life.wake.request();
                 }
             }
             Ok(())
@@ -302,11 +303,20 @@ extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) 
 
 extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
     call(&mut env, |_| {
+        let life = SESSION.with_borrow(|session| session.as_ref().map(|s| s.life.clone()));
+        // Listeners may call window services, so publish outside the session borrow.
+        if let Some(life) = life
+            && life.open.get()
+        {
+            life.active.publish();
+        }
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session else {
                 return Ok(JNI_TRUE);
             };
-            if let Some(ui) = &mut session.ui {
+            if session.life.open.get()
+                && let Some(ui) = &mut session.ui
+            {
                 ui.poll_tasks(&Waker::from(session.life.wake.clone()))?;
             }
             Ok(if session.life.open.get() {

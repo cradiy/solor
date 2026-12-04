@@ -111,6 +111,10 @@ System Back consults the window's `set_close_guard` handler, when installed.
 On Android 13 and newer, the host registers the handler with Android's Back
 dispatcher while the Activity is resumed. A guard that returns false keeps the
 window open. Windows without a guard use Android's system Back behavior.
+`WindowHandle::state` reports the window as active while the Activity is
+resumed, has a rendering surface, and holds window focus. Use `observe_state`
+to receive changes on the UI thread. Changes within one event-loop turn are
+coalesced.
 Physical keyboard input uses the same `KeyEvent` and shortcut handling as
 desktop windows, including key releases, modifiers, and held-key repeat.
 Tapping a focused text input opens the system keyboard. The Android input

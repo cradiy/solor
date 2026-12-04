@@ -1,8 +1,11 @@
 //! Window lifecycle and input shared by platform implementations.
 mod file_picker;
+mod listeners;
 mod mounted;
 mod navigation;
 pub use file_picker::{FileFilter, FilePickerOptions};
+#[doc(hidden)]
+pub use listeners::WindowListeners;
 pub use mounted::{UiWindow, ViewRenderer};
 
 use crate::{

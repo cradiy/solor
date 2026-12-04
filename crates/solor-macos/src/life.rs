@@ -1,59 +1,11 @@
 //! Window lifecycle, modal hierarchy, and host-state listeners.
-use solor::platform::{PlatformWindow, SurfaceRect, WindowHandle, WindowState, WindowSubscription};
+use solor::platform::{
+    PlatformWindow, SurfaceRect, WindowHandle, WindowListeners, WindowState, WindowSubscription,
+};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
-
-type Listener<T> = RefCell<Box<dyn FnMut(T)>>;
-type ListenerList<T> = RefCell<Vec<Rc<Listener<T>>>>;
-
-/// Subscriber list for UI-thread window state notifications.
-#[derive(Default)]
-pub struct WindowListeners<T>(std::cell::OnceCell<Rc<ListenerList<T>>>);
-
-impl<T: Copy + 'static> WindowListeners<T> {
-    /// Registers a listener and returns a subscription that unregisters on drop.
-    pub fn observe(&self, listener: Box<dyn FnMut(T)>) -> WindowSubscription {
-        let listeners = self.0.get_or_init(Rc::default);
-        let callback = Rc::new(RefCell::new(listener));
-        let target = Rc::downgrade(&callback);
-        listeners.borrow_mut().push(callback);
-        let list = Rc::downgrade(listeners);
-        WindowSubscription::new(move || {
-            if let Some(list) = list.upgrade() {
-                let removed = {
-                    let mut entries = list.borrow_mut();
-                    entries
-                        .iter()
-                        .position(|entry| std::ptr::eq(Rc::as_ptr(entry), target.as_ptr()))
-                        .map(|index| entries.remove(index))
-                };
-                drop(removed);
-            }
-        })
-    }
-
-    /// Invokes every live listener with the new value.
-    pub fn notify(&self, value: T) {
-        if let Some(list) = self.0.get() {
-            let pending: smallvec::SmallVec<[_; 4]> =
-                list.borrow().iter().map(Rc::downgrade).collect();
-            for entry in pending {
-                if let Some(listener) = entry.upgrade() {
-                    listener.borrow_mut()(value);
-                }
-            }
-        }
-    }
-
-    /// Drops all registered listeners.
-    pub fn clear(&self) {
-        if let Some(list) = self.0.get() {
-            drop(list.take());
-        }
-    }
-}
 
 /// Shared UI-thread lifecycle and modal tracking for a macOS window.
 pub struct WindowLife {

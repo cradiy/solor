@@ -3131,7 +3131,6 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-uniform-type-identifiers",
  "pollster",
- "smallvec",
  "solor",
  "solor-render-gpu",
  "wgpu",
