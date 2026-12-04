@@ -81,9 +81,10 @@ launches the app.
 Use `--device SERIAL` to select a connected device, or `--avd NAME` to start
 or reuse an emulator.
 
-Pass `--log` to stream logcat for the launched app's main process, including
-startup records still in the device log buffer. This follows the process
-selected at launch. Press `Ctrl+C` to stop streaming and leave the app open.
+Pass `--log` to stream logcat for the launched Activity's process, including
+startup records still in the device log buffer. Solor uses the process name
+and UID resolved by Android, including for custom `android:process` settings
+and launcher aliases. Press `Ctrl+C` to stop streaming and leave the app open.
 Solor waits briefly if the process is still starting. If launch fails or the
 process never appears, it checks the device's crash buffer for records matching
 the app since this launch.

@@ -63,7 +63,7 @@ struct Run {
     /// Start an Android Virtual Device without a window.
     #[arg(long, conflicts_with = "device")]
     headless: bool,
-    /// Follow logcat for the launched Android app's main process.
+    /// Follow logcat for the launched Android activity's process.
     #[arg(long)]
     log: bool,
 }

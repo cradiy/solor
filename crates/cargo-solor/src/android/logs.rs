@@ -1,7 +1,4 @@
-use super::{
-    shell_quote,
-    tools::{output, probe_deadline},
-};
+use super::tools::{output, probe_deadline};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
@@ -11,6 +8,76 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ActivityProcess {
+    name: String,
+    uid: u32,
+}
+
+pub(super) fn resolve_activity(
+    adb: &Path,
+    serial: &str,
+    component: &str,
+    application_id: &str,
+) -> Result<ActivityProcess> {
+    let resolve = || {
+        let info = output(
+            Command::new(adb).args([
+                "-s",
+                serial,
+                "shell",
+                "cmd",
+                "package",
+                "resolve-activity",
+                "--user",
+                "current",
+                "-n",
+                component,
+            ]),
+            probe_deadline(),
+        )?;
+        activity_process(&info, application_id)
+    };
+    resolve().with_context(|| format!("resolving the Android activity {component} on {serial}"))
+}
+
+fn activity_process(info: &str, application_id: &str) -> Result<ActivityProcess> {
+    let mut fields = info
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "ActivityInfo:")
+        .skip(1);
+    let mut package = None;
+    let mut process = None;
+    for field in fields
+        .by_ref()
+        .take_while(|line| *line != "ApplicationInfo:")
+    {
+        if let Some(value) = field.strip_prefix("packageName=") {
+            package = Some(value);
+        }
+        if let Some(value) = field.strip_prefix("processName=") {
+            process = Some(value);
+        }
+    }
+    ensure!(
+        package == Some(application_id),
+        "package manager did not resolve an activity in {application_id}"
+    );
+    let uid = fields
+        .find_map(|field| field.strip_prefix("uid="))
+        .and_then(|field| field.split_ascii_whitespace().next())
+        .and_then(|uid| uid.parse().ok())
+        .context("the resolved Android activity has no valid application UID")?;
+    // ActivityInfo prints the effective process only when it differs from the package.
+    let name = process.unwrap_or(application_id).to_owned();
+    ensure!(
+        !name.is_empty(),
+        "the resolved Android activity has an empty process name"
+    );
+    Ok(ActivityProcess { name, uid })
+}
 
 pub(super) fn device_time(adb: &Path, serial: &str) -> Result<String> {
     let time = output(
@@ -34,17 +101,20 @@ pub(super) fn follow(
     adb: &Path,
     serial: &str,
     application_id: &str,
+    process: &ActivityProcess,
     start: &Result<String>,
 ) -> Result<()> {
-    let Some(pid) = wait_for_process(adb, serial, application_id, probe_deadline())
-        .with_context(|| format!("querying the main process of {application_id} on {serial}"))?
+    let name = &process.name;
+    let Some(pid) = wait_for_process(adb, serial, process, probe_deadline())
+        .with_context(|| format!("querying the Android process {name} on {serial}"))?
     else {
-        report_crashes(adb, serial, application_id, start);
+        report_crashes(adb, serial, application_id, Some(process), start);
         bail!(
-            "Android reported a successful launch, but the main process of {application_id} was not found on {serial}"
+            "Android reported a successful launch, but the process {name} (UID {}) was not found on {serial}",
+            process.uid
         );
     };
-    eprintln!("Following Android logs for {application_id} (PID {pid}). Press Ctrl+C to stop.");
+    eprintln!("Following Android logs for {name} (PID {pid}). Press Ctrl+C to stop.");
     let status = Command::new(adb)
         .args(["-s", serial, "logcat", &format!("--pid={pid}")])
         .stdin(Stdio::null())
@@ -57,29 +127,31 @@ pub(super) fn follow(
 fn wait_for_process(
     adb: &Path,
     serial: &str,
-    application_id: &str,
+    process: &ActivityProcess,
     deadline: Instant,
 ) -> Result<Option<NonZeroU32>> {
-    // Only pidof's no-match exit status becomes an empty successful response.
-    // ADB transport errors and other shell failures keep their original status.
-    let command = format!(
-        "pidof -s {} || {{ status=$?; [ \"$status\" -eq 1 ] || exit \"$status\"; }}",
-        shell_quote(application_id)
-    );
+    let uid = process.uid.to_string();
     let mut waiting = false;
     while Instant::now() < deadline {
-        let reply = output(
-            Command::new(adb).args(["-s", serial, "shell", &command]),
+        let processes = output(
+            Command::new(adb).args([
+                "-s",
+                serial,
+                "shell",
+                "ps",
+                "-w",
+                "-u",
+                &uid,
+                "-o",
+                "PID,UID,NAME",
+            ]),
             deadline,
         )?;
-        if !reply.is_empty() {
-            let pid = reply.parse().with_context(|| {
-                format!("invalid Android process ID for {application_id}: {reply:?}")
-            })?;
+        if let Some(pid) = matching_pid(&processes, process)? {
             return Ok(Some(pid));
         }
         if !waiting {
-            eprintln!("Waiting for the Android process of {application_id} on {serial}…");
+            eprintln!("Waiting for Android process {} on {serial}…", process.name);
             waiting = true;
         }
         thread::sleep(
@@ -89,10 +161,39 @@ fn wait_for_process(
     Ok(None)
 }
 
+fn matching_pid(processes: &str, process: &ActivityProcess) -> Result<Option<NonZeroU32>> {
+    let mut lines = processes.lines();
+    ensure!(
+        lines
+            .next()
+            .is_some_and(|line| line.split_ascii_whitespace().eq(["PID", "UID", "NAME"])),
+        "unexpected Android process listing"
+    );
+    let mut found = None;
+    for line in lines {
+        let mut fields = line.split_ascii_whitespace();
+        let (Some(pid), Some(uid), Some(name)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if name == process.name && uid.parse::<u32>().ok() == Some(process.uid) {
+            let pid = pid
+                .parse()
+                .with_context(|| format!("invalid Android process ID: {pid:?}"))?;
+            ensure!(
+                found.replace(pid).is_none(),
+                "multiple Android processes named {name} for UID {uid}"
+            );
+        }
+    }
+    Ok(found)
+}
+
 pub(super) fn report_crashes(
     adb: &Path,
     serial: &str,
     application_id: &str,
+    process: Option<&ActivityProcess>,
     start: &Result<String>,
 ) {
     let time = match start {
@@ -121,7 +222,11 @@ pub(super) fn report_crashes(
         probe_deadline(),
     ) {
         Ok(buffer) => {
-            let crashes = app_crashes(&buffer, application_id);
+            let crashes = app_crashes(
+                &buffer,
+                application_id,
+                process.map(|process| process.name.as_str()),
+            );
             if crashes.is_empty() {
                 eprintln!("No crash records for {application_id} were found since launch.");
             } else {
@@ -132,7 +237,7 @@ pub(super) fn report_crashes(
     }
 }
 
-fn app_crashes(buffer: &str, application_id: &str) -> String {
+fn app_crashes(buffer: &str, application_id: &str, activity_process: Option<&str>) -> String {
     let sources: HashSet<_> = buffer
         .lines()
         .filter_map(brief_record)
@@ -145,7 +250,7 @@ fn app_crashes(buffer: &str, application_id: &str) -> String {
             let package = process
                 .split_once(':')
                 .map_or(process, |(package, _)| package);
-            (package == application_id).then_some((tag, pid))
+            (package == application_id || activity_process == Some(process)).then_some((tag, pid))
         })
         .collect();
 

@@ -617,7 +617,10 @@ pub(crate) fn run_app(
         "{}/{}",
         launcher.application_id, launcher.activity
     ));
-    let log_start = options.log.then(|| logs::device_time(adb, &serial));
+    let log_start = options.log.then(|| {
+        let process = logs::resolve_activity(adb, &serial, &component, &launcher.application_id);
+        (process, logs::device_time(adb, &serial))
+    });
     let launched = output(
         Command::new(adb).args([
             "-s", &serial, "shell", "am", "start", "-W", "-n", &component,
@@ -634,16 +637,22 @@ pub(crate) fn run_app(
     let reply = match launched {
         Ok(reply) => reply,
         Err(error) => {
-            if let Some(start) = &log_start {
-                logs::report_crashes(adb, &serial, &launcher.application_id, start);
+            if let Some((process, start)) = &log_start {
+                logs::report_crashes(
+                    adb,
+                    &serial,
+                    &launcher.application_id,
+                    process.as_ref().ok(),
+                    start,
+                );
             }
             return Err(error);
         }
     };
     drop(apk);
     println!("{reply}");
-    if let Some(start) = &log_start {
-        logs::follow(adb, &serial, &launcher.application_id, start)?;
+    if let Some((process, start)) = log_start {
+        logs::follow(adb, &serial, &launcher.application_id, &process?, &start)?;
     }
     Ok(())
 }
