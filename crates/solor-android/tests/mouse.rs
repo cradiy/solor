@@ -1,13 +1,18 @@
 //! Android MotionEvent delivery through the shared pointer input model.
 
+#[path = "../src/cursor.rs"]
+mod cursor;
 #[path = "../src/mouse.rs"]
 mod mouse;
 
-use mouse::{Action, Mouse};
+use cursor::PointerIcon;
+use mouse::{Action, CURSOR, Mouse};
 use solor::{
-    layout::Origin,
+    ResizeEdge, Ui, component, div,
+    layout::{Origin, Size},
     pointer::{Modifiers, PointerButton, PointerInput, PointerKind, ScrollDelta},
     px,
+    style::{Cursor, Styled},
 };
 
 #[test]
@@ -115,4 +120,53 @@ fn scroll_keeps_both_axes_and_modifier_state() {
     assert_eq!(*scrolled, delta);
     assert_eq!(sample.position, position);
     assert_eq!(sample.modifiers, modifiers);
+}
+
+#[test]
+fn native_cursor_follows_accepted_styles_and_resets_on_leave() -> anyhow::Result<()> {
+    let mut ui = Ui::new();
+    let style = ui.context().signal(Cursor::None);
+    let view = ui.mount(component(move |_| div().size(px(40.0)).cursor(style)))?;
+    let size = Size {
+        width: px(40.0),
+        height: px(40.0),
+    };
+    ui.layout(view, size)?;
+    let frame = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(frame)?;
+
+    let mut mouse = Mouse::default();
+    let position = Origin {
+        x: px(10.0),
+        y: px(10.0),
+    };
+    mouse.input(1, Action::Move, position, Modifiers::default(), |event| {
+        ui.dispatch_pointer(view, event).map(|_| ())
+    })?;
+    assert!(mouse.hovered());
+
+    let mut icon = PointerIcon::default();
+    let mut applied = Vec::new();
+    let mut apply = |value| {
+        applied.push(value);
+        Ok::<_, anyhow::Error>(())
+    };
+    icon.sync(ui.pointer_cursor(view, CURSOR), &mut apply)?;
+
+    ui.context()
+        .set(style, Cursor::Resize(ResizeEdge::TopRight))?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let frame = ui.prepare_pointer_frame(view)?;
+    icon.sync(ui.pointer_cursor(view, CURSOR), &mut apply)?;
+    ui.accept_pointer_frame(frame)?;
+    icon.sync(ui.pointer_cursor(view, CURSOR), &mut apply)?;
+
+    mouse.input(1, Action::Leave, position, Modifiers::default(), |event| {
+        ui.dispatch_pointer(view, event).map(|_| ())
+    })?;
+    assert!(!mouse.hovered());
+    icon.sync(ui.pointer_cursor(view, CURSOR), &mut apply)?;
+    assert_eq!(applied, [0, 1016, 1000]);
+    Ok(())
 }

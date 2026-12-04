@@ -6,7 +6,7 @@ use solor::{
 };
 
 // Touch IDs occupy the lower 32 bits.
-const CURSOR: PointerId = PointerId(u64::MAX);
+pub(super) const CURSOR: PointerId = PointerId(u64::MAX);
 const BUTTONS: [(i32, PointerButton); 5] = [
     (1, PointerButton::Primary),
     (2, PointerButton::Secondary),
@@ -45,6 +45,10 @@ pub(super) struct Mouse {
 }
 
 impl Mouse {
+    pub(super) fn hovered(&self) -> bool {
+        self.hovered
+    }
+
     pub(super) fn cancel(&mut self) -> Option<PointerInput> {
         let needs_cancel = self.hovered || self.buttons != 0;
         *self = Self::default();

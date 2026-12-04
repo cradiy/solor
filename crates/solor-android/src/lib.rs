@@ -3,7 +3,9 @@
 
 mod activation;
 mod bridge;
+mod cursor;
 mod documents;
+mod file_drop;
 mod ime;
 mod ime_edit;
 mod mouse;
@@ -58,6 +60,8 @@ struct Session {
     scale: RasterScale,
     animation_origin: Option<i64>,
     mouse: mouse::Mouse,
+    pointer_icon: cursor::PointerIcon,
+    file_drop: file_drop::FileDrop,
 }
 
 impl Session {

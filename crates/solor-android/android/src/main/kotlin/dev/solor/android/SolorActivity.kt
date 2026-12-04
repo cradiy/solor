@@ -19,10 +19,12 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Xml
 import android.view.Choreographer
+import android.view.DragEvent
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -67,6 +69,8 @@ internal object Bridge {
     @JvmStatic external fun imeEdit(session: Long, expectedRevision: Long, operation: Int, text: String?, a: Int, b: Int): Long
     @JvmStatic external fun imeReplaceText(session: Long, expectedRevision: Long, start: Int, end: Int, text: String, cursor: Int): Long
     @JvmStatic external fun back(): Boolean
+    @JvmStatic external fun fileDrag(inside: Boolean, x: Float, y: Float): Boolean
+    @JvmStatic external fun dropFiles(files: Array<AndroidDocument>): Boolean
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
     @JvmStatic external fun permissionResult(code: Int, statuses: IntArray?, error: String?)
 }
@@ -226,6 +230,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun updateTitle(title: String) { activity.title = title }
 
+    fun updatePointerIcon(type: Int) {
+        pointerIcon = if (type == PointerIcon.TYPE_ARROW) null else PointerIcon.getSystemIcon(context, type)
+    }
+
     fun enableCloseGuard() {
         if (disposed) return
         closeGuardEnabled = true
@@ -381,6 +389,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun pause() {
+        clearFileDrag()
         resumed = false
         activity.updateCloseGuardBack(false)
         cancelTouches()
@@ -390,6 +399,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun dispose() {
         disposed = true
+        if (pointerIcon != null) pointerIcon = null
         activity.updateCloseGuardBack(false)
         syncIme()
         stopFrames()
@@ -411,6 +421,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         if (!attached || disposed) return
+        clearFileDrag()
         cancelTouches()
         attached = false
         stopFrames()
@@ -529,6 +540,35 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     override fun onHoverEvent(event: MotionEvent): Boolean =
         forwardMouse(event) || super.onHoverEvent(event)
+
+    override fun onDragEvent(event: DragEvent): Boolean {
+        if (!hasSession || !resumed || !attached || disposed) return false
+        return when (event.action) {
+            DragEvent.ACTION_DRAG_STARTED -> event.clipDescription != null
+            DragEvent.ACTION_DRAG_ENTERED -> true
+            DragEvent.ACTION_DRAG_LOCATION -> {
+                Bridge.fileDrag(true, event.x, event.y)
+                requestFrame()
+                true
+            }
+            DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                clearFileDrag()
+                requestFrame()
+                true
+            }
+            DragEvent.ACTION_DROP -> try {
+                Bridge.fileDrag(true, event.x, event.y) && receiveFileDrop(activity, event)
+            } finally {
+                clearFileDrag()
+                requestFrame()
+            }
+            else -> super.onDragEvent(event)
+        }
+    }
+
+    private fun clearFileDrag() {
+        if (hasSession) Bridge.fileDrag(false, 0f, 0f)
+    }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean =
         forwardMouse(event) || super.onGenericMotionEvent(event)

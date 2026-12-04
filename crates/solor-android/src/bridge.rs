@@ -1,8 +1,8 @@
 pub use jni;
 
 use super::{
-    SESSION, Session, WindowLife, documents, elapsed, mouse, permissions, services,
-    surface::Surface,
+    SESSION, Session, WindowLife, cursor::PointerIcon, documents, elapsed, file_drop, mouse,
+    permissions, services, surface::Surface,
 };
 use anyhow::{Context, Result, ensure};
 use jni::{
@@ -16,6 +16,7 @@ use solor::{
     platform::{WindowEvent, WindowHandler},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
+    style::Cursor,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -61,6 +62,26 @@ impl WakeHost {
             &[JValue::Object(&title)],
         )?;
         Ok(())
+    }
+
+    fn sync_pointer_icon(
+        &self,
+        env: &mut JNIEnv<'_>,
+        icon: &mut PointerIcon,
+        cursor: Cursor,
+    ) -> Result<()> {
+        icon.sync(cursor, |icon| {
+            // View updates the icon through a posted Android message.
+            scoped_jni(env, "setting Android pointer icon", |env| {
+                env.call_method(
+                    self.view.as_obj(),
+                    "updatePointerIcon",
+                    "(I)V",
+                    &[JValue::Int(icon)],
+                )?;
+                Ok(())
+            })
+        })
     }
 }
 
@@ -135,6 +156,12 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("mouse", "(IIIIFFFF)V", mouse as *mut c_void),
         method("key", "(Ljava/lang/String;IIZZ)Z", key as *mut c_void),
         method("back", "()Z", back as *mut c_void),
+        method("fileDrag", "(ZFF)Z", file_drop::hover as *mut c_void),
+        method(
+            "dropFiles",
+            "([Ldev/solor/android/AndroidDocument;)Z",
+            file_drop::drop_files as *mut c_void,
+        ),
         method(
             "filePickerResult",
             "(J[Ljava/lang/Object;Ljava/lang/String;)V",
@@ -209,6 +236,8 @@ extern "system" fn attach(
                     scale: RasterScale::ONE,
                     animation_origin: None,
                     mouse: Default::default(),
+                    pointer_icon: Default::default(),
+                    file_drop: Default::default(),
                 });
             }
             let session = current.as_mut().context("missing Android session")?;
@@ -287,7 +316,7 @@ extern "system" fn destroy(mut env: JNIEnv<'_>, _: JClass<'_>) {
 }
 
 extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) {
-    call(&mut env, |_| {
+    call(&mut env, |env| {
         SESSION.with_borrow_mut(|session| {
             if let Some(session) = session
                 && let Some(ui) = &mut session.ui
@@ -299,6 +328,13 @@ extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) 
                     }
                     ui.event(WindowEvent::KeyboardFocus(active))?;
                     ui.event(WindowEvent::StateChanged(session.life.active.state()))?;
+                    if !active {
+                        session.life.wake.sync_pointer_icon(
+                            env,
+                            &mut session.pointer_icon,
+                            Cursor::Default,
+                        )?;
+                    }
                     session.life.wake.request();
                 }
             }
@@ -323,7 +359,11 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
             if session.life.open.get()
                 && let Some(ui) = &mut session.ui
             {
-                ui.poll_tasks(&Waker::from(session.life.wake.clone()))?;
+                let waker = Waker::from(session.life.wake.clone());
+                session.file_drop.poll(ui, &waker, &session.life)?;
+                if session.life.open.get() {
+                    ui.poll_tasks(&waker)?;
+                }
             }
             Ok(if session.life.open.get() {
                 JNI_TRUE
@@ -335,7 +375,7 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
 }
 
 extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) -> jlong {
-    call(&mut env, |_| {
+    call(&mut env, |env| {
         SESSION.with_borrow_mut(|session| {
             let Some(session) = session else {
                 return Ok(-1);
@@ -358,6 +398,14 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             }
             session.needs_present = false;
             ui.frame_submitted()?;
+            session.file_drop.sync_hover(ui)?;
+            if session.mouse.hovered() {
+                session.life.wake.sync_pointer_icon(
+                    env,
+                    &mut session.pointer_icon,
+                    ui.pointer_cursor(mouse::CURSOR),
+                )?;
+            }
             session.ime_geometry_ready = true;
             if animate {
                 return Ok(0);
@@ -418,7 +466,7 @@ extern "system" fn mouse(
     scroll_x: jfloat,
     scroll_y: jfloat,
 ) {
-    call(&mut env, |_| {
+    call(&mut env, |env| {
         SESSION.with_borrow_mut(|session| {
             if let Some(session) = session
                 && session.life.open.get()
@@ -442,6 +490,15 @@ extern "system" fn mouse(
                         modifiers(modifier_bits),
                         |event| ui.event(WindowEvent::Pointer(event)).map(|_| ()),
                     )?;
+                    let cursor = if session.mouse.hovered() {
+                        ui.pointer_cursor(mouse::CURSOR)
+                    } else {
+                        Cursor::Default
+                    };
+                    session
+                        .life
+                        .wake
+                        .sync_pointer_icon(env, &mut session.pointer_icon, cursor)?;
                 }
             }
             Ok(())

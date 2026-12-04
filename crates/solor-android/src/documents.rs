@@ -208,18 +208,7 @@ pub(super) extern "system" fn complete(
             count > 0 && (pending.multiple || count == 1),
             "unexpected Android document count"
         );
-        let vm = Arc::new(env.get_java_vm()?);
-        (0..count)
-            .map(|index| {
-                let object = env.get_object_array_element(&documents, index)?;
-                let object = env.auto_local(object);
-                ensure!(!object.is_null(), "missing Android document");
-                Ok(JavaResource {
-                    vm: vm.clone(),
-                    object: env.new_global_ref(object.as_ref())?,
-                })
-            })
-            .collect()
+        retain_documents(env, &documents, count)
     });
     let _ = pending.result.send(result);
 }
@@ -260,11 +249,22 @@ impl fmt::Debug for Document {
 
 impl Document {
     fn handle(resource: JavaResource) -> Result<FileHandle> {
+        Self::from_resource(resource, false)
+    }
+
+    fn from_resource(resource: JavaResource, dropped: bool) -> Result<FileHandle> {
         let (name, url, writable) =
             resource.call("reading Android document details", |env, document| {
                 let url = get_string(env, document, "providerUrl")?
                     .context("missing Android document URI")?;
                 let snapshot = document_metadata(env, document)?;
+                if dropped {
+                    ensure!(
+                        get_string(env, &snapshot, "getMimeType")?.as_deref()
+                            != Some("vnd.android.document/directory"),
+                        "a dropped Android directory is not a file"
+                    );
+                }
                 let name = get_string(env, &snapshot, "getName")?
                     .context("missing Android document name")?;
                 let writable = env.call_method(&snapshot, "getWritable", "()Z", &[])?.z()?;
@@ -516,6 +516,47 @@ impl Drop for DocumentInput {
                 Ok(())
             });
     }
+}
+
+fn retain_documents(
+    env: &mut JNIEnv<'_>,
+    documents: &JObjectArray<'_>,
+    count: i32,
+) -> Result<Vec<JavaResource>> {
+    let vm = Arc::new(env.get_java_vm()?);
+    (0..count)
+        .map(|index| {
+            let object = env.get_object_array_element(documents, index)?;
+            let object = env.auto_local(object);
+            ensure!(!object.is_null(), "missing Android document");
+            Ok(JavaResource {
+                vm: vm.clone(),
+                object: env.new_global_ref(object.as_ref())?,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn dropped_files(
+    env: &mut JNIEnv<'_>,
+    documents: &JObjectArray<'_>,
+) -> Result<LocalBoxFuture<'static, Result<Vec<FileHandle>>>> {
+    let documents = scoped_jni(env, "receiving Android file drop", |env| {
+        let count = env.get_array_length(documents)?;
+        retain_documents(env, documents, count)
+    })?;
+    Ok(IoExecutor::default().run(move || {
+        Ok(documents
+            .into_iter()
+            .filter_map(|document| match Document::from_resource(document, true) {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    log::warn!("Unable to read dropped document details: {error:#}");
+                    None
+                }
+            })
+            .collect())
+    }))
 }
 
 struct DocumentOutput(Option<JavaResource>);

@@ -119,6 +119,9 @@ Mouse and trackpad input reported as a cursor uses the same pointer events as
 desktop, including hover, mouse buttons, drag capture, and two-axis scrolling.
 On API 34 and newer, Android's two-finger trackpad scroll gestures are routed
 at the cursor position where the gesture started.
+The shared cursor styles use Android system pointer icons. Set `cursor(Cursor::None)`
+to hide the pointer over an element. The default icon is restored when the pointer
+leaves the view or the window loses focus.
 Physical keyboard input uses the same `KeyEvent` and shortcut handling as
 desktop windows, including key releases, modifiers, and held-key repeat.
 Tapping a focused text input opens the system keyboard. The Android input
@@ -169,6 +172,13 @@ filters using MIME types when it can map every requested extension and
 controls the picker labels and starting location. Use the handle while the
 temporary document grant is valid, or persist the selected document with
 `FileHandle::persist` if the provider offers persistent access.
+
+An element with `on_drop_files` can receive read-only content URI handles from
+other Android apps. Use `on_file_drop_hover` to highlight the drop target.
+Android exposes the drag payload at release, so the hover can also appear for
+items that do not contain a file. Android keeps temporary drop grants until the
+receiving Activity is destroyed.
+Use `FileHandle::persist` when the source offers a persistable grant.
 
 Use `solor_platform::pick_file_for_edit` to select an existing document for
 in-place writing. Document providers control write support and whether a grant
