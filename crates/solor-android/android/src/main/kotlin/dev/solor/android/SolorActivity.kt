@@ -32,6 +32,8 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -68,6 +70,7 @@ internal object Bridge {
 
 open class SolorActivity : Activity() {
     private lateinit var view: SolorView
+    private var closeGuardBackCallback: OnBackInvokedCallback? = null
     internal val filePicker = FilePicker(this)
 
     override fun onCreate(state: Bundle?) {
@@ -118,6 +121,26 @@ open class SolorActivity : Activity() {
         if (view.dismissTextEditMenu()) return
         if (!view.hasSession || Bridge.back()) super.onBackPressed()
     }
+
+    @Suppress("DEPRECATION")
+    internal fun updateCloseGuardBack(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val registered = closeGuardBackCallback
+        if (enabled && registered == null) {
+            val callback = object : OnBackInvokedCallback {
+                override fun onBackInvoked() {
+                    if (closeGuardBackCallback === this) onBackPressed()
+                }
+            }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback,
+            )
+            closeGuardBackCallback = callback
+        } else if (!enabled && registered != null) {
+            closeGuardBackCallback = null
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(registered)
+        }
+    }
 }
 
 internal class SolorView(private val activity: SolorActivity) : SurfaceView(activity), SurfaceHolder.Callback {
@@ -126,6 +149,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val wakeQueued = AtomicBoolean()
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
+    private var closeGuardEnabled = false
     private var attached = false
     private var queued = false
     private var imeSession = 0L
@@ -188,6 +212,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun updateTitle(title: String) { activity.title = title }
+
+    fun enableCloseGuard() {
+        if (disposed) return
+        closeGuardEnabled = true
+        activity.updateCloseGuardBack(resumed)
+    }
 
     fun hostActivity(): SolorActivity = activity
 
@@ -320,12 +350,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun resume() {
         resumed = true
+        activity.updateCloseGuardBack(closeGuardEnabled)
         focusChanged()
         wake()
     }
 
     fun pause() {
         resumed = false
+        activity.updateCloseGuardBack(false)
         cancelTouches()
         focusChanged()
         stopFrames()
@@ -333,6 +365,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun dispose() {
         disposed = true
+        activity.updateCloseGuardBack(false)
         syncIme()
         stopFrames()
         if (hasSession) Bridge.destroy()

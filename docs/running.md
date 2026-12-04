@@ -103,6 +103,10 @@ Solor generates the Cargo and Gradle builds under Cargo's target directory.
 Gradle reads the Kotlin host directly from the resolved `solor-android` crate.
 The Android host renders a single Solor window on the CPU, sends touch events,
 and keeps the mounted UI when its rendering surface is recreated.
+System Back consults the window's `set_close_guard` handler, when installed.
+On Android 13 and newer, the host registers the handler with Android's Back
+dispatcher while the Activity is resumed. A guard that returns false keeps the
+window open. Windows without a guard use Android's system Back behavior.
 Physical keyboard input uses the same `KeyEvent` and shortcut handling as
 desktop windows, including key releases, modifiers, and held-key repeat.
 Tapping a focused text input opens the system keyboard. The Android input
@@ -262,6 +266,8 @@ variant's minimum SDK to `solorMinSdk`. The optional CLI `--min-sdk`
 overrides the configured Rust minimum. To use Solor's Activity and JNI bridge,
 include the Kotlin directory at `solorHost/src/main/kotlin` and reference
 `dev.solor.android.SolorActivity` or a subclass in the app's Manifest.
+Enable `android:enableOnBackInvokedCallback="true"` on the hosting Activity
+to deliver system Back to its close guard on Android 13 and newer.
 
 For example, a module with a standard debug APK output can define:
 

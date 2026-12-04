@@ -99,7 +99,16 @@ impl PlatformWindow for WindowLife {
         self.wake.title(title).map_err(std::io::Error::other)
     }
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
-        *self.close_guard.borrow_mut() = Some(handler);
+        self.close_guard.replace(Some(handler));
+        if let Err(error) = self
+            .wake
+            .with_view("register Android Back handling", |env, view| {
+                env.call_method(view, "enableCloseGuard", "()V", &[])?;
+                Ok(())
+            })
+        {
+            log::error!("{error:#}");
+        }
     }
     fn close(&self) {
         if self.open.replace(false) {
