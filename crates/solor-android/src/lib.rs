@@ -5,6 +5,7 @@ mod bridge;
 mod documents;
 mod ime;
 mod ime_edit;
+mod permissions;
 mod services;
 mod surface;
 
@@ -25,6 +26,7 @@ use std::{
 
 pub use bridge::{initialize, jni};
 pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_file};
+pub use permissions::{PermissionStatus, permission_status, request_permissions};
 pub use services::{open_url, with_activity};
 
 /// Installs a Rust logger that writes to Android logcat with the `Solor` tag.

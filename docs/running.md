@@ -192,8 +192,31 @@ permissions = ["android.permission.INTERNET"]
 `android/res/mipmap-anydpi-v26/`. Permissions go into the application
 Manifest. A permission can include an API ceiling, for example
 `{ name = "android.permission.READ_EXTERNAL_STORAGE", max-sdk = 28 }`.
-Request runtime permissions when the user invokes the corresponding
-capability.
+When the user invokes a capability that needs a runtime permission, use
+`solor_platform::android::permission_status` to check the installed grant and
+`request_permissions` to show the system prompt from a foreground UI task.
+Declare every requested permission in the Manifest, including permissions
+requested together, such as fine and coarse location.
+
+~~~rust
+#[cfg(target_os = "android")]
+use solor_platform::android::{PermissionStatus, request_permissions};
+
+#[cfg(target_os = "android")]
+async fn request_location() -> anyhow::Result<Option<Vec<PermissionStatus>>> {
+    request_permissions(&[
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+    ]).await
+}
+~~~
+
+Results follow the request order and include Android's rationale hint for
+denied permissions. A false hint also occurs before the first request.
+An interrupted prompt returns `None`. Activity destruction ends a pending
+request with an error. Android allows one permission prompt at a time.
+Dropping the Rust future discards its result while Android completes the
+prompt. Use the relevant Android settings flow for special access permissions.
 
 An app can add native behaviors in an Activity subclass. Keep the superclass
 lifecycle calls so Solor can mount and release the Rust window.
@@ -268,6 +291,9 @@ include the Kotlin directory at `solorHost/src/main/kotlin` and reference
 `dev.solor.android.SolorActivity` or a subclass in the app's Manifest.
 Enable `android:enableOnBackInvokedCallback="true"` on the hosting Activity
 to deliver system Back to its close guard on Android 13 and newer.
+When overriding `onRequestPermissionsResult` in a Solor Activity subclass,
+call the superclass for permission results owned by Solor. Solor uses
+request codes above `0x4000_0000` for runtime permissions.
 
 For example, a module with a standard debug APK output can define:
 

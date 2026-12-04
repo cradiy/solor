@@ -1,6 +1,8 @@
 pub use jni;
 
-use super::{SESSION, Session, WindowLife, documents, elapsed, services, surface::Surface};
+use super::{
+    SESSION, Session, WindowLife, documents, elapsed, permissions, services, surface::Surface,
+};
 use anyhow::{Context, Result, ensure};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
@@ -136,6 +138,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             "(J[Ljava/lang/Object;Ljava/lang/String;)V",
             documents::complete as *mut c_void,
         ),
+        method(
+            "permissionResult",
+            "(I[ILjava/lang/String;)V",
+            permissions::complete as *mut c_void,
+        ),
     ]);
     methods.extend(super::ime::methods());
     env.register_native_methods("dev/solor/android/Bridge", &methods)
@@ -266,6 +273,7 @@ extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
 
 extern "system" fn destroy(_: JNIEnv<'_>, _: JClass<'_>) {
     documents::close();
+    permissions::close();
     services::unbind();
     SESSION.with_borrow_mut(|session| {
         session.take();

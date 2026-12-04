@@ -16,7 +16,9 @@ pub use solor_macros::main;
 /// Access to application-owned Android APIs and callbacks.
 #[cfg(target_os = "android")]
 pub mod android {
-    pub use solor_android::{jni, with_activity};
+    pub use solor_android::{
+        PermissionStatus, jni, permission_status, request_permissions, with_activity,
+    };
 }
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]

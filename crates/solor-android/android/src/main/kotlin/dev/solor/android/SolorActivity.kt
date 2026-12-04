@@ -66,12 +66,14 @@ internal object Bridge {
     @JvmStatic external fun imeReplaceText(session: Long, expectedRevision: Long, start: Int, end: Int, text: String, cursor: Int): Long
     @JvmStatic external fun back(): Boolean
     @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
+    @JvmStatic external fun permissionResult(code: Int, statuses: IntArray?, error: String?)
 }
 
 open class SolorActivity : Activity() {
     private lateinit var view: SolorView
     private var closeGuardBackCallback: OnBackInvokedCallback? = null
     internal val filePicker = FilePicker(this)
+    internal val runtimePermissions = RuntimePermissions(this)
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -105,6 +107,7 @@ open class SolorActivity : Activity() {
     }
 
     override fun onDestroy() {
+        runtimePermissions.close()
         view.dispose()
         super.onDestroy()
     }
@@ -113,6 +116,12 @@ open class SolorActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (!filePicker.complete(requestCode, resultCode, data)) {
             super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (!runtimePermissions.complete(requestCode, permissions, grantResults)) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         }
     }
 
@@ -220,6 +229,16 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     fun hostActivity(): SolorActivity = activity
+
+    fun permissionStatus(name: String): Int = activity.runtimePermissions.status(name)
+
+    fun requestPermissions(code: Int, names: Array<String>) {
+        if (!resumed || disposed || activity.isFinishing) {
+            Bridge.permissionResult(code, null, "Permission requests require a foreground Android Activity")
+            return
+        }
+        activity.runtimePermissions.request(code, names)
+    }
 
     fun requestFiles(token: Long, multiple: Boolean, writable: Boolean, extensions: Array<String>) {
         activity.filePicker.request(token, multiple, writable, extensions)
