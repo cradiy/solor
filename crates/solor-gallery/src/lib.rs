@@ -430,7 +430,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
         patterns,
     } = gallery;
     component(move |cx| {
-        #[cfg(feature = "media")]
+        #[cfg(all(feature = "media", not(target_os = "android")))]
         if window.is_some() || cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
             let player = player.clone();
             cx.spawn(move |_| async move {

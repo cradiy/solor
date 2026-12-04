@@ -317,6 +317,8 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         ),
     ]);
     methods.extend(super::ime::methods());
+    #[cfg(feature = "audio")]
+    methods.extend(super::audio::methods());
     env.register_native_methods("dev/solor/android/Bridge", &methods)
         .context("registering the Solor Android host")?;
     ENTRY
@@ -400,6 +402,8 @@ extern "system" fn attach(
                 .z()?;
             life.state.set_reduced_motion(reduced);
             life.state.publish();
+            #[cfg(feature = "audio")]
+            super::audio::bind(env, &view)?;
             services::bind(&life);
             documents::install_filesystem(env, &view)?;
             load_system_fonts(env, &view)?;
@@ -498,6 +502,8 @@ extern "system" fn destroy(mut env: JNIEnv<'_>, _: JClass<'_>) {
     call(&mut env, |_| {
         documents::close();
         permissions::close();
+        #[cfg(feature = "audio")]
+        super::audio::unbind();
         services::unbind();
         if let Some(session) = SESSION.with_borrow_mut(Option::take) {
             session.life.retire();

@@ -1,6 +1,10 @@
 //! System media playback backends.
 #[cfg(any(
-    all(feature = "audio", not(target_family = "wasm")),
+    all(
+        feature = "audio",
+        not(target_family = "wasm"),
+        not(target_os = "android")
+    ),
     all(
         any(feature = "audio", feature = "video"),
         target_arch = "wasm32",
@@ -11,7 +15,11 @@
 const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(any(
-    all(feature = "audio", not(target_family = "wasm")),
+    all(
+        feature = "audio",
+        not(target_family = "wasm"),
+        not(target_os = "android")
+    ),
     all(
         any(feature = "audio", feature = "video"),
         target_arch = "wasm32",
@@ -28,10 +36,21 @@ mod audio_metadata;
 ))]
 mod browser_metadata;
 
-#[cfg(all(feature = "audio", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "audio",
+    not(target_family = "wasm"),
+    not(target_os = "android")
+))]
 mod audio;
-#[cfg(all(feature = "audio", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "audio",
+    not(target_family = "wasm"),
+    not(target_os = "android")
+))]
 pub use audio::SystemAudioBackend;
+
+#[cfg(all(feature = "audio", target_os = "android"))]
+pub use solor_android::SystemAudioBackend;
 
 #[cfg(all(feature = "audio", target_arch = "wasm32", target_os = "unknown"))]
 mod browser_audio;

@@ -1,6 +1,8 @@
 //! Mounts Solor UI on the Android main Looper and presents it to a SurfaceView.
 #![cfg(target_os = "android")]
 
+#[cfg(feature = "audio")]
+mod audio;
 mod bridge;
 mod cursor;
 mod documents;
@@ -32,6 +34,8 @@ use std::{
 };
 use window_state::PresentationState;
 
+#[cfg(feature = "audio")]
+pub use audio::SystemAudioBackend;
 pub use bridge::{initialize, jni};
 pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_file};
 pub use permissions::{PermissionStatus, permission_status, request_permissions};

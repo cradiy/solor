@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = []
-audio = ["dep:anyhow", "dep:rodio", "dep:solor-media-core", "solor-media-core/audio", "dep:symphonia", "dep:futures-util", "dep:js-sys", "dep:log", "dep:solor-io", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
+audio = ["dep:anyhow", "dep:rodio", "dep:solor-android", "dep:solor-media-core", "solor-media-core/audio", "dep:symphonia", "dep:futures-util", "dep:js-sys", "dep:log", "dep:solor-io", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 video = ["dep:anyhow", "dep:bytes", "solor-media-core/video", "dep:gst", "dep:gst-app", "dep:gst-allocators", "dep:gst-video", "dep:h264-reader", "dep:roxmltree", "dep:futures-util", "dep:js-sys", "dep:solor-io", "dep:symphonia", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys", "web-sys/VideoFrame", "v1_24"]
 v1_24 = ["gst?/v1_24", "gst-app?/v1_24", "gst-video?/v1_24"]
 v1_26 = ["v1_24", "gst?/v1_26", "gst-app?/v1_26", "gst-video?/v1_26"]
@@ -23,10 +23,15 @@ anyhow = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 solor-media-core = { workspace = true, optional = true }
 
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
+[target.'cfg(all(not(target_family = "wasm"), not(target_os = "android")))'.dependencies]
 rodio = { version = "0.23", default-features = false, features = ["playback"], optional = true }
 symphonia = { workspace = true, features = ["aac", "pcm", "vorbis"], optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+solor-android = { workspace = true, features = ["audio"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gst = { package = "gstreamer", version = "0.25", optional = true }

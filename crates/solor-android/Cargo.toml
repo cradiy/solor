@@ -9,6 +9,9 @@ description = "Android Activity and Surface hosting for Solor"
 [lints]
 workspace = true
 
+[features]
+audio = ["dep:solor-media-core", "solor-media-core/audio"]
+
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }
 anyhow.workspace = true
@@ -18,6 +21,7 @@ log = { workspace = true, features = ["std"] }
 ndk-sys = "0.6"
 solor.workspace = true
 solor-io.workspace = true
+solor-media-core = { workspace = true, optional = true }
 solor-render-cpu.workspace = true
 
 [dev-dependencies]

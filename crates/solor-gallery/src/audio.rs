@@ -58,26 +58,31 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             });
             Ok(())
         });
-        let stream_player = player.clone();
-        let stream = button("Play URL from clipboard", false, move |cx| {
-            let read = clipboard.read_text();
-            let player = stream_player.clone();
-            cx.spawn(move |cx| async move {
-                let result = async {
-                    let input = read
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("Copy an audio URL first"))?;
-                    player.open(Url::parse(input.trim())?)?;
-                    player.play()
-                }
-                .await;
-                if let Err(error) = result {
-                    cx.set(status, error.to_string().into())?;
-                }
+        let sources = div().flex_row().flex_wrap().gap(px(8.)).child(open);
+        let sources = if cfg!(target_os = "android") {
+            sources
+        } else {
+            let stream_player = player.clone();
+            sources.child(button("Play URL from clipboard", false, move |cx| {
+                let read = clipboard.read_text();
+                let player = stream_player.clone();
+                cx.spawn(move |cx| async move {
+                    let result = async {
+                        let input = read
+                            .await?
+                            .ok_or_else(|| anyhow::anyhow!("Copy an audio URL first"))?;
+                        player.open(Url::parse(input.trim())?)?;
+                        player.play()
+                    }
+                    .await;
+                    if let Err(error) = result {
+                        cx.set(status, error.to_string().into())?;
+                    }
+                    Ok(())
+                });
                 Ok(())
-            });
-            Ok(())
-        });
+            }))
+        };
         let volume = div()
             .flex_row()
             .gap(px(8.))
@@ -101,9 +106,9 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 |p| p.set_muted(!p.playback().muted),
                 status,
             ));
-        let sources = div().flex_row().gap(px(8.)).child(open).child(stream);
         let controls = div()
             .flex_row()
+            .flex_wrap()
             .gap(px(8.))
             .child(transport("Play", player.clone(), AudioPlayer::play, status))
             .child(transport(
@@ -112,6 +117,7 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 AudioPlayer::pause,
                 status,
             ))
+            .child(transport("Stop", player.clone(), AudioPlayer::stop, status))
             .child(transport(
                 "Rewind to start",
                 player,

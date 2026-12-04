@@ -50,6 +50,7 @@ internal object Bridge {
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
     @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
+    @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, error: String?)
     @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
     @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
     @JvmStatic external fun poll(): Boolean
@@ -86,9 +87,12 @@ open class SolorActivity : Activity() {
     private var closeGuardBackCallback: OnBackInvokedCallback? = null
     internal val filePicker = FilePicker(this)
     internal val runtimePermissions = RuntimePermissions(this)
+    internal lateinit var audioPlaybackHost: AudioPlaybackHost
+        private set
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        audioPlaybackHost = AudioPlaybackHost(applicationContext)
         view = SolorView(this)
         val container = FrameLayout(this)
         container.addView(view, FrameLayout.LayoutParams(-1, -1))
@@ -110,6 +114,11 @@ open class SolorActivity : Activity() {
         }
         setContentView(container)
         view.requestFocus()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        audioPlaybackHost.start()
     }
 
     override fun onResume() {
@@ -140,8 +149,14 @@ open class SolorActivity : Activity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        audioPlaybackHost.stop()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         runtimePermissions.close()
+        audioPlaybackHost.close()
         view.dispose()
         super.onDestroy()
     }
@@ -187,6 +202,9 @@ open class SolorActivity : Activity() {
 }
 
 internal class SolorView(private val activity: SolorActivity) : SurfaceView(activity), SurfaceHolder.Callback {
+    @Suppress("unused") // Called from Rust.
+    fun audioPlaybackHost(): AudioPlaybackHost = activity.audioPlaybackHost
+
     private val handler = Handler(Looper.getMainLooper())
     private val choreographer = Choreographer.getInstance()
     private val wakeQueued = AtomicBoolean()

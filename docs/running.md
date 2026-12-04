@@ -640,20 +640,26 @@ signal update.
 
 ```sh
 cargo solor run web -p solor-gallery --features media
+cargo solor run android -p solor-gallery --features media
 ```
 
-Open **Files → Audio** to choose a local audio file or play an HTTP(S) URL
-from the clipboard. The same controls are available with
-`solor run desktop -p solor-gallery --features media`.
+Open **Files → Audio** to choose a local audio file. Web and
+`solor run desktop -p solor-gallery --features media` also play HTTP(S) URLs
+from the clipboard.
 
 Pass the `FileHandle` returned by `solor_platform::pick_file` directly to
 `solor_media::AudioPlayer::open`. Construct the player with
-`solor_media_backend::SystemAudioBackend` on both targets. The Web backend
+`solor_media_backend::SystemAudioBackend` on each target. The Web backend
 keeps the selected file available to the browser decoder for the session's
 lifetime. The browser controls supported formats, buffering, and network
 requests. Browser audio requests accept HTTP(S) URLs without custom headers.
 If automatic playback is blocked, click **Play**. Sample the current position
 with `AudioPlayer::timeline`.
+
+On Android, the system decoder opens document handles and app-readable file
+paths directly. Playback requires API 26 or newer and pauses when Android
+withdraws audio focus or stops the Activity. The Activity releases its audio
+sessions when destroyed. Android audio currently supports local playback.
 
 Pass encoded PNG or JPEG bytes or an image URL to
 `AudioPlayer::open_with_artwork` or `AudioPlayer::set_artwork` to publish a

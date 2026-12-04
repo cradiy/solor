@@ -3047,6 +3047,7 @@ dependencies = [
  "ndk-sys",
  "solor",
  "solor-io",
+ "solor-media-core",
  "solor-render-cpu",
 ]
 
@@ -3184,6 +3185,7 @@ dependencies = [
  "log",
  "rodio",
  "roxmltree 0.21.2",
+ "solor-android",
  "solor-io",
  "solor-media-core",
  "symphonia",
