@@ -18,8 +18,8 @@ use solor::{
     Render, Ui,
     layout::Size,
     platform::{
-        PlatformWindow, ScreenOrientation, SystemBarAppearance, WindowHandle, WindowInsets,
-        WindowOptions, WindowState, WindowSubscription,
+        InsetHandling, PlatformWindow, ScreenOrientation, SystemBarAppearance, WindowHandle,
+        WindowInsets, WindowOptions, WindowState, WindowSubscription,
     },
     raster::RasterScale,
 };
@@ -165,9 +165,26 @@ pub fn run_window<R: Render>(
     mut ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
 ) -> Result<()> {
-    let life = SESSION
-        .with_borrow(|session| session.as_ref().map(|session| session.life.clone()))
-        .context("Android window creation requires an active Solor Activity")?;
+    let life = SESSION.with_borrow(|session| {
+        let session = session
+            .as_ref()
+            .context("Android window creation requires an active Solor Activity")?;
+        ensure!(
+            session.ui.is_none(),
+            "one Solor window is supported per Android Activity"
+        );
+        Ok::<_, anyhow::Error>(session.life.clone())
+    })?;
+    if options.inset_handling == InsetHandling::Application {
+        life.wake.use_application_insets()?;
+        if let Some(insets) = life.state.insets() {
+            life.state.set_insets(WindowInsets {
+                consumed: Default::default(),
+                ..insets
+            });
+            life.state.publish();
+        }
+    }
     life.wake
         .title(options.title)
         .context("setting Android Activity title")?;

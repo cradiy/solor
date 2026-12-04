@@ -136,6 +136,11 @@ On Android 11 and newer, `WindowHandle::insets` reports the safe area, on-screen
 keyboard insets, and host padding in logical pixels. Use `observe_insets` to
 receive changes on the UI thread. `WindowInsets::effective()` gives the extra
 space to avoid inside the viewport, after accounting for the host padding.
+The host applies this padding by default. Use
+`WindowOptions::new(title).inset_handling(InsetHandling::Application)` to draw
+edge to edge, including under the system bars and display cutouts. In this mode
+Solor reports zero host padding. Use the reported insets to position interactive
+content inside the safe area and clear of the on-screen keyboard.
 Mouse and trackpad input reported as a cursor uses the same pointer events as
 desktop, including hover, mouse buttons, drag capture, and two-axis scrolling.
 On API 34 and newer, Android's two-finger trackpad scroll gestures are routed

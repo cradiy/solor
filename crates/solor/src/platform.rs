@@ -103,6 +103,16 @@ impl WindowInsets {
     }
 }
 
+/// Determines which layer avoids system insets on hosts that support edge-to-edge layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InsetHandling {
+    /// Let the host keep the drawable viewport clear of system insets.
+    #[default]
+    Host,
+    /// Draw edge to edge and lay out content using [`WindowInsets`].
+    Application,
+}
+
 /// Foreground color of system bar icons and text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SystemBarStyle {
@@ -587,6 +597,8 @@ pub struct WindowOptions<'a> {
     pub background: WindowBackground,
     /// Whether to request the native window frame and title bar. Defaults to true.
     pub native_decorations: bool,
+    /// Whether the host or the application accounts for system insets.
+    pub inset_handling: InsetHandling,
     /// Human-readable window title.
     pub title: &'a str,
     /// Optional application identifier used by the window system to group windows.
@@ -614,6 +626,7 @@ impl<'a> WindowOptions<'a> {
             modal: false,
             always_on_top: false,
             native_decorations: true,
+            inset_handling: InsetHandling::Host,
             background: WindowBackground::Opaque,
             title,
             app_id: None,
@@ -672,6 +685,12 @@ impl<'a> WindowOptions<'a> {
     /// Requests a window without the native frame or title bar.
     pub const fn without_decorations(self) -> Self {
         self.decorations(false)
+    }
+
+    /// Selects how system insets affect the drawable viewport on supporting hosts.
+    pub const fn inset_handling(mut self, handling: InsetHandling) -> Self {
+        self.inset_handling = handling;
+        self
     }
 
     /// Associates the window with an application identifier.

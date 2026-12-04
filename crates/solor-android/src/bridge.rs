@@ -153,6 +153,24 @@ impl WakeHost {
         }
     }
 
+    pub(super) fn use_application_insets(&self) -> io::Result<()> {
+        let accepted = self
+            .with_view("enabling Android edge-to-edge layout", |env, view| {
+                Ok(env
+                    .call_method(view, "useApplicationInsets", "()Z", &[])?
+                    .z()?)
+            })
+            .map_err(io::Error::other)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "application-managed insets require Android 11 or newer",
+            ))
+        }
+    }
+
     fn sync_pointer_icon(
         &self,
         env: &mut JNIEnv<'_>,

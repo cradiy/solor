@@ -6,7 +6,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.Insets
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.PixelFormat
@@ -30,8 +29,8 @@ import android.view.PointerIcon
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewConfiguration
-import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -82,6 +81,7 @@ open class SolorActivity : Activity() {
     private lateinit var view: SolorView
     private var fullscreenHost: FullscreenHost? = null
     private var systemBarHost: SystemBarHost? = null
+    private var windowInsetsHost: WindowInsetsHost? = null
     private var closeGuardBackCallback: OnBackInvokedCallback? = null
     internal val filePicker = FilePicker(this)
     internal val runtimePermissions = RuntimePermissions(this)
@@ -96,18 +96,12 @@ open class SolorActivity : Activity() {
             window.setDecorFitsSystemWindows(false)
             val fullscreen = FullscreenHost(container, view::reportFullscreen)
             val systemBars = SystemBarHost(container)
+            val windowInsets = WindowInsetsHost(window, container, view::reportInsets)
             fullscreenHost = fullscreen
             systemBarHost = systemBars
-            container.setOnApplyWindowInsetsListener { host, insets ->
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                val ime = insets.getInsets(WindowInsets.Type.ime())
-                val consumed = Insets.max(safe, ime)
-                host.setPadding(consumed.left, consumed.top, consumed.right, consumed.bottom)
-                view.reportInsets(intArrayOf(
-                    safe.left, safe.top, safe.right, safe.bottom,
-                    ime.left, ime.top, ime.right, ime.bottom,
-                    consumed.left, consumed.top, consumed.right, consumed.bottom,
-                ))
+            windowInsetsHost = windowInsets
+            container.setOnApplyWindowInsetsListener { _, insets ->
+                windowInsets.apply(insets)
                 systemBars.apply()
                 fullscreen.onInsets(insets)
                 insets
@@ -127,6 +121,12 @@ open class SolorActivity : Activity() {
 
     internal fun setSystemBarAppearance(status: Int, navigation: Int): Boolean =
         systemBarHost?.setAppearance(status, navigation) ?: false
+
+    internal fun useApplicationInsets(): Boolean {
+        val host = windowInsetsHost ?: return false
+        host.useApplicationInsets()
+        return true
+    }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -196,6 +196,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private var pendingFullscreen: Boolean? = null
     private var latestInsets: IntArray? = null
     private var insetsDirty = false
+    private var waitingForInsetLayout = false
     private var attached = false
     private var queued = false
     private var imeSession = 0L
@@ -228,6 +229,11 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val frame = Choreographer.FrameCallback { timestamp ->
         queued = false
         if (resumed && attached && !disposed) {
+            if (waitingForInsetLayout && (isLayoutRequested || (parent as? View)?.isLayoutRequested == true)) {
+                requestFrame()
+                return@FrameCallback
+            }
+            waitingForInsetLayout = false
             selectionHandles.beforeFrame(timestamp)
             val delay = Bridge.draw(timestamp)
             val updateSelection = imeSelectionDirty
@@ -278,6 +284,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     fun requestScreenOrientation(code: Int): Boolean {
         if (disposed || activity.isFinishing || !screenOrientation.request(code)) return false
         wake()
+        return true
+    }
+
+    fun useApplicationInsets(): Boolean {
+        if (disposed || !activity.useApplicationInsets()) return false
+        waitingForInsetLayout = true
         return true
     }
 
