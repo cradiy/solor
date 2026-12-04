@@ -179,6 +179,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val handler = Handler(Looper.getMainLooper())
     private val choreographer = Choreographer.getInstance()
     private val wakeQueued = AtomicBoolean()
+    private val screenOrientation = ScreenOrientationHost(activity)
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
     private var closeGuardEnabled = false
@@ -242,6 +243,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 pendingFullscreen = null
                 fullscreen?.let(Bridge::fullscreenChanged)
                 if (Bridge.poll()) {
+                    screenOrientation.applyPending()
                     syncIme(updateSelection = true)
                     requestFrame()
                 } else activity.finish()
@@ -256,6 +258,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun setSystemBarAppearance(status: Int, navigation: Int): Boolean =
         !disposed && !activity.isFinishing && activity.setSystemBarAppearance(status, navigation)
+
+    fun requestScreenOrientation(code: Int): Boolean {
+        if (disposed || activity.isFinishing || !screenOrientation.request(code)) return false
+        wake()
+        return true
+    }
 
     fun reportFullscreen(fullscreen: Boolean) {
         pendingFullscreen = fullscreen

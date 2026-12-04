@@ -18,8 +18,8 @@ use solor::{
     Render, Ui,
     layout::Size,
     platform::{
-        PlatformWindow, SystemBarAppearance, WindowHandle, WindowOptions, WindowState,
-        WindowSubscription,
+        PlatformWindow, ScreenOrientation, SystemBarAppearance, WindowHandle, WindowOptions,
+        WindowState, WindowSubscription,
     },
     raster::RasterScale,
 };
@@ -130,6 +130,9 @@ impl PlatformWindow for WindowLife {
     }
     fn set_system_bar_appearance(&self, appearance: SystemBarAppearance) -> std::io::Result<()> {
         self.wake.system_bar_appearance(appearance)
+    }
+    fn set_screen_orientation(&self, orientation: ScreenOrientation) -> std::io::Result<()> {
+        self.wake.screen_orientation(orientation)
     }
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.close_guard.replace(Some(handler));

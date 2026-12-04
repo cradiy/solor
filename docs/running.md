@@ -127,6 +127,11 @@ uses dark icons for its light window theme. Choose `SystemBarStyle::Light` or
 `Dark` for a known background, or `Automatic` to follow Android's light or dark
 appearance. A custom Activity that handles `uiMode` changes should call
 `super.onConfigurationChanged` to reapply these styles.
+Use `WindowHandle::set_screen_orientation` to request portrait, landscape,
+their reversed orientations, or a lock to the current orientation. `Automatic`
+returns the choice to Android. The host applies the latest request on the main
+Looper and receives viewport changes through the normal surface lifecycle. Android
+can ignore fixed orientation requests on large displays or in multi-window mode.
 Mouse and trackpad input reported as a cursor uses the same pointer events as
 desktop, including hover, mouse buttons, drag capture, and two-axis scrolling.
 On API 34 and newer, Android's two-finger trackpad scroll gestures are routed

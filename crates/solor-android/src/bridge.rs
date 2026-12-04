@@ -13,7 +13,9 @@ use jni::{
 use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
-    platform::{SystemBarAppearance, SystemBarStyle, WindowEvent, WindowHandler},
+    platform::{
+        ScreenOrientation, SystemBarAppearance, SystemBarStyle, WindowEvent, WindowHandler,
+    },
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
     style::Cursor,
@@ -115,6 +117,37 @@ impl WakeHost {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Android system bar appearance is unavailable",
+            ))
+        }
+    }
+
+    pub(super) fn screen_orientation(&self, orientation: ScreenOrientation) -> io::Result<()> {
+        let code = match orientation {
+            ScreenOrientation::Automatic => 0,
+            ScreenOrientation::Portrait => 1,
+            ScreenOrientation::Landscape => 2,
+            ScreenOrientation::ReversePortrait => 3,
+            ScreenOrientation::ReverseLandscape => 4,
+            ScreenOrientation::Locked => 5,
+        };
+        let accepted = self
+            .with_view("requesting Android screen orientation", |env, view| {
+                Ok(env
+                    .call_method(
+                        view,
+                        "requestScreenOrientation",
+                        "(I)Z",
+                        &[JValue::Int(code)],
+                    )?
+                    .z()?)
+            })
+            .map_err(io::Error::other)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Android screen orientation is unavailable",
             ))
         }
     }

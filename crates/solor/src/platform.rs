@@ -90,6 +90,24 @@ pub struct SystemBarAppearance {
     pub navigation: SystemBarStyle,
 }
 
+/// Requested screen orientation. The window system can override the request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScreenOrientation {
+    /// Let the system choose the orientation.
+    #[default]
+    Automatic,
+    /// Request the normal portrait orientation.
+    Portrait,
+    /// Request the normal landscape orientation.
+    Landscape,
+    /// Request portrait rotated 180 degrees from the normal portrait orientation.
+    ReversePortrait,
+    /// Request landscape rotated 180 degrees from the normal landscape orientation.
+    ReverseLandscape,
+    /// Request that the host keep its current orientation.
+    Locked,
+}
+
 /// A UI-thread observation that is cancelled when its owner drops it.
 #[must_use = "keep the subscription or bind it to a component"]
 #[derive(Default)]
@@ -150,6 +168,10 @@ pub trait PlatformWindow: std::any::Any {
     }
     /// Sets the foreground appearance of the host's system bars.
     fn set_system_bar_appearance(&self, _appearance: SystemBarAppearance) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Requests a screen orientation on the host.
+    fn set_screen_orientation(&self, _orientation: ScreenOrientation) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Reads the current page identifier from the host location, if any.
@@ -266,6 +288,16 @@ impl WindowHandle {
             .filter(|window| window.is_open())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
             .set_system_bar_appearance(appearance)
+    }
+
+    /// Requests a screen orientation. A successful result means the host accepted the request.
+    /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
+    pub fn set_screen_orientation(&self, orientation: ScreenOrientation) -> std::io::Result<()> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
+            .set_screen_orientation(orientation)
     }
 
     /// Borrows the open host for a platform-specific window extension.
