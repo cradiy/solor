@@ -18,8 +18,8 @@ use solor::{
     Render, Ui,
     layout::Size,
     platform::{
-        PlatformWindow, ScreenOrientation, SystemBarAppearance, WindowHandle, WindowOptions,
-        WindowState, WindowSubscription,
+        PlatformWindow, ScreenOrientation, SystemBarAppearance, WindowHandle, WindowInsets,
+        WindowOptions, WindowState, WindowSubscription,
     },
     raster::RasterScale,
 };
@@ -121,6 +121,12 @@ impl PlatformWindow for WindowLife {
     }
     fn observe_state(&self, listener: Box<dyn FnMut(WindowState)>) -> WindowSubscription {
         self.state.observe(listener)
+    }
+    fn insets(&self) -> Option<WindowInsets> {
+        self.is_open().then(|| self.state.insets()).flatten()
+    }
+    fn observe_insets(&self, listener: Box<dyn FnMut(WindowInsets)>) -> WindowSubscription {
+        self.state.observe_insets(listener)
     }
     fn set_title(&self, title: &str) -> std::io::Result<()> {
         self.wake.title(title).map_err(std::io::Error::other)

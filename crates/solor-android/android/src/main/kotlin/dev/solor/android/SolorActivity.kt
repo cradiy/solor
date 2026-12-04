@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Insets
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.PixelFormat
@@ -45,10 +46,11 @@ import org.xmlpull.v1.XmlPullParser
 internal object Bridge {
     init { System.loadLibrary("solor_app") }
 
-    @JvmStatic external fun attach(view: SolorView, surface: Surface, width: Int, height: Int, density: Float)
+    @JvmStatic external fun attach(view: SolorView, surface: Surface, width: Int, height: Int, density: Float, insets: IntArray?)
     @JvmStatic external fun detachSurface()
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
+    @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
     @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
     @JvmStatic external fun poll(): Boolean
     @JvmStatic external fun draw(timestamp: Long): Long
@@ -97,8 +99,15 @@ open class SolorActivity : Activity() {
             fullscreenHost = fullscreen
             systemBarHost = systemBars
             container.setOnApplyWindowInsetsListener { host, insets ->
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                host.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                val consumed = Insets.max(safe, ime)
+                host.setPadding(consumed.left, consumed.top, consumed.right, consumed.bottom)
+                view.reportInsets(intArrayOf(
+                    safe.left, safe.top, safe.right, safe.bottom,
+                    ime.left, ime.top, ime.right, ime.bottom,
+                    consumed.left, consumed.top, consumed.right, consumed.bottom,
+                ))
                 systemBars.apply()
                 fullscreen.onInsets(insets)
                 insets
@@ -122,6 +131,7 @@ open class SolorActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         systemBarHost?.apply()
+        view.refreshInsets()
     }
 
     override fun onPause() {
@@ -184,6 +194,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private var resumed = false
     private var closeGuardEnabled = false
     private var pendingFullscreen: Boolean? = null
+    private var latestInsets: IntArray? = null
+    private var insetsDirty = false
     private var attached = false
     private var queued = false
     private var imeSession = 0L
@@ -242,6 +254,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 val fullscreen = pendingFullscreen
                 pendingFullscreen = null
                 fullscreen?.let(Bridge::fullscreenChanged)
+                if (insetsDirty) {
+                    insetsDirty = false
+                    latestInsets?.let { Bridge.windowInsetsChanged(resources.displayMetrics.density, it) }
+                }
                 if (Bridge.poll()) {
                     screenOrientation.applyPending()
                     syncIme(updateSelection = true)
@@ -267,6 +283,18 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun reportFullscreen(fullscreen: Boolean) {
         pendingFullscreen = fullscreen
+        wake()
+    }
+
+    fun reportInsets(insets: IntArray) {
+        if (latestInsets.contentEquals(insets)) return
+        latestInsets = insets
+        refreshInsets()
+    }
+
+    fun refreshInsets() {
+        if (latestInsets == null) return
+        insetsDirty = true
         wake()
     }
 
@@ -452,7 +480,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (disposed || width <= 0 || height <= 0) return
         selectionHandles.dismissMagnifier()
-        Bridge.attach(this, holder.surface, width, height, resources.displayMetrics.density)
+        insetsDirty = false
+        Bridge.attach(this, holder.surface, width, height, resources.displayMetrics.density, latestInsets)
         hasSession = true
         attached = true
         focusChanged()

@@ -132,6 +132,10 @@ their reversed orientations, or a lock to the current orientation. `Automatic`
 returns the choice to Android. The host applies the latest request on the main
 Looper and receives viewport changes through the normal surface lifecycle. Android
 can ignore fixed orientation requests on large displays or in multi-window mode.
+On Android 11 and newer, `WindowHandle::insets` reports the safe area, on-screen
+keyboard insets, and host padding in logical pixels. Use `observe_insets` to
+receive changes on the UI thread. `WindowInsets::effective()` gives the extra
+space to avoid inside the viewport, after accounting for the host padding.
 Mouse and trackpad input reported as a cursor uses the same pointer events as
 desktop, including hover, mouse buttons, drag capture, and two-axis scrolling.
 On API 34 and newer, Android's two-finger trackpad scroll gestures are routed

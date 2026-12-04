@@ -2,12 +2,12 @@ pub use jni;
 
 use super::{
     SESSION, Session, WindowLife, cursor::PointerIcon, documents, elapsed, file_drop, mouse,
-    permissions, services, surface::Surface,
+    permissions, services, surface::Surface, window_state::from_android_insets,
 };
 use anyhow::{Context, Result, ensure};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
-    objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue},
+    objects::{GlobalRef, JClass, JIntArray, JObject, JObjectArray, JString, JValue},
     sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
 };
 use solor::{
@@ -15,6 +15,7 @@ use solor::{
     layout::Origin,
     platform::{
         ScreenOrientation, SystemBarAppearance, SystemBarStyle, WindowEvent, WindowHandler,
+        WindowInsets,
     },
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
@@ -232,12 +233,17 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     let mut methods = Vec::from([
         method(
             "attach",
-            "(Ldev/solor/android/SolorView;Landroid/view/Surface;IIF)V",
+            "(Ldev/solor/android/SolorView;Landroid/view/Surface;IIF[I)V",
             attach as *mut c_void,
         ),
         method("detachSurface", "()V", detach_surface as *mut c_void),
         method("destroy", "()V", destroy as *mut c_void),
         method("active", "(Z)V", active as *mut c_void),
+        method(
+            "windowInsetsChanged",
+            "(F[I)V",
+            window_insets_changed as *mut c_void,
+        ),
         method(
             "fullscreenChanged",
             "(Z)V",
@@ -305,8 +311,12 @@ extern "system" fn attach(
     width: jint,
     height: jint,
     density: jfloat,
+    insets: JIntArray<'_>,
 ) {
     call(&mut env, |env| {
+        let insets = (!insets.is_null())
+            .then(|| read_insets(env, &insets, density))
+            .transpose()?;
         let surface = Surface::new(env, &surface)?;
         let opened = SESSION.with_borrow_mut(|current| {
             let first = current.is_none();
@@ -335,9 +345,13 @@ extern "system" fn attach(
             }
             let session = current.as_mut().context("missing Android session")?;
             session.attach(surface, width, height, density)?;
+            if let Some(insets) = insets {
+                session.life.state.set_insets(insets);
+            }
             Ok::<_, anyhow::Error>(first.then(|| session.life.clone()))
         })?;
         if let Some(life) = opened {
+            life.state.publish();
             services::bind(&life);
             documents::install_filesystem(env, &view)?;
             load_system_fonts(env, &view)?;
@@ -352,6 +366,31 @@ extern "system" fn attach(
             );
         }
         Ok(())
+    });
+}
+
+fn read_insets(env: &JNIEnv<'_>, insets: &JIntArray<'_>, density: jfloat) -> Result<WindowInsets> {
+    let mut values = [0; 12];
+    env.get_int_array_region(insets, 0, &mut values)?;
+    from_android_insets(values, density)
+}
+
+extern "system" fn window_insets_changed(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    density: jfloat,
+    insets: JIntArray<'_>,
+) {
+    call(&mut env, |env| {
+        SESSION.with_borrow(|session| {
+            if let Some(session) = session.as_ref().filter(|session| session.life.open.get()) {
+                session
+                    .life
+                    .state
+                    .set_insets(read_insets(env, &insets, density)?);
+            }
+            Ok(())
+        })
     });
 }
 

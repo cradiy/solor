@@ -10,7 +10,7 @@ pub use mounted::{UiWindow, ViewRenderer};
 
 use crate::{
     Instant, Pixels,
-    layout::{Origin, Size},
+    layout::{Edges, Origin, Size},
     pointer::PointerInput,
     px,
     raster::{DeviceSize, RasterScale},
@@ -67,6 +67,40 @@ pub struct WindowState {
     pub maximized: bool,
     /// The host has entered fullscreen presentation for this window.
     pub fullscreen: bool,
+}
+
+/// Host occlusion and avoidance measured from the window edges in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowInsets {
+    /// Space occupied by system chrome or display cutouts.
+    pub safe_area: Edges,
+    /// Space occupied by an on-screen keyboard that meets a window edge.
+    pub ime: Edges,
+    /// Space already excluded from the drawable viewport by the host.
+    pub consumed: Edges,
+}
+
+impl WindowInsets {
+    /// Additional space content should avoid inside the current viewport.
+    pub fn effective(self) -> Edges {
+        let Self {
+            safe_area,
+            ime,
+            consumed,
+        } = self;
+        Edges {
+            top: safe_area.top.max(ime.top).saturating_sub(consumed.top),
+            right: safe_area
+                .right
+                .max(ime.right)
+                .saturating_sub(consumed.right),
+            bottom: safe_area
+                .bottom
+                .max(ime.bottom)
+                .saturating_sub(consumed.bottom),
+            left: safe_area.left.max(ime.left).saturating_sub(consumed.left),
+        }
+    }
 }
 
 /// Foreground color of system bar icons and text.
@@ -207,6 +241,14 @@ pub trait PlatformWindow: std::any::Any {
     }
     /// Observes confirmed top-level state changes on the UI thread.
     fn observe_state(&self, _listener: Box<dyn FnMut(WindowState)>) -> WindowSubscription {
+        WindowSubscription::default()
+    }
+    /// Returns the latest system insets reported by this host, when available.
+    fn insets(&self) -> Option<WindowInsets> {
+        None
+    }
+    /// Observes changes to system insets on the UI thread.
+    fn observe_insets(&self, _listener: Box<dyn FnMut(WindowInsets)>) -> WindowSubscription {
         WindowSubscription::default()
     }
     /// Sets the predicate for user-initiated top-level close requests.
@@ -357,6 +399,26 @@ impl WindowHandle {
             .upgrade()
             .filter(|window| window.is_open())
             .map(|window| window.observe_state(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Returns the latest system insets for this open window, when reported by the host.
+    pub fn insets(&self) -> Option<WindowInsets> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .and_then(|window| window.insets())
+    }
+
+    /// Receives subsequent changes to system insets on the UI thread.
+    pub fn observe_insets(
+        &self,
+        listener: impl FnMut(WindowInsets) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_insets(Box::new(listener)))
             .unwrap_or_default()
     }
 

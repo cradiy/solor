@@ -3,8 +3,9 @@
 #[path = "../src/window_state.rs"]
 mod window_state;
 
+use solor::{layout::Edges, px};
 use std::{cell::RefCell, rc::Rc};
-use window_state::PresentationState;
+use window_state::{PresentationState, from_android_insets};
 
 #[test]
 fn observes_confirmed_activation_once_per_event_loop_turn() {
@@ -83,4 +84,70 @@ fn fullscreen_confirmation_and_focus_share_one_state_without_repeated_notificati
         *seen.borrow(),
         [(true, true), (false, true), (false, false)]
     );
+}
+
+#[test]
+fn insets_are_logical_and_only_unconsumed_occlusion_needs_padding() -> anyhow::Result<()> {
+    let mut insets = from_android_insets([10, 20, 30, 40, 0, 0, 0, 500, 10, 20, 30, 500], 2.5)?;
+    assert_eq!(
+        insets.safe_area,
+        Edges {
+            left: px(4.0),
+            top: px(8.0),
+            right: px(12.0),
+            bottom: px(16.0)
+        }
+    );
+    assert_eq!(insets.ime.bottom, px(200.0));
+    assert_eq!(insets.effective(), Edges::default());
+
+    insets.consumed = Edges {
+        left: px(2.0),
+        top: px(9.0),
+        right: px(4.0),
+        bottom: px(160.0),
+    };
+    assert_eq!(
+        insets.effective(),
+        Edges {
+            left: px(2.0),
+            top: px(0.0),
+            right: px(8.0),
+            bottom: px(40.0)
+        }
+    );
+    assert!(from_android_insets([0; 12], 0.0).is_err());
+    Ok(())
+}
+
+#[test]
+fn inset_observers_receive_latest_host_geometry_and_skip_unchanged_reports() -> anyhow::Result<()> {
+    let state = PresentationState::default();
+    let closed = from_android_insets([0, 48, 0, 32, 0, 0, 0, 0, 0, 48, 0, 32], 2.0)?;
+    let open = from_android_insets([0, 48, 0, 32, 0, 0, 0, 600, 0, 48, 0, 600], 2.0)?;
+    assert_eq!(state.insets(), None);
+    state.set_insets(closed);
+    state.publish();
+    assert_eq!(state.insets(), Some(closed));
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observer = seen.clone();
+    let subscription =
+        state.observe_insets(Box::new(move |insets| observer.borrow_mut().push(insets)));
+    state.set_insets(open);
+    state.set_insets(closed);
+    state.publish();
+    assert!(seen.borrow().is_empty());
+
+    state.set_insets(open);
+    state.publish();
+    state.set_active(true);
+    state.publish();
+    assert_eq!(*seen.borrow(), [open]);
+
+    drop(subscription);
+    state.set_insets(closed);
+    state.publish();
+    assert_eq!(*seen.borrow(), [open]);
+    Ok(())
 }
