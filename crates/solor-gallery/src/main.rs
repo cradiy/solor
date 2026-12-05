@@ -3,23 +3,26 @@
 use clap::{Arg, Command};
 use solor::px;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use solor_platform::GpuMemoryPolicy;
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{GpuMemoryPolicy, current_platform};
+use solor_platform::{WindowOptions, run_window_with};
 
 #[solor_platform::main]
 fn main() -> anyhow::Result<()> {
-    let platform = current_platform()?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let platform = match gpu_memory_policy() {
-        Some(policy) => platform.with_gpu_memory_policy(policy),
-        None => platform,
-    };
+    let memory_policy = gpu_memory_policy();
     let window = WindowOptions::new("Solor Gallery")
         .without_decorations()
         .app_id("solor.gallery")
         .size(px(800.0), px(560.0));
     let (ui, gallery) = solor_gallery::Gallery::prepare(solor::Ui::new())?;
-    platform.run_window_with(window, ui, |handle| gallery.into_root(Some(handle)))
+    let root = |handle| gallery.into_root(Some(handle));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(policy) = memory_policy {
+        return current_platform()?
+            .with_gpu_memory_policy(policy)
+            .run_window_with(window, ui, root);
+    }
+    run_window_with(window, ui, root)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

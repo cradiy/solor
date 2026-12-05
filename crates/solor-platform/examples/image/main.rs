@@ -1,6 +1,6 @@
 //! Display one decoded WebP as an image and a resizable card background.
 use solor::{ImageFile, Styled, Ui, component, div, image, px, rgb, style::ObjectFit, text};
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 use std::path::Path;
 
 fn main() -> anyhow::Result<()> {
@@ -52,5 +52,5 @@ fn main() -> anyhow::Result<()> {
     let window = WindowOptions::new("Solor · Image")
         .app_id("org.solor.ImageExample")
         .size(px(640.0), px(440.0));
-    current_platform()?.run_window(window, Ui::new(), view)
+    run_window(window, Ui::new(), view)
 }

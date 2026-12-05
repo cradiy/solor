@@ -396,44 +396,44 @@ fn controls_change_the_specimen_and_choices_survive_navigation() -> Result<()> {
 
 #[test]
 fn startup_keyboard_navigation_keeps_focus_on_the_activated_tab() -> Result<()> {
-    let (ui, root) = gallery()?;
-    let mut window = CpuWindow::mount(ui, root)?;
-    window.event(WindowEvent::KeyboardFocus(true))?;
-    let size = Size {
-        width: px(800.),
-        height: px(560.),
-    };
-    let submit = |w: &mut CpuWindow| -> Result<_> {
-        let frame = w.frame(size, RasterScale::ONE)?;
-        let pixels = frame.rgba.to_vec();
-        w.frame_submitted()?;
-        Ok(pixels)
-    };
-    let key = |w: &mut CpuWindow, key: Key| -> Result<()> {
+    use anyhow::Context as _;
+
+    let (mut ui, root) = gallery()?;
+    let view = ui.mount(root)?;
+    ui.set_window_keyboard_focus(view, true)?;
+    let key = |ui: &mut solor::Ui, key: Key| -> Result<()> {
         for state in [KeyState::Down, KeyState::Up] {
-            w.event(WindowEvent::Key(KeyEvent {
-                key: key.clone(),
-                state,
-                repeat: false,
-                modifiers: Default::default(),
-            }))?;
+            ui.dispatch_key(
+                view,
+                &KeyEvent {
+                    key: key.clone(),
+                    state,
+                    repeat: false,
+                    modifiers: Default::default(),
+                },
+            )?;
         }
         Ok(())
     };
-    let original = submit(&mut window)?;
-    key(&mut window, Key::Tab)?;
-    let focused = submit(&mut window)?;
-    let header_end = 800 * 58 * 4;
-    assert!(focused[..header_end] != original[..header_end]);
-    assert!(focused[header_end..] == original[header_end..]);
-    key(&mut window, Key::Enter)?;
-    let lists = submit(&mut window)?;
-    assert!(lists[header_end..] != original[header_end..]);
-    key(&mut window, Key::Tab)?;
-    key(&mut window, Key::Space)?;
-    let markets = window.frame(size, RasterScale::ONE)?;
+    let original = submit_labels(&mut ui, view).context("render initial Gallery page")?;
+    assert!(!original.iter().any(|label| label.as_str() == "#000000"));
+    // The header starts with the frame toggle, then Files and Lists.
+    for _ in 0..3 {
+        key(&mut ui, Key::Tab)?;
+    }
+    let lists = ui.focused(view)?.expect("Lists tab has focus");
+    submit_labels(&mut ui, view)?;
+    key(&mut ui, Key::Enter)?;
+    let labels = submit_labels(&mut ui, view).context("render Lists after Enter")?;
+    assert!(labels.iter().any(|label| label.as_str() == "#000000"));
+    assert_eq!(ui.focused(view)?, Some(lists));
+
+    key(&mut ui, Key::Tab)?;
+    submit_labels(&mut ui, view)?;
+    key(&mut ui, Key::Space)?;
+    submit_labels(&mut ui, view).context("render Markets after Space")?;
     assert!(
-        markets.request_callback,
+        ui.record_frame(view)?.requests_animation_frame(),
         "Markets should start its live feed"
     );
     Ok(())

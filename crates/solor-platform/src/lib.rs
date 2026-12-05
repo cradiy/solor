@@ -1,6 +1,6 @@
 //! Selects the window system and rendering backend for mounted Solor views.
 use anyhow::Result;
-use solor::{Assets, Render, Ui, platform::WindowSubscription};
+use solor::{Assets, Render, Ui};
 use solor_io::{FileHandle, LocationHandle};
 
 mod audio_outputs;
@@ -49,8 +49,10 @@ mod system;
 
 pub use solor::platform::{
     AppLifecycle, AudioOutput, AudioOutputKind, AudioOutputState, FileFilter, FilePickerOptions,
-    GpuMemoryPolicy, HapticFeedback, MemoryTrimLevel, PendingContentSize, Renderer, SurfaceRect,
-    ThermalState, WindowBackground, WindowHandle, WindowOptions, WindowState,
+    GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel, PendingContentSize, Renderer,
+    ResizeEdge, ScreenOrientation, SurfaceRect, SystemBarAppearance, SystemBarStyle, ThermalState,
+    WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions,
+    WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
@@ -81,12 +83,24 @@ pub async fn register_font(
     }
 }
 
-/// Runs a single desktop window or mounts a view on the browser canvas.
+/// Runs a single window on desktop or Android, or mounts a view on the browser canvas.
 ///
 /// The browser uses the title and background from `options`. The page controls
 /// the size of the canvas. WebGPU initialization completes asynchronously.
 pub fn run_window(options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
-    current_platform()?.run_window(options, ui, root)
+    run_window_with(options, ui, |_| root)
+}
+
+/// Runs a single window and builds the root view with its window handle.
+///
+/// The handle controls the desktop window, Android view, or browser view
+/// that owns the root. See [`run_window`] for browser behavior.
+pub fn run_window_with<R: Render>(
+    options: WindowOptions<'_>,
+    ui: Ui,
+    root: impl FnOnce(WindowHandle) -> R,
+) -> Result<()> {
+    current_platform()?.run_window_with(options, ui, root)
 }
 
 /// Reads the application's current foreground or background state on the UI thread.
@@ -532,7 +546,7 @@ impl SystemPlatform {
 
     /// Calls the setup function once, then runs the windows together on the calling thread
     /// until all windows, application channels and session locks close.
-    /// For the browser's single canvas, use [`Self::run_window`] or [`Self::run_window_with`].
+    /// Use [`run_window`] or [`run_window_with`] for a single Android or browser view.
     pub fn run(&self, setup: impl FnOnce(Application) -> Result<()>) -> Result<()> {
         self.host.run(|windows| {
             setup(Application {
@@ -550,7 +564,7 @@ impl SystemPlatform {
         self.run_window_with(options, ui, |_| root)
     }
 
-    /// Builds the root with a handle to the desktop window or browser view.
+    /// Builds the root with a handle to the desktop window, Android view, or browser view.
     pub fn run_window_with<R: Render>(
         &self,
         options: WindowOptions<'_>,

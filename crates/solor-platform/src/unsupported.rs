@@ -80,7 +80,7 @@ impl Host {
     pub(super) fn run(&self, _: impl FnOnce(Windows) -> Result<()>) -> Result<()> {
         Err(Error::new(
             ErrorKind::Unsupported,
-            "the application event loop is available on desktop; use run_window for Web",
+            "the application event loop is available on desktop; use run_window on Android and Web",
         )
         .into())
     }

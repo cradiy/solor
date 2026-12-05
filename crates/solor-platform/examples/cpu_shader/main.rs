@@ -8,7 +8,7 @@ use solor::{
     pointer::{PointerEvent, PointerId},
     px, rgb, text,
 };
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 #[derive(Clone, Copy)]
@@ -190,7 +190,7 @@ fn main() -> Result<()> {
                 Ok(())
             })
     });
-    current_platform()?.run_window(
+    run_window(
         WindowOptions::new("Solor · CPU shader")
             .app_id("org.solor.CpuShader")
             .size(px(560.), px(320.)),

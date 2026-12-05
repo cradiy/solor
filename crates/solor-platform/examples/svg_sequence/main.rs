@@ -3,7 +3,7 @@ use anyhow::Result;
 use solor::{
     Div, Render, SharedString, Styled, SvgAsset, Ui, component, div, percent, px, rgb, svg, text,
 };
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 use std::{cell::Cell, f64::consts::TAU, rc::Rc, time::Duration};
 
 const POSES: usize = 32;
@@ -122,5 +122,5 @@ fn main() -> Result<()> {
     let window = WindowOptions::new("Solor · SVG sequence")
         .app_id("org.solor.SvgSequence")
         .size(px(456.), px(336.));
-    current_platform()?.run_window(window, Ui::new(), sequence(poses()?))
+    run_window(window, Ui::new(), sequence(poses()?))
 }

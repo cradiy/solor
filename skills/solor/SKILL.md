@@ -25,8 +25,9 @@ Think through an interaction in this order:
 
 ```rust
 use solor::{Styled, Ui, component, div, px, text};
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 
+#[solor_platform::main]
 fn main() -> anyhow::Result<()> {
     let settings = component(|cx| {
         let open = cx.signal(false);
@@ -40,7 +41,7 @@ fn main() -> anyhow::Result<()> {
             )
             .child_when(open, || text("Output follows the system device."))
     });
-    current_platform()?.run_window(WindowOptions::new("Settings"), Ui::new(), settings)
+    run_window(WindowOptions::new("Settings"), Ui::new(), settings)
 }
 ```
 

@@ -8,7 +8,7 @@ use solor::{
     text,
     text::{Line, Paragraph},
 };
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 use std::rc::Rc;
 
 const PERIOD_MS: f64 = 6000.;
@@ -264,7 +264,7 @@ fn main() -> Result<()> {
                 )
             })
     });
-    current_platform()?.run_window(
+    run_window(
         WindowOptions::new("Timed text").size(px(1280.), px(620.)),
         ui,
         view,

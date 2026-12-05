@@ -3,7 +3,7 @@ use solor::{
     Div, GradientMap, ImageFile, IntoElement, Rgba, Signal, Styled, SvgAsset, Ui, color_stop,
     component, div, gradient_left_to_right, image, px, rgb, style::ObjectFit, svg, text,
 };
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 use std::path::Path;
 
 fn palette(colors: [Rgba; 4]) -> anyhow::Result<solor::Gradient> {
@@ -95,7 +95,7 @@ fn main() -> anyhow::Result<()> {
                     })),
             )
     });
-    current_platform()?.run_window(
+    run_window(
         WindowOptions::new("Kingfisher · Gradient map").size(px(560.0), px(410.0)),
         Ui::new(),
         view,

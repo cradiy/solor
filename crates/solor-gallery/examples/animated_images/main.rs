@@ -1,7 +1,7 @@
 //! A looping GIF and a WebP sunrise that settles on its final frame.
 use anyhow::Result;
 use solor::{Div, ImageSource, Styled, Ui, component, div, image, px, rgb, text};
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 
 fn image_card(title: &'static str, caption: &'static str, source: impl Into<ImageSource>) -> Div {
     div()
@@ -43,5 +43,5 @@ fn main() -> Result<()> {
     let window = WindowOptions::new("Solor · Animated images")
         .app_id("org.solor.AnimatedImages")
         .size(px(688.), px(376.));
-    current_platform()?.run_window(window, Ui::new(), view)
+    run_window(window, Ui::new(), view)
 }

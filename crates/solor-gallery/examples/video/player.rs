@@ -10,7 +10,14 @@ use solor::{
 use solor_media::Url;
 use solor_media::{MediaSource, PlaybackState, SeekMode, VideoPlayer, video_container};
 use solor_media_backend::SystemVideoBackend;
-use solor_platform::{FilePickerOptions, WindowOptions, current_platform, pick_file};
+#[cfg(target_os = "linux")]
+use solor_platform::current_platform;
+#[cfg(any(
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
+use solor_platform::run_window;
+use solor_platform::{FilePickerOptions, WindowOptions, pick_file};
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
@@ -116,7 +123,7 @@ pub(super) fn run() -> Result<()> {
 ))]
 pub(super) fn run() -> Result<()> {
     let player = VideoPlayer::new(SystemVideoBackend::default())?;
-    current_platform()?.run_window(
+    run_window(
         WindowOptions::new("Solor · Video").size(px(840.), px(534.)),
         Ui::new(),
         view(player, "Video player".into(), false),

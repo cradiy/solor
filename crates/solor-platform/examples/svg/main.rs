@@ -3,7 +3,7 @@ use solor::{
     AssetSource, Div, Ink, Render, Signal, Styled, Svg, Ui, color_stop, component, div,
     gradient_left_to_right, percent, px, rgb, svg, text,
 };
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 
 use std::borrow::Cow;
 
@@ -122,9 +122,9 @@ fn main() -> anyhow::Result<()> {
         color_stop(rgb(0x227e7b), 0.45),
         color_stop(rgb(0xa64b34), 1.0),
     ])?;
-    current_platform()?.with_assets(Illustrations).run_window(
+    run_window(
         options,
-        Ui::new(),
+        Ui::new().with_assets(Illustrations),
         comparison(gradient.into()),
     )
 }

@@ -5,7 +5,7 @@ use solor::{
     layout::{Origin, Size},
     linear_gradient, px, rgb, rgba,
 };
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 
 fn main() -> Result<()> {
     let lens = EffectShader::wgsl(include_str!("shaders/pearl.wgsl"))?;
@@ -59,7 +59,7 @@ fn main() -> Result<()> {
                 cx.set(phase, 0.5 + 0.5 * (elapsed.as_secs_f32() * 0.7).sin())
             })
     });
-    current_platform()?.run_window(
+    run_window(
         WindowOptions::new("Solor · Glass")
             .app_id("org.solor.GpuFills")
             .size(px(640.), px(440.)),

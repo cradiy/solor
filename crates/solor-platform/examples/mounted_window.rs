@@ -1,9 +1,9 @@
 //! Opens a mounted settings component on the current platform.
+#[solor_platform::main]
 fn main() -> anyhow::Result<()> {
     use solor::{Styled, Ui, component, div, px, rgb, text};
-    use solor_platform::{WindowOptions, current_platform};
+    use solor_platform::{WindowOptions, run_window};
 
-    let platform = current_platform()?;
     let window = WindowOptions::new("Audio settings")
         .app_id("solor.mounted-window")
         .size(px(260.0), px(110.0));
@@ -36,5 +36,5 @@ fn main() -> anyhow::Result<()> {
                     .on_click(move |cx| cx.set(open, false))
             })
     });
-    platform.run_window(window, ui, settings)
+    run_window(window, ui, settings)
 }

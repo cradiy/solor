@@ -10,7 +10,7 @@ use solor::{
     pointer::{PointerEvent, PointerId},
     px, rgb, text,
 };
-use solor_platform::{WindowOptions, current_platform};
+use solor_platform::{WindowOptions, run_window};
 
 const AIR_TIME: f32 = 0.19;
 const FALL: f32 = 14.0;
@@ -286,7 +286,7 @@ fn main() -> Result<()> {
         .get_flag("scene-only");
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let scene_only = false;
-    current_platform()?.run_window(
+    run_window(
         WindowOptions::new("Stillwater")
             .app_id("org.solor.Stillwater")
             .size(px(680.), px(454.)),
