@@ -16,6 +16,15 @@ pub struct CaretBounds {
     pub size: Size,
 }
 
+/// Visible endpoints of the focused selection in logical window coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextSelectionBounds {
+    /// Bounds at the fixed endpoint, if it is visible.
+    pub anchor: Option<CaretBounds>,
+    /// Bounds at the moving endpoint or insertion point, if it is visible.
+    pub head: Option<CaretBounds>,
+}
+
 struct Cluster {
     bytes: std::ops::Range<usize>,
     leading: f32,
@@ -130,31 +139,30 @@ impl Paragraph {
 
 pub(crate) struct FrameCaret {
     label: NodeId,
-    byte: usize,
+    head: Option<usize>,
+    anchor: Option<usize>,
     visible: bool,
     selected: Range<usize>,
     selection_color: crate::Rgba,
-    pub(crate) bounds: Option<CaretBounds>,
+    pub(crate) bounds: TextSelectionBounds,
 }
 
 impl FrameCaret {
     pub(crate) fn new(label: NodeId, input: &TextInputState, selection_color: crate::Rgba) -> Self {
-        let (byte, visible) = input.label_caret();
-        let selection = match input.preedit() {
-            Some(preedit) => preedit.selection,
-            None => Some(input.selection()),
-        };
-        let anchor = selection.map_or(byte, |s| {
-            byte.saturating_sub(s.head.saturating_sub(s.anchor))
-                .saturating_add(s.anchor.saturating_sub(s.head))
-        });
+        let label_position = input.label_position();
+        let selection = input.display_selection();
+        let head = selection.map_or(label_position.reveal, |s| s.head);
+        let anchor = selection.map_or(head, |s| s.anchor);
+        let start = label_position.start;
         Self {
-            selected: byte.min(anchor)..byte.max(anchor),
+            selected: head.min(anchor).saturating_sub(start)
+                ..head.max(anchor).saturating_sub(start),
             selection_color,
             label,
-            byte,
-            visible,
-            bounds: None,
+            head: head.checked_sub(start),
+            anchor: anchor.checked_sub(start),
+            visible: selection.is_some(),
+            bounds: TextSelectionBounds::default(),
         }
     }
 
@@ -239,10 +247,22 @@ impl FrameCaret {
         else {
             return;
         };
-        let caret = paragraph
-            .caret_position(self.byte)
-            .and_then(|(x, line)| CaretBounds::clipped(x, line, *origin, *size, clip.as_deref()));
-        self.bounds = caret;
+        let bounds_at = |byte| {
+            paragraph.caret_position(byte).and_then(|(x, line)| {
+                CaretBounds::clipped(x, line, *origin, *size, clip.as_deref())
+            })
+        };
+        let caret = self.head.and_then(bounds_at);
+        self.bounds = TextSelectionBounds {
+            anchor: self.anchor.and_then(|anchor| {
+                if Some(anchor) == self.head {
+                    caret
+                } else {
+                    bounds_at(anchor)
+                }
+            }),
+            head: caret,
+        };
         let marker = caret.filter(|_| self.visible).map(|bounds| Draw::Fill {
             clip: clip.clone(),
             origin: bounds.origin,
@@ -266,6 +286,9 @@ impl CaretBounds {
         size: Size,
         clip: Option<&crate::ContentClip>,
     ) -> Option<Self> {
+        if x > size.width.get() {
+            return None;
+        }
         let width = px(1.);
         let mut left = origin.x + px(x).max(px(0.)).min(size.width.saturating_sub(width));
         let mut top = origin.y + px(line.top);

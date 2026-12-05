@@ -5,11 +5,16 @@ use solor_media::{AudioPlayer, PlaybackState, Url};
 use solor_platform::{FilePickerOptions, pick_file};
 use std::time::Duration;
 
+#[cfg(target_os = "android")]
+mod outputs;
+
 pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElement {
     component(move |cx| {
         let track = cx.signal(SharedString::from("Choose an audio file"));
         let status = cx.signal(SharedString::from("Idle"));
         let gain = cx.signal(SharedString::from("100%"));
+        let rate = cx.signal(SharedString::from("1.00×"));
+        let adjustable_rate = cx.signal(false);
         let picking = cx.signal(false);
         player.observe(cx, move |playback, cx| {
             if let Some(source) = &playback.source {
@@ -22,6 +27,12 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 } else {
                     format!("{:.0}%", playback.volume * 100.).into()
                 },
+            )?;
+            cx.set(rate, format!("{:.2}×", playback.rate).into())?;
+            cx.set(
+                adjustable_rate,
+                playback.rate_range.start() < playback.rate_range.end()
+                    && !matches!(playback.state, PlaybackState::Failed(_)),
             )?;
             let label = match &playback.state {
                 PlaybackState::Idle => "Idle",
@@ -58,26 +69,31 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             });
             Ok(())
         });
-        let stream_player = player.clone();
-        let stream = button("Play URL from clipboard", false, move |cx| {
-            let read = clipboard.read_text();
-            let player = stream_player.clone();
-            cx.spawn(move |cx| async move {
-                let result = async {
-                    let input = read
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("Copy an audio URL first"))?;
-                    player.open(Url::parse(input.trim())?)?;
-                    player.play()
-                }
-                .await;
-                if let Err(error) = result {
-                    cx.set(status, error.to_string().into())?;
-                }
+        let sources = div().flex_row().flex_wrap().gap(px(8.)).child(open);
+        let sources = if cfg!(target_os = "android") {
+            sources
+        } else {
+            let stream_player = player.clone();
+            sources.child(button("Play URL from clipboard", false, move |cx| {
+                let read = clipboard.read_text();
+                let player = stream_player.clone();
+                cx.spawn(move |cx| async move {
+                    let result = async {
+                        let input = read
+                            .await?
+                            .ok_or_else(|| anyhow::anyhow!("Copy an audio URL first"))?;
+                        player.open(Url::parse(input.trim())?)?;
+                        player.play()
+                    }
+                    .await;
+                    if let Err(error) = result {
+                        cx.set(status, error.to_string().into())?;
+                    }
+                    Ok(())
+                });
                 Ok(())
-            });
-            Ok(())
-        });
+            }))
+        };
         let volume = div()
             .flex_row()
             .gap(px(8.))
@@ -101,9 +117,9 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 |p| p.set_muted(!p.playback().muted),
                 status,
             ));
-        let sources = div().flex_row().gap(px(8.)).child(open).child(stream);
         let controls = div()
             .flex_row()
+            .flex_wrap()
             .gap(px(8.))
             .child(transport("Play", player.clone(), AudioPlayer::play, status))
             .child(transport(
@@ -112,13 +128,14 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 AudioPlayer::pause,
                 status,
             ))
+            .child(transport("Stop", player.clone(), AudioPlayer::stop, status))
             .child(transport(
                 "Rewind to start",
-                player,
+                player.clone(),
                 |player| player.seek(Duration::ZERO),
                 status,
             ));
-        div()
+        let page = div()
             .p(px(22.))
             .items_stretch()
             .gap(px(16.))
@@ -135,7 +152,19 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             )
             .child(sources)
             .child(controls)
-            .child(volume)
+            .child(volume);
+        #[cfg(target_os = "android")]
+        let page = page.child(outputs::panel());
+        page.child_when(adjustable_rate, move || {
+            div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(8.))
+                .items_center()
+                .child(rate_button("Slower", player.clone(), -0.25, status))
+                .child(text(rate))
+                .child(rate_button("Faster", player.clone(), 0.25, status))
+        })
     })
 }
 
@@ -155,8 +184,31 @@ fn transport(
     })
 }
 
-fn button(
+fn rate_button(
     caption: &'static str,
+    player: AudioPlayer,
+    step: f64,
+    status: solor::Signal<SharedString>,
+) -> Div {
+    button(caption, false, move |cx| {
+        let playback = player.playback();
+        let rate =
+            (playback.rate + step).clamp(*playback.rate_range.start(), *playback.rate_range.end());
+        if playback.source.is_some() && rate != playback.rate {
+            let player = player.clone();
+            cx.spawn(move |cx| async move {
+                if let Err(error) = player.set_playback_rate(rate).await {
+                    cx.set(status, error.to_string().into())?;
+                }
+                Ok(())
+            });
+        }
+        Ok(())
+    })
+}
+
+fn button(
+    caption: impl Into<SharedString>,
     primary: bool,
     activate: impl Fn(&mut Context<'_>) -> anyhow::Result<()> + Clone + 'static,
 ) -> Div {
@@ -167,7 +219,7 @@ fn button(
             .rounded_md()
             .bg(if primary { CITRON } else { PAPER })
             .text_color(if primary { INK } else { MUTED })
-            .child(label(caption, 14., 20.)),
+            .child(text(caption.into()).text_size(px(14.)).line_height(px(20.))),
         None,
         activate,
     )

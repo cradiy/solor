@@ -1,0 +1,882 @@
+pub use jni;
+
+use super::{
+    SESSION, Session, WindowLife, cursor::PointerIcon, documents, elapsed, file_drop, mouse,
+    permissions, services, surface::Surface, window_state::from_android_insets,
+};
+use anyhow::{Context, Result, ensure};
+use jni::{
+    JNIEnv, JavaVM, NativeMethod,
+    objects::{GlobalRef, JClass, JIntArray, JObject, JObjectArray, JString, JValue},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jlong},
+};
+use solor::{
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    layout::Origin,
+    platform::{
+        AppLifecycle, HapticFeedback, ScreenOrientation, SystemBarAppearance, SystemBarStyle,
+        WindowEvent, WindowHandler, WindowInsets,
+    },
+    pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
+    raster::RasterScale,
+    style::Cursor,
+};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    io,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    process::ExitCode,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+    task::{Wake, Waker},
+};
+
+static ENTRY: OnceLock<fn() -> ExitCode> = OnceLock::new();
+
+pub(crate) struct WakeHost {
+    vm: JavaVM,
+    view: GlobalRef,
+}
+
+impl WakeHost {
+    pub(super) fn with_view<T>(
+        &self,
+        operation: &'static str,
+        action: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut env = self.vm.get_env().context(operation)?;
+        scoped_jni(&mut env, operation, |env| action(env, self.view.as_obj()))
+    }
+
+    pub(crate) fn request(&self) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            let _ = env.call_method(self.view.as_obj(), "wake", "()V", &[]);
+        }
+    }
+
+    pub(crate) fn title(&self, title: &str) -> jni::errors::Result<()> {
+        let mut env = self.vm.get_env()?;
+        let title = env.new_string(title)?;
+        env.call_method(
+            self.view.as_obj(),
+            "updateTitle",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&title)],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn fullscreen(&self, enabled: bool) -> io::Result<()> {
+        let accepted = self
+            .with_view("setting Android fullscreen", |env, view| {
+                Ok(env
+                    .call_method(
+                        view,
+                        "setFullscreen",
+                        "(Z)Z",
+                        &[JValue::Bool(enabled.into())],
+                    )?
+                    .z()?)
+            })
+            .map_err(io::Error::other)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Android immersive fullscreen is unavailable",
+            ))
+        }
+    }
+
+    pub(super) fn system_bar_appearance(&self, appearance: SystemBarAppearance) -> io::Result<()> {
+        let encode = |style| match style {
+            SystemBarStyle::Automatic => 0,
+            SystemBarStyle::Light => 1,
+            SystemBarStyle::Dark => 2,
+        };
+        let accepted = self
+            .with_view("setting Android system bar appearance", |env, view| {
+                Ok(env
+                    .call_method(
+                        view,
+                        "setSystemBarAppearance",
+                        "(II)Z",
+                        &[
+                            JValue::Int(encode(appearance.status)),
+                            JValue::Int(encode(appearance.navigation)),
+                        ],
+                    )?
+                    .z()?)
+            })
+            .map_err(io::Error::other)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Android system bar appearance is unavailable",
+            ))
+        }
+    }
+
+    pub(super) fn screen_orientation(&self, orientation: ScreenOrientation) -> io::Result<()> {
+        let code = match orientation {
+            ScreenOrientation::Automatic => 0,
+            ScreenOrientation::Portrait => 1,
+            ScreenOrientation::Landscape => 2,
+            ScreenOrientation::ReversePortrait => 3,
+            ScreenOrientation::ReverseLandscape => 4,
+            ScreenOrientation::Locked => 5,
+        };
+        let accepted = self
+            .with_view("requesting Android screen orientation", |env, view| {
+                Ok(env
+                    .call_method(
+                        view,
+                        "requestScreenOrientation",
+                        "(I)Z",
+                        &[JValue::Int(code)],
+                    )?
+                    .z()?)
+            })
+            .map_err(io::Error::other)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Android screen orientation is unavailable",
+            ))
+        }
+    }
+
+    pub(super) fn use_application_insets(&self) -> io::Result<()> {
+        let accepted = self
+            .with_view("enabling Android edge-to-edge layout", |env, view| {
+                Ok(env
+                    .call_method(view, "useApplicationInsets", "()Z", &[])?
+                    .z()?)
+            })
+            .map_err(io::Error::other)?;
+        if accepted {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "application-managed insets require Android 11 or newer",
+            ))
+        }
+    }
+
+    pub(super) fn haptic_feedback(&self, feedback: HapticFeedback) -> Result<bool> {
+        let code = match feedback {
+            HapticFeedback::Selection => 0,
+            HapticFeedback::Confirm => 1,
+            HapticFeedback::Reject => 2,
+            HapticFeedback::LongPress => 3,
+            HapticFeedback::GestureStart => 4,
+            HapticFeedback::GestureEnd => 5,
+        };
+        self.with_view("requesting Android haptic feedback", |env, view| {
+            Ok(env
+                .call_method(
+                    view,
+                    "performSolorHapticFeedback",
+                    "(I)Z",
+                    &[JValue::Int(code)],
+                )?
+                .z()?)
+        })
+    }
+
+    fn sync_pointer_icon(
+        &self,
+        env: &mut JNIEnv<'_>,
+        icon: &mut PointerIcon,
+        cursor: Cursor,
+    ) -> Result<()> {
+        icon.sync(cursor, |icon| {
+            // View updates the icon through a posted Android message.
+            scoped_jni(env, "setting Android pointer icon", |env| {
+                env.call_method(
+                    self.view.as_obj(),
+                    "updatePointerIcon",
+                    "(I)V",
+                    &[JValue::Int(icon)],
+                )?;
+                Ok(())
+            })
+        })
+    }
+}
+
+impl Wake for WakeHost {
+    fn wake(self: Arc<Self>) {
+        self.request();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.request();
+    }
+}
+
+pub(super) fn scoped_jni<T>(
+    env: &mut JNIEnv<'_>,
+    operation: &'static str,
+    action: impl FnOnce(&mut JNIEnv<'_>) -> Result<T>,
+) -> Result<T> {
+    let result = env.with_local_frame(16, |env| {
+        let result = action(env);
+        if !env.exception_check()? {
+            return result;
+        }
+        let exception = env.exception_occurred()?;
+        env.exception_clear()?;
+        let mut kind = std::io::ErrorKind::Other;
+        for (class, candidate) in [
+            (
+                "java/lang/SecurityException",
+                std::io::ErrorKind::PermissionDenied,
+            ),
+            (
+                "java/io/FileNotFoundException",
+                std::io::ErrorKind::NotFound,
+            ),
+            (
+                "java/lang/UnsupportedOperationException",
+                std::io::ErrorKind::Unsupported,
+            ),
+            (
+                "java/lang/IllegalArgumentException",
+                std::io::ErrorKind::InvalidInput,
+            ),
+        ] {
+            if env.is_instance_of(&exception, class)? {
+                kind = candidate;
+                break;
+            }
+        }
+        Err(std::io::Error::new(kind, "Android rejected the request").into())
+    });
+    if env.exception_check()? {
+        env.exception_clear()?;
+    }
+    result.context(operation)
+}
+
+/// Registers the Android host entry and JNI callbacks on library load.
+pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
+    let mut env = vm.get_env()?;
+    let mut methods = Vec::from([
+        method(
+            "attach",
+            "(Ldev/solor/android/SolorView;Landroid/view/Surface;IIF[IZ)V",
+            attach as *mut c_void,
+        ),
+        method("detachSurface", "()V", detach_surface as *mut c_void),
+        method("destroy", "()V", destroy as *mut c_void),
+        method("active", "(Z)V", active as *mut c_void),
+        method(
+            "appForegroundChanged",
+            "(Z)V",
+            app_foreground_changed as *mut c_void,
+        ),
+        method("trimMemory", "(I)V", trim_memory as *mut c_void),
+        method(
+            "thermalStatusChanged",
+            "(I)V",
+            thermal_status_changed as *mut c_void,
+        ),
+        method("hasNativeVideo", "()Z", has_native_video as *mut c_void),
+        method("hasSharing", "()Z", has_sharing as *mut c_void),
+        method(
+            "receiveUrl",
+            "(Ljava/lang/String;)V",
+            super::url_requests::receive_url as *mut c_void,
+        ),
+        method(
+            "reducedMotionChanged",
+            "(Z)V",
+            reduced_motion_changed as *mut c_void,
+        ),
+        method(
+            "windowInsetsChanged",
+            "(F[I)V",
+            window_insets_changed as *mut c_void,
+        ),
+        method(
+            "fullscreenChanged",
+            "(Z)V",
+            fullscreen_changed as *mut c_void,
+        ),
+        method("poll", "()Z", poll as *mut c_void),
+        method("draw", "(J)J", draw as *mut c_void),
+        method("touch", "(IIFF)V", touch as *mut c_void),
+        method("mouse", "(IIIIFFFF)V", mouse as *mut c_void),
+        method("key", "(Ljava/lang/String;IIZZ)Z", key as *mut c_void),
+        method("back", "()Z", back as *mut c_void),
+        method("fileDrag", "(ZFF)Z", file_drop::hover as *mut c_void),
+        method(
+            "dropFiles",
+            "([Ldev/solor/android/AndroidDocument;)Z",
+            file_drop::drop_files as *mut c_void,
+        ),
+        method(
+            "filePickerResult",
+            "(J[Ljava/lang/Object;Ljava/lang/String;)V",
+            documents::complete as *mut c_void,
+        ),
+        method(
+            "permissionResult",
+            "(I[ILjava/lang/String;)V",
+            permissions::complete as *mut c_void,
+        ),
+    ]);
+    methods.extend(super::ime::methods());
+    #[cfg(feature = "audio")]
+    methods.extend(super::audio::methods());
+    #[cfg(feature = "audio-routing")]
+    methods.push(method(
+        "audioOutputsChanged",
+        "()V",
+        super::audio_outputs::changed as *mut c_void,
+    ));
+    #[cfg(feature = "bluetooth-le")]
+    methods.extend(super::bluetooth::methods());
+    #[cfg(feature = "usb-host")]
+    methods.extend(super::usb::methods());
+    #[cfg(feature = "system-controls")]
+    methods.push(super::media_notification::command_method());
+    #[cfg(feature = "sharing")]
+    methods.push(super::incoming_share::receive_method());
+    env.register_native_methods("dev/solor/android/Bridge", &methods)
+        .context("registering the Solor Android host")?;
+    ENTRY
+        .set(entry)
+        .map_err(|_| anyhow::anyhow!("Solor Android entry already registered"))
+}
+
+extern "system" fn has_native_video(_: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    cfg!(feature = "video").into()
+}
+
+extern "system" fn has_sharing(_: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    cfg!(feature = "sharing").into()
+}
+
+pub(super) fn method(name: &str, sig: &str, fn_ptr: *mut c_void) -> NativeMethod {
+    NativeMethod {
+        name: name.into(),
+        sig: sig.into(),
+        fn_ptr,
+    }
+}
+
+pub(super) fn call<T: Default>(
+    env: &mut JNIEnv<'_>,
+    action: impl FnOnce(&mut JNIEnv<'_>) -> Result<T>,
+) -> T {
+    let error = match catch_unwind(AssertUnwindSafe(|| action(env))) {
+        Ok(Ok(value)) => return value,
+        Ok(Err(error)) => format!("{error:#}"),
+        Err(_) => "Solor Android callback panicked".to_owned(),
+    };
+    if !env.exception_check().unwrap_or(true) {
+        let _ = env.throw_new("java/lang/IllegalStateException", error);
+    }
+    T::default()
+}
+
+extern "system" fn attach(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    view: JObject<'_>,
+    surface: JObject<'_>,
+    width: jint,
+    height: jint,
+    density: jfloat,
+    insets: JIntArray<'_>,
+    foreground: jboolean,
+) {
+    call(&mut env, |env| {
+        let insets = (!insets.is_null())
+            .then(|| read_insets(env, &insets, density))
+            .transpose()?;
+        let surface = Surface::new(env, &surface)?;
+        let opened = SESSION.with_borrow_mut(|current| {
+            let first = current.is_none();
+            if first {
+                *current = Some(Session {
+                    ui: None,
+                    life: Rc::new(WindowLife {
+                        open: Cell::new(true),
+                        state: Default::default(),
+                        lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),
+                        resources: Default::default(),
+                        #[cfg(feature = "audio-routing")]
+                        audio_output_listeners: Default::default(),
+                        #[cfg(feature = "bluetooth-le")]
+                        bluetooth: Default::default(),
+                        #[cfg(feature = "usb-host")]
+                        usb: Default::default(),
+                        close_guard: RefCell::default(),
+                        #[cfg(feature = "sharing")]
+                        shares: Default::default(),
+                        urls: Default::default(),
+                        wake: Arc::new(WakeHost {
+                            vm: env.get_java_vm()?,
+                            view: env.new_global_ref(&view)?,
+                        }),
+                    }),
+                    surface: None,
+                    needs_present: true,
+                    ime_geometry_ready: false,
+                    size: Default::default(),
+                    scale: RasterScale::ONE,
+                    animation_origin: None,
+                    mouse: Default::default(),
+                    pointer_icon: Default::default(),
+                    file_drop: Default::default(),
+                });
+            }
+            let session = current.as_mut().context("missing Android session")?;
+            session.attach(surface, width, height, density)?;
+            if let Some(insets) = insets {
+                session.life.state.set_insets(insets);
+            }
+            Ok::<_, anyhow::Error>(first.then(|| session.life.clone()))
+        })?;
+        if let Some(life) = opened {
+            let reduced = env
+                .call_method(&view, "prefersReducedMotion", "()Z", &[])?
+                .z()?;
+            life.state.set_reduced_motion(reduced);
+            life.state.publish();
+            let thermal = env.call_method(&view, "thermalStatus", "()I", &[])?.i()?;
+            life.resources.update_thermal(thermal);
+            #[cfg(feature = "audio")]
+            super::audio::bind(env, &view)?;
+            services::bind(&life);
+            documents::install_filesystem(env, &view)?;
+            load_system_fonts(env, &view)?;
+            let entry = ENTRY.get().context("missing Solor Android entry")?;
+            let result = entry();
+            let mounted = SESSION.with_borrow(|session| {
+                session.as_ref().is_some_and(|session| session.ui.is_some())
+            });
+            ensure!(
+                result == ExitCode::SUCCESS && mounted,
+                "Solor Android entry did not mount a window"
+            );
+        }
+        Ok(())
+    });
+}
+
+fn lifecycle_phase(foreground: jboolean) -> AppLifecycle {
+    if foreground == JNI_FALSE {
+        AppLifecycle::Background
+    } else {
+        AppLifecycle::Foreground
+    }
+}
+
+extern "system" fn app_foreground_changed(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    foreground: jboolean,
+) {
+    call(&mut env, |_| {
+        // Activity callbacks run even when the host has stopped scheduling frames.
+        // Keep session borrows out of listeners that call back into window services.
+        if let Ok(life) = services::current_window() {
+            life.lifecycle.update(lifecycle_phase(foreground));
+        }
+        Ok(())
+    });
+}
+
+extern "system" fn reduced_motion_changed(mut env: JNIEnv<'_>, _: JClass<'_>, reduced: jboolean) {
+    call(&mut env, |_| {
+        SESSION.with_borrow(|session| {
+            if let Some(session) = session.as_ref().filter(|session| session.life.open.get()) {
+                session.life.state.set_reduced_motion(reduced != JNI_FALSE);
+            }
+        });
+        Ok(())
+    });
+}
+
+extern "system" fn trim_memory(mut env: JNIEnv<'_>, _: JClass<'_>, level: jint) {
+    call(&mut env, |_| {
+        if let Ok(life) = services::current_window() {
+            life.resources.trim_memory(level);
+        }
+        Ok(())
+    });
+}
+
+extern "system" fn thermal_status_changed(mut env: JNIEnv<'_>, _: JClass<'_>, status: jint) {
+    call(&mut env, |_| {
+        if let Ok(life) = services::current_window() {
+            life.resources.update_thermal(status);
+        }
+        Ok(())
+    });
+}
+
+fn read_insets(env: &JNIEnv<'_>, insets: &JIntArray<'_>, density: jfloat) -> Result<WindowInsets> {
+    let mut values = [0; 12];
+    env.get_int_array_region(insets, 0, &mut values)?;
+    from_android_insets(values, density)
+}
+
+extern "system" fn window_insets_changed(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    density: jfloat,
+    insets: JIntArray<'_>,
+) {
+    call(&mut env, |env| {
+        SESSION.with_borrow(|session| {
+            if let Some(session) = session.as_ref().filter(|session| session.life.open.get()) {
+                session
+                    .life
+                    .state
+                    .set_insets(read_insets(env, &insets, density)?);
+            }
+            Ok(())
+        })
+    });
+}
+
+fn load_system_fonts(env: &mut JNIEnv<'_>, view: &JObject<'_>) -> Result<()> {
+    let paths = env.call_method(view, "systemFontFiles", "()[Ljava/lang/String;", &[])?;
+    let paths = JObjectArray::from(paths.l()?);
+    let mut files = Vec::new();
+    for index in 0..env.get_array_length(&paths)? {
+        let path = env.get_object_array_element(&paths, index)?;
+        let path = env.auto_local(JString::from(path));
+        let value = env.get_string(&path)?;
+        files.push(PathBuf::from(String::from(value)));
+    }
+
+    let default = env
+        .call_method(view, "systemDefaultFont", "()Lkotlin/Pair;", &[])?
+        .l()?;
+    let face = if default.is_null() {
+        None
+    } else {
+        let file = env
+            .call_method(&default, "getFirst", "()Ljava/lang/Object;", &[])?
+            .l()?;
+        let file = JString::from(file);
+        let path = PathBuf::from(String::from(env.get_string(&file)?));
+        let index = env
+            .call_method(&default, "getSecond", "()Ljava/lang/Object;", &[])?
+            .l()?;
+        let index = env.call_method(index, "intValue", "()I", &[])?.i()?;
+        Some((path, u32::try_from(index)?))
+    };
+    solor::text::Fonts::install_android_system_fonts(files, face);
+    Ok(())
+}
+
+extern "system" fn detach_surface(_: JNIEnv<'_>, _: JClass<'_>) {
+    SESSION.with_borrow_mut(|session| {
+        if let Some(session) = session {
+            session.surface = None;
+            session.ime_geometry_ready = false;
+        }
+    });
+}
+
+extern "system" fn destroy(mut env: JNIEnv<'_>, _: JClass<'_>) {
+    call(&mut env, |_| {
+        documents::close();
+        permissions::close();
+        #[cfg(feature = "audio")]
+        super::audio::unbind();
+        services::unbind();
+        if let Some(session) = SESSION.with_borrow_mut(Option::take) {
+            session.life.retire();
+        }
+        Ok(())
+    })
+}
+
+extern "system" fn active(mut env: JNIEnv<'_>, _: JClass<'_>, active: jboolean) {
+    call(&mut env, |env| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(session) = session
+                && let Some(ui) = &mut session.ui
+            {
+                let active = active != JNI_FALSE;
+                if session.life.open.get() && session.life.state.set_active(active) {
+                    if !active && let Some(cancel) = session.mouse.cancel() {
+                        ui.event(WindowEvent::Pointer(cancel))?;
+                    }
+                    ui.event(WindowEvent::KeyboardFocus(active))?;
+                    ui.event(WindowEvent::StateChanged(session.life.state.get()))?;
+                    if !active {
+                        session.life.wake.sync_pointer_icon(
+                            env,
+                            &mut session.pointer_icon,
+                            Cursor::Default,
+                        )?;
+                    }
+                    session.life.wake.request();
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
+extern "system" fn fullscreen_changed(mut env: JNIEnv<'_>, _: JClass<'_>, fullscreen: jboolean) {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(session) = session
+                && session.life.open.get()
+                && let Some(ui) = &mut session.ui
+                && session.life.state.set_fullscreen(fullscreen != JNI_FALSE)
+            {
+                ui.event(WindowEvent::StateChanged(session.life.state.get()))?;
+            }
+            Ok(())
+        })
+    });
+}
+
+extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    call(&mut env, |_| {
+        let life = SESSION.with_borrow(|session| session.as_ref().map(|s| s.life.clone()));
+        // Listeners may call window services, so publish outside the session borrow.
+        if let Some(life) = life
+            && life.open.get()
+        {
+            life.state.publish();
+        }
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session else {
+                return Ok(JNI_TRUE);
+            };
+            if session.life.open.get()
+                && let Some(ui) = &mut session.ui
+            {
+                let waker = Waker::from(session.life.wake.clone());
+                session.file_drop.poll(ui, &waker, &session.life)?;
+                if session.life.open.get() {
+                    ui.poll_tasks(&waker)?;
+                }
+            }
+            Ok(if session.life.open.get() {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            })
+        })
+    })
+}
+
+extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) -> jlong {
+    call(&mut env, |env| {
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session else {
+                return Ok(-1);
+            };
+            session.ime_geometry_ready = false;
+            let (Some(ui), Some(surface)) = (&mut session.ui, &session.surface) else {
+                return Ok(-1);
+            };
+            if !session.life.open.get() {
+                return Ok(-1);
+            }
+            ui.event(WindowEvent::FrameReady(elapsed(
+                &mut session.animation_origin,
+                timestamp,
+            )))?;
+            let frame = ui.frame(session.size, session.scale)?;
+            let animate = frame.request_callback;
+            if (session.needs_present || !frame.damage.is_empty()) && !surface.submit(&frame)? {
+                return Ok(0);
+            }
+            session.needs_present = false;
+            ui.frame_submitted()?;
+            session.file_drop.sync_hover(ui)?;
+            if session.mouse.hovered() {
+                session.life.wake.sync_pointer_icon(
+                    env,
+                    &mut session.pointer_icon,
+                    ui.pointer_cursor(mouse::CURSOR),
+                )?;
+            }
+            session.ime_geometry_ready = true;
+            if animate {
+                return Ok(0);
+            }
+            Ok(ui.next_redraw().map_or(-1, |deadline| {
+                let delay = deadline.saturating_duration_since(solor::Instant::now());
+                i64::try_from(delay.as_millis()).unwrap_or(i64::MAX)
+            }))
+        })
+    })
+}
+
+extern "system" fn touch(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    action: jint,
+    id: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    call(&mut env, |_| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(session) = session
+                && session.surface.is_some()
+                && let Some(ui) = &mut session.ui
+            {
+                let pointer = PointerSample {
+                    id: PointerId(id as u32 as u64),
+                    kind: PointerKind::Touch,
+                    position: Origin {
+                        x: solor::px(x / session.scale.0 as f32),
+                        y: solor::px(y / session.scale.0 as f32),
+                    },
+                    modifiers: Default::default(),
+                };
+                let event = match action {
+                    0 => PointerInput::Down(pointer, PointerButton::Primary),
+                    1 => PointerInput::Up(pointer, PointerButton::Primary),
+                    2 => PointerInput::Move(pointer),
+                    _ => PointerInput::Cancel(pointer.id),
+                };
+                ui.event(WindowEvent::Pointer(event))?;
+            }
+            Ok(())
+        })
+    })
+}
+
+extern "system" fn mouse(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    action: jint,
+    device: jint,
+    buttons: jint,
+    modifier_bits: jint,
+    x: jfloat,
+    y: jfloat,
+    scroll_x: jfloat,
+    scroll_y: jfloat,
+) {
+    call(&mut env, |env| {
+        SESSION.with_borrow_mut(|session| {
+            if let Some(session) = session
+                && session.life.open.get()
+                && session.life.is_active()
+                && let Some(ui) = &mut session.ui
+            {
+                let logical = |pixels| solor::px(pixels / session.scale.0 as f32);
+                let delta = ScrollDelta {
+                    x: logical(scroll_x),
+                    y: logical(scroll_y),
+                };
+                if let Some(action) = mouse::Action::from_android(action, buttons, delta) {
+                    let position = Origin {
+                        x: logical(x),
+                        y: logical(y),
+                    };
+                    session.mouse.input(
+                        device,
+                        action,
+                        position,
+                        modifiers(modifier_bits),
+                        |event| ui.event(WindowEvent::Pointer(event)).map(|_| ()),
+                    )?;
+                    let cursor = if session.mouse.hovered() {
+                        ui.pointer_cursor(mouse::CURSOR)
+                    } else {
+                        Cursor::Default
+                    };
+                    session
+                        .life
+                        .wake
+                        .sync_pointer_icon(env, &mut session.pointer_icon, cursor)?;
+                }
+            }
+            Ok(())
+        })
+    });
+}
+
+extern "system" fn back(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    call(&mut env, |_| {
+        let guard = SESSION.with_borrow(|session| {
+            session
+                .as_ref()
+                .and_then(|session| session.life.close_guard.borrow().clone())
+        });
+        Ok(if guard.is_none_or(|guard| guard()) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        })
+    })
+}
+
+extern "system" fn key(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    name: JString<'_>,
+    character: jint,
+    modifier_bits: jint,
+    down: jboolean,
+    repeat: jboolean,
+) -> jboolean {
+    call(&mut env, |env| {
+        let key = if name.is_null() {
+            let Some(character) = u32::try_from(character).ok().and_then(char::from_u32) else {
+                return Ok(JNI_FALSE);
+            };
+            Key::Character(character)
+        } else {
+            let name = String::from(env.get_string(&name)?);
+            let Ok(name) = name.parse::<NamedKey>() else {
+                return Ok(JNI_FALSE);
+            };
+            Key::Named(name)
+        };
+        SESSION.with_borrow_mut(|session| {
+            let Some(session) = session.as_mut().filter(|session| session.life.is_active()) else {
+                return Ok(JNI_FALSE);
+            };
+            let Some(ui) = &mut session.ui else {
+                return Ok(JNI_FALSE);
+            };
+            ui.event(WindowEvent::Key(KeyEvent {
+                key,
+                state: if down != JNI_FALSE {
+                    KeyState::Down
+                } else {
+                    KeyState::Up
+                },
+                repeat: repeat != JNI_FALSE,
+                modifiers: modifiers(modifier_bits),
+            }))?;
+            Ok(JNI_TRUE)
+        })
+    })
+}
+
+fn modifiers(bits: jint) -> Modifiers {
+    Modifiers {
+        shift: bits & 1 != 0,
+        control: bits & 2 != 0,
+        alt: bits & 4 != 0,
+        meta: bits & 8 != 0,
+    }
+}

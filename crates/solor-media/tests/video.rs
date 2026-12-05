@@ -136,6 +136,26 @@ fn pausing_during_a_refill_overrides_automatic_resume() -> Result<()> {
 }
 
 #[test]
+fn host_suspension_leaves_the_next_toggle_ready_to_play() -> Result<()> {
+    let (opened, sessions) = mpsc::sync_channel(0);
+    let wait = Duration::from_secs(3);
+    let player = VideoPlayer::new(Backend(opened))?;
+    player.open("clip")?;
+    let (notify, output) = sessions.recv_timeout(wait)?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Gain(1.0));
+    player.play()?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Play);
+    notify(VideoEvent::State(PlaybackState::Playing));
+
+    notify(VideoEvent::Suspended);
+    assert_eq!(player.playback().state, PlaybackState::Paused);
+    assert!(!player.playback().play_requested);
+    player.toggle_playback()?;
+    assert_eq!(output.recv_timeout(wait)?, Output::Play);
+    Ok(())
+}
+
+#[test]
 fn mute_survives_source_replacement_and_restores_the_selected_gain() -> Result<()> {
     let wait = Duration::from_secs(3);
     let (opened, sessions) = mpsc::sync_channel(0);

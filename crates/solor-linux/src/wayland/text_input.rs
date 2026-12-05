@@ -1,7 +1,7 @@
 use super::{Desktop, Mapping, Window};
 use solor::{
     platform::{PlatformWindow, WindowEvent},
-    text::{Preedit, SurroundingText, TextInputEvent, TextSelection},
+    text::{Preedit, SurroundingText, TextInputEvent, TextInputPurpose, TextSelection},
 };
 use std::collections::HashMap;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, backend::ObjectId, delegate_noop};
@@ -159,6 +159,8 @@ impl SeatInput {
                 (((b.origin.y + b.size.height).get().ceil() as i32).saturating_sub(y)).max(1),
             ]
         });
+        let input_purpose = window.view.text_input_purpose();
+        let multiline = window.view.text_input_multiline();
         let snapshot = Self::context(window);
         let context_changed = snapshot != self.surrounding;
         let position_changed = rectangle.is_some() && rectangle != self.rectangle;
@@ -178,8 +180,23 @@ impl SeatInput {
         };
         if enable || reset {
             self.device.enable();
-            self.device
-                .set_content_type(ContentHint::None, ContentPurpose::Normal);
+            let purpose = match input_purpose {
+                TextInputPurpose::Text => ContentPurpose::Normal,
+                TextInputPurpose::Email => ContentPurpose::Email,
+                TextInputPurpose::Url => ContentPurpose::Url,
+                TextInputPurpose::Phone => ContentPurpose::Phone,
+                TextInputPurpose::Number {
+                    decimal: false,
+                    signed: false,
+                } => ContentPurpose::Digits,
+                TextInputPurpose::Number { .. } => ContentPurpose::Number,
+            };
+            let hint = if multiline {
+                ContentHint::Multiline
+            } else {
+                ContentHint::None
+            };
+            self.device.set_content_type(hint, purpose);
         }
         if enable || reset || context_changed {
             self.device.set_text_change_cause(cause);

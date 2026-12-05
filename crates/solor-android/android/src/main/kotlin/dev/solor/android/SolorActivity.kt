@@ -1,0 +1,882 @@
+package dev.solor.android
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.fonts.SystemFonts
+import android.graphics.text.TextRunShaper
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.util.Xml
+import android.view.Choreographer
+import android.view.DragEvent
+import android.view.HapticFeedbackConstants
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PointerIcon
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import org.xmlpull.v1.XmlPullParser
+
+internal object Bridge {
+    init { System.loadLibrary("solor_app") }
+
+    @JvmStatic external fun attach(
+        view: SolorView, surface: Surface, width: Int, height: Int, density: Float,
+        insets: IntArray?, foreground: Boolean,
+    )
+    @JvmStatic external fun detachSurface()
+    @JvmStatic external fun destroy()
+    @JvmStatic external fun active(active: Boolean)
+    @JvmStatic external fun appForegroundChanged(foreground: Boolean)
+    @JvmStatic external fun trimMemory(level: Int)
+    @JvmStatic external fun thermalStatusChanged(status: Int)
+    @JvmStatic external fun audioOutputsChanged()
+    @JvmStatic external fun bleComplete(token: Long, result: Any?, error: String?)
+    @JvmStatic external fun bleDisconnected(connection: Long)
+    @JvmStatic external fun bleNotification(connection: Long, characteristic: Int, value: ByteArray)
+    @JvmStatic external fun usbDevicesChanged()
+    @JvmStatic external fun usbDetached(attachment: Long)
+    @JvmStatic external fun usbPermissionResult(token: Int, granted: Boolean, error: String?)
+    @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
+    @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, suspended: Boolean, error: String?)
+    @JvmStatic external fun videoFrame(id: Long, width: Int, height: Int, position: Long, live: Boolean, pixels: ByteArray?)
+    @JvmStatic external fun hasNativeVideo(): Boolean
+    @JvmStatic external fun hasSharing(): Boolean
+    @JvmStatic external fun receiveShare(text: String?, mimeType: String?, files: Array<AndroidDocument>)
+    @JvmStatic external fun receiveUrl(url: String)
+    @JvmStatic external fun audioMetadata(id: Long, title: String?, artist: String?, album: String?, cover: ByteArray?)
+    @JvmStatic external fun mediaNotificationCommand(id: Long, action: Int, position: Long, rate: Float)
+    @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
+    @JvmStatic external fun fullscreenChanged(fullscreen: Boolean)
+    @JvmStatic external fun poll(): Boolean
+    @JvmStatic external fun draw(timestamp: Long): Long
+    @JvmStatic external fun touch(action: Int, id: Int, x: Float, y: Float)
+    @JvmStatic external fun mouse(action: Int, device: Int, buttons: Int, modifiers: Int, x: Float, y: Float, scrollX: Float, scrollY: Float)
+    @JvmStatic external fun key(name: String?, character: Int, modifiers: Int, down: Boolean, repeat: Boolean): Boolean
+    @JvmStatic external fun imeSession(): Long
+    @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
+    @JvmStatic external fun imeSelection(session: Long): IntArray?
+    @JvmStatic external fun imeTextRevision(session: Long): Long
+    @JvmStatic external fun imeEditor(session: Long, includeText: Boolean): AndroidImeEditor?
+    @JvmStatic external fun imePerformEditorAction(session: Long, action: Int): Boolean
+    @JvmStatic external fun imeAnchor(session: Long, insertion: Boolean, editor: Boolean): AndroidImeAnchor?
+    @JvmStatic external fun imeHandles(session: Long): AndroidTextHandles?
+    @JvmStatic external fun imeSelectAt(session: Long, x: Float, y: Float, operation: Int): Boolean
+    @JvmStatic external fun imeScroll(session: Long, x: Float, y: Float): Boolean
+    @JvmStatic external fun imeTextAction(session: Long, operation: Int): Boolean
+    @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
+    @JvmStatic external fun imeEdit(session: Long, expectedRevision: Long, operation: Int, text: String?, a: Int, b: Int): Long
+    @JvmStatic external fun imeReplaceText(session: Long, expectedRevision: Long, start: Int, end: Int, text: String, cursor: Int): Long
+    @JvmStatic external fun back(): Boolean
+    @JvmStatic external fun fileDrag(inside: Boolean, x: Float, y: Float): Boolean
+    @JvmStatic external fun dropFiles(files: Array<AndroidDocument>): Boolean
+    @JvmStatic external fun filePickerResult(token: Long, documents: Array<out Any>?, error: String?)
+    @JvmStatic external fun permissionResult(code: Int, statuses: IntArray?, error: String?)
+}
+
+open class SolorActivity : Activity() {
+    private lateinit var view: SolorView
+    private var fullscreenHost: FullscreenHost? = null
+    private var systemBarHost: SystemBarHost? = null
+    private var windowInsetsHost: WindowInsetsHost? = null
+    private var closeGuardBackCallback: OnBackInvokedCallback? = null
+    internal val filePicker = FilePicker(this)
+    internal val runtimePermissions = RuntimePermissions(this)
+    internal lateinit var audioPlaybackHost: AudioPlaybackHost
+        private set
+    private lateinit var mediaNotificationHost: MediaNotificationHost
+    private var videoLayers: VideoLayers? = null
+    private val pendingOpenRequests = ArrayDeque<() -> Unit>()
+    internal var inForeground = false
+        private set
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        audioPlaybackHost = AudioPlaybackHost(applicationContext)
+        mediaNotificationHost = MediaNotificationHost(applicationContext, audioPlaybackHost)
+        view = SolorView(this)
+        val container = FrameLayout(this)
+        if (Bridge.hasNativeVideo()) {
+            view.setZOrderMediaOverlay(true)
+            videoLayers = VideoLayers(container, view, audioPlaybackHost)
+        }
+        container.addView(view, FrameLayout.LayoutParams(-1, -1))
+        if (Build.VERSION.SDK_INT >= 30) {
+            @Suppress("DEPRECATION")
+            window.setDecorFitsSystemWindows(false)
+            val fullscreen = FullscreenHost(container, view::reportFullscreen)
+            val systemBars = SystemBarHost(container)
+            val windowInsets = WindowInsetsHost(window, container, view::reportInsets)
+            fullscreenHost = fullscreen
+            systemBarHost = systemBars
+            windowInsetsHost = windowInsets
+            container.setOnApplyWindowInsetsListener { _, insets ->
+                windowInsets.apply(insets)
+                systemBars.apply()
+                fullscreen.onInsets(insets)
+                insets
+            }
+        }
+        if (state == null) receiveOpenRequest(intent)
+        setContentView(container)
+        view.requestFocus()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveOpenRequest(intent)
+    }
+
+    private fun receiveOpenRequest(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                if (uri.scheme.isNullOrEmpty()) return
+                val url = uri.toString()
+                deliverOpenRequest { Bridge.receiveUrl(url) }
+            }
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                if (!Bridge.hasSharing()) return
+                val share = IncomingShare.read(intent, contentResolver) ?: return
+                deliverOpenRequest(share::deliver)
+            }
+        }
+    }
+
+    private fun deliverOpenRequest(deliver: () -> Unit) {
+        if (view.hasSession) deliver() else pendingOpenRequests.addLast(deliver)
+    }
+
+    internal fun deliverPendingOpenRequests() {
+        while (pendingOpenRequests.isNotEmpty()) pendingOpenRequests.removeFirst().invoke()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        audioPlaybackHost.start()
+        setForeground(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        view.resume()
+    }
+
+    internal fun setFullscreen(enabled: Boolean): Boolean =
+        fullscreenHost?.setEnabled(enabled) ?: false
+
+    internal fun setSystemBarAppearance(status: Int, navigation: Int): Boolean =
+        systemBarHost?.setAppearance(status, navigation) ?: false
+
+    internal fun useApplicationInsets(): Boolean {
+        val host = windowInsetsHost ?: return false
+        host.useApplicationInsets()
+        return true
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        systemBarHost?.apply()
+        view.refreshInsets()
+    }
+
+    override fun onPause() {
+        view.pause()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        audioPlaybackHost.stop()
+        setForeground(false)
+        super.onStop()
+    }
+
+    private fun setForeground(foreground: Boolean) {
+        inForeground = foreground
+        if (view.hasSession) Bridge.appForegroundChanged(foreground)
+    }
+
+    override fun onDestroy() {
+        runtimePermissions.close()
+        mediaNotificationHost.close()
+        videoLayers?.close()
+        videoLayers = null
+        audioPlaybackHost.close()
+        view.dispose()
+        super.onDestroy()
+    }
+
+    @Suppress("unused") // Called from Rust.
+    @JvmName("openMediaNotification")
+    internal fun openMediaNotification(id: Long, name: String, background: Boolean): MediaNotification? =
+        mediaNotificationHost.open(id, name, background)
+
+    internal fun syncVideoLayers(rectangles: LongArray, fallback: LongArray): LongArray =
+        videoLayers?.sync(rectangles, fallback) ?: LongArray(0)
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!filePicker.complete(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (!runtimePermissions.complete(requestCode, permissions, grantResults)) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        }
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        if (view.dismissTextEditMenu()) return
+        if (!view.hasSession || Bridge.back()) super.onBackPressed()
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun updateCloseGuardBack(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val registered = closeGuardBackCallback
+        if (enabled && registered == null) {
+            val callback = object : OnBackInvokedCallback {
+                override fun onBackInvoked() {
+                    if (closeGuardBackCallback === this) onBackPressed()
+                }
+            }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback,
+            )
+            closeGuardBackCallback = callback
+        } else if (!enabled && registered != null) {
+            closeGuardBackCallback = null
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(registered)
+        }
+    }
+}
+
+internal class SolorView(private val activity: SolorActivity) : SurfaceView(activity), SurfaceHolder.Callback {
+    private val resourceMonitor = ResourceMonitor(activity.applicationContext)
+    private var audioRoutes: AudioRoutes? = null
+    private val bluetoothLe = lazy { BluetoothLe(activity.applicationContext) }
+    private val usb = lazy { UsbHost(activity.applicationContext) }
+    @Suppress("unused") // Called from Rust.
+    fun audioPlaybackHost(): AudioPlaybackHost = activity.audioPlaybackHost
+
+    @Suppress("unused") // Called from Rust.
+    fun syncVideoLayers(rectangles: LongArray, fallback: LongArray): LongArray =
+        activity.syncVideoLayers(rectangles, fallback)
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val choreographer = Choreographer.getInstance()
+    private val wakeQueued = AtomicBoolean()
+    private val screenOrientation = ScreenOrientationHost(activity)
+    private val motionPreferences = MotionPreferences(activity.applicationContext.contentResolver, handler, ::reportReducedMotion)
+    private val contacts = mutableSetOf<Int>()
+    private var resumed = false
+    private var closeGuardEnabled = false
+    private var pendingFullscreen: Boolean? = null
+    private var pendingReducedMotion: Boolean? = null
+    private var latestInsets: IntArray? = null
+    private var insetsDirty = false
+    private var waitingForInsetLayout = false
+    private var attached = false
+    private var queued = false
+    private var imeSession = 0L
+    private var inputConnection: SolorInputConnection? = null
+    private val selectionHandles = TextSelectionHandles(this)
+    private val textEditMenu = TextEditMenu(this)
+    private var imeSelectionDirty = false
+    private val viewConfiguration = ViewConfiguration.get(activity)
+    private val mouse = MouseInput(viewConfiguration)
+    private val touchSlop = viewConfiguration.scaledTouchSlop
+    private var tap = false
+    private var longPressed = false
+    private var tapX = 0f
+    private var tapY = 0f
+    @Volatile private var disposed = false
+    var hasSession = false
+        private set
+
+    private val delayedFrame = Runnable { requestFrame() }
+    private val longPress = Runnable {
+        if (!tap || imeSession == 0L || !canAcceptIme() ||
+            !selectionHandles.selectWord(imeSession, tapX, tapY)) return@Runnable
+        longPressed = true
+        cancelTouches()
+        selectionHandles.open(imeSession)
+        openTextEditMenu(imeSession)
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        selectionChanged()
+    }
+    private val frame = Choreographer.FrameCallback { timestamp ->
+        queued = false
+        if (resumed && attached && !disposed) {
+            if (waitingForInsetLayout && (isLayoutRequested || (parent as? View)?.isLayoutRequested == true)) {
+                requestFrame()
+                return@FrameCallback
+            }
+            waitingForInsetLayout = false
+            selectionHandles.beforeFrame(timestamp)
+            val delay = Bridge.draw(timestamp)
+            val updateSelection = imeSelectionDirty
+            imeSelectionDirty = false
+            syncIme(updateSelection = updateSelection)
+            inputConnection?.updateCursorAnchor()
+            selectionHandles.update()?.let { textEditMenu.update(it, selectionHandles.editorBounds()) }
+            if (delay == 0L || selectionHandles.needsScrollFrame()) requestFrame()
+            else if (delay > 0L) handler.postDelayed(delayedFrame, delay)
+        }
+    }
+
+    init {
+        isFocusableInTouchMode = true
+        holder.setFormat(PixelFormat.RGBA_8888)
+        holder.addCallback(this)
+    }
+
+    fun wake() {
+        if (disposed || wakeQueued.getAndSet(true)) return
+        handler.post {
+            wakeQueued.set(false)
+            if (hasSession && !disposed) {
+                val fullscreen = pendingFullscreen
+                pendingFullscreen = null
+                fullscreen?.let(Bridge::fullscreenChanged)
+                val reducedMotion = pendingReducedMotion
+                pendingReducedMotion = null
+                reducedMotion?.let(Bridge::reducedMotionChanged)
+                if (insetsDirty) {
+                    insetsDirty = false
+                    latestInsets?.let { Bridge.windowInsetsChanged(resources.displayMetrics.density, it) }
+                }
+                if (Bridge.poll()) {
+                    screenOrientation.applyPending()
+                    syncIme(updateSelection = true)
+                    requestFrame()
+                } else activity.finish()
+            }
+        }
+    }
+
+    fun updateTitle(title: String) { activity.title = title }
+
+    fun prefersReducedMotion(): Boolean = motionPreferences.reduced
+    fun thermalStatus(): Int = resourceMonitor.thermalStatus
+
+    private fun audioRoutes(): AudioRoutes {
+        if (Build.VERSION.SDK_INT < 30) throw UnsupportedOperationException("Audio routing requires Android 11")
+        return audioRoutes ?: AudioRoutes(activity).also { audioRoutes = it }
+    }
+
+    fun audioOutputSnapshot(): AudioOutputSnapshot = audioRoutes().snapshot()
+    fun selectAudioOutput(id: String) = audioRoutes().select(id)
+    fun bluetoothLeHost(): BluetoothLe = bluetoothLe.value
+    fun usbHost(): UsbHost = usb.value
+
+    private fun reportReducedMotion(reduced: Boolean) {
+        pendingReducedMotion = reduced
+        wake()
+    }
+
+    fun setFullscreen(enabled: Boolean): Boolean =
+        !disposed && !activity.isFinishing && activity.setFullscreen(enabled)
+
+    fun setSystemBarAppearance(status: Int, navigation: Int): Boolean =
+        !disposed && !activity.isFinishing && activity.setSystemBarAppearance(status, navigation)
+
+    fun requestScreenOrientation(code: Int): Boolean {
+        if (disposed || activity.isFinishing || !screenOrientation.request(code)) return false
+        wake()
+        return true
+    }
+
+    fun performSolorHapticFeedback(code: Int): Boolean {
+        if (!resumed || !attached || disposed || !hasWindowFocus() || !isShown) return false
+        val feedback = HapticFeedback.fromCode(code, Build.VERSION.SDK_INT) ?: return false
+        return performHapticFeedback(feedback.constant)
+    }
+
+    fun useApplicationInsets(): Boolean {
+        if (disposed || !activity.useApplicationInsets()) return false
+        waitingForInsetLayout = true
+        return true
+    }
+
+    fun reportFullscreen(fullscreen: Boolean) {
+        pendingFullscreen = fullscreen
+        wake()
+    }
+
+    fun reportInsets(insets: IntArray) {
+        if (latestInsets.contentEquals(insets)) return
+        latestInsets = insets
+        refreshInsets()
+    }
+
+    fun refreshInsets() {
+        if (latestInsets == null) return
+        insetsDirty = true
+        wake()
+    }
+
+    fun updatePointerIcon(type: Int) {
+        pointerIcon = if (type == PointerIcon.TYPE_ARROW) null else PointerIcon.getSystemIcon(context, type)
+    }
+
+    fun enableCloseGuard() {
+        if (disposed) return
+        closeGuardEnabled = true
+        activity.updateCloseGuardBack(resumed)
+    }
+
+    fun hostActivity(): SolorActivity = activity
+
+    fun permissionStatus(name: String): Int = activity.runtimePermissions.status(name)
+
+    fun requestPermissions(code: Int, names: Array<String>) {
+        if (!resumed || disposed || activity.isFinishing) {
+            Bridge.permissionResult(code, null, "Permission requests require a foreground Android Activity")
+            return
+        }
+        activity.runtimePermissions.request(code, names)
+    }
+
+    fun requestFiles(token: Long, multiple: Boolean, writable: Boolean, extensions: Array<String>) {
+        activity.filePicker.request(token, multiple, writable, extensions)
+    }
+
+    fun requestSaveFile(token: Long, name: String) {
+        activity.filePicker.save(token, name)
+    }
+
+    fun requestDirectory(token: Long, writable: Boolean) {
+        activity.filePicker.directory(token, writable)
+    }
+
+    fun documentStore(): AndroidDocumentStore = AndroidDocumentStore(activity.applicationContext)
+
+    internal val clipboard: ClipboardManager
+        get() = checkNotNull(activity.getSystemService(ClipboardManager::class.java))
+
+    fun readClipboard(): String? {
+        val clip = clipboard.primaryClip ?: return null
+        for (index in 0 until clip.itemCount) {
+            val text = clip.getItemAt(index).text
+            if (!text.isNullOrEmpty()) return text.toString()
+        }
+        return null
+    }
+
+    fun writeClipboard(text: String) {
+        clipboard.setPrimaryClip(ClipData.newPlainText(null, text))
+    }
+
+    fun openUrl(url: String): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+        return try {
+            activity.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    @Suppress("unused") // Called from Rust.
+    fun prepareOutgoingFiles(sources: Array<String>): Array<OutgoingFile> =
+        Array(sources.size) { OutgoingFile.prepare(activity.applicationContext, sources[it]) }
+
+    @Suppress("unused") // Called from Rust.
+    fun openSharedFile(files: Array<OutgoingFile>): Boolean = activity.openSharedFile(files.single())
+
+    @Suppress("unused") // Called from Rust.
+    fun shareFiles(title: String?, text: String?, files: Array<OutgoingFile>): Boolean =
+        activity.shareFiles(title, text, files)
+
+    fun systemFontFiles(): Array<String> {
+        if (Build.VERSION.SDK_INT < 29) return emptyArray()
+        return SystemFonts.getAvailableFonts()
+            .mapNotNull { it.file?.absolutePath }.distinct().sorted().toTypedArray()
+    }
+
+    fun systemDefaultFont(): Pair<String, Int>? {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val paint = Paint().apply { typeface = Typeface.DEFAULT }
+            val glyphs = TextRunShaper.shapeTextRun("A", 0, 1, 0, 1, 0f, 0f, false, paint)
+            if (glyphs.glyphCount() == 0) return null
+            val face = glyphs.getFont(0)
+            return face.file?.absolutePath?.let { it to face.ttcIndex }
+        }
+        return legacyDefaultFont()
+    }
+
+    private fun legacyDefaultFont(): Pair<String, Int>? = runCatching {
+        val root = Environment.getRootDirectory()
+        File(root, "etc/fonts.xml").inputStream().use { stream ->
+            val parser = Xml.newPullParser()
+            parser.setInput(stream, null)
+            var sansSerif = false
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType == XmlPullParser.END_TAG && parser.name == "family") {
+                    sansSerif = false
+                }
+                if (parser.eventType != XmlPullParser.START_TAG) continue
+                if (parser.name == "family") {
+                    sansSerif = parser.getAttributeValue(null, "name") == "sans-serif"
+                }
+                if (sansSerif && parser.name == "font" &&
+                    parser.getAttributeValue(null, "weight") == "400" &&
+                    parser.getAttributeValue(null, "style") == "normal") {
+                    val index = parser.getAttributeValue(null, "index")?.toIntOrNull() ?: 0
+                    if (parser.next() == XmlPullParser.TEXT) {
+                        val name = parser.text.trim()
+                        if (name.isNotEmpty()) return@use File(root, "fonts/" + name).absolutePath to index
+                    }
+                }
+            }
+            null
+        }
+    }.getOrNull()
+
+    internal fun requestFrame() {
+        handler.removeCallbacks(delayedFrame)
+        if (!queued && resumed && attached && !disposed) {
+            queued = true
+            choreographer.postFrameCallback(frame)
+        }
+    }
+
+    private fun stopFrames() {
+        handler.removeCallbacks(delayedFrame)
+        choreographer.removeFrameCallback(frame)
+        queued = false
+    }
+
+    private fun focusChanged() {
+        val active = resumed && attached && hasWindowFocus()
+        if (!active) mouse.reset()
+        if (hasSession) Bridge.active(active)
+        syncIme()
+    }
+
+    override fun onWindowFocusChanged(focused: Boolean) {
+        super.onWindowFocusChanged(focused)
+        if (!focused) cancelTouches()
+        focusChanged()
+        requestFrame()
+    }
+
+    override fun onFocusChanged(focused: Boolean, direction: Int, previous: Rect?) {
+        super.onFocusChanged(focused, direction, previous)
+        if (hasSession) {
+            syncIme()
+            requestFrame()
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (changed && (inputConnection != null || selectionHandles.isOpen())) {
+            selectionHandles.dismissMagnifier()
+            requestFrame()
+        }
+    }
+
+    fun resume() {
+        resumed = true
+        motionPreferences.resume()
+        activity.updateCloseGuardBack(closeGuardEnabled)
+        focusChanged()
+        wake()
+    }
+
+    fun pause() {
+        clearFileDrag()
+        resumed = false
+        motionPreferences.pause()
+        activity.updateCloseGuardBack(false)
+        cancelTouches()
+        focusChanged()
+        stopFrames()
+    }
+
+    fun dispose() {
+        disposed = true
+        resourceMonitor.close()
+        audioRoutes?.close()
+        audioRoutes = null
+        if (bluetoothLe.isInitialized()) bluetoothLe.value.close()
+        if (usb.isInitialized()) usb.value.close()
+        motionPreferences.pause()
+        if (pointerIcon != null) pointerIcon = null
+        activity.updateCloseGuardBack(false)
+        syncIme()
+        stopFrames()
+        if (hasSession) Bridge.destroy()
+        hasSession = false
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {}
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (disposed || width <= 0 || height <= 0) return
+        selectionHandles.dismissMagnifier()
+        insetsDirty = false
+        resourceMonitor.start()
+        Bridge.attach(
+            this, holder.surface, width, height, resources.displayMetrics.density,
+            latestInsets, activity.inForeground,
+        )
+        hasSession = true
+        activity.deliverPendingOpenRequests()
+        attached = true
+        focusChanged()
+        wake()
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (!attached || disposed) return
+        clearFileDrag()
+        cancelTouches()
+        attached = false
+        stopFrames()
+        focusChanged()
+        Bridge.detachSurface()
+    }
+
+    private fun cancelTouches() {
+        tap = false
+        handler.removeCallbacks(longPress)
+        for (id in contacts) Bridge.touch(3, id, 0f, 0f)
+        contacts.clear()
+    }
+
+    override fun onKeyDown(code: Int, event: KeyEvent): Boolean =
+        forwardKey(event) || super.onKeyDown(code, event)
+
+    override fun onKeyUp(code: Int, event: KeyEvent): Boolean =
+        forwardKey(event) || super.onKeyUp(code, event)
+
+    private fun forwardKey(event: KeyEvent): Boolean {
+        if (!resumed || !attached || !hasWindowFocus() || !dispatchHardwareKey(event)) return false
+        closeTextEditing()
+        syncIme(updateSelection = true)
+        requestFrame()
+        return true
+    }
+
+    internal fun inputManager(): InputMethodManager = checkNotNull(activity.getSystemService(InputMethodManager::class.java))
+
+    private fun canAcceptIme() = resumed && attached && !disposed && hasWindowFocus() && isFocused
+
+    internal fun ownsInput(connection: SolorInputConnection): Boolean =
+        canAcceptIme() && inputConnection === connection
+
+    internal fun imeChanged() {
+        closeTextEditing()
+        selectionChanged()
+    }
+
+    internal fun closeTextEditing() {
+        textEditMenu.close()
+        selectionHandles.close()
+    }
+
+    internal fun dismissTextEditMenu(): Boolean {
+        if (!textEditMenu.isShowing()) return false
+        closeTextEditing()
+        return true
+    }
+
+    internal fun openTextEditMenu(session: Long) {
+        if (session != 0L && session == imeSession && canAcceptIme()) {
+            textEditMenu.open(session)
+            requestFrame()
+        }
+    }
+
+    internal fun textHandleDragging(dragging: Boolean) = textEditMenu.setDragging(dragging)
+
+    internal fun performTextAction(session: Long, item: Int): Boolean {
+        if (session == 0L || session != imeSession || !canAcceptIme()) return false
+        val operation = when (item) {
+            android.R.id.selectAll -> 0
+            android.R.id.copy -> 1
+            android.R.id.cut -> 2
+            android.R.id.paste, android.R.id.pasteAsPlainText -> 3
+            else -> return false
+        }
+        if (!Bridge.imeTextAction(session, operation)) return false
+        if (item != android.R.id.selectAll) closeTextEditing()
+        if (item != android.R.id.copy) selectionChanged()
+        return true
+    }
+
+    internal fun selectionChanged() {
+        syncIme(updateSelection = true)
+        requestFrame()
+    }
+
+    private fun syncIme(show: Boolean = false, updateSelection: Boolean = false) {
+        val next = if (canAcceptIme()) Bridge.imeSession() else 0L
+        if (imeSession != next) {
+            handler.removeCallbacks(longPress)
+            closeTextEditing()
+            imeSession = next
+            inputConnection?.invalidate()
+            inputConnection = null
+            inputManager().restartInput(this)
+            if (next == 0L) windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+        }
+        if (next != 0L) {
+            inputConnection?.let { connection ->
+                connection.refreshTextContext()
+                if (updateSelection) connection.updateSelection()
+            }
+            if (show) inputManager().showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = imeSession != 0L && canAcceptIme()
+
+    override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
+        if (!onCheckIsTextEditor()) return null
+        val editor = Bridge.imeEditor(imeSession, Build.VERSION.SDK_INT >= 30) ?: return null
+        info.inputType = editor.inputType
+        info.imeOptions = editor.imeOptions
+        info.initialSelStart = editor.anchor
+        info.initialSelEnd = editor.head
+        if (Build.VERSION.SDK_INT >= 30) {
+            editor.surroundingText?.let { info.setInitialSurroundingSubText(it, editor.surroundingOffset) }
+        }
+        inputConnection?.invalidate()
+        return SolorInputConnection(this, imeSession, editor).also { inputConnection = it }
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean =
+        forwardMouse(event) || super.onHoverEvent(event)
+
+    override fun onDragEvent(event: DragEvent): Boolean {
+        if (!hasSession || !resumed || !attached || disposed) return false
+        return when (event.action) {
+            DragEvent.ACTION_DRAG_STARTED -> event.clipDescription != null
+            DragEvent.ACTION_DRAG_ENTERED -> true
+            DragEvent.ACTION_DRAG_LOCATION -> {
+                Bridge.fileDrag(true, event.x, event.y)
+                requestFrame()
+                true
+            }
+            DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                clearFileDrag()
+                requestFrame()
+                true
+            }
+            DragEvent.ACTION_DROP -> try {
+                Bridge.fileDrag(true, event.x, event.y) && receiveFileDrop(activity, event)
+            } finally {
+                clearFileDrag()
+                requestFrame()
+            }
+            else -> super.onDragEvent(event)
+        }
+    }
+
+    private fun clearFileDrag() {
+        if (hasSession) Bridge.fileDrag(false, 0f, 0f)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+        forwardMouse(event) || super.onGenericMotionEvent(event)
+
+    private fun forwardMouse(event: MotionEvent): Boolean {
+        if (!resumed || !attached || disposed || !hasWindowFocus() ||
+            !event.isFromSource(InputDevice.SOURCE_MOUSE)) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && event.buttonState != 0) requestFocus()
+        if (!mouse.dispatch(event)) return false
+        requestFrame()
+        return true
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!resumed || !attached) return false
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return forwardMouse(event)
+        if (longPressed && event.actionMasked != MotionEvent.ACTION_DOWN) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                longPressed = false
+            }
+            return true
+        }
+        val index = event.actionIndex
+        var showIme = false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                tap = event.actionMasked == MotionEvent.ACTION_DOWN
+                if (tap) {
+                    longPressed = false
+                    closeTextEditing()
+                    requestFocus()
+                    tapX = event.getX(index)
+                    tapY = event.getY(index)
+                } else handler.removeCallbacks(longPress)
+                val id = event.getPointerId(index)
+                contacts.add(id)
+                Bridge.touch(0, id, event.getX(index), event.getY(index))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val id = event.getPointerId(index)
+                handler.removeCallbacks(longPress)
+                if (contacts.remove(id)) Bridge.touch(1, id, event.getX(index), event.getY(index))
+                showIme = tap && event.actionMasked == MotionEvent.ACTION_UP &&
+                    abs(event.getX(index) - tapX) <= touchSlop && abs(event.getY(index) - tapY) <= touchSlop &&
+                    Bridge.imeHit(event.getX(index), event.getY(index))
+                tap = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (tap && (abs(event.x - tapX) > touchSlop || abs(event.y - tapY) > touchSlop)) {
+                    tap = false
+                    handler.removeCallbacks(longPress)
+                }
+                for (i in 0 until event.pointerCount) {
+                    val id = event.getPointerId(i)
+                    if (id in contacts) Bridge.touch(2, id, event.getX(i), event.getY(i))
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> cancelTouches()
+        }
+        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+            imeSelectionDirty = true
+        } else {
+            syncIme(show = showIme, updateSelection = true)
+            if (showIme && imeSession != 0L) selectionHandles.open(imeSession)
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && imeSession != 0L && Bridge.imeHit(tapX, tapY)) {
+                handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+            }
+        }
+        requestFrame()
+        return true
+    }
+}

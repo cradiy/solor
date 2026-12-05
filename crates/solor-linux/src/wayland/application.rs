@@ -16,8 +16,8 @@ use anyhow::Context as _;
 use rustix::event::PollFlags;
 use solor::{
     platform::{
-        PlatformWindow, SurfaceRect, WindowBackground, WindowHandle, WindowHandler, WindowOptions,
-        WindowState, WindowSubscription,
+        PlatformWindow, SurfaceRect, WindowBackground, WindowHandle, WindowHandler,
+        WindowListeners, WindowOptions, WindowState, WindowSubscription,
     },
     raster::Rgba8,
 };
@@ -285,52 +285,6 @@ enum BlurRequests {
     Shared(Control),
 }
 
-type Listener<T> = RefCell<Box<dyn FnMut(T)>>;
-type ListenerList<T> = RefCell<Vec<Rc<Listener<T>>>>;
-
-#[derive(Default)]
-struct WindowListeners<T>(std::cell::OnceCell<Rc<ListenerList<T>>>);
-
-impl<T: Copy + 'static> WindowListeners<T> {
-    fn observe(&self, listener: Box<dyn FnMut(T)>) -> WindowSubscription {
-        let listeners = self.0.get_or_init(Rc::default);
-        let callback = Rc::new(RefCell::new(listener));
-        let target = Rc::downgrade(&callback);
-        listeners.borrow_mut().push(callback);
-        let list = Rc::downgrade(listeners);
-        WindowSubscription::new(move || {
-            if let Some(list) = list.upgrade() {
-                let removed = {
-                    let mut entries = list.borrow_mut();
-                    entries
-                        .iter()
-                        .position(|entry| std::ptr::eq(Rc::as_ptr(entry), target.as_ptr()))
-                        .map(|index| entries.remove(index))
-                };
-                drop(removed);
-            }
-        })
-    }
-
-    fn notify(&self, value: T) {
-        if let Some(list) = self.0.get() {
-            let pending: smallvec::SmallVec<[_; 4]> =
-                list.borrow().iter().map(Rc::downgrade).collect();
-            for entry in pending {
-                if let Some(listener) = entry.upgrade() {
-                    listener.borrow_mut()(value);
-                }
-            }
-        }
-    }
-
-    fn clear(&self) {
-        if let Some(list) = self.0.get() {
-            drop(list.take());
-        }
-    }
-}
-
 pub(super) struct WindowLife {
     toplevel: std::cell::OnceCell<XdgToplevel>,
     #[cfg(feature = "gpu")]
@@ -581,6 +535,7 @@ pub(super) struct WindowFactory {
     gpu: RefCell<super::gpu::GpuContext>,
     clipboard: Option<Rc<super::clipboard::Clipboard>>,
     toplevels: Toplevels,
+    default_app_id: Option<String>,
     activation: Option<Rc<Activation>>,
     pub(super) qh: QueueHandle<Desktop>,
     pending: RefCell<Vec<Window>>,
@@ -727,6 +682,9 @@ impl EventLoop {
             gpu: RefCell::new(super::gpu::GpuContext::new(host.gpu_memory_policy)),
             clipboard: desktop.clipboard.clone(),
             toplevels: Toplevels::default(),
+            default_app_id: std::env::var("SOLOR_APPLICATION_ID")
+                .ok()
+                .filter(|id| !id.is_empty()),
             activation: desktop.activation.clone(),
             compositor: globals.bind(&qh, 4..=4, ())?,
             shm: globals.bind(&qh, 1..=1, ())?,
@@ -787,6 +745,13 @@ impl WindowFactory {
         control: Option<Binding>,
         build: impl FnOnce(&Rc<WindowLife>, &wl_surface::WlSurface) -> anyhow::Result<WindowView>,
     ) -> anyhow::Result<WindowHandle> {
+        let request = match request {
+            Request::Toplevel(mut options) => {
+                options.app_id = options.app_id.or(self.default_app_id.as_deref());
+                Request::Toplevel(options)
+            }
+            request => request,
+        };
         let modal_parent = match &request {
             Request::Toplevel(options) => {
                 anyhow::ensure!(

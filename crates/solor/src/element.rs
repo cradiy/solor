@@ -114,12 +114,11 @@ impl Element for Text {
     fn paint(&self, cx: &mut PaintContext) -> Result<()> {
         let paragraph = self.resolve(Query::Exact(cx.size.width))?;
         if let Some(input) = &self.input {
-            let (caret, _) = cx.state.read(input.source)?.label_caret();
-            let left = self.scroll_for_caret(&paragraph, cx.size.width, caret);
-            if left > px(0.) {
+            let position = cx.state.read(input.source)?.label_position();
+            if let Some(scroll) = self.scroll_for_caret(&paragraph, cx.size.width, position) {
                 return cx.with_clip(Origin::default(), cx.size, |cx| {
-                    cx.origin.x = cx.origin.x - left;
-                    cx.size.width += left;
+                    cx.origin.x = cx.origin.x - scroll.offset;
+                    cx.size.width += scroll.offset;
                     self.paint_paragraph(cx, paragraph)
                 });
             }
@@ -1403,7 +1402,7 @@ impl AnyElement {
             let (units, _) = resources;
             let mut node = make(cx, resources)?;
             if let Some(input) = node.handlers.as_deref().and_then(|h| h.text_input) {
-                cx.read(input)?;
+                cx.read(input.state)?;
             }
             if let Some(source) = node.on_frame.as_ref().and_then(|handler| handler.enabled) {
                 node.watches.push(Box::new(move |cx, target, _, _, _| {
@@ -1634,11 +1633,53 @@ impl<E: Element> Node<E> {
 
     /// Makes this element focusable and exposes its editing state to the host while focused.
     /// The first visible label bound to the same state supplies the insertion point.
-    pub fn text_input(mut self, state: crate::Signal<crate::text::TextInputState>) -> Self {
+    pub fn text_input(self, state: crate::Signal<crate::text::TextInputState>) -> Self {
+        self.text_input_with_purpose(state, crate::text::TextInputPurpose::Text)
+    }
+
+    /// Binds a focused editor and requests a keyboard layout for its purpose.
+    pub fn text_input_with_purpose(
+        self,
+        state: crate::Signal<crate::text::TextInputState>,
+        purpose: crate::text::TextInputPurpose,
+    ) -> Self {
+        self.bind_text_input(state, purpose, false)
+    }
+
+    /// Binds a multiline editor and allows Enter to insert a line break.
+    pub fn multiline_text_input(self, state: crate::Signal<crate::text::TextInputState>) -> Self {
+        self.bind_text_input(state, crate::text::TextInputPurpose::Text, true)
+    }
+
+    fn bind_text_input(
+        mut self,
+        state: crate::Signal<crate::text::TextInputState>,
+        purpose: crate::text::TextInputPurpose,
+        multiline: bool,
+    ) -> Self {
         self.handlers
             .get_or_insert_with(Default::default)
-            .text_input = Some(state);
+            .text_input = Some(crate::text::TextInputBinding {
+            state,
+            purpose,
+            multiline,
+        });
         self.focusable()
+    }
+
+    /// Offers a software keyboard action for this text input and handles its activation.
+    pub fn on_text_input_action(
+        mut self,
+        action: crate::text::TextInputAction,
+        callback: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .text_input_action = Some(crate::text::TextInputActionHandler {
+            action,
+            callback: Box::new(callback),
+        });
+        self
     }
 
     /// Makes this element focusable and controls whether Tab and Shift+Tab can land on it.

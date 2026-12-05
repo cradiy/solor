@@ -49,13 +49,17 @@ impl Shared {
         }
     }
 
-    fn report_timeline(&self, source: u64, timeline: PlaybackTimeline) {
+    fn report_timeline(&self, source: u64, timeline: PlaybackTimeline, seek_completed: bool) {
         let mut status = self.status.lock().unwrap();
         if status.source != source
             || status.closed
             || matches!(status.playback.state, PlaybackState::Failed(_))
             || status.playback.timeline.is_some_and(|current| {
-                current.duration == timeline.duration && current.seekable == timeline.seekable
+                if seek_completed {
+                    current == timeline
+                } else {
+                    current.duration == timeline.duration && current.seekable == timeline.seekable
+                }
             })
         {
             return;
@@ -63,6 +67,9 @@ impl Shared {
         status.playback.timeline = Some(timeline);
         status.playback.capabilities =
             TransportCapabilities::for_player(&status.playback.state, Some(timeline));
+        if seek_completed {
+            status.playback.timeline_revision += 1;
+        }
         status.revision += 1;
         drop(status);
         self.changed.notify(usize::MAX);
@@ -510,7 +517,11 @@ impl Worker {
                         opened.set_volume(volume);
                         let publisher = shared.clone();
                         opened.observe_timeline(Box::new(move |timeline| {
-                            publisher.report_timeline(source, timeline);
+                            publisher.report_timeline(source, timeline, false);
+                        }));
+                        let publisher = shared.clone();
+                        opened.observe_seek_completion(Box::new(move |timeline| {
+                            publisher.report_timeline(source, timeline, true);
                         }));
                         let publisher = shared.clone();
                         opened.observe_metadata(Box::new(move |metadata| {

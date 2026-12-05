@@ -1,6 +1,6 @@
 mod caret;
-pub use caret::CaretBounds;
 pub(crate) use caret::FrameCaret;
+pub use caret::{CaretBounds, TextSelectionBounds};
 mod decoration;
 mod edit;
 mod family;
@@ -11,12 +11,14 @@ mod platform;
 mod surrounding;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
+use edit::InputLabelPosition;
 pub use edit::{CaretMove, Preedit, TextInputState, TextSelection};
 use family::FamilyPreferences;
 pub use family::{FontFamily, GenericFontFamily};
 use fonts::sans_query;
 pub use fonts::{FontFace, Fonts};
-pub use input::TextInputEvent;
+pub use input::{TextInputAction, TextInputEvent, TextInputPurpose};
+pub(crate) use input::{TextInputActionHandler, TextInputBinding};
 pub use platform::{
     PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest, TextMaskSink,
     TextMaskSource,
@@ -773,6 +775,15 @@ pub(crate) struct InputLabel {
     pub(crate) source: crate::Signal<TextInputState>,
     pub(crate) selection_color: Option<crate::Rgba>,
     scroll: std::cell::Cell<Pixels>,
+    scrolled_position: std::cell::Cell<Option<(InputLabelPosition, Pixels)>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct InputHorizontalScroll {
+    pub(crate) offset: Pixels,
+    pub(crate) limit: Pixels,
+    pub(crate) width: Pixels,
+    pub(crate) position: InputLabelPosition,
 }
 
 impl Text {
@@ -781,6 +792,7 @@ impl Text {
             source,
             selection_color: None,
             scroll: Default::default(),
+            scrolled_position: Default::default(),
         }));
     }
 
@@ -788,26 +800,58 @@ impl Text {
         &self,
         paragraph: &Paragraph,
         width: Pixels,
-        caret: usize,
-    ) -> Pixels {
-        let Some(input) = &self.input else {
-            return px(0.);
-        };
+        position: InputLabelPosition,
+    ) -> Option<InputHorizontalScroll> {
+        let input = self.input.as_ref()?;
         if self.paragraph.white_space != WhiteSpace::Pre
             || self.paragraph.overflow != TextOverflow::Clip
         {
-            return px(0.);
+            return None;
         }
         let visible = width.saturating_sub(px(1.));
         let limit = paragraph.content.width.saturating_sub(visible);
         let mut left = input.scroll.get().min(limit);
-        if limit > px(0.)
-            && let Some((x, _)) = paragraph.caret_position(caret)
-        {
-            left = left.min(px(x)).max(px(x) - visible).max(px(0.)).min(limit);
+        if input.scrolled_position.get() != Some((position, width)) {
+            input.scrolled_position.set(None);
+            if limit > px(0.)
+                && let Some((x, _)) = paragraph.caret_position(position.reveal - position.start)
+            {
+                left = left.min(px(x)).max(px(x) - visible).max(px(0.)).min(limit);
+            }
         }
         input.scroll.set(left);
-        left
+        (limit > px(0.)).then_some(InputHorizontalScroll {
+            offset: left,
+            limit,
+            width,
+            position,
+        })
+    }
+
+    pub(crate) fn scroll_input_horizontally(
+        &self,
+        presented: InputHorizontalScroll,
+        current: InputLabelPosition,
+        delta: Pixels,
+    ) -> bool {
+        let Some(input) = &self.input else {
+            return false;
+        };
+        let next = (presented.offset + delta).max(px(0.)).min(presented.limit);
+        if next == presented.offset {
+            return false;
+        }
+        // A new slice must reveal its endpoint using the new paragraph layout.
+        let position = if current.start == presented.position.start {
+            current
+        } else {
+            presented.position
+        };
+        input
+            .scrolled_position
+            .set(Some((position, presented.width)));
+        input.scroll.set(next);
+        true
     }
 
     /// Validates the source and metrics and creates a text leaf.
@@ -887,6 +931,9 @@ impl Text {
     /// Releases the node's paragraph cache.
     pub fn release_cache(&self) {
         *self.cache.borrow_mut() = VecDeque::new();
+        if let Some(input) = &self.input {
+            input.scrolled_position.set(None);
+        }
     }
 
     /// Returns the cached paragraph count and estimated retained bytes.

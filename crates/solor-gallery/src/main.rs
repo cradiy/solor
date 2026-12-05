@@ -1,14 +1,15 @@
 //! Launches the gallery on the current system platform.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use clap::{Arg, Command};
 use solor::px;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use solor_platform::GpuMemoryPolicy;
 use solor_platform::{WindowOptions, current_platform};
 
+#[solor_platform::main]
 fn main() -> anyhow::Result<()> {
     let platform = current_platform()?;
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let platform = match gpu_memory_policy() {
         Some(policy) => platform.with_gpu_memory_policy(policy),
         None => platform,
@@ -21,7 +22,7 @@ fn main() -> anyhow::Result<()> {
     platform.run_window_with(window, ui, |handle| gallery.into_root(Some(handle)))
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn gpu_memory_policy() -> Option<GpuMemoryPolicy> {
     let args = Command::new("solor-gallery")
         .arg(

@@ -1,0 +1,232 @@
+//! Android window presentation transitions and observer lifetime.
+
+#[path = "../src/window_state.rs"]
+mod window_state;
+
+use solor::{layout::Edges, platform::AppLifecycle, px};
+use std::{cell::RefCell, rc::Rc};
+use window_state::{LifecycleState, PresentationState, from_android_insets};
+
+#[test]
+fn application_lifecycle_tracks_visibility_independently_of_window_activation() {
+    let lifecycle = Rc::new(LifecycleState::new(AppLifecycle::Foreground));
+    let presentation = PresentationState::default();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let values = seen.clone();
+    let current = Rc::downgrade(&lifecycle);
+    let subscription = lifecycle.observe(Box::new(move |phase| {
+        assert_eq!(current.upgrade().unwrap().get(), phase);
+        values.borrow_mut().push(phase);
+    }));
+
+    assert_eq!(lifecycle.get(), AppLifecycle::Foreground);
+    presentation.set_active(true);
+    presentation.publish();
+    presentation.set_active(false);
+    presentation.publish();
+    assert_eq!(lifecycle.get(), AppLifecycle::Foreground);
+    assert!(seen.borrow().is_empty());
+
+    lifecycle.update(AppLifecycle::Background);
+    lifecycle.update(AppLifecycle::Background);
+    lifecycle.update(AppLifecycle::Foreground);
+    assert_eq!(
+        *seen.borrow(),
+        [AppLifecycle::Background, AppLifecycle::Foreground]
+    );
+
+    drop(subscription);
+    lifecycle.update(AppLifecycle::Background);
+    assert_eq!(seen.borrow().len(), 2);
+}
+
+#[test]
+fn retirement_releases_application_lifecycle_callbacks() {
+    let lifecycle = LifecycleState::new(AppLifecycle::Foreground);
+    let captured = Rc::new(());
+    let lifetime = Rc::downgrade(&captured);
+    let _subscription = lifecycle.observe(Box::new(move |_| {
+        let _ = &captured;
+        panic!("a retired listener must not receive another event");
+    }));
+
+    lifecycle.clear();
+    assert!(lifetime.upgrade().is_none());
+    lifecycle.update(AppLifecycle::Background);
+}
+
+#[test]
+fn observes_confirmed_activation_once_per_event_loop_turn() {
+    let state = PresentationState::default();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observer = seen.clone();
+    let subscription = state.observe(Box::new(move |state| observer.borrow_mut().push(state)));
+
+    assert!(state.set_active(true));
+    assert!(state.get().active);
+    assert!(state.set_active(false));
+    state.publish();
+    assert!(seen.borrow().is_empty());
+
+    assert!(state.set_active(true));
+    state.publish();
+    assert!(!state.set_active(true));
+    state.publish();
+    assert!(state.set_active(false));
+    state.publish();
+    assert_eq!(
+        seen.borrow()
+            .iter()
+            .map(|state| state.active)
+            .collect::<Vec<_>>(),
+        [true, false],
+    );
+
+    drop(subscription);
+    state.set_active(true);
+    state.publish();
+    assert_eq!(seen.borrow().len(), 2);
+}
+
+#[test]
+fn clearing_observers_removes_callbacks_waiting_for_delivery() {
+    let state = Rc::new(PresentationState::default());
+    let owner = Rc::downgrade(&state);
+    let _closing = state.observe(Box::new(move |_| owner.upgrade().unwrap().clear()));
+    let captured = Rc::new(());
+    let weak = Rc::downgrade(&captured);
+    let _later = state.observe(Box::new(move |_| {
+        let _ = &captured;
+        panic!("an observer removed during delivery must be skipped");
+    }));
+
+    state.set_active(true);
+    state.publish();
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn fullscreen_confirmation_and_focus_share_one_state_without_repeated_notifications() {
+    let state = PresentationState::default();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observer = seen.clone();
+    let _subscription = state.observe(Box::new(move |state| {
+        observer.borrow_mut().push((state.active, state.fullscreen));
+    }));
+
+    state.set_active(true);
+    assert!(state.set_fullscreen(true));
+    state.publish();
+
+    assert!(!state.set_fullscreen(true));
+    state.publish();
+
+    state.set_active(false);
+    state.publish();
+    assert!(state.get().fullscreen);
+
+    assert!(state.set_fullscreen(false));
+    state.publish();
+
+    assert_eq!(
+        *seen.borrow(),
+        [(true, true), (false, true), (false, false)]
+    );
+}
+
+#[test]
+fn insets_are_logical_and_only_unconsumed_occlusion_needs_padding() -> anyhow::Result<()> {
+    let mut insets = from_android_insets([10, 20, 30, 40, 0, 0, 0, 500, 10, 20, 30, 500], 2.5)?;
+    assert_eq!(
+        insets.safe_area,
+        Edges {
+            left: px(4.0),
+            top: px(8.0),
+            right: px(12.0),
+            bottom: px(16.0)
+        }
+    );
+    assert_eq!(insets.ime.bottom, px(200.0));
+    assert_eq!(insets.effective(), Edges::default());
+
+    insets.consumed = Edges {
+        left: px(2.0),
+        top: px(9.0),
+        right: px(4.0),
+        bottom: px(160.0),
+    };
+    assert_eq!(
+        insets.effective(),
+        Edges {
+            left: px(2.0),
+            top: px(0.0),
+            right: px(8.0),
+            bottom: px(40.0)
+        }
+    );
+    assert!(from_android_insets([0; 12], 0.0).is_err());
+    Ok(())
+}
+
+#[test]
+fn inset_observers_receive_latest_host_geometry_and_skip_unchanged_reports() -> anyhow::Result<()> {
+    let state = PresentationState::default();
+    let closed = from_android_insets([0, 48, 0, 32, 0, 0, 0, 0, 0, 48, 0, 32], 2.0)?;
+    let open = from_android_insets([0, 48, 0, 32, 0, 0, 0, 600, 0, 48, 0, 600], 2.0)?;
+    assert_eq!(state.insets(), None);
+    state.set_insets(closed);
+    state.publish();
+    assert_eq!(state.insets(), Some(closed));
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observer = seen.clone();
+    let subscription =
+        state.observe_insets(Box::new(move |insets| observer.borrow_mut().push(insets)));
+    state.set_insets(open);
+    state.set_insets(closed);
+    state.publish();
+    assert!(seen.borrow().is_empty());
+
+    state.set_insets(open);
+    state.publish();
+    state.set_active(true);
+    state.publish();
+    assert_eq!(*seen.borrow(), [open]);
+
+    drop(subscription);
+    state.set_insets(closed);
+    state.publish();
+    assert_eq!(*seen.borrow(), [open]);
+    Ok(())
+}
+
+#[test]
+fn reduced_motion_is_readable_at_mount_and_observers_receive_only_new_values() {
+    let state = PresentationState::default();
+    state.set_reduced_motion(true);
+    state.publish();
+    assert!(state.prefers_reduced_motion());
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observer = seen.clone();
+    let _subscription = state.observe_reduced_motion(Box::new(move |reduced| {
+        observer.borrow_mut().push(reduced);
+    }));
+
+    state.set_reduced_motion(false);
+    state.set_reduced_motion(true);
+    state.set_active(true);
+    state.publish();
+    assert!(seen.borrow().is_empty());
+
+    state.set_reduced_motion(false);
+    assert!(!state.prefers_reduced_motion());
+    state.publish();
+    state.publish();
+    assert_eq!(*seen.borrow(), [false]);
+
+    state.set_reduced_motion(true);
+    state.clear();
+    state.publish();
+    assert_eq!(*seen.borrow(), [false]);
+}

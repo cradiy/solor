@@ -123,8 +123,9 @@ let copy = div().child(text("Copy")).on_click(move |cx| {
 ```
 
 The returned result reports transfer errors. `read_text()` returns `None`
-when the Web clipboard contains no text or returns an empty string. Use
-`set_text_limit` to bound the UTF-8 payload, with 16 MiB as the default.
+when the host provides no readable text. Android reads the first non-empty
+text item, subject to the system's window-focus policy. Use `set_text_limit`
+to bound the UTF-8 payload, with 16 MiB as the default.
 
 ## Composition
 
@@ -423,6 +424,50 @@ Background and content draws retain the fill for frame composition.
 
 The [UI interface design](ui-contracts.md) gives the acceptance cases for
 sizing, composition, input, text, richer paint and platform adapters.
+
+## Text input
+
+Bind a `Signal<TextInputState>` to a focusable editor with `text_input` and
+bind its label with `text` using the same signal. Use `text_input_with_purpose`
+to request a keyboard for email addresses, URLs, phone numbers, or numbers.
+
+```rust
+use solor::text::{TextInputPurpose, TextInputState};
+let email = cx.signal(TextInputState::default());
+div().text_input_with_purpose(email, TextInputPurpose::Email)
+    .child(text(email))
+```
+
+Android sets the input type and requests decimal and sign keys for numeric
+fields independently. Web sets `inputmode`, which can request a decimal
+keyboard. Wayland sends the input purpose and requests the general numeric
+layout if either flag is set. Keyboard availability and exact keys depend on
+the platform. Applications handle validation of typed and pasted text.
+
+Use `multiline_text_input(state)` for an editor that accepts Enter as a line
+break. Key handlers and shortcuts run first, and active composition owns Enter.
+Android, Web, and Wayland request a newline key from their software keyboards.
+Use a label style that preserves line breaks, such as `WhiteSpace::Pre` or
+`WhiteSpace::PreWrap`.
+
+Use `on_text_input_action` on a bound editor to offer an action on the Android
+software keyboard. Supported actions are `Done`, `Go`, `Search`, `Send`, `Next`,
+and `Previous`. The callback can change focus with `Context::focus` and reads
+the value after any active composition has been committed. An explicit action
+asks Android to place that action on its keyboard. Physical Enter follows the
+regular keyboard API.
+
+```rust
+use solor::text::{TextInputAction, TextInputState};
+let query = cx.signal(TextInputState::default());
+let submitted = cx.signal(String::new());
+div().text_input(query)
+    .on_text_input_action(TextInputAction::Search, move |cx| {
+        let value = cx.read(query)?.text().to_owned();
+        cx.set(submitted, value)
+    })
+    .child(text(query))
+```
 
 ## High-frequency updates
 

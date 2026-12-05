@@ -1,6 +1,61 @@
 use super::{Preedit, TextInputState};
-use crate::{Instance, Signal, Ui, ViewId, state::Runtime};
+use crate::{Context, Instance, Signal, Ui, ViewId, pointer::Handlers, state::Runtime};
 use anyhow::Result;
+
+/// A keyboard layout hint for the platform's input method.
+///
+/// Solor accepts the same edits for every purpose. The system keyboard decides
+/// which keys it provides.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TextInputPurpose {
+    /// General text entry.
+    #[default]
+    Text,
+    /// An email address.
+    Email,
+    /// A web address.
+    Url,
+    /// A telephone number.
+    Phone,
+    /// A numeric value.
+    Number {
+        /// Requests a decimal separator key.
+        decimal: bool,
+        /// Requests a sign key.
+        signed: bool,
+    },
+}
+
+/// An action offered by the focused editor to the system keyboard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextInputAction {
+    /// Completes editing the field.
+    Done,
+    /// Opens a destination using the entered text.
+    Go,
+    /// Searches for the entered text.
+    Search,
+    /// Sends the entered text.
+    Send,
+    /// Advances to a field selected by the application.
+    Next,
+    /// Returns to a field selected by the application.
+    Previous,
+}
+
+type TextInputActionCallback = Box<dyn Fn(&mut Context<'_>) -> Result<()>>;
+
+pub(crate) struct TextInputActionHandler {
+    pub(crate) action: TextInputAction,
+    pub(crate) callback: TextInputActionCallback,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TextInputBinding {
+    pub(crate) state: Signal<TextInputState>,
+    pub(crate) purpose: TextInputPurpose,
+    pub(crate) multiline: bool,
+}
 
 /// Text edits delivered by the host to a view's focused input.
 #[derive(Debug)]
@@ -19,12 +74,31 @@ pub enum TextInputEvent {
 }
 
 impl Instance {
-    pub(crate) fn text_input_signal(&self) -> Option<Signal<TextInputState>> {
-        self.bodies
+    fn focused_text_input_handlers(&self) -> Option<&Handlers> {
+        let handlers = self
+            .bodies
             .get(&self.effective_focus()?)?
             .handlers
-            .as_ref()?
-            .text_input
+            .as_deref()?;
+        handlers.text_input?;
+        Some(handlers)
+    }
+
+    pub(crate) fn text_input_binding(&self) -> Option<TextInputBinding> {
+        self.focused_text_input_handlers()?.text_input
+    }
+
+    pub(crate) fn text_input_action(&self) -> Option<TextInputAction> {
+        Some(
+            self.focused_text_input_handlers()?
+                .text_input_action
+                .as_ref()?
+                .action,
+        )
+    }
+
+    pub(crate) fn text_input_signal(&self) -> Option<Signal<TextInputState>> {
+        self.text_input_binding().map(|input| input.state)
     }
 
     pub(crate) fn cancel_focused_preedit(&self, state: &mut Runtime<()>) {
@@ -39,12 +113,53 @@ impl Instance {
 }
 
 impl Ui {
+    pub(crate) fn edit_text_input(
+        &mut self,
+        view: ViewId,
+        session: u64,
+        edit: impl FnOnce(&mut TextInputState) -> Result<bool>,
+    ) -> Result<bool> {
+        let (instance, state) = self.instance_and_state(view)?;
+        let Some(input) = instance.text_input_signal() else {
+            return Ok(false);
+        };
+        if instance.focus_generation.get() != session {
+            return Ok(false);
+        }
+        state.update_in_place(input, edit)?
+    }
+
     /// Identifies the uninterrupted focus session of the view's current text editor.
     pub fn text_input_session(&self, view: ViewId) -> Result<Option<u64>> {
         let instance = self.instance(view)?;
         Ok(instance
             .text_input_signal()
             .map(|_| instance.focus_generation.get()))
+    }
+
+    /// Returns the focused editor's keyboard hint, if the view has one.
+    pub fn text_input_purpose(&self, view: ViewId) -> Result<Option<TextInputPurpose>> {
+        Ok(self
+            .instance(view)?
+            .text_input_binding()
+            .map(|input| input.purpose))
+    }
+
+    /// Returns whether the focused editor requests multiline text entry.
+    pub fn text_input_multiline(&self, view: ViewId) -> Result<bool> {
+        Ok(self
+            .instance(view)?
+            .text_input_binding()
+            .is_some_and(|input| input.multiline))
+    }
+
+    /// Returns the software keyboard action of the matching focus session.
+    pub fn text_input_action(&self, view: ViewId, session: u64) -> Result<Option<TextInputAction>> {
+        let instance = self.instance(view)?;
+        if instance.focus_generation.get() != session {
+            return Ok(None);
+        }
+        Ok(instance.text_input_action())
     }
 
     /// Borrows the current editing state for a synchronous host query.

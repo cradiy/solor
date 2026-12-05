@@ -60,7 +60,8 @@ source reader, and then deletes the source. `TransferError` records which stage
 failed and whether a destination may remain. A failed source deletion leaves the
 completed destination available. Use `rename` for a same-directory native rename
 that refuses existing targets. It returns the new handle. `delete` removes a
-file permanently. `trash` uses the system trash on Linux, macOS and Windows.
+file permanently. `trash` uses the system trash on Linux, macOS and Windows,
+and the document provider's trash on supported Android devices.
 Use the corresponding capability queries and handle errors from the operation.
 
 ## Directories and bookmarks
@@ -116,6 +117,14 @@ Restore from a user action so the browser can request permission when needed.
 Clearing site data discards stored handles. `release_file` removes the browser
 bookmark record without deleting the file or closing open handles.
 
+On Android, `persist` retains the selected document's access mode when the
+picker offers a persistent grant. Save the bookmark in app data or config
+and restore it with `FileSystem::current(app_id)?.restore_file(&bookmark)`.
+Restoring requires the corresponding grants and a document that the provider
+can still open. Existing read-only bookmarks still restore as read-only.
+Releasing a bookmark releases its persistent permission modes for that URI
+without deleting the file. Bookmarks for the same URI share those grants.
+
 ## Workers and cancellation
 
 Native calls use the same process-wide queue as
@@ -132,6 +141,7 @@ Dropping a session schedules cleanup independently of ordinary queue admission.
 | --- | --- |
 | Linux, macOS, Windows | Native file and directory handles, all write modes, system locations, no-clobber rename and system trash |
 | Browser | Origin-private app storage, read-only imports, writable file and directory selection, and file bookmarks where available |
+| Android | App-private data, config, and cache, read-only imports, writable document, save and directory selection, and persistent bookmarks where offered |
 
 On the browser, poll the picker during user activation. Handles and readers keep
 the object URL for imported files alive. File operations use the creating
@@ -139,12 +149,20 @@ browser thread. Keep an origin-private file's relative path to reopen it.
 Private storage handles expose no native paths, object URLs, or persistent grants.
 
 `solor-platform` provides `pick_file`, `pick_files`, and `pick_directory`
-for Linux, macOS, and the browser. Use `read_dir` to list a selected directory
+for Linux, macOS, Android, and the browser. Use `read_dir` to list a selected directory
 and `open_file` to read a file by its relative path. The browser supports
 read-only directory handles, including empty subdirectories, through
 `showDirectoryPicker`. When that API is unavailable, the browser file input
 supplies a snapshot of files with relative paths. Empty subdirectories are
 omitted from that snapshot. Browser handles have no native path.
+
+On Android, call `pick_directory` on the UI thread to select a read-only
+document tree. Use `LocationHandle::persist` to retain access to the tree
+when the picker offers a persistent grant, and `FileSystem::restore_location`
+or `release_location` to restore or release it. Child handles share access
+through the tree. Paths are relative to the selected directory and use
+the provider's display names. Lookup reports an error if siblings share
+the requested name. Android controls which directories the picker can offer.
 
 Use `pick_file_for_edit` when saving changes to the original file.
 
@@ -156,7 +174,12 @@ let options = FilePickerOptions::files().filter("Text files", ["txt", "md"]);
 if let Some(file) = pick_file_for_edit(options).await? {
     let contents = file.read().await?;
     let edited = edit_document(contents)?;
-    let mut writer = file.open_write(WriteOptions::atomic_replace()).await?;
+    let mode = if file.can_write_atomically() {
+        WriteOptions::atomic_replace()
+    } else {
+        WriteOptions::truncate()
+    };
+    let mut writer = file.open_write(mode).await?;
     writer.write_all(&edited).await?;
     writer.close().await?;
 }
@@ -168,6 +191,13 @@ returns `ErrorKind::PermissionDenied`, and browsers without writable selection
 return `ErrorKind::Unsupported`. Directory selection and file imports use their
 own picker calls.
 
+On Android, call `pick_file_for_edit` on the UI thread. The selected document
+must grant write access and advertise content writing. Cancelling returns
+`None`. A document without write access returns `ErrorKind::PermissionDenied`.
+Writing replaces the contents in place with `WriteOptions::truncate()`.
+An interrupted write can leave partial contents. Use `pick_save_file` to
+write a separate copy if you need to preserve the original.
+
 Each read of an editable browser file takes a fresh snapshot. Writes publish
 on `close`. Browser support for exclusive writers enables append and rejects a
 competing writer with `ErrorKind::WouldBlock`. Append returns
@@ -175,16 +205,40 @@ competing writer with `ErrorKind::WouldBlock`. Append returns
 are unavailable. The handle gives access to the file's contents.
 
 Use `pick_directory_for_edit(FilePickerOptions::folders())` to select a
-directory with read/write access. Its `LocationHandle` supports listing,
-creating subdirectories and files, opening files for editing, and deleting
-files through their handles. `create_file` refuses to replace an existing
-entry. The browser must support writable directory selection and Web Locks.
+directory with read/write access. On Web the browser must support writable
+directory selection and Web Locks. Files can be deleted through their handles.
+
+Android requires a read/write tree grant. Use `create_dir` to create missing
+directories, `create_file` to create a new document, and `open_file` to look
+up an existing one. `create_file` refuses to replace an existing entry.
+Providers can choose a different display name for a new file. A child file
+must support content writes before `WriteOptions::truncate()` can be used.
+Persist the directory handle to keep both grants when offered, then restore
+the directory and reopen child files by relative path.
+
+On Android, `FileHandle::can_rename` and `can_delete` check the document
+provider's capabilities for a file with a write grant. These operations
+are independent of content writing. Use the handle returned by `rename`,
+since the provider can change both the name and the URI. If the URI changes,
+replace any stored file bookmark by persisting the returned handle when the
+new grant can be retained. `delete` permanently removes the document.
+
+Android document trash requires Android 17 (API 37) on the device. `can_trash`
+checks whether the provider advertises trash support for the selected writable
+document. `trash` moves it to the provider's trash. When the system or provider
+lacks support, `can_trash` returns `false` and `trash` returns `ErrorKind::Unsupported`.
 
 Use `pick_save_file("report.txt")` to choose a destination for Save As.
 It returns a reusable `FileHandle`, or `None` if the picker is cancelled.
 Open a writer and close it to publish the contents. The browser picker can
 create or truncate the destination during selection, so prepare the data
 before invoking it. Browsers without a save picker return `ErrorKind::Unsupported`.
+
+On Android, call `pick_save_file` on the UI thread to create a new document
+with the system picker. Android may adjust the file name to avoid a duplicate.
+Write with `FileHandle::write` or open a stream with `WriteOptions::truncate()`.
+Interrupting a write may leave an empty or partial document. If persistent
+read and write grants are offered, `persist` retains both for the bookmark.
 
 Gallery lists files in a selected folder recursively and preserves their
 relative paths in the exported list. The summary reads the first selected
@@ -194,6 +248,9 @@ Use `solor_platform::export_file("report.txt", bytes).await` with an owned
 `Vec<u8>` and a suggested file name. The desktop save dialog chooses the
 destination. `true` means the file has been saved by atomic replacement and
 `false` means the dialog was cancelled.
+
+On Android, `export_file` writes to the newly created document and returns
+`true` after closing the provider stream. Picker cancellation returns `false`.
 
 On Web, poll the future with the bytes ready during user activation. `true`
 means a browser download was requested. The browser controls the destination,

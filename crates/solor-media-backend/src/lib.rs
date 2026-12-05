@@ -1,6 +1,10 @@
 //! System media playback backends.
 #[cfg(any(
-    all(feature = "audio", not(target_family = "wasm")),
+    all(
+        feature = "audio",
+        not(target_family = "wasm"),
+        not(target_os = "android")
+    ),
     all(
         any(feature = "audio", feature = "video"),
         target_arch = "wasm32",
@@ -11,7 +15,11 @@
 const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(any(
-    all(feature = "audio", not(target_family = "wasm")),
+    all(
+        feature = "audio",
+        not(target_family = "wasm"),
+        not(target_os = "android")
+    ),
     all(
         any(feature = "audio", feature = "video"),
         target_arch = "wasm32",
@@ -28,10 +36,21 @@ mod audio_metadata;
 ))]
 mod browser_metadata;
 
-#[cfg(all(feature = "audio", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "audio",
+    not(target_family = "wasm"),
+    not(target_os = "android")
+))]
 mod audio;
-#[cfg(all(feature = "audio", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "audio",
+    not(target_family = "wasm"),
+    not(target_os = "android")
+))]
 pub use audio::SystemAudioBackend;
+
+#[cfg(all(feature = "audio", target_os = "android"))]
+pub use solor_android::SystemAudioBackend;
 
 #[cfg(all(feature = "audio", target_arch = "wasm32", target_os = "unknown"))]
 mod browser_audio;
@@ -45,15 +64,21 @@ pub mod network;
 mod browser_video;
 #[cfg(all(feature = "video", target_os = "linux"))]
 mod video;
+#[cfg(all(feature = "video", target_os = "android"))]
+pub use solor_android::SystemVideoBackend;
 /// Video playback through GStreamer on Linux or the browser's media element on Web.
-#[cfg(feature = "video")]
+#[cfg(all(feature = "video", not(target_os = "android")))]
 #[derive(Default)]
 pub struct SystemVideoBackend {
     #[cfg(target_os = "linux")]
     subtitle_cues: bool,
 }
 
-#[cfg(all(feature = "video", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "video",
+    not(target_family = "wasm"),
+    not(target_os = "android")
+))]
 impl SystemVideoBackend {
     /// Delivers embedded text as timed cues for application rendering. The default
     /// backend composites subtitles directly into its video frames.
@@ -68,7 +93,7 @@ impl SystemVideoBackend {
 #[cfg(all(
     feature = "video",
     not(target_family = "wasm"),
-    not(target_os = "linux")
+    not(any(target_os = "linux", target_os = "android"))
 ))]
 impl solor_media_core::VideoBackend for SystemVideoBackend {
     fn open(

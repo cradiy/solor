@@ -34,6 +34,9 @@ pub trait AudioSession {
     /// Continuous position sampling uses `timeline` instead.
     fn observe_timeline(&mut self, _notify: Box<dyn Fn(PlaybackTimeline) + Send + Sync>) {}
 
+    /// Reports the actual position after an asynchronously completed seek.
+    fn observe_seek_completion(&mut self, _notify: Box<dyn Fn(PlaybackTimeline) + Send + Sync>) {}
+
     /// Positive playback speeds supported by this opening, including normal speed.
     fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
         1.0..=1.0

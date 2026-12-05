@@ -217,6 +217,12 @@ pub trait PlatformLocations: Send + Sync {
     fn location(&self, kind: SystemLocation) -> LocalBoxFuture<'static, Result<LocationHandle>>;
 }
 
+#[cfg(target_os = "android")]
+type AndroidLocations = dyn Fn(&str) -> FileSystem + Send + Sync;
+
+#[cfg(target_os = "android")]
+static ANDROID_LOCATIONS: std::sync::OnceLock<Box<AndroidLocations>> = std::sync::OnceLock::new();
+
 /// Access to system storage locations and provider bookmarks.
 #[derive(Clone)]
 pub struct FileSystem(Arc<dyn PlatformLocations>);
@@ -266,10 +272,28 @@ impl FileSystem {
             validate_app_id(app_id)?;
             Ok(crate::web::app_storage(app_id))
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(target_os = "android")]
+        {
+            validate_app_id(app_id)?;
+            let factory = ANDROID_LOCATIONS
+                .get()
+                .ok_or_else(|| unsupported("Android application storage host unavailable"))?;
+            Ok(factory(app_id))
+        }
+        #[cfg(not(any(
+            target_os = "android",
+            all(target_arch = "wasm32", target_os = "unknown")
+        )))]
         {
             Self::desktop(app_id, IoExecutor::default())
         }
+    }
+
+    /// Connects the native Android host before the application entry runs.
+    #[cfg(target_os = "android")]
+    #[doc(hidden)]
+    pub fn install_android_locations(factory: impl Fn(&str) -> Self + Send + Sync + 'static) {
+        let _ = ANDROID_LOCATIONS.set(Box::new(factory));
     }
 
     /// Desktop directory discovery through `dirs`; `app_id` is a stable directory component.

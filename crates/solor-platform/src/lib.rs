@@ -1,12 +1,43 @@
 //! Selects the window system and rendering backend for mounted Solor views.
 use anyhow::Result;
-use solor::{Assets, Render, Ui};
+use solor::{Assets, Render, Ui, platform::WindowSubscription};
 use solor_io::{FileHandle, LocationHandle};
 
+mod audio_outputs;
 mod file_export;
 mod logging;
+mod resources;
+mod sharing;
+
+pub use audio_outputs::{
+    AudioOutputUpdates, authorize_audio_outputs, observe_audio_outputs, request_audio_output,
+};
 pub use file_export::{export_file, pick_save_file};
 pub use logging::init_logging;
+pub use resources::{observe_memory_trim, observe_thermal_state, thermal_state};
+pub use sharing::{
+    IncomingShares, ReceivedShare, ShareOptions, incoming_shares, open_file_with_system, share,
+};
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+pub use solor_android as __android;
+pub use solor_macros::main;
+
+/// Bluetooth LE scanning and GATT connections.
+#[cfg(all(target_os = "android", feature = "bluetooth-le"))]
+pub use solor_android::bluetooth;
+
+/// USB host devices and connections.
+#[cfg(all(target_os = "android", feature = "usb-host"))]
+pub use solor_android::usb;
+
+/// Access to application-owned Android APIs and callbacks.
+#[cfg(target_os = "android")]
+pub mod android {
+    pub use solor_android::{
+        PermissionStatus, jni, permission_status, request_permissions, with_activity,
+    };
+}
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -17,8 +48,9 @@ pub use logging::init_logging;
 mod system;
 
 pub use solor::platform::{
-    FileFilter, FilePickerOptions, GpuMemoryPolicy, PendingContentSize, Renderer, SurfaceRect,
-    WindowBackground, WindowHandle, WindowOptions, WindowState,
+    AppLifecycle, AudioOutput, AudioOutputKind, AudioOutputState, FileFilter, FilePickerOptions,
+    GpuMemoryPolicy, HapticFeedback, MemoryTrimLevel, PendingContentSize, Renderer, SurfaceRect,
+    ThermalState, WindowBackground, WindowHandle, WindowOptions, WindowState,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
@@ -57,8 +89,41 @@ pub fn run_window(options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Resu
     current_platform()?.run_window(options, ui, root)
 }
 
-/// Opens an absolute HTTP or HTTPS URL in the default browser on desktop or
-/// in a new tab on Web. On Web, first poll this future during user activation.
+/// Reads the application's current foreground or background state on the UI thread.
+///
+/// Android reports the state of the Solor Activity. Other hosts return an
+/// unsupported error.
+pub fn app_lifecycle() -> Result<AppLifecycle> {
+    #[cfg(target_os = "android")]
+    {
+        solor_android::app_lifecycle()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+}
+
+/// Receives subsequent application foreground and background transitions.
+///
+/// The callback runs on the UI thread, including when drawing has stopped.
+/// Keep the subscription for as long as the callback is needed.
+pub fn observe_app_lifecycle(
+    listener: impl FnMut(AppLifecycle) + 'static,
+) -> Result<WindowSubscription> {
+    #[cfg(target_os = "android")]
+    {
+        solor_android::observe_app_lifecycle(listener)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        drop(listener);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+}
+
+/// Opens an absolute HTTP or HTTPS URL with the system handler on desktop and
+/// Android, or in a new tab on Web. On Web, first poll during user activation.
 /// Returns an error if the platform rejects the request.
 pub async fn open_url(url: &str) -> Result<()> {
     use std::io::{Error, ErrorKind};
@@ -68,6 +133,47 @@ pub async fn open_url(url: &str) -> Result<()> {
         return Err(Error::new(ErrorKind::InvalidInput, "expected an HTTP or HTTPS URL").into());
     }
     system::open_url(url.as_str()).await
+}
+
+/// Reads URLs delivered by the system to the current application window.
+pub struct UrlRequests {
+    #[cfg(target_os = "android")]
+    inner: solor_android::UrlRequests,
+    #[cfg(not(target_os = "android"))]
+    _unavailable: std::convert::Infallible,
+}
+
+impl UrlRequests {
+    /// Waits for the next URL in delivery order. Returns `None` when the window closes.
+    pub async fn next(&mut self) -> Option<String> {
+        #[cfg(target_os = "android")]
+        {
+            self.inner.next().await
+        }
+        #[cfg(not(target_os = "android"))]
+        match self._unavailable {}
+    }
+}
+
+/// Opens the URL request reader from a UI task. One reader may be active per window.
+///
+/// Android delivers deep links through this reader. Other platforms return an
+/// unsupported error.
+pub fn open_url_requests() -> Result<UrlRequests> {
+    #[cfg(target_os = "android")]
+    {
+        Ok(UrlRequests {
+            inner: solor_android::open_url_requests()?,
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "URL open requests are unavailable on this platform",
+        )
+        .into())
+    }
 }
 
 /// Opens the system file picker from a UI task. Cancelling returns `None`.
@@ -89,6 +195,8 @@ pub async fn pick_file(options: FilePickerOptions) -> Result<Option<FileHandle>>
 ///
 /// On Web, first poll during user activation. The browser must support
 /// writable file selection and grant write access. A later save can still fail.
+/// On Android, poll on the UI thread. The selected document needs a write
+/// grant and provider support for in-place writes.
 pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<FileHandle>> {
     anyhow::ensure!(!options.directories, "editing requires a file picker");
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -101,7 +209,14 @@ pub async fn pick_file_for_edit(options: FilePickerOptions) -> Result<Option<Fil
             .collect::<Vec<_>>();
         solor_io::web::pick_file_for_edit(&filters).await
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        solor_android::pick_file_for_edit(options).await
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         pick_file(options).await
     }
@@ -129,7 +244,14 @@ async fn select_file_handles(
             .join(",");
         solor_io::web::pick_files(multiple, &accept).await
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        solor_android::pick_files(options, multiple).await
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         Ok(system::select_files(options, multiple)
             .await?
@@ -141,6 +263,7 @@ async fn select_file_handles(
 
 /// Chooses one directory. Cancelling returns `None`.
 /// On Web, first poll during user activation. The handle is read-only.
+/// On Android, poll on the UI thread to select a read-only document tree.
 pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<LocationHandle>> {
     options.directories = true;
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -148,7 +271,14 @@ pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<Loc
         options.validate()?;
         solor_io::web::pick_directory().await
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        solor_android::pick_directory(options, false).await
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         Ok(pick_path(options)
             .await?
@@ -160,6 +290,7 @@ pub async fn pick_directory(mut options: FilePickerOptions) -> Result<Option<Loc
 ///
 /// On Web, first poll during user activation and grant read/write access in the
 /// browser picker. A subsequent operation can still fail if permission changes.
+/// On Android, poll on the UI thread. The document tree needs a write grant.
 pub async fn pick_directory_for_edit(
     mut options: FilePickerOptions,
 ) -> Result<Option<LocationHandle>> {
@@ -169,7 +300,14 @@ pub async fn pick_directory_for_edit(
         options.validate()?;
         solor_io::web::pick_directory_for_edit().await
     }
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[cfg(target_os = "android")]
+    {
+        solor_android::pick_directory(options, true).await
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         pick_directory(options).await
     }
@@ -432,7 +570,22 @@ impl SystemPlatform {
             )
             .map_err(|error| anyhow::anyhow!("mounting the browser view: {error:?}"))
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        #[cfg(target_os = "android")]
+        {
+            anyhow::ensure!(
+                options.parent.is_none() && !options.modal,
+                "Android windows cannot have a native parent or be modal"
+            );
+            anyhow::ensure!(
+                options.renderer.unwrap_or(self.renderer) == Renderer::Cpu,
+                "the Android host currently supports the CPU renderer"
+            );
+            solor_android::run_window(options, configured_ui(ui, &self.assets), root)
+        }
+        #[cfg(not(any(
+            target_os = "android",
+            all(target_arch = "wasm32", target_os = "unknown")
+        )))]
         {
             self.run(|app| app.open_window_with(options, ui, root).map(drop))
         }

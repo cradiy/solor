@@ -2,7 +2,7 @@
 
 use solor::{
     Ui, component, div,
-    platform::{PlatformWindow, WindowHandle, WindowSubscription},
+    platform::{HapticFeedback, PlatformWindow, WindowHandle, WindowSubscription},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -17,6 +17,8 @@ type RouteListener = Box<dyn FnMut()>;
 struct TestWindow {
     open: Cell<bool>,
     title: RefCell<String>,
+    haptics_enabled: Cell<bool>,
+    haptic_request: Cell<Option<HapticFeedback>>,
     route: RefCell<Option<String>>,
     route_listener: Rc<RefCell<Option<RouteListener>>>,
 }
@@ -49,6 +51,11 @@ impl PlatformWindow for TestWindow {
         Ok(())
     }
 
+    fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
+        self.haptic_request.set(Some(feedback));
+        self.haptics_enabled.get()
+    }
+
     fn current_route(&self) -> io::Result<Option<String>> {
         Ok(self.route.borrow().clone())
     }
@@ -71,6 +78,22 @@ impl PlatformWindow for TestWindow {
     fn close(&self) {
         self.open.set(false);
     }
+}
+
+#[test]
+fn haptics_preserve_host_rejection_and_stop_when_the_window_closes() {
+    let (window, handle) = TestWindow::opened();
+
+    assert!(!handle.perform_haptic_feedback(HapticFeedback::Confirm));
+    assert_eq!(window.haptic_request.get(), Some(HapticFeedback::Confirm));
+
+    window.haptics_enabled.set(true);
+    assert!(handle.perform_haptic_feedback(HapticFeedback::Selection));
+    assert_eq!(window.haptic_request.get(), Some(HapticFeedback::Selection));
+
+    handle.close();
+    assert!(!handle.perform_haptic_feedback(HapticFeedback::Reject));
+    assert_eq!(window.haptic_request.get(), Some(HapticFeedback::Selection));
 }
 
 #[test]

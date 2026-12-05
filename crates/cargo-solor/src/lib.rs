@@ -1,5 +1,6 @@
 //! Command-line tools for Solor applications.
 
+mod android;
 mod server;
 mod toolchain;
 mod web;
@@ -29,6 +30,14 @@ enum Action {
     Build(Build),
     /// Diagnose the tools required by an application (defaults to Web).
     Doctor(Doctor),
+    /// List Android devices or start an Android Virtual Device.
+    Android(Android),
+}
+
+#[derive(Args)]
+struct Android {
+    #[command(subcommand)]
+    action: android::Action,
 }
 
 #[derive(Args)]
@@ -37,12 +46,26 @@ struct Run {
     platform: Option<Platform>,
     #[command(flatten)]
     build: BuildOptions,
+    #[command(flatten)]
+    android: AndroidAppOptions,
     /// Preferred Web port (default 8000). Uses a free port if occupied.
     #[arg(long, value_name = "PORT")]
     port: Option<u16>,
     /// Serve the Web application without opening the default browser.
     #[arg(long)]
     no_open: bool,
+    /// Use this connected Android device by ADB serial.
+    #[arg(long, conflicts_with = "avd")]
+    device: Option<String>,
+    /// Start or reuse this Android Virtual Device.
+    #[arg(long)]
+    avd: Option<String>,
+    /// Start an Android Virtual Device without a window.
+    #[arg(long, conflicts_with = "device")]
+    headless: bool,
+    /// Follow logcat for the launched Android activity's process.
+    #[arg(long)]
+    log: bool,
 }
 
 #[derive(Args)]
@@ -55,6 +78,64 @@ struct Build {
 enum BuildPlatform {
     /// Export a static Web site using the release profile by default.
     Web(WebBuild),
+    /// Build an Android APK or App Bundle without connecting a device.
+    Android(AndroidBuild),
+}
+
+#[derive(Args)]
+struct AndroidBuild {
+    #[command(flatten)]
+    options: BuildOptions,
+    /// Android ABIs to package (defaults to the host ABI for debug, both for release).
+    #[arg(long, value_enum, value_delimiter = ',')]
+    abi: Vec<android::Abi>,
+    /// Output format. App Bundles require --release.
+    #[arg(long, value_enum, default_value = "apk")]
+    format: android::Format,
+    #[command(flatten)]
+    app: AndroidAppOptions,
+    /// Keystore for signing a release artifact.
+    #[arg(long, value_name = "PATH", requires_all = ["key_alias", "release"])]
+    keystore: Option<PathBuf>,
+    /// Signing key alias in the release keystore.
+    #[arg(long, requires = "keystore")]
+    key_alias: Option<String>,
+    /// Destination directory for the built artifact.
+    #[arg(long, value_name = "PATH")]
+    out_dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct AndroidAppOptions {
+    /// Override the Android application ID declared in the selected package's Cargo.toml.
+    #[arg(long)]
+    application_id: Option<String>,
+    /// Android version code (defaults to 1).
+    #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
+    version_code: Option<i32>,
+    /// Android launcher label (defaults to the Cargo target name).
+    #[arg(long)]
+    app_name: Option<String>,
+    /// Minimum Android API level (defaults to 26).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    min_sdk: Option<u32>,
+    /// Target Android API level (defaults to 36).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    target_sdk: Option<u32>,
+    /// Compile SDK, for example 36.1 (defaults to a compatible installed SDK).
+    #[arg(long)]
+    compile_sdk: Option<android::SdkVersion>,
+}
+
+impl AndroidAppOptions {
+    fn is_specified(&self) -> bool {
+        self.application_id.is_some()
+            || self.version_code.is_some()
+            || self.app_name.is_some()
+            || self.min_sdk.is_some()
+            || self.target_sdk.is_some()
+            || self.compile_sdk.is_some()
+    }
 }
 
 #[derive(Args)]
@@ -96,12 +177,22 @@ enum WebRenderer {
 #[derive(Args)]
 struct Doctor {
     #[arg(value_enum, default_value = "web")]
-    platform: Platform,
+    platform: DoctorPlatform,
     #[command(flatten)]
     project: Project,
     /// Path to the wasm-bindgen executable to check.
     #[arg(long, value_name = "PATH")]
     wasm_bindgen: Option<PathBuf>,
+    /// Android ABIs to check (defaults to the host ABI).
+    #[arg(long, value_enum, value_delimiter = ',')]
+    abi: Vec<android::Abi>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DoctorPlatform {
+    Web,
+    Desktop,
+    Android,
 }
 
 #[derive(Args, Clone)]
@@ -182,6 +273,7 @@ impl BuildOptions {
 enum Platform {
     Web,
     Desktop,
+    Android,
 }
 
 impl Platform {
@@ -189,6 +281,7 @@ impl Platform {
         match self {
             Self::Web => "Web",
             Self::Desktop => "Desktop",
+            Self::Android => "Android",
         }
     }
 }
@@ -224,25 +317,41 @@ pub fn run_cli() -> Result<()> {
         Action::Build(Build {
             platform: BuildPlatform::Web(options),
         }) => build_web(options),
+        Action::Build(Build {
+            platform: BuildPlatform::Android(options),
+        }) => build_android(options),
         Action::Doctor(options) => doctor(options),
+        Action::Android(options) => android::run(options.action),
     }
 }
 
 fn run(options: Run) -> Result<()> {
-    let platform = match (options.platform, options.build.renderer) {
-        (Some(Platform::Desktop), Some(_)) => bail!("--renderer requires the Web platform"),
-        (None, Some(_)) => Some(Platform::Web),
-        (platform, _) => platform,
-    };
-    let platform = if options.build.split_pages {
-        ensure!(
-            platform != Some(Platform::Desktop),
-            "--split-pages requires the Web platform"
-        );
+    let android_flags = options.device.is_some()
+        || options.avd.is_some()
+        || options.headless
+        || options.log
+        || options.android.is_specified();
+    let web_flags = options.build.renderer.is_some()
+        || options.build.split_pages
+        || options.port.is_some()
+        || options.no_open
+        || options.build.wasm_bindgen.is_some();
+    ensure!(
+        !(android_flags && web_flags),
+        "Android flags cannot be combined with Web flags"
+    );
+    let implied = if android_flags {
+        Some(Platform::Android)
+    } else if web_flags {
         Some(Platform::Web)
     } else {
-        platform
+        None
     };
+    ensure!(
+        !matches!((implied, options.platform), (Some(implied), Some(platform)) if implied != platform),
+        "the chosen platform does not support the specified platform options"
+    );
+    let platform = options.platform.or(implied);
     let metadata = options
         .build
         .project
@@ -258,14 +367,15 @@ fn run(options: Run) -> Result<()> {
             choice.target,
             metadata.target_directory.as_std_path(),
         ),
+        Platform::Android => android::run_app(&options, choice, &metadata),
         Platform::Desktop => {
-            ensure!(
-                options.port.is_none() && !options.no_open && options.build.wasm_bindgen.is_none(),
-                "browser flags require the Web platform"
-            );
-            let status = options
-                .build
-                .cargo("run", choice.package)
+            let mut command = options.build.cargo("run", choice.package);
+            if let Some(id) = configured_application_id(choice.package)? {
+                command.env("SOLOR_APPLICATION_ID", id);
+            } else {
+                command.env_remove("SOLOR_APPLICATION_ID");
+            }
+            let status = command
                 .args(cargo_target_args(choice.target))
                 .status()
                 .context("running desktop application")?;
@@ -273,6 +383,23 @@ fn run(options: Run) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn configured_application_id(package: &Package) -> Result<Option<&str>> {
+    package
+        .metadata
+        .pointer("/solor/application-id")
+        .map(|value| {
+            let id = value
+                .as_str()
+                .context("application-id under [package.metadata.solor] must be a string")?;
+            ensure!(
+                !id.trim().is_empty() && !id.contains('\0'),
+                "application-id under [package.metadata.solor] must be nonempty and contain no null bytes"
+            );
+            Ok(id)
+        })
+        .transpose()
 }
 
 fn build_web(mut options: WebBuild) -> Result<()> {
@@ -305,6 +432,30 @@ fn build_web(mut options: WebBuild) -> Result<()> {
     Ok(())
 }
 
+fn build_android(options: AndroidBuild) -> Result<()> {
+    anyhow::ensure!(
+        options.options.renderer.is_none()
+            && options.options.wasm_bindgen.is_none()
+            && !options.options.split_pages,
+        "Android builds do not accept Web options"
+    );
+    ensure!(
+        options.format != android::Format::Aab || options.options.release,
+        "Android App Bundles require --release"
+    );
+    let metadata = options
+        .options
+        .project
+        .metadata(None)
+        .env_remove(android::STORE_PASSWORD)
+        .env_remove(android::KEY_PASSWORD)
+        .no_deps()
+        .exec()
+        .context("reading Cargo workspace")?;
+    let choice = select(&metadata, &options.options.project, Some(Platform::Android))?;
+    android::export_app(&options, choice, &metadata)
+}
+
 fn select<'a>(
     metadata: &'a Metadata,
     project: &Project,
@@ -324,17 +475,23 @@ fn select<'a>(
 }
 
 fn doctor(options: Doctor) -> Result<()> {
+    let platform = match options.platform {
+        DoctorPlatform::Web => Platform::Web,
+        DoctorPlatform::Desktop => Platform::Desktop,
+        DoctorPlatform::Android => return android::doctor(&options.abi),
+    };
+    ensure!(options.abi.is_empty(), "--abi requires doctor android");
     let metadata = options
         .project
         .metadata(None)
         .no_deps()
         .exec()
         .context("reading Cargo workspace")?;
-    let choices = discover(&metadata, &options.project, Some(options.platform));
+    let choices = discover(&metadata, &options.project, Some(platform));
     ensure!(
         !choices.is_empty(),
         "no {} Solor target for this project and host",
-        options.platform.label()
+        platform.label()
     );
     let mut checked = std::collections::HashSet::new();
     let mut ready = true;
@@ -405,7 +562,14 @@ fn discover<'a>(
                         "solor" | "solor-platform" | "solor-linux" | "solor-macos"
                     )
                 });
-            for (platform, available) in [(Platform::Web, web), (Platform::Desktop, desktop)] {
+            let android = dependencies
+                .clone()
+                .any(|dependency| dependency.name.as_str() == "solor-platform");
+            for (platform, available) in [
+                (Platform::Web, web),
+                (Platform::Desktop, desktop),
+                (Platform::Android, android),
+            ] {
                 if available && selected.is_none_or(|selected| selected == platform) {
                     choices.push(Choice {
                         package,
@@ -419,7 +583,7 @@ fn discover<'a>(
     choices.sort_by_key(|choice| {
         (
             choice.package.name.as_str(),
-            choice.platform != Platform::Web,
+            choice.platform as u8,
             &choice.target.name,
         )
     });
@@ -476,19 +640,14 @@ fn cargo_target_args(target: &Target) -> [&str; 2] {
 }
 
 fn choose<'a>(choices: &[Choice<'a>]) -> Result<Choice<'a>> {
-    let web_count = choices
-        .iter()
-        .filter(|choice| choice.platform == Platform::Web)
-        .count();
-    let desktop_count = choices.len() - web_count;
     eprintln!("Select a Solor target");
     for (index, choice) in choices.iter().enumerate() {
         let number = index + 1;
         let label = choice.platform.label();
-        let count = match choice.platform {
-            Platform::Web => web_count,
-            Platform::Desktop => desktop_count,
-        };
+        let count = choices
+            .iter()
+            .filter(|candidate| candidate.platform == choice.platform)
+            .count();
         if count > 1 {
             eprintln!(
                 "  {number}. {label} ({} / {})",

@@ -50,7 +50,7 @@ pub(super) fn typography(
                 .rounded(px(8.))
                 .bg(rgb(0xf9fbea))
                 .overflow_hidden()
-                .text_input(input)
+                .multiline_text_input(input)
                 .selection_color(rgb(0xc5dd99))
                 .cursor_text()
                 .focus_indicator(crate::viewport_focus_indicator)

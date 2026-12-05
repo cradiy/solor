@@ -1,13 +1,16 @@
 //! Window lifecycle and input shared by platform implementations.
 mod file_picker;
+mod listeners;
 mod mounted;
 mod navigation;
 pub use file_picker::{FileFilter, FilePickerOptions};
+#[doc(hidden)]
+pub use listeners::WindowListeners;
 pub use mounted::{UiWindow, ViewRenderer};
 
 use crate::{
     Instant, Pixels,
-    layout::{Origin, Size},
+    layout::{Edges, Origin, Size},
     pointer::PointerInput,
     px,
     raster::{DeviceSize, RasterScale},
@@ -22,6 +25,21 @@ pub struct SurfaceRect {
     pub origin: Origin,
     /// Nonnegative width and height.
     pub size: Size,
+}
+
+/// The visible portion of a focused editor and its scrollable edges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextInputScrollBounds {
+    /// Visible editing bounds in logical window coordinates.
+    pub bounds: SurfaceRect,
+    /// The left edge clips part of the text.
+    pub left: bool,
+    /// The right edge clips part of the text.
+    pub right: bool,
+    /// The upper viewport edge clips part of the text.
+    pub above: bool,
+    /// The lower viewport edge clips part of the text.
+    pub below: bool,
 }
 
 impl SurfaceRect {
@@ -47,8 +65,184 @@ pub struct WindowState {
     pub active: bool,
     /// The compositor has maximized the window.
     pub maximized: bool,
-    /// The window occupies its output in fullscreen mode.
+    /// The host has entered fullscreen presentation for this window.
     pub fullscreen: bool,
+}
+
+/// The application's foreground or background state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppLifecycle {
+    /// The application is in the foreground, including when it lacks input focus.
+    Foreground,
+    /// The application is in the background.
+    Background,
+}
+
+/// A system request to release rebuildable allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryTrimLevel {
+    /// The application's UI is hidden. Release resources used only by the UI.
+    UiHidden,
+    /// The system may reclaim the background process. Reduce rebuildable caches.
+    Background,
+    /// The system reports memory pressure. Release unused allocations.
+    Moderate,
+    /// The system reports severe memory pressure. Release nonessential allocations promptly.
+    Critical,
+}
+
+/// The severity of the system's current thermal constraints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThermalState {
+    /// The system reports no thermal constraints.
+    Nominal,
+    /// The system reports light thermal constraints.
+    Fair,
+    /// The system reports moderate or severe thermal constraints.
+    Serious,
+    /// The system reports critical or higher thermal constraints.
+    Critical,
+}
+
+/// The hardware kind of a system audio output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioOutputKind {
+    /// A built-in speaker or earpiece.
+    BuiltIn,
+    /// A wired headset or headphones.
+    Headphones,
+    /// A Bluetooth audio output.
+    Bluetooth,
+    /// A USB audio output.
+    Usb,
+    /// An HDMI audio output.
+    Hdmi,
+    /// Another output exposed by the system.
+    Other,
+}
+
+/// A device that can receive system audio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioOutput {
+    /// Host-provided identifier valid while the route is available.
+    pub id: String,
+    /// The name displayed by the system.
+    pub name: String,
+    /// The kind of hardware receiving audio.
+    pub kind: AudioOutputKind,
+    /// Whether the host currently routes audio to this output.
+    pub selected: bool,
+}
+
+/// The system's current audio output routes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioOutputState {
+    /// Routes currently visible to this application.
+    pub outputs: Vec<AudioOutput>,
+    /// Whether the host needs Bluetooth authorization to expose all routes.
+    pub bluetooth_permission_required: bool,
+    /// The last failed transfer reported by the host, if any.
+    pub failed_output: Option<String>,
+}
+
+/// Host occlusion and avoidance measured from the window edges in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowInsets {
+    /// Space occupied by system chrome or display cutouts.
+    pub safe_area: Edges,
+    /// Space occupied by an on-screen keyboard that meets a window edge.
+    pub ime: Edges,
+    /// Space already excluded from the drawable viewport by the host.
+    pub consumed: Edges,
+}
+
+impl WindowInsets {
+    /// Additional space content should avoid inside the current viewport.
+    pub fn effective(self) -> Edges {
+        let Self {
+            safe_area,
+            ime,
+            consumed,
+        } = self;
+        Edges {
+            top: safe_area.top.max(ime.top).saturating_sub(consumed.top),
+            right: safe_area
+                .right
+                .max(ime.right)
+                .saturating_sub(consumed.right),
+            bottom: safe_area
+                .bottom
+                .max(ime.bottom)
+                .saturating_sub(consumed.bottom),
+            left: safe_area.left.max(ime.left).saturating_sub(consumed.left),
+        }
+    }
+}
+
+/// Determines which layer avoids system insets on hosts that support edge-to-edge layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InsetHandling {
+    /// Let the host keep the drawable viewport clear of system insets.
+    #[default]
+    Host,
+    /// Draw edge to edge and lay out content using [`WindowInsets`].
+    Application,
+}
+
+/// Foreground color of system bar icons and text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SystemBarStyle {
+    /// Follow the system light or dark appearance.
+    #[default]
+    Automatic,
+    /// Light foreground for a dark background.
+    Light,
+    /// Dark foreground for a light background.
+    Dark,
+}
+
+/// Foreground appearance of a window's status and navigation bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemBarAppearance {
+    /// Status bar text and icons.
+    pub status: SystemBarStyle,
+    /// Navigation buttons or gesture indicator.
+    pub navigation: SystemBarStyle,
+}
+
+/// Requested screen orientation. The window system can override the request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScreenOrientation {
+    /// Let the system choose the orientation.
+    #[default]
+    Automatic,
+    /// Request the normal portrait orientation.
+    Portrait,
+    /// Request the normal landscape orientation.
+    Landscape,
+    /// Request portrait rotated 180 degrees from the normal portrait orientation.
+    ReversePortrait,
+    /// Request landscape rotated 180 degrees from the normal landscape orientation.
+    ReverseLandscape,
+    /// Request that the host keep its current orientation.
+    Locked,
+}
+
+/// Touch feedback for an interaction. The host chooses the effect and respects system settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HapticFeedback {
+    /// Moving between discrete choices.
+    Selection,
+    /// Confirming an interaction.
+    Confirm,
+    /// Rejecting an interaction.
+    Reject,
+    /// Recognizing a long press.
+    LongPress,
+    /// Starting a continuous gesture.
+    GestureStart,
+    /// Ending a continuous gesture.
+    GestureEnd,
 }
 
 /// A UI-thread observation that is cancelled when its owner drops it.
@@ -105,6 +299,22 @@ pub trait PlatformWindow: std::any::Any {
     fn set_title(&self, _title: &str) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// Requests fullscreen presentation on the host.
+    fn set_fullscreen(&self, _fullscreen: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Sets the foreground appearance of the host's system bars.
+    fn set_system_bar_appearance(&self, _appearance: SystemBarAppearance) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Requests a screen orientation on the host.
+    fn set_screen_orientation(&self, _orientation: ScreenOrientation) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Requests system touch feedback. Returns whether the host accepted the request.
+    fn perform_haptic_feedback(&self, _feedback: HapticFeedback) -> bool {
+        false
+    }
     /// Reads the current page identifier from the host location, if any.
     fn current_route(&self) -> std::io::Result<Option<String>> {
         Ok(None)
@@ -138,6 +348,22 @@ pub trait PlatformWindow: std::any::Any {
     }
     /// Observes confirmed top-level state changes on the UI thread.
     fn observe_state(&self, _listener: Box<dyn FnMut(WindowState)>) -> WindowSubscription {
+        WindowSubscription::default()
+    }
+    /// Returns the latest system insets reported by this host, when available.
+    fn insets(&self) -> Option<WindowInsets> {
+        None
+    }
+    /// Observes changes to system insets on the UI thread.
+    fn observe_insets(&self, _listener: Box<dyn FnMut(WindowInsets)>) -> WindowSubscription {
+        WindowSubscription::default()
+    }
+    /// Whether the host reports a preference for reduced motion.
+    fn prefers_reduced_motion(&self) -> bool {
+        false
+    }
+    /// Observes the host's reduced-motion preference on the UI thread.
+    fn observe_reduced_motion(&self, _listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
         WindowSubscription::default()
     }
     /// Sets the predicate for user-initiated top-level close requests.
@@ -198,6 +424,48 @@ impl WindowHandle {
         window.set_title(title)
     }
 
+    /// Requests fullscreen presentation. Read or observe [`WindowState`] for the confirmed state.
+    /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
+    pub fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
+            .set_fullscreen(fullscreen)
+    }
+
+    /// Sets the foreground appearance of the status and navigation bars independently.
+    /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
+    pub fn set_system_bar_appearance(
+        &self,
+        appearance: SystemBarAppearance,
+    ) -> std::io::Result<()> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
+            .set_system_bar_appearance(appearance)
+    }
+
+    /// Requests a screen orientation. A successful result means the host accepted the request.
+    /// Returns `BrokenPipe` for a closed window or `Unsupported` when the host cannot handle the request.
+    pub fn set_screen_orientation(&self, orientation: ScreenOrientation) -> std::io::Result<()> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?
+            .set_screen_orientation(orientation)
+    }
+
+    /// Requests system touch feedback for an interaction in this window.
+    /// Returns whether the host accepted the request. The system controls the effect and playback.
+    pub fn perform_haptic_feedback(&self, feedback: HapticFeedback) -> bool {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .is_some_and(|window| window.perform_haptic_feedback(feedback))
+    }
+
     /// Borrows the open host for a platform-specific window extension.
     /// Returns `None` for a closed window or a different host implementation.
     pub fn with_platform_window<W: PlatformWindow, R>(&self, f: impl FnOnce(&W) -> R) -> Option<R> {
@@ -255,6 +523,46 @@ impl WindowHandle {
             .upgrade()
             .filter(|window| window.is_open())
             .map(|window| window.observe_state(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Returns the latest system insets for this open window, when reported by the host.
+    pub fn insets(&self) -> Option<WindowInsets> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .and_then(|window| window.insets())
+    }
+
+    /// Receives subsequent changes to system insets on the UI thread.
+    pub fn observe_insets(
+        &self,
+        listener: impl FnMut(WindowInsets) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_insets(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Whether the host asks the application to reduce nonessential motion.
+    pub fn prefers_reduced_motion(&self) -> bool {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .is_some_and(|window| window.prefers_reduced_motion())
+    }
+
+    /// Receives subsequent changes to the reduced-motion preference on the UI thread.
+    pub fn observe_reduced_motion(
+        &self,
+        listener: impl FnMut(bool) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_reduced_motion(Box::new(listener)))
             .unwrap_or_default()
     }
 
@@ -423,6 +731,8 @@ pub struct WindowOptions<'a> {
     pub background: WindowBackground,
     /// Whether to request the native window frame and title bar. Defaults to true.
     pub native_decorations: bool,
+    /// Whether the host or the application accounts for system insets.
+    pub inset_handling: InsetHandling,
     /// Human-readable window title.
     pub title: &'a str,
     /// Optional application identifier used by the window system to group windows.
@@ -450,6 +760,7 @@ impl<'a> WindowOptions<'a> {
             modal: false,
             always_on_top: false,
             native_decorations: true,
+            inset_handling: InsetHandling::Host,
             background: WindowBackground::Opaque,
             title,
             app_id: None,
@@ -508,6 +819,12 @@ impl<'a> WindowOptions<'a> {
     /// Requests a window without the native frame or title bar.
     pub const fn without_decorations(self) -> Self {
         self.decorations(false)
+    }
+
+    /// Selects how system insets affect the drawable viewport on supporting hosts.
+    pub const fn inset_handling(mut self, handling: InsetHandling) -> Self {
+        self.inset_handling = handling;
+        self
     }
 
     /// Associates the window with an application identifier.
@@ -638,6 +955,16 @@ pub trait WindowHandler<T: Presentation> {
     /// when a field regains focus so queued edits can be matched to their session.
     fn text_input_session(&self) -> Option<u64> {
         None
+    }
+
+    /// Returns the focused editor's keyboard layout hint.
+    fn text_input_purpose(&self) -> crate::text::TextInputPurpose {
+        crate::text::TextInputPurpose::Text
+    }
+
+    /// Returns whether the focused editor requests multiline text entry.
+    fn text_input_multiline(&self) -> bool {
+        false
     }
 
     /// Returns the focused insertion point in logical window coordinates.

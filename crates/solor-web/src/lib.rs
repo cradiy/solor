@@ -308,7 +308,7 @@ impl WebView {
                 let mut state = view.state.borrow_mut();
                 state.sync_keyboard_focus()?;
                 state.request_frame()?;
-                state.sync_ime()
+                state.sync_ime()?
             };
             if let Some(focus) = focus {
                 focus.apply();
@@ -420,15 +420,19 @@ fn dispatch(state: &Weak<RefCell<State>>, action: impl FnOnce(&mut State) -> Bro
         if !state.life.is_open() {
             return;
         }
-        if let Err(error) = action(&mut state) {
-            state.stop();
-            web_sys::console::error_1(&error);
-            return;
-        }
-        if state.life.is_open() {
-            state.sync_ime()
-        } else {
-            None
+        match action(&mut state).and_then(|()| {
+            if state.life.is_open() {
+                state.sync_ime()
+            } else {
+                Ok(None)
+            }
+        }) {
+            Ok(focus) => focus,
+            Err(error) => {
+                state.stop();
+                web_sys::console::error_1(&error);
+                return;
+            }
         }
     };
     if let Some(focus) = focus {

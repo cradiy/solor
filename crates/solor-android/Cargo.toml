@@ -1,0 +1,61 @@
+[package]
+name = "solor-android"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Android Activity and Surface hosting for Solor"
+
+[lints]
+workspace = true
+
+[features]
+audio = ["dep:solor-media-core", "solor-media-core/audio"]
+audio-routing = []
+bluetooth-le = []
+video = ["audio", "solor-media-core/video"]
+system-controls = ["dep:solor-media-core", "solor-media-core/controls"]
+background-playback = ["system-controls"]
+sharing = []
+usb-host = []
+
+[package.metadata.solor.android.feature-hardware.usb-host]
+"android.hardware.usb.host" = false
+
+[package.metadata.solor.android.feature-receivers]
+system-controls = ["dev.solor.android.MediaNotificationReceiver"]
+
+[package.metadata.solor.android.feature-permissions]
+audio-routing = ["android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN"]
+bluetooth-le = [
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.BLUETOOTH_SCAN",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    { name = "android.permission.BLUETOOTH", max-sdk = 30 },
+    { name = "android.permission.BLUETOOTH_ADMIN", max-sdk = 30 },
+]
+background-playback = ["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"]
+
+[package.metadata.solor.android.feature-services.background-playback]
+"dev.solor.android.MediaPlaybackService" = "mediaPlayback"
+
+[package.metadata.solor.android.feature-providers.sharing]
+"dev.solor.android.ShareFileProvider" = "solor.share"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = { version = "0.15", default-features = false }
+anyhow.workspace = true
+futures = "0.3"
+jni = { version = "0.21.1", default-features = false }
+log = { workspace = true, features = ["std"] }
+ndk-sys = "0.6"
+solor.workspace = true
+solor-io.workspace = true
+solor-media-core = { workspace = true, optional = true }
+solor-render-cpu.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+futures = "0.3"
+solor.workspace = true

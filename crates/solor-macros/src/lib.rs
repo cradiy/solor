@@ -129,3 +129,44 @@ fn expand(key: Ident, page: ItemFn) -> Result<Tokens> {
         }
     })
 }
+
+/// Exports the application's Android library loader and retains the normal entry on other targets.
+#[proc_macro_attribute]
+pub fn main(args: TokenStream, input: TokenStream) -> TokenStream {
+    let entry = parse_macro_input!(input as ItemFn);
+    if !args.is_empty() || entry.sig.ident != "main" || !entry.sig.inputs.is_empty() {
+        return Error::new_spanned(&entry.sig, "expected a main function without arguments")
+            .into_compile_error()
+            .into();
+    }
+    let platform = match crate_name("solor-platform") {
+        Ok(FoundCrate::Itself) => Ident::new("solor_platform", Span::call_site()),
+        Ok(FoundCrate::Name(name)) => Ident::new(&name, Span::call_site()),
+        Err(error) => {
+            return Error::new(Span::call_site(), error)
+                .into_compile_error()
+                .into();
+        }
+    };
+    quote! {
+        #entry
+
+        #[cfg(target_os = "android")]
+        #[allow(unsafe_code, clippy::main_recursion)]
+        #[doc(hidden)]
+        #[unsafe(no_mangle)]
+        pub extern "system" fn JNI_OnLoad(
+            vm: ::#platform::__android::jni::JavaVM,
+            _: *mut ::std::ffi::c_void,
+        ) -> ::#platform::__android::jni::sys::jint {
+            use ::#platform::__android::jni::sys::{JNI_ERR, JNI_VERSION_1_6};
+            match ::#platform::__android::initialize(vm, || ::std::process::Termination::report(main())) {
+                Ok(()) => JNI_VERSION_1_6,
+                Err(error) => {
+                    eprintln!("Solor Android initialization failed: {error:#}");
+                    JNI_ERR
+                }
+            }
+        }
+    }.into()
+}

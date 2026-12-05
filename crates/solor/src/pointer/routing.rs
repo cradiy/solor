@@ -15,7 +15,9 @@ use super::{
     hover::HoverChange,
 };
 use crate::{
-    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl, text::TextSystem,
+    Context, Instance, Instant, NodeId, Result, Ui, ViewId, WindowControl,
+    platform::{SurfaceRect, TextInputScrollBounds},
+    text::{TextInputAction, TextInputState, TextSystem},
 };
 
 struct Press {
@@ -449,6 +451,153 @@ impl Ui {
         self.instances
             .get(&view)?
             .hit_recipient(position, |r| r.file_drop)
+    }
+
+    pub(crate) fn focused_text_input_hit(
+        &self,
+        view: ViewId,
+        position: crate::layout::Origin,
+    ) -> bool {
+        self.instances.get(&view).is_some_and(|instance| {
+            instance.effective_focus().is_some_and(|focus| {
+                instance.text_input_signal().is_some()
+                    && instance.hit_recipient(position, |r| r.focus) == Some(focus)
+            })
+        })
+    }
+
+    pub(crate) fn focused_text_input_bounds(&self, view: ViewId) -> Option<SurfaceRect> {
+        let instance = self.instances.get(&view)?;
+        instance
+            .pointer
+            .frame
+            .as_ref()?
+            .bounds(instance.effective_focus()?)
+    }
+
+    pub(crate) fn focused_text_input_scroll_bounds(
+        &self,
+        view: ViewId,
+    ) -> Option<TextInputScrollBounds> {
+        let instance = self.instances.get(&view)?;
+        let focus = instance.effective_focus()?;
+        Some(
+            instance
+                .pointer
+                .frame
+                .as_ref()?
+                .text_input_scroll(focus)?
+                .bounds,
+        )
+    }
+
+    pub(crate) fn scroll_focused_text_input(
+        &mut self,
+        view: ViewId,
+        delta: ScrollDelta,
+    ) -> Result<bool> {
+        let (instance, state) = self.instance_and_state(view)?;
+        let Some(scroll) = instance
+            .effective_focus()
+            .and_then(|focus| instance.pointer.frame.as_ref()?.text_input_scroll(focus))
+        else {
+            return Ok(false);
+        };
+        let mut moved = false;
+        if delta.x != crate::px(0.)
+            && let Some((label, presented)) = scroll.horizontal
+            && let Some(source) = instance.text_input_signal()
+            && let Ok(body) = instance
+                .scene
+                .body::<crate::styled_body::StyledBody<crate::text::Text>>(label)
+        {
+            let input = state.read(source)?;
+            if input.preedit().is_none()
+                && body.content.scroll_input_horizontally(
+                    presented,
+                    input.label_position(),
+                    delta.x,
+                )
+            {
+                instance.repaints.borrow_mut().invalidate(label);
+                moved = true;
+            }
+        }
+        let y = delta.y;
+        let target = if y < crate::px(0.) {
+            scroll.above
+        } else {
+            scroll.below
+        };
+        let Some(target) = target.filter(|_| y != crate::px(0.)) else {
+            return Ok(moved);
+        };
+        if !instance
+            .bodies
+            .get(&target.node)
+            .is_some_and(|body| body.visible)
+            || instance.scene.is_pending()
+        {
+            return Ok(moved);
+        }
+        let delta = ScrollDelta {
+            x: crate::px(0.),
+            y: y.max(crate::px(0.) - target.distance).min(target.distance),
+        };
+        Ok(
+            instance.scroll_children(target.node, target.viewport, delta, false, state)? != delta
+                || moved,
+        )
+    }
+
+    pub(crate) fn focused_text_input_offset(
+        &self,
+        view: ViewId,
+        position: crate::layout::Origin,
+    ) -> Option<usize> {
+        let instance = self.instances.get(&view)?;
+        let state = self.state.try_borrow().ok()?;
+        let input = state.read(instance.text_input_signal()?).ok()?;
+        instance.pointer.frame.as_ref()?.text_input_offset(
+            instance.effective_focus()?,
+            input,
+            position,
+        )
+    }
+
+    /// Runs the matching editor's software keyboard action after committing its preedit.
+    pub fn dispatch_text_input_action(
+        &mut self,
+        view: ViewId,
+        session: u64,
+        action: TextInputAction,
+    ) -> Result<bool> {
+        self.with_pointer_delivery(view, |delivery| {
+            if delivery.instance.focus_generation.get() != session {
+                return Ok(false);
+            }
+            let Some(focus) = delivery.instance.effective_focus() else {
+                return Ok(false);
+            };
+            let Some((handlers, mut cx)) = delivery.handlers(focus) else {
+                return Ok(false);
+            };
+            let Some(input) = handlers.text_input else {
+                return Ok(false);
+            };
+            let Some(handler) = handlers
+                .text_input_action
+                .as_ref()
+                .filter(|handler| handler.action == action)
+            else {
+                return Ok(false);
+            };
+            if cx.read(input.state)?.preedit().is_some() {
+                cx.update_in_place(input.state, TextInputState::finish_preedit)??;
+            }
+            (handler.callback)(&mut cx)?;
+            Ok(true)
+        })
     }
 
     pub(crate) fn file_handle_drop_target(

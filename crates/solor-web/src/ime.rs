@@ -1,7 +1,7 @@
 use super::{BrowserResult, Listener, State, dispatch};
 use solor::{
     platform::{WindowEvent, WindowHandler},
-    text::{CaretBounds, MAX_TEXT_BYTES, Preedit, TextInputEvent, TextSelection},
+    text::{CaretBounds, MAX_TEXT_BYTES, Preedit, TextInputEvent, TextInputPurpose, TextSelection},
 };
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsError, closure::Closure};
@@ -13,6 +13,8 @@ use web_sys::{
 pub(super) struct Ime {
     pub element: HtmlTextAreaElement,
     session: Option<u64>,
+    input_mode: &'static str,
+    multiline: bool,
     composition: Option<u64>,
     anchor: Option<[f64; 3]>,
 }
@@ -43,6 +45,8 @@ impl Ime {
         Ok(Self {
             element,
             session: None,
+            input_mode: "text",
+            multiline: false,
             composition: None,
             anchor: None,
         })
@@ -140,19 +144,47 @@ pub(super) fn listen(
 }
 
 impl State {
-    pub(super) fn sync_ime(&mut self) -> Option<FocusRequest> {
+    pub(super) fn sync_ime(&mut self) -> BrowserResult<Option<FocusRequest>> {
         let session = if self.keyboard_focused {
             self.mounted.text_input_session()
         } else {
             None
         };
-        let previous = std::mem::replace(&mut self.ime.session, session);
+        let previous = self.ime.session;
         if previous == session {
-            return None;
+            return Ok(None);
         }
-        let reset = self.ime.composition.take().is_some();
+        let input_mode = match session
+            .map(|_| self.mounted.text_input_purpose())
+            .unwrap_or_default()
+        {
+            TextInputPurpose::Text => "text",
+            TextInputPurpose::Email => "email",
+            TextInputPurpose::Url => "url",
+            TextInputPurpose::Phone => "tel",
+            TextInputPurpose::Number { decimal: true, .. } => "decimal",
+            TextInputPurpose::Number { .. } => "numeric",
+        };
+        let mode_changed = self.ime.input_mode != input_mode;
+        if mode_changed {
+            self.ime.element.set_attribute("inputmode", input_mode)?;
+            self.ime.input_mode = input_mode;
+        }
+        let multiline = session.is_some() && self.mounted.text_input_multiline();
+        let multiline_changed = self.ime.multiline != multiline;
+        if multiline_changed {
+            if multiline {
+                self.ime.element.set_attribute("enterkeyhint", "enter")?;
+            } else {
+                self.ime.element.remove_attribute("enterkeyhint")?;
+            }
+            self.ime.multiline = multiline;
+        }
+        self.ime.session = session;
+        let reset = self.ime.composition.take().is_some()
+            || (previous.is_some() && (mode_changed || multiline_changed));
         self.ime.element.set_value("");
-        if session.is_some() {
+        Ok(if session.is_some() {
             Some(FocusRequest {
                 reset: reset.then(|| self.canvas.clone()),
                 target: self.ime.element.clone().into(),
@@ -169,7 +201,7 @@ impl State {
             })
         } else {
             None
-        }
+        })
     }
 
     pub(super) fn position_ime(&mut self, rect: &DomRect) -> BrowserResult<()> {
@@ -226,14 +258,16 @@ impl State {
         if self.ime.is_composing() || event.is_composing() {
             return Ok(());
         }
-        let text = event.data().unwrap_or_else(|| self.ime.element.value());
+        let text = match event.input_type().as_str() {
+            "insertText" | "insertReplacementText" => {
+                event.data().unwrap_or_else(|| self.ime.element.value())
+            }
+            "insertLineBreak" | "insertParagraph" if self.ime.multiline => "\n".into(),
+            _ => String::new(),
+        };
         self.ime.element.set_value("");
         if self.ime.session.is_some()
             && self.mounted.text_input_session() == self.ime.session
-            && matches!(
-                event.input_type().as_str(),
-                "insertText" | "insertReplacementText"
-            )
             && !text.is_empty()
             && self.edit_fits(&text)
         {

@@ -3,8 +3,8 @@ use solor_io::FileHandle;
 use std::io::{Error, ErrorKind};
 
 /// Chooses a save destination and returns a reusable file handle. Cancelling
-/// returns `None`. On Web, first poll during user activation. The browser
-/// may create or truncate the destination during selection.
+/// returns `None`. Android creates a document during selection. On Web, first
+/// poll during user activation. The browser may create or truncate the destination.
 pub async fn pick_save_file(suggested_name: &str) -> Result<Option<FileHandle>> {
     validate_name(suggested_name)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -17,9 +17,14 @@ pub async fn pick_save_file(suggested_name: &str) -> Result<Option<FileHandle>> 
     {
         solor_io::web::pick_save_file(suggested_name).await
     }
+    #[cfg(target_os = "android")]
+    {
+        solor_android::pick_save_file(suggested_name).await
+    }
     #[cfg(not(any(
         target_os = "linux",
         target_os = "macos",
+        target_os = "android",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {
@@ -29,7 +34,7 @@ pub async fn pick_save_file(suggested_name: &str) -> Result<Option<FileHandle>> 
 
 /// Exports bytes under a suggested file name from a UI task.
 ///
-/// On desktop, returns `true` after saving the file and `false` if the user
+/// On desktop and Android, returns `true` after saving and `false` if the user
 /// cancels the save dialog. On Web, poll during user activation. `true` means
 /// the download was requested. The browser handles its destination and outcome.
 pub async fn export_file(suggested_name: &str, contents: Vec<u8>) -> Result<bool> {
@@ -51,14 +56,18 @@ fn validate_name(suggested_name: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 async fn export(suggested_name: &str, contents: Vec<u8>) -> Result<bool> {
     use solor_io::WriteOptions;
 
     let Some(file) = pick_save_file(suggested_name).await? else {
         return Ok(false);
     };
-    let mut writer = file.open_write(WriteOptions::atomic_replace()).await?;
+    #[cfg(target_os = "android")]
+    let options = WriteOptions::truncate();
+    #[cfg(not(target_os = "android"))]
+    let options = WriteOptions::atomic_replace();
+    let mut writer = file.open_write(options).await?;
     writer.write_all(&contents).await?;
     writer.close().await?;
     Ok(true)
@@ -73,6 +82,7 @@ async fn export(suggested_name: &str, contents: Vec<u8>) -> Result<bool> {
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "android",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 async fn export(_: &str, _: Vec<u8>) -> Result<bool> {

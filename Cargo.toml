@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cargo-solor", "crates/solor", "crates/solor-gallery", "crates/solor-io", "crates/solor-macros", "crates/solor-media-core", "crates/solor-media-backend", "crates/solor-media", "crates/solor-linux", "crates/solor-macos", "crates/solor-platform", "crates/solor-render-cpu", "crates/solor-shader", "crates/solor-render-gpu", "crates/solor-web"]
+members = ["crates/cargo-solor", "crates/solor-android", "crates/solor", "crates/solor-gallery", "crates/solor-io", "crates/solor-macros", "crates/solor-media-core", "crates/solor-media-backend", "crates/solor-media", "crates/solor-linux", "crates/solor-macos", "crates/solor-platform", "crates/solor-render-cpu", "crates/solor-shader", "crates/solor-render-gpu", "crates/solor-web"]
 resolver = "3"
 
 [workspace.package]
@@ -17,6 +17,8 @@ solor-linux = { path = "crates/solor-linux" }
 solor-macos = { path = "crates/solor-macos" }
 solor-platform = { path = "crates/solor-platform" }
 solor-web = { path = "crates/solor-web" }
+solor-android = { path = "crates/solor-android" }
+solor-macros = { path = "crates/solor-macros" }
 solor-render-cpu = { path = "crates/solor-render-cpu" }
 solor-shader = { path = "crates/solor-shader" }
 solor-render-gpu = { path = "crates/solor-render-gpu" }

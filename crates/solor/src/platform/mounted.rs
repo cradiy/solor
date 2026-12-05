@@ -26,13 +26,13 @@ pub struct UiWindow<R> {
     renderer: R,
     prepared: Option<PreparedFrame>,
     animate: bool,
-    caret: Option<(u64, crate::text::CaretBounds)>,
+    text_selection: Option<(u64, crate::text::TextSelectionBounds)>,
 }
 
 struct PreparedFrame {
     pointer: PointerFrame,
     animate: bool,
-    caret: Option<(u64, crate::text::CaretBounds)>,
+    text_selection: Option<(u64, crate::text::TextSelectionBounds)>,
 }
 
 impl<R: ViewRenderer> UiWindow<R> {
@@ -46,13 +46,114 @@ impl<R: ViewRenderer> UiWindow<R> {
             renderer,
             prepared: None,
             animate: false,
-            caret: None,
+            text_selection: None,
         })
     }
 
     /// Accesses the renderer to manage host presentation resources.
     pub fn renderer_mut(&mut self) -> &mut R {
         &mut self.renderer
+    }
+
+    /// Returns the mounted UI's configured system clipboard.
+    pub fn clipboard(&self) -> crate::clipboard::Clipboard {
+        self.ui.clipboard()
+    }
+
+    /// Checks whether the presented hit target is the focused editor.
+    pub fn focused_text_input_hit(&self, position: crate::layout::Origin) -> bool {
+        self.ui.focused_text_input_hit(self.view, position)
+    }
+
+    /// Returns the matching editor's software keyboard action.
+    pub fn text_input_action(&self, session: u64) -> Option<crate::text::TextInputAction> {
+        self.ui
+            .text_input_action(self.view, session)
+            .expect("mounted window view")
+    }
+
+    /// Runs the action if the editor still holds the original focus session.
+    pub fn dispatch_text_input_action(
+        &mut self,
+        session: u64,
+        action: crate::text::TextInputAction,
+    ) -> Result<bool> {
+        self.ui
+            .dispatch_text_input_action(self.view, session, action)
+    }
+
+    /// Returns the matching editor's bounds from the last submitted frame.
+    pub fn text_input_bounds(&self, session: u64) -> Option<super::SurfaceRect> {
+        if self.text_input_session() != Some(session) {
+            return None;
+        }
+        self.ui.focused_text_input_bounds(self.view)
+    }
+
+    /// Returns visible bounds and clipped edges of the presented editor.
+    pub fn text_input_scroll_bounds(&self, session: u64) -> Option<super::TextInputScrollBounds> {
+        if self.text_input_session() != Some(session) {
+            return None;
+        }
+        self.ui.focused_text_input_scroll_bounds(self.view)
+    }
+
+    /// Scrolls the focused editor or a layout viewport clipping it.
+    pub fn scroll_text_input(
+        &mut self,
+        session: u64,
+        delta: crate::pointer::ScrollDelta,
+    ) -> Result<bool> {
+        if self.text_input_session() != Some(session)
+            || !delta.x.get().is_finite()
+            || !delta.y.get().is_finite()
+            || delta == Default::default()
+        {
+            return Ok(false);
+        }
+        self.ui.scroll_focused_text_input(self.view, delta)
+    }
+
+    /// Returns the matching editor's selection geometry from its last submitted frame.
+    pub fn text_input_selection_bounds(
+        &self,
+        session: u64,
+    ) -> Option<crate::text::TextSelectionBounds> {
+        let (presented_session, bounds) = self.text_selection?;
+        (presented_session == session && self.text_input_session() == Some(session))
+            .then_some(bounds)
+    }
+
+    /// Finds a UTF-8 caret offset at a point in the matching presented editor.
+    pub fn text_input_offset(
+        &self,
+        session: u64,
+        position: crate::layout::Origin,
+    ) -> Option<usize> {
+        if self.text_input_session() != Some(session) {
+            return None;
+        }
+        self.ui.focused_text_input_offset(self.view, position)
+    }
+
+    /// Queries the focused editor for a matching host input session.
+    pub fn text_input_state(
+        &mut self,
+        session: u64,
+    ) -> Result<Option<&crate::text::TextInputState>> {
+        if self.text_input_session() != Some(session) {
+            return Ok(None);
+        }
+        self.ui.focused_text_input(self.view)
+    }
+
+    /// Applies a host edit only while its original editor still has focus.
+    pub fn edit_text_input(
+        &mut self,
+        session: u64,
+        edit: impl FnOnce(&mut crate::text::TextInputState) -> Result<bool>,
+    ) -> Result<bool> {
+        self.ui.edit_text_input(self.view, session, edit)
     }
 
     /// Dispatches keyboard input in an embedded host. Tab can leave the view at
@@ -122,13 +223,27 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
             .text_input_session(self.view)
             .expect("mounted window view")
     }
+
+    fn text_input_purpose(&self) -> crate::text::TextInputPurpose {
+        self.ui
+            .text_input_purpose(self.view)
+            .expect("mounted window view")
+            .unwrap_or_default()
+    }
+
+    fn text_input_multiline(&self) -> bool {
+        self.ui
+            .text_input_multiline(self.view)
+            .expect("mounted window view")
+    }
+
     fn poll_tasks(&mut self, waker: &std::task::Waker) -> Result<()> {
         self.ui.poll_tasks(waker)
     }
 
     fn caret_bounds(&self) -> Option<crate::text::CaretBounds> {
-        let (session, bounds) = self.caret?;
-        (self.text_input_session() == Some(session)).then_some(bounds)
+        self.text_input_selection_bounds(self.text_selection?.0)?
+            .head
     }
 
     fn surrounding_text(&mut self, max_bytes: usize) -> Option<crate::text::SurroundingText<'_>> {
@@ -191,7 +306,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         let prepared = PreparedFrame {
             pointer: frame.pointer_frame().clone(),
             animate: frame.requests_animation_frame(),
-            caret: self.text_input_session().zip(frame.caret_bounds()),
+            text_selection: self.text_input_session().zip(frame.text_selection_bounds()),
         };
         let reset = self.prepared.take().is_some();
         let output = self.renderer.render(frame, size, scale, reset)?;
@@ -202,12 +317,12 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         if let Some(PreparedFrame {
             pointer,
             animate,
-            caret,
+            text_selection,
         }) = self.prepared.take()
         {
             self.ui.accept_pointer_frame(pointer)?;
             self.animate = animate;
-            self.caret = caret;
+            self.text_selection = text_selection;
         }
         Ok(())
     }

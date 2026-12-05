@@ -6,11 +6,15 @@ license.workspace = true
 publish.workspace = true
 description = "An interactive gallery of Solor interface primitives"
 
+[package.metadata.solor]
+application-id = "dev.solor.gallery"
+
 [lints]
 workspace = true
 
 [features]
-media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network"]
+background-playback = ["media", "solor-media/background-playback"]
+media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network", "solor-platform/audio-routing"]
 video = ["dep:solor-media", "dep:solor-media-backend", "solor-media/video", "solor-media/system-controls", "solor-media-backend/video"]
 network = ["solor-media-backend?/network"]
 gpu = ["shader", "solor-platform/gpu"]
@@ -32,7 +36,7 @@ solor-platform = { workspace = true, features = ["gpu"] }
 solor-media.workspace = true
 solor-media-backend.workspace = true
 
-[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
 
 [dev-dependencies]

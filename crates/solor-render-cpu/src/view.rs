@@ -246,7 +246,10 @@ impl Surface {
                     corner_radii,
                     ..
                 } => {
-                    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                    #[cfg(any(
+                        target_os = "android",
+                        all(target_arch = "wasm32", target_os = "unknown")
+                    ))]
                     if crate::underlay::is_cutout(fill) {
                         self.clear_region(bounds, [0; 4]);
                         continue;
@@ -668,7 +671,10 @@ fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
             paint,
             ..
         } => box_bounds(*origin, *size, paint.radii, scale),
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        #[cfg(any(
+            target_os = "android",
+            all(target_arch = "wasm32", target_os = "unknown")
+        ))]
         Draw::Fill {
             origin, size, fill, ..
         } if crate::underlay::is_cutout(fill) => Ok(scale.bounds(*origin, *size)),

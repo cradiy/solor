@@ -1,5 +1,9 @@
 use anyhow::{Result, ensure};
-use std::ops::Range;
+use std::{
+    num::NonZeroU64,
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 /// Destination for moving a logical insertion point in committed text.
@@ -61,14 +65,56 @@ pub struct Preedit {
 }
 
 /// Editable UTF-8 text with a directed selection and optional IME composition.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TextInputState {
     text: String,
+    text_revision: NonZeroU64,
     selection: TextSelection,
     preedit: Option<Preedit>,
+    display_selection: Option<TextSelection>,
+    reveal_anchor: bool,
+}
+
+impl Default for TextInputState {
+    fn default() -> Self {
+        Self::new(String::new())
+    }
+}
+
+fn next_text_revision() -> NonZeroU64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NonZeroU64::new(NEXT.fetch_add(1, Ordering::Relaxed)).expect("text revisions start at one")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InputLabelPosition {
+    pub(crate) start: usize,
+    pub(crate) reveal: usize,
 }
 
 impl TextInputState {
+    /// Finds the Unicode word segment next to a committed caret boundary.
+    pub fn word_selection_at(&self, offset: usize) -> Option<TextSelection> {
+        if self.preedit.is_some() || !self.text.is_char_boundary(offset) {
+            return None;
+        }
+        let probe = offset.min(self.text.len().saturating_sub(1));
+        let mut previous = None;
+        for (anchor, word) in self.text.split_word_bound_indices() {
+            let head = anchor + word.len();
+            let whitespace = word.trim().is_empty();
+            if probe < head {
+                return if probe == anchor && whitespace && previous.is_some() {
+                    previous
+                } else {
+                    Some(TextSelection { anchor, head })
+                };
+            }
+            previous = (!whitespace).then_some(TextSelection { anchor, head });
+        }
+        Some(TextSelection::caret(offset))
+    }
+
     /// Moves the caret. A directional move collapses an existing selection to that edge.
     pub fn move_caret(&mut self, movement: CaretMove) {
         if self.preedit.is_some() {
@@ -81,12 +127,14 @@ impl TextInputState {
             _ => self.destination(movement),
         };
         self.selection = TextSelection::caret(offset);
+        self.reveal_anchor = false;
     }
 
     /// Moves the head of the selection while keeping its anchor fixed.
     pub fn extend_selection(&mut self, movement: CaretMove) {
         if self.preedit.is_none() {
             self.selection.head = self.destination(movement);
+            self.reveal_anchor = false;
         }
     }
 
@@ -156,35 +204,39 @@ impl TextInputState {
         self.commit("");
     }
 
-    fn label_window(&self, segments: [&str; 3]) -> (usize, usize) {
-        let caret = self.preedit.as_ref().map_or(self.selection.head, |p| {
-            segments[0].len() + p.selection.map_or(p.text.len(), |s| s.head)
-        });
+    fn label_window(&self, segments: [&str; 3]) -> (InputLabelPosition, usize) {
+        let reveal = self
+            .display_selection()
+            .map_or(segments[0].len() + segments[1].len(), |s| {
+                if self.reveal_anchor { s.anchor } else { s.head }
+            });
         let total = segments.iter().map(|s| s.len()).sum::<usize>();
-        let start = caret
+        let mut start = reveal
             .saturating_sub(super::MAX_TEXT_BYTES / 2)
             .min(total.saturating_sub(super::MAX_TEXT_BYTES));
-        (start, caret)
-    }
-
-    pub(crate) fn label_caret(&self) -> (usize, bool) {
-        let segments = self.display_segments();
-        let (mut start, caret) = self.label_window(segments);
+        let end = start.saturating_add(super::MAX_TEXT_BYTES);
         let mut skipped = 0;
         for segment in segments {
             skipped += segment.ceil_char_boundary(start.min(segment.len()));
             start = start.saturating_sub(segment.len());
         }
         (
-            caret - skipped,
-            self.preedit.as_ref().is_none_or(|p| p.selection.is_some()),
+            InputLabelPosition {
+                start: skipped,
+                reveal,
+            },
+            end,
         )
+    }
+
+    pub(crate) fn label_position(&self) -> InputLabelPosition {
+        self.label_window(self.display_segments()).0
     }
 
     pub(crate) fn label_content(&self) -> crate::SharedString {
         let segments = self.display_segments();
-        let (start, _) = self.label_window(segments);
-        let end = start.saturating_add(super::MAX_TEXT_BYTES);
+        let (position, end) = self.label_window(segments);
+        let start = position.start;
         let mut pos = 0;
         let slices = segments.map(|s| {
             let from = s.ceil_char_boundary(start.saturating_sub(pos).min(s.len()));
@@ -204,13 +256,22 @@ impl TextInputState {
         Self {
             selection: TextSelection::caret(text.len()),
             text,
+            text_revision: next_text_revision(),
             preedit: None,
+            display_selection: None,
+            reveal_anchor: false,
         }
     }
 
     /// Returns the committed value throughout composition.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Identifies the committed text for host input sessions. Selection and
+    /// provisional edits keep the same revision until the committed text changes.
+    pub fn text_revision(&self) -> NonZeroU64 {
+        self.text_revision
     }
 
     /// Returns the selection in the committed value.
@@ -230,6 +291,7 @@ impl TextInputState {
                 anchor: 0,
                 head: self.text.len(),
             };
+            self.reveal_anchor = false;
         }
     }
 
@@ -241,9 +303,53 @@ impl TextInputState {
         Ok(())
     }
 
+    /// Selects a range and keeps its anchor in view when moving that endpoint.
+    pub fn select_revealing_anchor(&mut self, selection: TextSelection) -> Result<()> {
+        self.select(selection)?;
+        self.reveal_anchor = true;
+        Ok(())
+    }
+
     /// Returns the current provisional text and its local selection.
     pub fn preedit(&self) -> Option<&Preedit> {
         self.preedit.as_ref()
+    }
+
+    /// Returns the visible selection, using byte offsets in the displayed text.
+    pub fn display_selection(&self) -> Option<TextSelection> {
+        match &self.preedit {
+            Some(preedit) => self.display_selection.or_else(|| {
+                let start = self.selection.range().start;
+                preedit.selection.map(|selection| TextSelection {
+                    anchor: start + selection.anchor,
+                    head: start + selection.head,
+                })
+            }),
+            None => Some(self.selection),
+        }
+    }
+
+    /// Sets the visible selection without changing the replacement range of a composition.
+    pub fn set_display_selection(&mut self, selection: TextSelection) -> Result<()> {
+        if self.preedit.is_none() {
+            return self.select(selection);
+        }
+        let segments = self.display_segments();
+        let valid = |mut offset: usize| {
+            for segment in segments {
+                if offset <= segment.len() {
+                    return segment.is_char_boundary(offset);
+                }
+                offset -= segment.len();
+            }
+            false
+        };
+        ensure!(
+            valid(selection.anchor) && valid(selection.head),
+            "invalid display selection"
+        );
+        self.display_selection = Some(selection);
+        Ok(())
     }
 
     /// Replaces the provisional text over the current selection. Empty text clears it.
@@ -262,18 +368,37 @@ impl TextInputState {
 
     pub(super) fn replace_preedit(&mut self, preedit: Preedit) {
         self.preedit = (!preedit.text.is_empty()).then_some(preedit);
+        self.display_selection = None;
+        self.reveal_anchor = false;
     }
 
     /// Discards provisional input and reveals the original text and selection.
     pub fn cancel_preedit(&mut self) {
         self.preedit = None;
+        self.display_selection = None;
+        self.reveal_anchor = false;
+    }
+
+    /// Commits the provisional text and preserves its visible selection.
+    pub fn finish_preedit(&mut self) -> Result<()> {
+        let selection = self.display_selection();
+        if let Some(preedit) = self.preedit.take() {
+            self.commit(&preedit.text);
+            if let Some(selection) = selection {
+                self.select(selection)?;
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the committed selection, ends composition and places the caret after the insertion.
     pub fn commit(&mut self, text: &str) {
         let range = self.selection.range();
         let start = range.start;
-        self.text.replace_range(range, text);
+        if self.text[range.clone()] != *text {
+            self.text.replace_range(range, text);
+            self.text_revision = next_text_revision();
+        }
         self.selection = TextSelection::caret(start + text.len());
         self.cancel_preedit();
     }
@@ -291,8 +416,11 @@ impl TextInputState {
             self.text.is_char_boundary(start) && self.text.is_char_boundary(end),
             "surrounding deletion must end at UTF-8 boundaries within the text"
         );
-        self.text.replace_range(selected.end..end, "");
-        self.text.replace_range(start..selected.start, "");
+        if before != 0 || after != 0 {
+            self.text.replace_range(selected.end..end, "");
+            self.text.replace_range(start..selected.start, "");
+            self.text_revision = next_text_revision();
+        }
         self.selection.anchor -= before;
         self.selection.head -= before;
         self.cancel_preedit();
