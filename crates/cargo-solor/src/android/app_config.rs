@@ -14,6 +14,7 @@ const PNG_ICON: &str = "@mipmap/solor_app_icon";
 
 pub(super) struct AppConfig {
     root: PathBuf,
+    pub(super) application_id: Option<String>,
     pub(super) activity: Option<String>,
     pub(super) gradle: Option<GradleProject>,
     icon: Option<Icon>,
@@ -42,23 +43,30 @@ impl AppConfig {
             .context("Android package has no source directory")?;
         let mut app = Self {
             root: root.into(),
+            application_id: None,
             activity: None,
             gradle: None,
             icon: None,
             permissions: BTreeMap::new(),
         };
-        let Some(config) = package
+        let fields = package
             .metadata
-            .get("solor")
-            .and_then(|metadata| metadata.get("android"))
-        else {
-            return Ok(app);
-        };
-        let fields = config
-            .as_object()
-            .context("package.metadata.solor.android must be a table")?;
-        for (key, value) in fields {
+            .pointer("/solor/android")
+            .map(|config| {
+                config
+                    .as_object()
+                    .context("package.metadata.solor.android must be a table")
+            })
+            .transpose()?;
+        for (key, value) in fields.into_iter().flatten() {
             match key.as_str() {
+                "application-id" => {
+                    let id = value
+                        .as_str()
+                        .context("Android application-id must be a string")?;
+                    validate_application_id(id)?;
+                    app.application_id = Some(id.into());
+                }
                 "activity" => {
                     let activity = value
                         .as_str()
@@ -170,9 +178,15 @@ impl AppConfig {
             }
         }
         ensure!(
-            app.gradle.is_none() || (app.icon.is_none() && app.permissions.is_empty()),
-            "declare icons and permissions in the app-owned Gradle project"
+            app.gradle.is_none()
+                || (app.application_id.is_none()
+                    && app.icon.is_none()
+                    && app.permissions.is_empty()),
+            "declare the application ID, icons and permissions in the app-owned Gradle project"
         );
+        if app.gradle.is_none() && app.application_id.is_none() {
+            app.application_id = crate::configured_application_id(package)?.map(str::to_owned);
+        }
         Ok(app)
     }
 
@@ -376,6 +390,20 @@ impl FeatureManifest {
         }
         Ok(manifest)
     }
+}
+
+pub(super) fn validate_application_id(id: &str) -> Result<()> {
+    ensure!(
+        id.contains('.')
+            && id.split('.').all(|segment| {
+                segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
+                    && segment
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            }),
+        "Android application ID must contain at least two dot-separated identifiers starting with ASCII letters"
+    );
+    Ok(())
 }
 
 fn qualified_name(value: &str) -> bool {

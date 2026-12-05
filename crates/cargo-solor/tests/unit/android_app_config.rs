@@ -27,6 +27,7 @@ fn packages_the_selected_apps_manifest_overlay() {
         root,
         r#"
 [package.metadata.solor.android]
+application-id = "com.example.native_app"
 activity = "com.example.app.MainActivity$Nested"
 icon = "@mipmap/ic_launcher"
 permissions = [
@@ -39,6 +40,10 @@ permissions = [
     fs::create_dir_all(root.join("android/kotlin")).unwrap();
     fs::create_dir_all(root.join("android/res")).unwrap();
     let config = AppConfig::read(&package).unwrap();
+    assert_eq!(
+        config.application_id.as_deref(),
+        Some("com.example.native_app")
+    );
     let project = root.join("target/gradle");
     let mut command = Command::new("gradle");
     config
@@ -61,6 +66,69 @@ permissions = [
         "android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"28\""
     ));
     assert!(xml.contains("android:icon=\"@mipmap/ic_launcher\""));
+}
+
+#[test]
+fn managed_builds_require_a_configured_application_id_and_allow_an_override() {
+    use crate::AndroidAppOptions;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut options = AndroidAppOptions {
+        application_id: Some("com.example.preview".into()),
+        version_code: None,
+        app_name: None,
+        min_sdk: None,
+        target_sdk: None,
+        compile_sdk: None,
+    };
+    let missing = AppConfig::read(&package(root, "")).unwrap();
+    let error = super::super::validate_app(&options, &missing).unwrap_err();
+    assert!(error.to_string().contains("[package.metadata.solor]"));
+
+    let configured = AppConfig::read(&package(
+        root,
+        "[package.metadata.solor]\napplication-id = \"com.example.app\"\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        super::super::validate_app(&options, &configured).unwrap(),
+        Some("com.example.preview")
+    );
+    options.application_id = Some("com.7invalid".into());
+    assert!(super::super::validate_app(&options, &configured).is_err());
+    options.application_id = None;
+    assert_eq!(
+        super::super::validate_app(&options, &configured).unwrap(),
+        Some("com.example.app")
+    );
+    let overridden = AppConfig::read(&package(
+        root,
+        r#"
+[package.metadata.solor]
+application-id = "com.example.app"
+
+[package.metadata.solor.android]
+application-id = "com.example.published"
+"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        super::super::validate_app(&options, &overridden).unwrap(),
+        Some("com.example.published")
+    );
+    options.application_id = Some("com.example.preview".into());
+    assert_eq!(
+        super::super::validate_app(&options, &overridden).unwrap(),
+        Some("com.example.preview")
+    );
+    assert!(
+        AppConfig::read(&package(
+            root,
+            "[package.metadata.solor.android]\napplication-id = \"com..app\"\n",
+        ))
+        .is_err()
+    );
 }
 
 #[test]
@@ -188,13 +256,16 @@ min-sdk = 24
     assert_eq!(gradle.project, root.join("native"));
     assert_eq!(gradle.min_sdk, Some(24));
     assert_eq!(gradle.debug_apk.as_deref(), Some(":client:exportDebug"));
-    assert!(
-        AppConfig::read(&package(
-            root,
-            &format!(
-                "[package.metadata.solor.android]\nicon = \"@mipmap/my_icon\"\n{package_metadata}"
-            )
-        ))
-        .is_err()
-    );
+    for property in [
+        "icon = \"@mipmap/my_icon\"",
+        "application-id = \"com.example.app\"",
+    ] {
+        assert!(
+            AppConfig::read(&package(
+                root,
+                &format!("[package.metadata.solor.android]\n{property}\n{package_metadata}")
+            ))
+            .is_err()
+        );
+    }
 }

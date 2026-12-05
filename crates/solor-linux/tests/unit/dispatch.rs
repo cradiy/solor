@@ -3,6 +3,38 @@ use crate::wayland::{Unmapped, wake::EventWake};
 use std::{io::Read, os::unix::net::UnixStream, task::Wake};
 
 #[test]
+fn toplevels_send_the_application_id_with_window_overrides() -> anyhow::Result<()> {
+    let mut host = fixture::Host::new()?;
+    Rc::get_mut(&mut host.events.windows)
+        .unwrap()
+        .default_app_id = Some("dev.solor.default_id".into());
+    let app = host.application();
+    app.build_window(WindowOptions::new("Default"), |_| {
+        Ok(Box::new(Redraw::default()))
+    })?;
+    app.build_window(
+        WindowOptions::new("Override").app_id("dev.solor.override_id"),
+        |_| Ok(Box::new(Redraw::default())),
+    )?;
+    host.events.connection.flush()?;
+    host.peer.set_nonblocking(true)?;
+    let mut wire = Vec::new();
+    if let Err(error) = host.peer.read_to_end(&mut wire) {
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+    for id in [
+        b"dev.solor.default_id\0".as_slice(),
+        b"dev.solor.override_id\0",
+    ] {
+        assert_eq!(
+            wire.windows(id.len()).filter(|bytes| *bytes == id).count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_blocked_wayland_writer_services_wakes_and_resumes_on_writable() -> anyhow::Result<()> {
     for popup_only in [false, true] {
         let (socket, mut peer) = UnixStream::pair()?;

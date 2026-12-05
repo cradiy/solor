@@ -28,6 +28,19 @@ Linux with Wayland. Web availability in the menu is based on Solor
 dependencies. The selected program must support the Web target.
 Use `--features` to enable optional Cargo features for the selected package.
 
+## Application identity
+
+Declare a shared application ID in the selected Cargo package's `Cargo.toml`.
+
+```toml
+[package.metadata.solor]
+application-id = "com.example.app"
+```
+
+On Linux, `solor run desktop` supplies this ID as the default Wayland
+application identifier. A window can supply its own ID through
+`WindowOptions::app_id`.
+
 ## Android devices
 
 ```sh
@@ -95,13 +108,18 @@ Android Gradle plugin. Gradle can resolve build dependencies on the first
 build. Use `--offline` after they are cached. `ANDROID_NDK_HOME`,
 `JAVA_HOME`, and `GRADLE_HOME` select tool installations.
 
-Both `build android` and `run android` accept `--application-id`,
-`--version-code`, `--app-name`, `--min-sdk`, `--target-sdk`, and
-`--compile-sdk`. The default minimum API is 26 and the default target API is
-36. The compile SDK defaults to the lowest installed SDK that satisfies the
-target API, the host's API 33 compile-time minimum, and the host plugin's
-compatibility range. The NDK linker uses the same minimum API as the Android
-manifest.
+Solor-managed `build android` and `run android` require an explicit
+[application ID](#application-identity) in `Cargo.toml`. The ID applies to
+the package's binaries and examples in both debug and release builds.
+Use `application-id` under `[package.metadata.solor.android]` if the Android
+package needs its own ID. Pass `--application-id` to override the configured ID
+for one invocation.
+Both commands also accept `--version-code`, `--app-name`, `--min-sdk`,
+`--target-sdk`, and `--compile-sdk`. The default minimum API is 26 and the
+default target API is 36. The compile SDK defaults to the lowest installed SDK
+that satisfies the target API, the host's API 33 compile-time minimum, and the
+host plugin's compatibility range. The NDK linker uses the same minimum API as
+the Android manifest.
 
 Solor generates the Cargo and Gradle builds under Cargo's target directory.
 Gradle reads the Kotlin host directly from the resolved `solor-android` crate.
@@ -310,13 +328,14 @@ For Kotlin-to-Rust callbacks, declare an `external` method on an
 application-owned Kotlin class and register its Rust implementation with
 JNI inside `with_activity` before Kotlin invokes it. JNI local references
 belong to the callback passed to `with_activity`.
-An ordinary Cargo package can omit the Android configuration and source
-directories to use the default host.
+The application ID is sufficient to use the default host without custom Kotlin
+or Android resources.
 
 #### App-owned Gradle projects
 
 Opt in from the application package's `Cargo.toml` when the app owns its
 Gradle project, Manifest, SDK settings, Kotlin code, dependencies, and signing.
+Set the application ID in the Gradle module's `defaultConfig.applicationId`.
 
 ```toml
 [package.metadata.solor.android.gradle]
@@ -403,7 +422,7 @@ component. The Gradle project controls its own signing and packaging.
 ```sh
 cargo solor build android --release -p solor-gallery --out-dir dist
 cargo solor build android --release --format aab -p solor-gallery \
-  --application-id com.example.solorgallery --version-code 2 \
+  --version-code 2 \
   --keystore /path/to/upload-key.jks --key-alias upload --out-dir dist
 ```
 
@@ -411,9 +430,9 @@ cargo solor build android --release --format aab -p solor-gallery \
 packages both `arm64-v8a` and `x86_64` by default. Use `--abi` for a subset.
 `--format aab` builds an Android App Bundle. APK is the default format.
 
-Set `--application-id` to your app's permanent Android identifier for
-distribution. Increase `--version-code` with each release. The user-visible
-version comes from the Cargo package version.
+Use your app's permanent Android identifier in `Cargo.toml` for distribution.
+Increase `--version-code` with each release. The user-visible version comes
+from the Cargo package version.
 
 Without a keystore, release artifacts are unsigned. To sign, pass `--keystore`
 and `--key-alias`. Supply the keystore password through

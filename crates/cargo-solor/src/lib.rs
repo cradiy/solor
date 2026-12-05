@@ -107,7 +107,7 @@ struct AndroidBuild {
 
 #[derive(Args)]
 struct AndroidAppOptions {
-    /// Override the generated Android application ID.
+    /// Override the Android application ID declared in the selected package's Cargo.toml.
     #[arg(long)]
     application_id: Option<String>,
     /// Android version code (defaults to 1).
@@ -369,9 +369,13 @@ fn run(options: Run) -> Result<()> {
         ),
         Platform::Android => android::run_app(&options, choice, &metadata),
         Platform::Desktop => {
-            let status = options
-                .build
-                .cargo("run", choice.package)
+            let mut command = options.build.cargo("run", choice.package);
+            if let Some(id) = configured_application_id(choice.package)? {
+                command.env("SOLOR_APPLICATION_ID", id);
+            } else {
+                command.env_remove("SOLOR_APPLICATION_ID");
+            }
+            let status = command
                 .args(cargo_target_args(choice.target))
                 .status()
                 .context("running desktop application")?;
@@ -379,6 +383,23 @@ fn run(options: Run) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn configured_application_id(package: &Package) -> Result<Option<&str>> {
+    package
+        .metadata
+        .pointer("/solor/application-id")
+        .map(|value| {
+            let id = value
+                .as_str()
+                .context("application-id under [package.metadata.solor] must be a string")?;
+            ensure!(
+                !id.trim().is_empty() && !id.contains('\0'),
+                "application-id under [package.metadata.solor] must be nonempty and contain no null bytes"
+            );
+            Ok(id)
+        })
+        .transpose()
 }
 
 fn build_web(mut options: WebBuild) -> Result<()> {

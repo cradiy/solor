@@ -86,6 +86,7 @@ pub(super) struct Packaging<'a> {
     pub(super) abis: &'a [Abi],
     pub(super) format: Format,
     pub(super) app: &'a AndroidAppOptions,
+    pub(super) application_id: Option<&'a str>,
     pub(super) signing: Option<&'a Signing>,
 }
 
@@ -116,7 +117,7 @@ pub(super) fn build(
     choice: Choice<'_>,
     packaging: Packaging<'_>,
     metadata: &Metadata,
-    app_config: AppConfig,
+    app_config: &AppConfig,
 ) -> Result<Artifact> {
     let owned = if let Some(project) = &app_config.gradle {
         Some(project.command(packaging.format, options.release)?)
@@ -262,7 +263,7 @@ pub(super) fn build(
         return Ok(Artifact {
             path,
             application_id: None,
-            activity: app_config.activity,
+            activity: app_config.activity.clone(),
             file_name,
             unsigned: false,
             _lock: lock,
@@ -275,10 +276,9 @@ pub(super) fn build(
     for name in ["settings.gradle.kts", "build.gradle.kts"] {
         manifest::write_changed(&project.join(name), &fs::read(host.join(name))?)?;
     }
-    let application_id = packaging.app.application_id.as_deref().map_or_else(
-        || application_id(choice.package, choice.target, kind, options.release),
-        str::to_owned,
-    );
+    let application_id = packaging
+        .application_id
+        .context("missing application ID for the managed Android build")?;
     let task = match (packaging.format, options.release) {
         (Format::Apk, false) => "assembleDebug",
         (Format::Apk, true) => "assembleRelease",
@@ -356,7 +356,7 @@ pub(super) fn build(
     };
     Ok(Artifact {
         path,
-        application_id: Some(application_id),
+        application_id: Some(application_id.to_owned()),
         activity: Some(app_config.activity().into()),
         file_name,
         unsigned: options.release && packaging.signing.is_none(),
@@ -527,37 +527,6 @@ fn resolve_host(project: &Project, package: &Package, abi: Abi) -> Result<Packag
         "the target must resolve exactly one solor-android host through solor-platform"
     );
     hosts.pop().cloned().context("missing Android host")
-}
-
-fn application_id(
-    package: &Package,
-    target: &cargo_metadata::Target,
-    kind: &str,
-    release: bool,
-) -> String {
-    let identifier = |name: &str| {
-        let value: String = name
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() {
-                    ch.to_ascii_lowercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        format!("a{value}")
-    };
-    let namespace = if release {
-        "dev.solor"
-    } else {
-        "dev.solor.debug"
-    };
-    format!(
-        "{namespace}.{}.{kind}.{}",
-        identifier(package.name.as_str()),
-        identifier(&target.name)
-    )
 }
 
 pub(super) fn property(command: &mut Command, key: &str, path: &Path) {

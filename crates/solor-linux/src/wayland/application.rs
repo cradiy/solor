@@ -535,6 +535,7 @@ pub(super) struct WindowFactory {
     gpu: RefCell<super::gpu::GpuContext>,
     clipboard: Option<Rc<super::clipboard::Clipboard>>,
     toplevels: Toplevels,
+    default_app_id: Option<String>,
     activation: Option<Rc<Activation>>,
     pub(super) qh: QueueHandle<Desktop>,
     pending: RefCell<Vec<Window>>,
@@ -681,6 +682,9 @@ impl EventLoop {
             gpu: RefCell::new(super::gpu::GpuContext::new(host.gpu_memory_policy)),
             clipboard: desktop.clipboard.clone(),
             toplevels: Toplevels::default(),
+            default_app_id: std::env::var("SOLOR_APPLICATION_ID")
+                .ok()
+                .filter(|id| !id.is_empty()),
             activation: desktop.activation.clone(),
             compositor: globals.bind(&qh, 4..=4, ())?,
             shm: globals.bind(&qh, 1..=1, ())?,
@@ -741,6 +745,13 @@ impl WindowFactory {
         control: Option<Binding>,
         build: impl FnOnce(&Rc<WindowLife>, &wl_surface::WlSurface) -> anyhow::Result<WindowView>,
     ) -> anyhow::Result<WindowHandle> {
+        let request = match request {
+            Request::Toplevel(mut options) => {
+                options.app_id = options.app_id.or(self.default_app_id.as_deref());
+                Request::Toplevel(options)
+            }
+            request => request,
+        };
         let modal_parent = match &request {
             Request::Toplevel(options) => {
                 anyhow::ensure!(

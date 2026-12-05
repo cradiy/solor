@@ -447,7 +447,10 @@ fn avd_name(adb: &Path, serial: &str, deadline: Instant) -> Option<String> {
     (ack.trim() == "OK" && !name.trim().is_empty()).then(|| name.trim().to_owned())
 }
 
-fn validate_app(options: &AndroidAppOptions, config: &app_config::AppConfig) -> Result<()> {
+fn validate_app<'a>(
+    options: &'a AndroidAppOptions,
+    config: &'a app_config::AppConfig,
+) -> Result<Option<&'a str>> {
     if config.gradle.is_some() {
         ensure!(
             options.application_id.is_none()
@@ -457,20 +460,13 @@ fn validate_app(options: &AndroidAppOptions, config: &app_config::AppConfig) -> 
                 && options.compile_sdk.is_none(),
             "set application ID, label, version, target SDK and compile SDK in the app-owned Gradle project"
         );
-        return Ok(());
+        return Ok(None);
     }
-    if let Some(id) = &options.application_id {
-        ensure!(
-            id.contains('.')
-                && id.split('.').all(|segment| {
-                    segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
-                        && segment
-                            .chars()
-                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-                }),
-            "Android application ID must contain at least two dot-separated identifiers starting with ASCII letters"
-        );
-    }
+    let configured_id = config.application_id.as_deref().context(
+        "set application-id under [package.metadata.solor] in the selected package's Cargo.toml",
+    )?;
+    let application_id = options.application_id.as_deref().unwrap_or(configured_id);
+    app_config::validate_application_id(application_id)?;
     let (min_sdk, target_sdk) = build::sdk_levels(options);
     ensure!(
         min_sdk <= target_sdk,
@@ -483,7 +479,7 @@ fn validate_app(options: &AndroidAppOptions, config: &app_config::AppConfig) -> 
             .is_none_or(|name| !name.trim().is_empty()),
         "Android app name cannot be empty"
     );
-    Ok(())
+    Ok(Some(application_id))
 }
 
 pub(crate) fn export_app(
@@ -492,7 +488,7 @@ pub(crate) fn export_app(
     metadata: &cargo_metadata::Metadata,
 ) -> Result<()> {
     let app_config = app_config::AppConfig::read(choice.package)?;
-    validate_app(&options.app, &app_config)?;
+    let application_id = validate_app(&options.app, &app_config)?;
     ensure!(
         app_config.gradle.is_none() || options.keystore.is_none(),
         "configure signing in the app-owned Gradle project"
@@ -518,6 +514,7 @@ pub(crate) fn export_app(
         abis: &abis,
         format: options.format,
         app: &options.app,
+        application_id,
         signing: signing.as_ref(),
     };
     let artifact = build::build(
@@ -526,7 +523,7 @@ pub(crate) fn export_app(
         choice,
         packaging,
         metadata,
-        app_config,
+        &app_config,
     )?;
     let output = if let Some(dir) = &options.out_dir {
         std::fs::create_dir_all(dir)?;
@@ -557,7 +554,7 @@ pub(crate) fn run_app(
         app_config.gradle.is_some() || !options.build.release,
         "Solor-managed Android run uses debug APKs; omit --release"
     );
-    validate_app(&options.android, &app_config)?;
+    let application_id = validate_app(&options.android, &app_config)?;
     let tools = Tools::discover();
     let adb = tools.adb()?;
     let devices = attached(adb, probe_deadline())?;
@@ -593,6 +590,7 @@ pub(crate) fn run_app(
         abis: &[abi],
         format: Format::Apk,
         app: &options.android,
+        application_id,
         signing: None,
     };
     let apk = build::build(
@@ -601,7 +599,7 @@ pub(crate) fn run_app(
         choice,
         packaging,
         metadata,
-        app_config,
+        &app_config,
     )?;
     let launcher = apk.launcher(&tools)?;
     let mut install = Command::new(adb);
