@@ -321,6 +321,7 @@ dependencies = [
  "httparse",
  "open",
  "percent-encoding",
+ "serde_json",
  "sha2",
  "tempfile",
  "toml",

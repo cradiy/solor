@@ -340,6 +340,46 @@ icon = "icon.png"
 }
 
 #[test]
+fn feature_permissions_keep_sdk_limits_and_allow_an_explicit_scan_policy() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let host = package(
+        root,
+        r#"
+[package.metadata.solor.android.feature-permissions]
+bluetooth-le = [
+    "android.permission.BLUETOOTH_SCAN",
+    { name = "android.permission.BLUETOOTH", max-sdk = 30 },
+]
+audio-routing = ["android.permission.BLUETOOTH_SCAN"]
+"#,
+    );
+    let features = FeatureManifest::read(
+        &host,
+        &BTreeSet::from(["bluetooth-le".into(), "audio-routing".into()]),
+    )
+    .unwrap();
+    let default_app = AppConfig::read(&package(root, "")).unwrap();
+    let xml = default_app.manifest_overlay(None, &features).unwrap();
+    assert_eq!(xml.matches("android.permission.BLUETOOTH_SCAN").count(), 1);
+    assert!(xml.contains("android.permission.BLUETOOTH\" android:maxSdkVersion=\"30\""));
+    assert!(!xml.contains("neverForLocation"));
+
+    let app = AppConfig::read(&package(
+        root,
+        r#"
+[package.metadata.solor.android]
+permissions = [{ name = "android.permission.BLUETOOTH_SCAN", never-for-location = true }]
+"#,
+    ))
+    .unwrap();
+    let xml = app.manifest_overlay(None, &features).unwrap();
+    assert!(xml.contains(
+        "android.permission.BLUETOOTH_SCAN\" android:usesPermissionFlags=\"neverForLocation\""
+    ));
+}
+
+#[test]
 fn only_enabled_host_features_contribute_to_the_manifest() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

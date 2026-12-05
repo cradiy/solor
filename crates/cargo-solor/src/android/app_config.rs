@@ -1,6 +1,7 @@
 use super::{app_project::GradleProject, build::property, manifest::write_changed};
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::Package;
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -18,7 +19,7 @@ pub(super) struct AppConfig {
     pub(super) activity: Option<String>,
     pub(super) gradle: Option<GradleProject>,
     icon: Option<Icon>,
-    permissions: BTreeMap<String, Option<i32>>,
+    permissions: BTreeMap<String, Permission>,
     share_mime_types: BTreeSet<String>,
     deep_links: Vec<DeepLink>,
 }
@@ -34,7 +35,7 @@ struct DeepLink {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct FeatureManifest {
     receivers: BTreeSet<String>,
-    permissions: BTreeSet<String>,
+    permissions: BTreeMap<String, Permission>,
     services: BTreeMap<String, String>,
     providers: BTreeMap<String, String>,
 }
@@ -42,6 +43,73 @@ pub(super) struct FeatureManifest {
 enum Icon {
     Resource(String),
     Png(Vec<u8>),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Permission {
+    max_sdk: Option<i32>,
+    never_for_location: bool,
+}
+
+fn read_permissions(value: &Value, permissions: &mut BTreeMap<String, Permission>) -> Result<()> {
+    for value in value
+        .as_array()
+        .context("Android permissions must be an array")?
+    {
+        let (name, permission) = if let Some(name) = value.as_str() {
+            (name, Permission::default())
+        } else {
+            let fields = value
+                .as_object()
+                .context("Android permissions require a name or a table")?;
+            ensure!(
+                fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "name" | "max-sdk" | "never-for-location")),
+                "Android permission tables accept name, max-sdk and never-for-location"
+            );
+            let name = fields
+                .get("name")
+                .and_then(Value::as_str)
+                .context("Android permission requires a name")?;
+            let max_sdk = fields
+                .get("max-sdk")
+                .map(|value| {
+                    value
+                        .as_i64()
+                        .and_then(|level| i32::try_from(level).ok())
+                        .filter(|level| *level > 0)
+                        .context("Android permission max-sdk must be a positive API level")
+                })
+                .transpose()?;
+            let never_for_location = fields
+                .get("never-for-location")
+                .map(|value| {
+                    value
+                        .as_bool()
+                        .context("Android permission never-for-location must be a boolean")
+                })
+                .transpose()?
+                .unwrap_or_default();
+            (
+                name,
+                Permission {
+                    max_sdk,
+                    never_for_location,
+                },
+            )
+        };
+        ensure!(
+            qualified_name(name),
+            "invalid Android permission name {name:?}"
+        );
+        let previous = permissions.insert(name.into(), permission);
+        ensure!(
+            previous.is_none_or(|previous| previous == permission),
+            "conflicting declarations for Android permission {name}"
+        );
+    }
+    Ok(())
 }
 
 impl AppConfig {
@@ -116,44 +184,7 @@ impl AppConfig {
                         Icon::Png(bytes)
                     });
                 }
-                "permissions" => {
-                    let permissions = value
-                        .as_array()
-                        .context("Android permissions must be an array")?;
-                    for permission in permissions {
-                        let (name, max_sdk) = if let Some(name) = permission.as_str() {
-                            (name, None)
-                        } else {
-                            let fields = permission
-                                .as_object()
-                                .context("Android permissions require a name or a table")?;
-                            ensure!(
-                                fields
-                                    .keys()
-                                    .all(|key| matches!(key.as_str(), "name" | "max-sdk")),
-                                "Android permission tables accept name and max-sdk"
-                            );
-                            let name = fields
-                                .get("name")
-                                .and_then(|value| value.as_str())
-                                .context("Android permission requires a name")?;
-                            let max_sdk = fields.get("max-sdk").map(|value| {
-                                value.as_i64().and_then(|level| i32::try_from(level).ok()).filter(|level| *level > 0)
-                                    .context("Android permission max-sdk must be a positive API level")
-                            }).transpose()?;
-                            (name, max_sdk)
-                        };
-                        ensure!(
-                            qualified_name(name),
-                            "invalid Android permission name {name:?}"
-                        );
-                        let previous = app.permissions.insert(name.into(), max_sdk);
-                        ensure!(
-                            previous.is_none_or(|previous| previous == max_sdk),
-                            "conflicting declarations for Android permission {name}"
-                        );
-                    }
-                }
+                "permissions" => read_permissions(value, &mut app.permissions)?,
                 "share-mime-types" => {
                     let types = value
                         .as_array()
@@ -340,20 +371,23 @@ impl AppConfig {
         let mut xml = String::from(
             "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
         );
-        let mut permissions: BTreeMap<&str, Option<i32>> = features
+        let mut permissions: BTreeMap<_, _> = features
             .permissions
             .iter()
-            .map(|name| (name.as_str(), None))
+            .map(|(name, permission)| (name.as_str(), *permission))
             .collect();
         permissions.extend(
             self.permissions
                 .iter()
                 .map(|(name, api)| (name.as_str(), *api)),
         );
-        for (name, max_sdk) in permissions {
+        for (name, permission) in permissions {
             write!(xml, "    <uses-permission android:name=\"{name}\"")?;
-            if let Some(max_sdk) = max_sdk {
+            if let Some(max_sdk) = permission.max_sdk {
                 write!(xml, " android:maxSdkVersion=\"{max_sdk}\"")?;
+            }
+            if permission.never_for_location {
+                xml.push_str(" android:usesPermissionFlags=\"neverForLocation\"");
             }
             xml.push_str(" />\n");
         }
@@ -526,28 +560,29 @@ impl FeatureManifest {
         let Some(config) = host.metadata.pointer("/solor/android") else {
             return Ok(manifest);
         };
-        for (key, entries) in [
-            ("feature-receivers", &mut manifest.receivers),
-            ("feature-permissions", &mut manifest.permissions),
-        ] {
-            if let Some(table) = config.get(key) {
-                let table = table
-                    .as_object()
-                    .with_context(|| format!("Android {key} must be a table"))?;
-                for names in features.iter().filter_map(|feature| table.get(feature)) {
-                    for name in names
-                        .as_array()
-                        .with_context(|| format!("Android {key} entries must be arrays"))?
-                    {
-                        let name = name
-                            .as_str()
-                            .filter(|name| qualified_name(name))
-                            .with_context(|| {
-                                format!("Android {key} requires fully qualified names")
-                            })?;
-                        entries.insert(name.to_owned());
-                    }
+        if let Some(table) = config.get("feature-receivers") {
+            let table = table
+                .as_object()
+                .context("Android feature-receivers must be a table")?;
+            for names in features.iter().filter_map(|feature| table.get(feature)) {
+                for name in names
+                    .as_array()
+                    .context("Android feature-receivers entries must be arrays")?
+                {
+                    let name = name
+                        .as_str()
+                        .filter(|name| qualified_name(name))
+                        .context("Android feature-receivers requires fully qualified names")?;
+                    manifest.receivers.insert(name.to_owned());
                 }
+            }
+        }
+        if let Some(table) = config.get("feature-permissions") {
+            let table = table
+                .as_object()
+                .context("Android feature-permissions must be a table")?;
+            for permissions in features.iter().filter_map(|feature| table.get(feature)) {
+                read_permissions(permissions, &mut manifest.permissions)?;
             }
         }
         if let Some(table) = config.get("feature-services") {

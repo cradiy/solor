@@ -582,6 +582,43 @@ cx.spawn(|_| async move {
 });
 ```
 
+#### Android Bluetooth LE
+
+Enable `solor-platform/bluetooth-le` to use BLE from the
+`solor_platform::bluetooth` module. Solor-managed builds declare the scan,
+connect and location permissions used by Android. Call `authorize_scan()`
+from a user action. When your application can assert that its BLE scans
+never derive physical location, opt in explicitly:
+
+```toml
+[package.metadata.solor.android]
+permissions = [
+    { name = "android.permission.BLUETOOTH_SCAN", never-for-location = true },
+    { name = "android.permission.ACCESS_COARSE_LOCATION", max-sdk = 30 },
+    { name = "android.permission.ACCESS_FINE_LOCATION", max-sdk = 30 },
+]
+```
+
+Android may filter some advertisements with this option. On Android 12 and
+newer, `authorize_scan()` checks the installed declaration to determine
+whether to request location access. App-owned projects declare the same
+permissions and policy in their Manifest.
+[Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
+
+`scan(duration, service_uuid)` returns one result per address when the
+caller-specified duration expires. Dropping the scan future stops the scan.
+`connect(&address)` connects and discovers services before returning the
+connection. Use its characteristic handles to read, write, or enable
+notifications. Each connection runs one GATT operation at a time. If a
+read or write future is cancelled, Android still reports completion of the
+operation before the connection accepts another.
+
+Open a notification reader with `notifications(capacity)` before enabling
+the characteristic with `set_notifications(&characteristic, true)`. Choose
+the buffer capacity to suit the device's event rate. The reader reports an
+overflow after delivering its buffered values. Disable notifications
+explicitly or drop the connection to release its subscriptions.
+
 ## Logging
 
 Call `solor_platform::init_logging` before starting the UI to choose a log

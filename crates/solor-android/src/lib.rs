@@ -5,6 +5,8 @@
 mod audio;
 #[cfg(feature = "audio-routing")]
 mod audio_outputs;
+#[cfg(feature = "bluetooth-le")]
+pub mod bluetooth;
 mod bridge;
 mod cursor;
 mod documents;
@@ -135,6 +137,8 @@ struct WindowLife {
     resources: resource_state::ResourceState,
     #[cfg(feature = "audio-routing")]
     audio_output_listeners: solor::platform::WindowListeners<()>,
+    #[cfg(feature = "bluetooth-le")]
+    bluetooth: bluetooth::Requests,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     wake: Arc<bridge::WakeHost>,
     #[cfg(feature = "sharing")]
@@ -156,6 +160,8 @@ impl WindowLife {
         self.resources.clear();
         #[cfg(feature = "audio-routing")]
         self.audio_output_listeners.clear();
+        #[cfg(feature = "bluetooth-le")]
+        self.bluetooth.close();
         #[cfg(feature = "sharing")]
         self.shares.close();
         self.urls.close();

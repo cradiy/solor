@@ -343,6 +343,8 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         "()V",
         super::audio_outputs::changed as *mut c_void,
     ));
+    #[cfg(feature = "bluetooth-le")]
+    methods.extend(super::bluetooth::methods());
     #[cfg(feature = "system-controls")]
     methods.push(super::media_notification::command_method());
     #[cfg(feature = "sharing")]
@@ -413,6 +415,8 @@ extern "system" fn attach(
                         resources: Default::default(),
                         #[cfg(feature = "audio-routing")]
                         audio_output_listeners: Default::default(),
+                        #[cfg(feature = "bluetooth-le")]
+                        bluetooth: Default::default(),
                         close_guard: RefCell::default(),
                         #[cfg(feature = "sharing")]
                         shares: Default::default(),

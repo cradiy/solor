@@ -23,6 +23,10 @@ pub use sharing::{
 pub use solor_android as __android;
 pub use solor_macros::main;
 
+/// Bluetooth LE scanning and GATT connections.
+#[cfg(all(target_os = "android", feature = "bluetooth-le"))]
+pub use solor_android::bluetooth;
+
 /// Access to application-owned Android APIs and callbacks.
 #[cfg(target_os = "android")]
 pub mod android {
