@@ -81,18 +81,43 @@ pub async fn share(options: ShareOptions) -> Result<()> {
     }
 }
 
-/// Opens a file with an installed system handler using read-only access.
+/// Opens a file with an installed system handler.
 ///
-/// On Android this requires the `sharing` Cargo feature.
+/// On Android this requires the `sharing` Cargo feature and grants temporary
+/// read access. On Linux and macOS the handle must expose a local path. The
+/// handler opens the original file and may edit it if it already has write access.
 pub async fn open_file_with_system(file: &FileHandle) -> Result<()> {
     #[cfg(all(target_os = "android", feature = "sharing"))]
     {
         solor_android::open_file_with_system(file).await
     }
-    #[cfg(not(all(target_os = "android", feature = "sharing")))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let path = file.path().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "opening with the system requires a local file path",
+        )
+    })?;
+    #[cfg(target_os = "linux")]
+    {
+        solor_linux::open_file_with_system(path).await
+    }
+    #[cfg(target_os = "macos")]
+    {
+        solor_macos::open_file_with_system(path)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "android", feature = "sharing")
+    )))]
     {
         let _ = file;
-        Err(unsupported())
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "opening files with the system is unavailable in this build",
+        )
+        .into())
     }
 }
 

@@ -1,4 +1,9 @@
-use std::{os::unix::ffi::OsStrExt, path::PathBuf, thread, time::Duration};
+use std::{
+    os::unix::ffi::OsStrExt,
+    path::{Path as FsPath, PathBuf},
+    thread,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use dbus::{
@@ -71,6 +76,30 @@ pub async fn open_url(url: &str) -> Result<()> {
             .map_err(anyhow::Error::msg)?
             .append3("", url, PropMap::new());
         request(conn, call, cancelled)?.context("opening the URL was cancelled")?;
+        Ok(())
+    })
+    .await
+}
+
+/// Opens a local file through the desktop portal without requesting write access.
+pub async fn open_file_with_system(path: &FsPath) -> Result<()> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let path = path.to_owned();
+    on_portal_thread(move |conn, cancelled| {
+        let file = open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)
+        .context("open the file for the desktop portal")?;
+        let mut options = PropMap::new();
+        options.insert("writable".into(), Variant(Box::new(false)));
+        let call = Message::new_method_call(PORTAL, DESKTOP_PATH, OPEN_URI, "OpenFile")
+            .map_err(anyhow::Error::msg)?
+            .append3("", file, options);
+        request(conn, call, cancelled)?.context("opening the file was cancelled")?;
         Ok(())
     })
     .await

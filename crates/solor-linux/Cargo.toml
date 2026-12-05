@@ -17,7 +17,7 @@ solor-render-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 xkbcommon = { version = "0.9", default-features = false }
-dbus = "0.9"
+dbus = { version = "0.9", features = ["stdfd"] }
 solor.workspace = true
 smallvec.workspace = true
 anyhow.workspace = true

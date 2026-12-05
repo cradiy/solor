@@ -42,7 +42,10 @@ use std::{
     task::{Wake, Waker},
 };
 use wasm_bindgen::{JsCast, JsError, JsValue, closure::Closure};
-use web_sys::{Event, EventTarget, HtmlCanvasElement, MessageChannel, MessagePort, ResizeObserver};
+use web_sys::{
+    Event, EventTarget, HtmlCanvasElement, MediaQueryList, MessageChannel, MessagePort,
+    ResizeObserver,
+};
 
 type BrowserResult<T> = Result<T, JsValue>;
 
@@ -114,6 +117,7 @@ struct WindowLife {
     open: Cell<bool>,
     pending_title: Cell<Option<String>>,
     state: window_state::State,
+    reduced_motion: Option<MediaQueryList>,
     wake: async_channel::Sender<()>,
 }
 
@@ -157,6 +161,35 @@ impl PlatformWindow for WindowLife {
             self.state.observe(listener)
         } else {
             WindowSubscription::default()
+        }
+    }
+
+    fn prefers_reduced_motion(&self) -> bool {
+        self.reduced_motion
+            .as_ref()
+            .is_some_and(MediaQueryList::matches)
+    }
+
+    fn observe_reduced_motion(&self, mut listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
+        let Some(query) = &self.reduced_motion else {
+            return WindowSubscription::default();
+        };
+        let observed = query.clone();
+        let wake = self.wake.downgrade();
+        let mut last = query.matches();
+        let callback = Closure::new(move |_: Event| {
+            let next = observed.matches();
+            if next != last && wake.upgrade().is_some() {
+                last = next;
+                listener(next);
+            }
+        });
+        match Listener::new(query.as_ref(), "change", callback) {
+            Ok(listener) => WindowSubscription::new(move || drop(listener)),
+            Err(error) => {
+                log::warn!("observe browser reduced-motion preference: {error:?}");
+                WindowSubscription::default()
+            }
         }
     }
 
@@ -226,6 +259,10 @@ impl WebView {
             open: Cell::new(true),
             pending_title: Cell::new(title.map(str::to_owned)),
             state: window_state::State::new(&document),
+            reduced_motion: window
+                .match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten(),
             wake,
         });
         let target = Rc::downgrade(&life);

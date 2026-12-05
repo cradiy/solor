@@ -34,3 +34,17 @@ pub fn open_url(url: &str) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Opens a local file with its default application through AppKit.
+pub fn open_file_with_system(path: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSURL;
+
+    let url = NSURL::from_file_path(path).context("invalid local file path")?;
+    anyhow::ensure!(
+        NSWorkspace::sharedWorkspace().openURL(&url),
+        "could not open the file"
+    );
+    Ok(())
+}
