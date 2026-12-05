@@ -311,3 +311,39 @@ fn restore_focus_handles_visibility_toggle_and_respects_external_focus_change() 
     assert_eq!(ui.focused(view)?, Some(other));
     Ok(())
 }
+
+#[test]
+fn flush_settles_auto_focus_and_restore_focus_with_simultaneous_inert_background() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(false);
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(div().inert(open).child(div().focusable()))
+            .child_when(open, || {
+                div()
+                    .focus_trap(true)
+                    .restore_focus(true)
+                    .child(div().auto_focus())
+            })
+    }))?;
+    ui.flush()?;
+    let root = ui.root(view)?;
+    let bg = ui.children(view, root)?.next().unwrap();
+    let opener = ui.children(view, bg)?.next().unwrap();
+
+    ui.focus(view, opener)?;
+    assert_eq!(ui.focused(view)?, Some(opener));
+
+    // Opening sets background inert and mounts the modal in one flush -> modal receives auto_focus.
+    ui.context().set(open, true)?;
+    ui.flush()?;
+    let modal = ui.children(view, root)?.nth(1).unwrap();
+    let modal_btn = ui.children(view, modal)?.next().unwrap();
+    assert_eq!(ui.focused(view)?, Some(modal_btn));
+
+    // Closing unmounts the modal and clears background inertness in one flush -> opener restored.
+    ui.context().set(open, false)?;
+    ui.flush()?;
+    assert_eq!(ui.focused(view)?, Some(opener));
+    Ok(())
+}

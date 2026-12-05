@@ -191,6 +191,24 @@ impl From<std::num::NonZeroUsize> for Property<Option<std::num::NonZeroUsize>> {
 }
 
 impl<T: 'static> Property<T> {
+    /// Derives a reactive property by projecting a typed signal.
+    pub fn from_signal<S: 'static>(signal: Signal<S>, project: impl Fn(&S) -> T + 'static) -> Self {
+        Self(Source::Signal(
+            signal.id(),
+            Reader::Map(Rc::new(move |value| {
+                project(value.downcast_ref::<S>().expect("property signal type"))
+            })),
+        ))
+    }
+
+    /// Reads the current value of this property within an active UI context.
+    pub fn read_in(&self, cx: &crate::Context<'_>) -> Result<T>
+    where
+        T: Clone,
+    {
+        self.read(cx.state)
+    }
+
     pub(crate) fn source_id(&self) -> Option<SignalId> {
         match self.0 {
             Source::Fixed(_) => None,
@@ -229,7 +247,8 @@ impl<T: 'static> Property<T> {
         Ok(())
     }
 
-    pub(crate) fn map<U: 'static>(self, convert: impl Fn(T) -> U + 'static) -> Property<U> {
+    /// Transforms this property's resolved value into a derived property.
+    pub fn map<U: 'static>(self, convert: impl Fn(T) -> U + 'static) -> Property<U> {
         Property(match self.0 {
             Source::Fixed(value) => Source::Fixed(convert(value)),
             Source::Signal(id, read) => Source::Signal(

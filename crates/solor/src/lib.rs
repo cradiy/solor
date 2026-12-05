@@ -248,22 +248,26 @@ impl Context<'_> {
         signal: Signal<T>,
         mut changed: impl FnMut(&T) + 'static,
     ) -> Result<BindingId> {
+        self.state.read(signal)?;
+        let target = self.subscription_target()?;
+        Ok(self
+            .state
+            .bind_value(signal, target, false, move |value, _| changed(value))?)
+    }
+
+    pub(crate) fn subscription_target(&mut self) -> Result<NodeId> {
         let root = self.state.tree().root();
-        let target = match &mut self.owned {
+        Ok(match &mut self.owned {
             None => root,
             Some(owner) => match owner.subscriptions {
                 Some(target) => target,
                 None => {
-                    self.state.read(signal)?;
                     let target = self.state.append(root, ())?;
                     owner.subscriptions = Some(target);
                     target
                 }
             },
-        };
-        Ok(self
-            .state
-            .bind_value(signal, target, false, move |value, _| changed(value))?)
+        })
     }
 
     /// Cancels a live subscription, including a queued notification.
@@ -421,10 +425,11 @@ impl TextColorTarget {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ContentUpdate {
     InputText(Signal<text::TextInputState>),
     Text(Signal<SharedString>),
+    PropertyText(crate::style::Property<SharedString>),
     Image(Signal<ImageAsset>),
     ImageRegion(Signal<ImageFill>),
     #[cfg(feature = "network")]
@@ -442,6 +447,8 @@ struct Instance {
     focus_generation: Rc<std::cell::Cell<u64>>,
     tab_order: Option<keyboard::TabOrder>,
     active_focus_traps: Vec<NodeId>,
+    pending_focus_restore: Vec<NodeId>,
+    pending_auto_focus: Option<NodeId>,
     semantic_state: semantics::SemanticTracker,
     transitions: transition::Transitions,
     frame_handlers: HashMap<NodeId, element::FrameHandler>,
@@ -664,8 +671,11 @@ impl Instance {
             self.pointer.invalidate_geometry();
             self.fixed_draws = Default::default();
             self.semantic_state.mark_structure_dirty();
-            if had_focus.is_some() && self.focused.is_none() {
+            if self.focused.is_none() && !restore_candidates.is_empty() {
                 self.restore_focus_if_needed(&restore_candidates, state, engine, tasks);
+                if self.focused.is_none() {
+                    self.pending_focus_restore.extend(restore_candidates);
+                }
             }
         }
         Ok(())
@@ -770,8 +780,11 @@ impl Instance {
             self.tab_order = None;
             self.pointer.invalidate_geometry();
             self.semantic_state.mark_structure_dirty();
-            if had_focus.is_some() && self.focused.is_none() {
+            if self.focused.is_none() && !restore_candidates.is_empty() {
                 self.restore_focus_if_needed(&restore_candidates, state, engine, tasks);
+                if self.focused.is_none() {
+                    self.pending_focus_restore.extend(restore_candidates);
+                }
             }
         }
         Ok(())
@@ -832,6 +845,27 @@ impl Instance {
                 .find(|id| self.bodies.get(id).is_some_and(MountedNode::can_focus))
         {
             self.set_focus(Some(saved), self.show_focus_indicator, state, engine, tasks);
+        }
+    }
+
+    fn settle_pending_focus(
+        &mut self,
+        state: &mut Runtime<()>,
+        engine: &TextSystem,
+        tasks: &Tasks,
+    ) {
+        let restore = std::mem::take(&mut self.pending_focus_restore);
+        let auto_focus = self.pending_auto_focus.take();
+        if self.focused.is_none() {
+            if !restore.is_empty() {
+                self.restore_focus_if_needed(&restore, state, engine, tasks);
+            }
+            if self.focused.is_none()
+                && let Some(target) = auto_focus
+                && self.bodies.get(&target).is_some_and(MountedNode::can_focus)
+            {
+                self.set_focus(Some(target), false, state, engine, tasks);
+            }
         }
     }
 
@@ -901,13 +935,16 @@ impl Instance {
                 watch(cx, target, parent, path, repaints)?;
             }
         }
-        if self.focused.is_none()
-            && self
-                .bodies
-                .get(&parent)
-                .is_some_and(|node| node.auto_focus && node.can_focus())
+        if self
+            .bodies
+            .get(&parent)
+            .is_some_and(|node| node.auto_focus && node.can_focus())
         {
-            self.set_focus(Some(parent), false, cx.state, cx.engine, cx.tasks);
+            if self.focused.is_none() {
+                self.set_focus(Some(parent), false, cx.state, cx.engine, cx.tasks);
+            } else {
+                self.pending_auto_focus.get_or_insert(parent);
+            }
         }
         self.register_children(parent, path, children, cx)
     }
@@ -1029,7 +1066,6 @@ impl Instance {
             cx.state.remove_subtree(branch.target)?;
         }
         let keys = subtree_keys(&self.nodes, path);
-        let had_focus = self.focused;
         let restore_candidates: Vec<_> = keys
             .iter()
             .filter_map(|key| self.nodes.get(key))
@@ -1041,8 +1077,11 @@ impl Instance {
             let node = self.nodes.remove(&key).expect("mounted node");
             self.retire_node(node, cx)?;
         }
-        if had_focus.is_some() && self.focused.is_none() {
+        if self.focused.is_none() && !restore_candidates.is_empty() {
             self.restore_focus_if_needed(&restore_candidates, cx.state, cx.engine, cx.tasks);
+            if self.focused.is_none() {
+                self.pending_focus_restore.extend(restore_candidates);
+            }
         }
         Ok(())
     }
@@ -1239,6 +1278,8 @@ impl Ui {
             focus_generation: Rc::default(),
             tab_order: None,
             active_focus_traps: Vec::new(),
+            pending_focus_restore: Vec::new(),
+            pending_auto_focus: None,
             semantic_state: Default::default(),
             transitions: Default::default(),
             frame_handlers: on_frame
@@ -1407,6 +1448,10 @@ impl Ui {
                 }
                 self.flush_content_updates()?;
                 if self.state.get_mut().pending_count() == 0 {
+                    let state = self.state.get_mut();
+                    for instance in self.instances.values_mut() {
+                        instance.settle_pending_focus(state, &self.engine, &self.tasks);
+                    }
                     return Ok(visited);
                 }
                 continue;
@@ -1461,37 +1506,41 @@ impl Ui {
         content_updates.retain(|&(view, id), source| {
             let instance = self.instances.get_mut(&view).expect("live content view");
             let state = self.state.get_mut();
-            let result = match *source {
-                ContentUpdate::InputText(source) => state.read(source).ok().map(|input| {
+            let result = match source {
+                ContentUpdate::InputText(source) => state.read(*source).ok().map(|input| {
                     if instance.bodies[&id].visible {
                         instance.repaints.borrow_mut().invalidate(id);
                     }
                     instance.update_label(id, &input.label_content())
                 }),
                 ContentUpdate::Text(source) => state
-                    .read(source)
+                    .read(*source)
                     .ok()
                     .map(|value| instance.update_label(id, value)),
+                ContentUpdate::PropertyText(prop) => prop
+                    .read(state)
+                    .ok()
+                    .map(|value| instance.update_label(id, &value)),
                 ContentUpdate::CustomImage(source) => state
-                    .read(source)
+                    .read(*source)
                     .ok()
                     .map(|value| instance.update_custom_image(id, value)),
                 ContentUpdate::Svg(source, preserve_colors) => state
-                    .read(source)
+                    .read(*source)
                     .ok()
-                    .map(|value| instance.update_svg(id, value, preserve_colors)),
+                    .map(|value| instance.update_svg(id, value, *preserve_colors)),
                 #[cfg(feature = "network")]
                 ContentUpdate::RemoteImage(source) => state
-                    .read(source)
+                    .read(*source)
                     .ok()
                     .and_then(Option::as_ref)
                     .map(|value| instance.update_image(id, value)),
                 ContentUpdate::Image(source) => state
-                    .read(source)
+                    .read(*source)
                     .ok()
                     .map(|value| instance.update_image(id, value)),
                 ContentUpdate::ImageRegion(source) => state
-                    .read(source)
+                    .read(*source)
                     .ok()
                     .map(|value| instance.update_image(id, value)),
             };

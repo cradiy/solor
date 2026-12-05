@@ -1931,6 +1931,8 @@ pub enum TextContent {
     Fixed(SharedString),
     /// Text updated from the signal at flush.
     Bound(Signal<SharedString>),
+    /// Text updated from a fixed or derived property at flush.
+    Property(crate::style::Property<SharedString>),
     /// Displays the editing buffer including preedit, within the text leaf's byte budget around the caret.
     Input(Signal<crate::text::TextInputState>),
 }
@@ -1950,6 +1952,12 @@ impl<T: Into<SharedString>> From<T> for TextContent {
 impl From<Signal<SharedString>> for TextContent {
     fn from(value: Signal<SharedString>) -> Self {
         Self::Bound(value)
+    }
+}
+
+impl From<crate::style::Property<SharedString>> for TextContent {
+    fn from(value: crate::style::Property<SharedString>) -> Self {
+        Self::Property(value)
     }
 }
 
@@ -1991,6 +1999,7 @@ text_elements!(
     SharedString,
     &SharedString,
     Signal<SharedString>,
+    crate::style::Property<SharedString>,
     TextContent
 );
 
@@ -1999,7 +2008,26 @@ fn content_watch<T: 'static>(signal: Signal<T>, update: crate::ContentUpdate) ->
         let pending = Rc::clone(cx.content_updates);
         let view = ViewId(cx.scope);
         cx.state.bind(signal, target, move |_, _| {
-            pending.borrow_mut().insert((view, id), update);
+            pending.borrow_mut().insert((view, id), update.clone());
+        })?;
+        if let Some(repaints) = repaints {
+            repaints.borrow_mut().invalidate(id);
+        }
+        Ok(())
+    })
+}
+
+fn property_content_watch(
+    source: crate::state::SignalId,
+    prop: crate::style::Property<SharedString>,
+) -> Watch {
+    Box::new(move |cx, target, id, _, repaints| {
+        let pending = Rc::clone(cx.content_updates);
+        let view = ViewId(cx.scope);
+        cx.state.observe(source, target, move || {
+            pending
+                .borrow_mut()
+                .insert((view, id), crate::ContentUpdate::PropertyText(prop.clone()));
         })?;
         if let Some(repaints) = repaints {
             repaints.borrow_mut().invalidate(id);
@@ -2010,7 +2038,8 @@ fn content_watch<T: 'static>(signal: Signal<T>, update: crate::ContentUpdate) ->
 
 impl IntoElement for Label {
     fn into_element(self) -> AnyElement {
-        let fixed = matches!(self.content, TextContent::Fixed(_));
+        let fixed = matches!(self.content, TextContent::Fixed(_))
+            || matches!(&self.content, TextContent::Property(prop) if !prop.is_signal());
         AnyElement::new(fixed, move |cx, _| {
             let input = match &self.content {
                 TextContent::Input(s) => Some(*s),
@@ -2022,6 +2051,13 @@ impl IntoElement for Label {
                     cx.read(signal)?.clone(),
                     Some(content_watch(signal, crate::ContentUpdate::Text(signal))),
                 ),
+                TextContent::Property(prop) => {
+                    let initial = prop.read_in(cx)?;
+                    let watch = prop
+                        .source_id()
+                        .map(|source| property_content_watch(source, prop.clone()));
+                    (initial, watch)
+                }
                 TextContent::Input(signal) => (
                     cx.read(signal)?.label_content(),
                     Some(content_watch(
