@@ -1025,6 +1025,30 @@ pub trait WindowHandler<T: Presentation> {
     /// Supplies the system clipboard for this window.
     fn set_clipboard(&mut self, _clipboard: std::rc::Rc<dyn crate::clipboard::PlatformClipboard>) {}
 
+    /// Enables or disables semantic control-tree tracking for this window.
+    fn set_semantics_enabled(&mut self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
+    /// Enables semantics if needed and returns a baseline semantic tree snapshot.
+    fn semantic_tree(&mut self) -> Result<Option<crate::SemanticTree>> {
+        Ok(None)
+    }
+
+    /// Returns incremental semantic updates since the previous snapshot or update, if any.
+    fn take_semantic_updates(&mut self) -> Result<Option<crate::SemanticUpdate>> {
+        Ok(None)
+    }
+
+    /// Dispatches a coordinate-free semantic action to `target`, returning whether it was handled.
+    fn dispatch_semantic_action(
+        &mut self,
+        _target: crate::SemanticNodeId,
+        _action: crate::SemanticAction,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Polls foreground work before checking redraw deadlines. The waker interrupts
     /// the event loop when a pending task becomes ready.
     fn poll_tasks(&mut self, _waker: &std::task::Waker) -> Result<()> {

@@ -294,6 +294,7 @@ pub(super) struct WindowLife {
     activation_source: Option<(Rc<Activation>, ObjectId)>,
     open: Cell<bool>,
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
+    title_update: RefCell<Option<String>>,
     state: Cell<Option<WindowState>>,
     state_listeners: WindowListeners<WindowState>,
     preferences: Cell<super::settings::Preferences>,
@@ -327,6 +328,7 @@ impl WindowLife {
             activation_source,
             open: Cell::new(true),
             should_close: Default::default(),
+            title_update: Default::default(),
             state: Default::default(),
             state_listeners: Default::default(),
             preferences: Default::default(),
@@ -432,6 +434,10 @@ impl WindowLife {
     pub(super) fn take_pointer_cancel(&self) -> bool {
         self.cancel_pointer.replace(false)
     }
+
+    pub(super) fn take_title_update(&self) -> Option<String> {
+        self.title_update.borrow_mut().take()
+    }
 }
 
 impl WaylandWindowExt for WindowHandle {
@@ -461,6 +467,8 @@ impl PlatformWindow for WindowLife {
     fn set_title(&self, title: &str) -> io::Result<()> {
         let toplevel = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
         toplevel.set_title(title.to_owned());
+        self.title_update.replace(Some(title.to_owned()));
+        self.revisit.set(true);
         Ok(())
     }
 
@@ -588,6 +596,7 @@ pub(super) struct WindowFactory {
     presentation: Option<wp_presentation::WpPresentation>,
     verify_shm: bool,
     trace_submissions: bool,
+    pub(in crate::wayland) connect_accessibility: bool,
     preferences: Cell<super::settings::Preferences>,
 }
 
@@ -734,6 +743,7 @@ impl EventLoop {
             presentation: globals.bind(&qh, 1..=1, ()).ok(),
             trace_submissions: host.trace_submissions,
             verify_shm: host.verify_shm,
+            connect_accessibility: !guest,
             qh,
             globals: Some(globals),
             pending: RefCell::default(),
@@ -892,6 +902,10 @@ impl WindowFactory {
             Request::Toplevel(options) => !options.native_decorations,
             _ => false,
         };
+        let initial_title = match &request {
+            Request::Toplevel(options) => Some(options.title.to_owned()),
+            _ => None,
+        };
         let (mut role, size) = request.create(globals, qh, surface, &self.menus, handle.clone())?;
         if matches!(
             &role,
@@ -981,6 +995,11 @@ impl WindowFactory {
             slots: [None, None],
             next_slot: 0,
             view,
+            accessibility: super::accessibility::AccessibilityBridge::new(
+                initial_title,
+                self.wake.clone(),
+                self.connect_accessibility,
+            ),
             full_damage: true,
             failure: None,
             trace: self.trace_submissions,
@@ -1156,6 +1175,13 @@ impl EventLoop {
                     if self.desktop.popup_only && window.input_region.changed() {
                         window.dirty = true;
                     }
+                    if let Err(error) = window.sync_accessibility() {
+                        self.windows.fail_window(
+                            window,
+                            error.context("syncing accessibility"),
+                            &mut first_window_error,
+                        )?;
+                    }
                     match window.present_if_due(&self.windows.compositor, &qh) {
                         Ok(Some(next)) => deadline = Some(deadline.map_or(next, |d| d.min(next))),
                         Ok(None) => {}
@@ -1166,6 +1192,15 @@ impl EventLoop {
                                 &mut first_window_error,
                             )?;
                         }
+                    }
+                    if window.accessibility.is_active()
+                        && let Err(error) = window.sync_accessibility()
+                    {
+                        self.windows.fail_window(
+                            window,
+                            error.context("syncing accessibility"),
+                            &mut first_window_error,
+                        )?;
                     }
                 }
             }
@@ -1290,6 +1325,7 @@ impl Window {
     }
 
     fn destroy(self) {
+        drop(self.accessibility);
         drop(self.blur);
         drop(self.view);
         drop(self.popup_parent);

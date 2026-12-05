@@ -53,7 +53,11 @@ impl Host {
             peer.write_all(&0u32.to_ne_bytes())?;
             Ok(peer)
         });
-        let events = EventLoop::new(&Wayland::default(), Connection::from_socket(socket)?, false)?;
+        let mut events =
+            EventLoop::new(&Wayland::default(), Connection::from_socket(socket)?, false)?;
+        Rc::get_mut(&mut events.windows)
+            .expect("unique host factory")
+            .connect_accessibility = false;
         Ok(Self {
             events,
             peer: registry.join().unwrap()?,

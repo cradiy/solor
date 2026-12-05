@@ -40,6 +40,7 @@ impl<R: ViewRenderer> UiWindow<R> {
     /// [`WindowEvent::KeyboardFocus`] when the window acquires or loses the keyboard.
     pub fn with_renderer(mut ui: Ui, root: impl Render, renderer: R) -> Result<Self> {
         let view = ui.mount_view(root, crate::px(16.), false)?;
+        ui.set_semantics_enabled(view, false)?;
         Ok(Self {
             ui,
             view,
@@ -255,6 +256,35 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
 
     fn set_window_resizable(&mut self, resizable: bool) -> Result<()> {
         self.ui.set_window_resizable(self.view, resizable)
+    }
+
+    fn set_semantics_enabled(&mut self, enabled: bool) -> Result<()> {
+        self.ui.set_semantics_enabled(self.view, enabled)
+    }
+
+    fn semantic_tree(&mut self) -> Result<Option<crate::SemanticTree>> {
+        self.ui.flush()?;
+        Ok(Some(self.ui.snapshot_semantic_tree(self.view)?))
+    }
+
+    fn take_semantic_updates(&mut self) -> Result<Option<crate::SemanticUpdate>> {
+        self.ui.flush()?;
+        self.ui.take_semantic_updates(self.view)
+    }
+
+    fn dispatch_semantic_action(
+        &mut self,
+        target: crate::SemanticNodeId,
+        action: crate::SemanticAction,
+    ) -> Result<bool> {
+        self.ui.flush()?;
+        let handled = self
+            .ui
+            .dispatch_semantic_action(self.view, target, action)?;
+        if handled {
+            self.ui.flush()?;
+        }
+        Ok(handled)
     }
 
     fn event(&mut self, event: WindowEvent) -> Result<EventResponse> {

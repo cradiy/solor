@@ -3,12 +3,16 @@ use anyhow::Result;
 use solor::{
     Checked, Element, LiveRegion, Orientation, Role, SemanticAction, SemanticActionKind,
     SemanticContext, SemanticHandle, SemanticNodeId, SharedString, Signal, Styled, SyntheticNode,
-    Ui, component, div, element,
+    Ui, ViewFrame, component, div, element,
     layout::{self, LayoutContext, LayoutNode, LayoutOutput, MeasureContext, Metrics, Query, Size},
-    px, text,
+    platform::{Presentation, UiWindow, ViewRenderer, WindowHandler},
+    px,
+    raster::RasterScale,
+    text,
     text::{TextInputState, TextSelection},
     uniform_list, variable_list,
 };
+use std::{cell::Cell, rc::Rc};
 
 #[test]
 fn option_a_collapses_layout_divs_and_respects_merge_and_exclude() -> Result<()> {
@@ -1039,5 +1043,97 @@ fn custom_element_synthetic_children_support_reactive_updates_focus_and_actions(
     let after_remove = ui.take_semantic_updates(view)?.unwrap();
     assert_eq!(after_remove.removed, vec![chip_10]);
     assert_eq!(after_remove.focused, Some(chip_20));
+    Ok(())
+}
+
+struct NullTarget;
+
+impl Presentation for NullTarget {
+    type Frame<'a> = ();
+}
+
+struct NullRenderer;
+
+impl ViewRenderer for NullRenderer {
+    type Target = NullTarget;
+
+    fn render(
+        &mut self,
+        _frame: ViewFrame,
+        _size: Size,
+        _scale: RasterScale,
+        _reset: bool,
+    ) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn ui_window_starts_with_semantics_disabled_and_activates_lazily() -> Result<()> {
+    let mut ui = Ui::new();
+    let label = ui.context().signal(SharedString::from_static("Idle"));
+    let clicks = Rc::new(Cell::new(0_usize));
+    let click_counter = Rc::clone(&clicks);
+    let mut window =
+        UiWindow::with_renderer(
+            ui,
+            component(move |_| {
+                div().size(px(120.0)).child(
+                    div()
+                        .role(Role::Button)
+                        .label(label)
+                        .focusable()
+                        .on_click(move |cx| {
+                            click_counter.set(click_counter.get() + 1);
+                            cx.set(label, SharedString::from_static("Clicked"))
+                        }),
+                )
+            }),
+            NullRenderer,
+        )?;
+
+    let size = Size {
+        width: px(120.0),
+        height: px(80.0),
+    };
+    window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
+
+    // Semantics start disabled on `UiWindow` until requested by an accessibility host.
+    assert_eq!(window.take_semantic_updates()?, None);
+
+    // Lazily activating via `semantic_tree()` builds a generation 1 baseline snapshot.
+    let tree = window
+        .semantic_tree()?
+        .expect("baseline semantic tree once activated");
+    assert_eq!(tree.generation, 1);
+    let root_node = tree.root_node().expect("root node");
+    assert_eq!(root_node.children.len(), 1);
+    let button_id = root_node.children[0];
+    let button = tree.get(button_id).expect("button node");
+    assert_eq!(button.role, Role::Button);
+    assert_eq!(button.label.as_deref(), Some("Idle"));
+    assert!(button.bounds.is_some());
+
+    // Immediately requesting updates emits no redundant full-tree resend.
+    assert_eq!(window.take_semantic_updates()?, None);
+
+    // Dispatching an action via `WindowHandler` mutates state and yields an incremental diff.
+    assert!(window.dispatch_semantic_action(button_id, SemanticAction::Click)?);
+    assert_eq!(clicks.get(), 1);
+    let diff = window
+        .take_semantic_updates()?
+        .expect("incremental update after click");
+    assert_eq!(diff.generation, 2);
+    assert!(diff.removed.is_empty());
+    assert_eq!(diff.updated.len(), 1);
+    assert_eq!(diff.updated[0].id, button_id);
+    assert_eq!(diff.updated[0].label.as_deref(), Some("Clicked"));
+
+    // Disabling semantics stops diff tracking cleanly.
+    window.set_semantics_enabled(false)?;
+    assert!(window.dispatch_semantic_action(button_id, SemanticAction::Click)?);
+    assert_eq!(clicks.get(), 2);
+    assert_eq!(window.take_semantic_updates()?, None);
     Ok(())
 }

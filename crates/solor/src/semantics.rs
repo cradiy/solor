@@ -2057,6 +2057,27 @@ impl Ui {
         Ok(tree)
     }
 
+    /// Enables semantic tracking for `view`, rebuilds and stores a baseline snapshot,
+    /// advances the semantic generation, and returns the full tree.
+    /// Subsequent calls to [`Ui::take_semantic_updates`] emit incremental diffs against this snapshot.
+    pub fn snapshot_semantic_tree(&mut self, view: ViewId) -> Result<SemanticTree> {
+        let instance = self
+            .instances
+            .get_mut(&view)
+            .ok_or(TreeError::InvalidNode(view.0))?;
+        instance.semantic_state.enabled = true;
+        let state = self.state.get_mut();
+        let (mut tree, active_synthetic) = instance.build_semantic_tree(state)?;
+        instance.semantic_state.structure_dirty = false;
+        instance.semantic_state.dirty_nodes.clear();
+        instance.semantic_state.focus_dirty = false;
+        instance.semantic_state.active_synthetic_descendants = active_synthetic;
+        instance.semantic_state.generation += 1;
+        tree.generation = instance.semantic_state.generation;
+        instance.semantic_state.last_snapshot = Some(tree.clone());
+        Ok(tree)
+    }
+
     /// Returns incremental semantic node updates since the previous call for this view.
     /// Returns `Ok(None)` when disabled or when neither properties, structure, nor focus changed.
     pub fn take_semantic_updates(&mut self, view: ViewId) -> Result<Option<SemanticUpdate>> {

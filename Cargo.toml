@@ -32,6 +32,8 @@ log = "0.4"
 slotmap = "1.1.1"
 smallvec = "1"
 symphonia = { version = "0.6", default-features = false, features = ["all-meta", "flac", "isomp4", "mp3", "ogg", "wav"] }
+accesskit = "0.25"
+accesskit_unix = "0.24"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,4 +1,5 @@
 use solor::px;
+mod accessibility;
 mod activation;
 pub use activation::WaylandWindowExt;
 mod application;
@@ -90,6 +91,7 @@ struct Window {
     slots: [Option<Buffer>; 2],
     next_slot: usize,
     view: WindowView,
+    accessibility: accessibility::AccessibilityBridge,
     fractional: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     full_damage: bool,
     failure: Option<anyhow::Error>,
@@ -252,9 +254,26 @@ impl Window {
         self.dispatch(event, None);
     }
 
+    fn sync_accessibility(&mut self) -> anyhow::Result<()> {
+        if self.failure.is_some() || !self.life.is_open() {
+            return Ok(());
+        }
+        let title_update = self.life.take_title_update();
+        if self
+            .accessibility
+            .sync(&mut self.view, self.scale_120, title_update)?
+        {
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
     fn dispatch(&mut self, mut event: WindowEvent, press: Option<(wl_seat::WlSeat, u32)>) {
         if self.failure.is_some() || !self.life.is_open() {
             return;
+        }
+        if let WindowEvent::KeyboardFocus(active) = event {
+            self.accessibility.set_window_focus(active);
         }
         let mut panel_press = None;
         if let (Some(panel), WindowEvent::Pointer(input)) = (&mut self.floating, &mut event) {

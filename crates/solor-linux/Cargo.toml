@@ -18,6 +18,8 @@ wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 xkbcommon = { version = "0.9", default-features = false }
 dbus = { version = "0.9", features = ["stdfd"] }
+accesskit.workspace = true
+accesskit_unix.workspace = true
 solor.workspace = true
 smallvec.workspace = true
 anyhow.workspace = true
