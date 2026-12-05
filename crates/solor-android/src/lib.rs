@@ -15,6 +15,8 @@ mod mouse;
 mod permissions;
 mod services;
 mod surface;
+#[cfg(feature = "video")]
+mod video_layers;
 mod window_state;
 
 use anyhow::{Context, Result, ensure};
@@ -27,7 +29,11 @@ use solor::{
     },
     raster::RasterScale,
 };
-use solor_render_cpu::{CpuRenderer, CpuWindow};
+use solor_render_cpu::CpuRenderer;
+#[cfg(not(feature = "video"))]
+use solor_render_cpu::CpuWindow as AndroidWindow;
+#[cfg(feature = "video")]
+type AndroidWindow = solor::platform::UiWindow<video_layers::Renderer>;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -38,6 +44,8 @@ use window_state::PresentationState;
 
 #[cfg(feature = "audio")]
 pub use audio::SystemAudioBackend;
+#[cfg(feature = "video")]
+pub use audio::SystemVideoBackend;
 pub use bridge::{initialize, jni};
 pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_file};
 #[cfg(feature = "system-controls")]
@@ -62,7 +70,7 @@ thread_local! {
 }
 
 struct Session {
-    ui: Option<CpuWindow>,
+    ui: Option<AndroidWindow>,
     life: Rc<WindowLife>,
     surface: Option<surface::Surface>,
     needs_present: bool,
@@ -212,10 +220,13 @@ pub fn run_window<R: Render>(
         .context("setting Android Activity title")?;
     ui.set_clipboard(Rc::new(services::ActivityClipboard(Rc::downgrade(&life))));
     let platform: Rc<dyn PlatformWindow> = life.clone();
-    let view = CpuWindow::with_renderer(
+    let renderer = CpuRenderer::from(options.background);
+    #[cfg(feature = "video")]
+    let renderer = video_layers::Renderer::new(renderer, life.wake.clone());
+    let view = AndroidWindow::with_renderer(
         ui,
         root(WindowHandle::new(Rc::downgrade(&platform))),
-        CpuRenderer::from(options.background),
+        renderer,
     )?;
     SESSION.with_borrow_mut(|session| {
         let session = session

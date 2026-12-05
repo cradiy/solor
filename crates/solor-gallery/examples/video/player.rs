@@ -22,6 +22,7 @@ const MUTED: Rgba = rgb(0xa4afab);
 const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 4.8a1 1 0 0 1 1.5-.86l12 7.2a1 1 0 0 1 0 1.72l-12 7.2A1 1 0 0 1 7 19.2z"/></svg>"#;
 const PAUSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="4" width="5" height="16" rx="1.3"/><rect x="14" y="4" width="5" height="16" rx="1.3"/></svg>"#;
 const SPEAKER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 9h4l6-5v16l-6-5H3z"/><path d="M16 8q4 4 0 8m2-11q7 7 0 14" fill="none" stroke="black" stroke-width="1.7"/></svg>"#;
+#[cfg(not(target_os = "android"))]
 const NEXT_FRAME: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 4.5v15l11-7.5z"/><rect x="17" y="4" width="2" height="16" rx="1"/></svg>"#;
 const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="1.7" stroke-linejoin="round" d="M3 18V6a1 1 0 0 1 1-1h5l2.5 3H19a1 1 0 0 1 1 1v2M3 18l3-7h16l-3 8H4z"/></svg>"#;
 const FILM: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="black" stroke-width="1.5"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16m10-16v16M2 9h5m-5 6h5m10-6h5m-5 6h5"/></g></svg>"#;
@@ -109,7 +110,10 @@ pub(super) fn run() -> Result<()> {
     })
 }
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(any(
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+))]
 pub(super) fn run() -> Result<()> {
     let player = VideoPlayer::new(SystemVideoBackend::default())?;
     current_platform()?.run_window(
@@ -288,7 +292,9 @@ fn view(
             .child_when(paused, || svg(PLAY).size(px(19.)))
             .child_when(playing, || svg(PAUSE).size(px(19.)))
             .on_click(move |cx| {
-                if transport.playback().frame.is_some()
+                let snapshot = transport.playback();
+                if (snapshot.frame.is_some() || snapshot.seekable.is_some())
+                    && !matches!(snapshot.state, PlaybackState::Failed(_))
                     && let Err(error) = transport.toggle_playback()
                 {
                     cx.set(status, error.to_string().into())?;
@@ -315,20 +321,26 @@ fn view(
                 }
                 Ok(())
             });
+        #[cfg(not(target_os = "android"))]
         let advance = player.clone();
-        let next_frame = surface(cx, rgb(0x19201d), rgb(0x35433d))
-            .size(px(36.))
-            .rounded_full()
-            .tooltip("Pause and advance one frame")
-            .child(svg(NEXT_FRAME).size(px(18.)))
-            .on_click(move |cx| {
-                if advance.playback().frame.is_some()
-                    && let Err(error) = advance.next_frame()
-                {
-                    cx.set(status, error.to_string().into())?;
-                }
-                Ok(())
-            });
+        #[cfg(not(target_os = "android"))]
+        let next_frame = Some(
+            surface(cx, rgb(0x19201d), rgb(0x35433d))
+                .size(px(36.))
+                .rounded_full()
+                .tooltip("Pause and advance one frame")
+                .child(svg(NEXT_FRAME).size(px(18.)))
+                .on_click(move |cx| {
+                    if advance.playback().frame.is_some()
+                        && let Err(error) = advance.next_frame()
+                    {
+                        cx.set(status, error.to_string().into())?;
+                    }
+                    Ok(())
+                }),
+        );
+        #[cfg(target_os = "android")]
+        let next_frame = None::<Div>;
         let skip = player.clone();
         let step = surface(cx, rgb(0x19201d), rgb(0x35433d))
             .w(px(42.))
@@ -440,7 +452,7 @@ fn view(
                                     .items_center()
                                     .gap(px(2.))
                                     .child(toggle)
-                                    .child(next_frame),
+                                    .children(next_frame),
                             )
                             .child(
                                 div()

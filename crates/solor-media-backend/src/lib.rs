@@ -64,15 +64,21 @@ pub mod network;
 mod browser_video;
 #[cfg(all(feature = "video", target_os = "linux"))]
 mod video;
+#[cfg(all(feature = "video", target_os = "android"))]
+pub use solor_android::SystemVideoBackend;
 /// Video playback through GStreamer on Linux or the browser's media element on Web.
-#[cfg(feature = "video")]
+#[cfg(all(feature = "video", not(target_os = "android")))]
 #[derive(Default)]
 pub struct SystemVideoBackend {
     #[cfg(target_os = "linux")]
     subtitle_cues: bool,
 }
 
-#[cfg(all(feature = "video", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "video",
+    not(target_family = "wasm"),
+    not(target_os = "android")
+))]
 impl SystemVideoBackend {
     /// Delivers embedded text as timed cues for application rendering. The default
     /// backend composites subtitles directly into its video frames.
@@ -87,7 +93,7 @@ impl SystemVideoBackend {
 #[cfg(all(
     feature = "video",
     not(target_family = "wasm"),
-    not(target_os = "linux")
+    not(any(target_os = "linux", target_os = "android"))
 ))]
 impl solor_media_core::VideoBackend for SystemVideoBackend {
     fn open(

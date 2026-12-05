@@ -17,6 +17,21 @@ pub struct VideoFrame {
     pub rgba: bytes::Bytes,
 }
 
+/// Identifies a video output surface and its optional CPU snapshot on Android.
+#[cfg(target_os = "android")]
+pub struct AndroidVideoFrame {
+    /// The opening's session identity in the Android host.
+    pub session: i64,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Whether the Android decoder can present live video for this snapshot.
+    pub live: bool,
+    /// Optional top-to-bottom straight-alpha RGBA8 pixels.
+    pub rgba: Option<bytes::Bytes>,
+}
+
 /// Plain text for one interval on the video presentation timeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubtitleCue {
@@ -32,6 +47,17 @@ pub struct SubtitleCue {
 pub enum VideoEvent {
     /// A frame due for presentation on the backend's playback clock.
     Frame(VideoFrame),
+    /// A video surface backed by the Android media decoder.
+    #[cfg(target_os = "android")]
+    AndroidFrame {
+        /// The output surface and any available CPU pixels.
+        frame: AndroidVideoFrame,
+        /// A sample of the presentation clock.
+        timestamp: Option<Duration>,
+    },
+    /// A fresh video clock sample independent of CPU frame delivery.
+    #[cfg(target_os = "android")]
+    AndroidPosition(Duration),
     /// A frame retained in the browser's decoder or GPU memory.
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     BrowserFrame {
@@ -50,6 +76,8 @@ pub enum VideoEvent {
     Metadata(Arc<TrackMetadata>),
     /// The session changed playback state.
     State(PlaybackState),
+    /// The host interrupted the user's playback request, for example after losing audio focus.
+    Suspended,
 }
 
 /// Delivers events from the backend's streaming threads.

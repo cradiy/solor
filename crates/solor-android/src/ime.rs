@@ -1,3 +1,4 @@
+use super::AndroidWindow;
 use crate::{
     SESSION, bridge,
     ime_edit::{self, TextAction, TextActionEdit, TouchSelection},
@@ -14,7 +15,6 @@ use solor::{
     pointer::ScrollDelta,
     text::{TextInputAction, TextInputPurpose, TextInputState},
 };
-use solor_render_cpu::CpuWindow;
 use std::{ffi::c_void, num::NonZeroU64, ptr};
 
 pub(super) fn methods() -> [NativeMethod; 14] {
@@ -60,7 +60,7 @@ pub(super) fn methods() -> [NativeMethod; 14] {
     ]
 }
 
-fn with_window<T>(action: impl FnOnce(&mut CpuWindow) -> Result<T>) -> Result<Option<T>> {
+fn with_window<T>(action: impl FnOnce(&mut AndroidWindow) -> Result<T>) -> Result<Option<T>> {
     SESSION.with_borrow_mut(|session| {
         session
             .as_mut()

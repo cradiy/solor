@@ -5,6 +5,11 @@ use jni::{
     objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue},
     sys::{jboolean, jint, jlong},
 };
+#[cfg(feature = "video")]
+use solor_media_core::{
+    AndroidVideoFrame, SeekMode, VideoBackend, VideoEvent, VideoObserver, VideoOpenCancellation,
+    VideoSession,
+};
 use solor_media_core::{
     AudioBackend, AudioSession, MediaSource, PlaybackObserver, PlaybackState, PlaybackTimeline,
     TrackMetadata,
@@ -51,11 +56,11 @@ pub(super) fn unbind() {
     HOST.lock().unwrap().take();
 }
 
-pub(super) fn methods() -> [NativeMethod; 2] {
+pub(super) fn methods() -> impl IntoIterator<Item = NativeMethod> {
     [
         method(
             "audioState",
-            "(JIJJZZLjava/lang/String;)V",
+            "(JIJJZZZLjava/lang/String;)V",
             audio_state as *mut c_void,
         ),
         method(
@@ -63,6 +68,8 @@ pub(super) fn methods() -> [NativeMethod; 2] {
             "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)V",
             audio_metadata as *mut c_void,
         ),
+        #[cfg(feature = "video")]
+        method("videoFrame", "(JIIJZ[B)V", video_frame as *mut c_void),
     ]
 }
 
@@ -75,12 +82,28 @@ impl AudioBackend for SystemAudioBackend {
         source: &MediaSource,
         notify: PlaybackObserver,
     ) -> Result<Box<dyn AudioSession>> {
-        let (location, document) = audio_location(source)?;
+        Ok(Box::new(Session::open(
+            source,
+            Observer::Audio(notify),
+            false,
+        )?))
+    }
+}
+
+enum Observer {
+    Audio(PlaybackObserver),
+    #[cfg(feature = "video")]
+    Video(VideoObserver),
+}
+
+impl Session {
+    fn open(source: &MediaSource, notify: Observer, video: bool) -> Result<Self> {
+        let (location, document) = local_location(source)?;
         let host = HOST
             .lock()
             .unwrap()
             .clone()
-            .context("Android audio host is unavailable")?;
+            .context("Android media host is unavailable")?;
         let state = Arc::new(SessionState {
             notify,
             snapshot: Mutex::new(Snapshot {
@@ -96,32 +119,33 @@ impl AudioBackend for SystemAudioBackend {
         let player = {
             let mut env = host.vm.attach_current_thread()?;
             SESSIONS.lock().unwrap().insert(id, Arc::downgrade(&state));
-            scoped_jni(&mut env, "opening Android audio", |env| {
+            scoped_jni(&mut env, "opening Android media", |env| {
                 let location = env.new_string(location)?;
                 let player = env
                     .call_method(
                         &host.object,
                         "open",
-                        "(JLjava/lang/String;Z)Ldev/solor/android/AudioPlayback;",
+                        "(JLjava/lang/String;ZZ)Ldev/solor/android/AudioPlayback;",
                         &[
                             JValue::Long(id),
                             JValue::Object(&location),
                             JValue::Bool(document.into()),
+                            JValue::Bool(video.into()),
                         ],
                     )?
                     .l()?;
-                ensure!(!player.is_null(), "Android audio host is closed");
+                ensure!(!player.is_null(), "Android media host is closed");
                 Ok(env.new_global_ref(player)?)
             })
         };
         match player {
-            Ok(player) => Ok(Box::new(Session {
+            Ok(player) => Ok(Self {
                 host,
                 player,
                 state,
                 id,
                 _source: source.clone(),
-            })),
+            }),
             Err(error) => {
                 SESSIONS.lock().unwrap().remove(&id);
                 Err(error)
@@ -130,7 +154,7 @@ impl AudioBackend for SystemAudioBackend {
     }
 }
 
-fn audio_location(source: &MediaSource) -> Result<(String, bool)> {
+fn local_location(source: &MediaSource) -> Result<(String, bool)> {
     let path = match source {
         MediaSource::File(path) => path,
         MediaSource::Handle(file) => match file.path() {
@@ -138,18 +162,18 @@ fn audio_location(source: &MediaSource) -> Result<(String, bool)> {
             None => {
                 let uri = file
                     .url()
-                    .context("audio file has no Android document URI")?;
+                    .context("media file has no Android document URI")?;
                 ensure!(
                     uri.starts_with("content://"),
-                    "Android audio requires a content URI"
+                    "Android media requires a content URI"
                 );
                 return Ok((uri.to_owned(), true));
             }
         },
-        MediaSource::Url(_) => bail!("Android audio requires a local file"),
+        MediaSource::Url(_) => bail!("Android media requires a local file"),
     };
     let path = std::path::absolute(path)?;
-    let text = Path::to_str(&path).context("Android audio path is not Unicode")?;
+    let text = Path::to_str(&path).context("Android media path is not Unicode")?;
     Ok((text.to_owned(), false))
 }
 
@@ -166,7 +190,7 @@ struct Snapshot {
 }
 
 struct SessionState {
-    notify: PlaybackObserver,
+    notify: Observer,
     snapshot: Mutex<Snapshot>,
 }
 
@@ -176,13 +200,16 @@ impl SessionState {
         state: PlaybackState,
         timeline: Option<PlaybackTimeline>,
         seek_completed: bool,
+        suspended: bool,
     ) {
-        let (state_changed, timeline_observer, seek_observer) = {
+        let (state_changed, timeline_changed, position_changed, timeline_observer, seek_observer) = {
             let mut snapshot = self.snapshot.lock().unwrap();
             let state_changed = snapshot.state != state;
             let new_capabilities = |reading: PlaybackTimeline| (reading.duration, reading.seekable);
             let timeline_changed =
                 snapshot.timeline.map(new_capabilities) != timeline.map(new_capabilities);
+            let position_changed = snapshot.timeline.map(|reading| reading.position)
+                != timeline.map(|reading| reading.position);
             if state_changed {
                 snapshot.state = state.clone();
             }
@@ -197,13 +224,38 @@ impl SessionState {
             } else {
                 None
             };
-            (state_changed, timeline_observer, seek_observer)
+            (
+                state_changed,
+                timeline_changed,
+                position_changed,
+                timeline_observer,
+                seek_observer,
+            )
         };
         if let (Some(notify), Some(timeline)) = (timeline_observer, timeline) {
             notify(timeline);
         }
-        if state_changed {
-            (self.notify)(state);
+        match &self.notify {
+            Observer::Audio(notify) => {
+                if state_changed {
+                    notify(state);
+                }
+                let _ = (timeline_changed, position_changed, suspended);
+            }
+            #[cfg(feature = "video")]
+            Observer::Video(notify) => {
+                if let Some(timeline) = timeline.filter(|_| timeline_changed) {
+                    notify(VideoEvent::Timeline(timeline));
+                }
+                if let Some(timeline) = timeline.filter(|_| position_changed) {
+                    notify(VideoEvent::AndroidPosition(timeline.position));
+                }
+                if suspended {
+                    notify(VideoEvent::Suspended);
+                } else if state_changed {
+                    notify(VideoEvent::State(state));
+                }
+            }
         }
         if let (Some(notify), Some(timeline)) = (seek_observer, timeline) {
             notify(timeline);
@@ -220,6 +272,7 @@ extern "system" fn audio_state(
     duration: jlong,
     seekable: jboolean,
     seek_completed: jboolean,
+    suspended: jboolean,
     error: JString<'_>,
 ) {
     call(&mut env, |env| {
@@ -244,7 +297,59 @@ extern "system" fn audio_state(
             duration: millis(duration),
             seekable: seekable != 0,
         });
-        session.report(state, timeline, seek_completed != 0);
+        session.report(state, timeline, seek_completed != 0, suspended != 0);
+        Ok(())
+    });
+}
+
+#[cfg(feature = "video")]
+extern "system" fn video_frame(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    id: jlong,
+    width: jint,
+    height: jint,
+    timestamp: jlong,
+    live: jboolean,
+    pixels: JByteArray<'_>,
+) {
+    call(&mut env, |env| {
+        let state = SESSIONS.lock().unwrap().get(&id).and_then(Weak::upgrade);
+        let Some(SessionState {
+            notify: Observer::Video(notify),
+            ..
+        }) = state.as_deref()
+        else {
+            return Ok(());
+        };
+        let width = u32::try_from(width)?;
+        let height = u32::try_from(height)?;
+        ensure!(
+            width > 0 && height > 0,
+            "invalid Android video frame dimensions"
+        );
+        let rgba = if pixels.is_null() {
+            None
+        } else {
+            let size = width
+                .checked_mul(height)
+                .and_then(|area| area.checked_mul(4));
+            ensure!(
+                size == u32::try_from(env.get_array_length(&pixels)?).ok(),
+                "invalid Android video pixel buffer"
+            );
+            Some(env.convert_byte_array(&pixels)?.into())
+        };
+        notify(VideoEvent::AndroidFrame {
+            frame: AndroidVideoFrame {
+                session: id,
+                width,
+                height,
+                live: live != 0,
+                rgba,
+            },
+            timestamp: millis(timestamp),
+        });
         Ok(())
     });
 }
@@ -285,7 +390,11 @@ extern "system" fn audio_metadata(
             snapshot.metadata_observer.clone()
         };
         if let Some(notify) = notify {
-            notify(metadata);
+            notify(metadata.clone());
+        }
+        #[cfg(feature = "video")]
+        if let Observer::Video(notify) = &session.notify {
+            notify(VideoEvent::Metadata(metadata));
         }
         Ok(())
     });
@@ -303,6 +412,8 @@ enum Command {
     Seek = 3,
     Volume = 4,
     Toggle = 5,
+    #[cfg(feature = "video")]
+    PreviewSeek = 6,
 }
 
 struct Session {
@@ -333,6 +444,14 @@ impl Session {
             Ok(())
         })
     }
+
+    fn read_metadata(&self) -> Result<()> {
+        let mut env = self.host.vm.attach_current_thread()?;
+        scoped_jni(&mut env, "reading Android media metadata", |env| {
+            env.call_method(&self.player, "readMetadata", "()V", &[])?;
+            Ok(())
+        })
+    }
 }
 
 impl AudioSession for Session {
@@ -351,14 +470,7 @@ impl AudioSession for Session {
             notify(metadata);
             return;
         }
-        let read = || -> Result<()> {
-            let mut env = self.host.vm.attach_current_thread()?;
-            scoped_jni(&mut env, "reading Android audio metadata", |env| {
-                env.call_method(&self.player, "readMetadata", "()V", &[])?;
-                Ok(())
-            })
-        };
-        if let Err(error) = read() {
+        if let Err(error) = self.read_metadata() {
             log::warn!("Could not read Android audio metadata: {error:#}");
         }
     }
@@ -374,7 +486,7 @@ impl AudioSession for Session {
 
     fn set_playback_rate(&mut self, rate: f64) -> Result<()> {
         ensure!(
-            self.playback_rate_range().contains(&rate),
+            AudioSession::playback_rate_range(self).contains(&rate),
             "unsupported Android audio playback rate {rate}"
         );
         let mut env = self.host.vm.attach_current_thread()?;
@@ -422,6 +534,104 @@ impl AudioSession for Session {
 
     fn toggle_playback(&mut self, _playing: bool) -> Result<()> {
         self.command(Command::Toggle, 0, 0.)
+    }
+}
+
+/// Plays local video using the Android media decoder and Solor's RGBA video output.
+#[cfg(feature = "video")]
+#[derive(Default)]
+pub struct SystemVideoBackend {}
+
+#[cfg(feature = "video")]
+impl VideoBackend for SystemVideoBackend {
+    fn open(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+        cancel: &VideoOpenCancellation,
+    ) -> Result<Box<dyn VideoSession>> {
+        use std::sync::atomic::AtomicBool;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        cancel.on_cancel(move || flag.store(true, Ordering::Release));
+        ensure!(
+            !cancelled.load(Ordering::Acquire),
+            "Android video opening was cancelled"
+        );
+        let session = Session::open(source, Observer::Video(notify), true)?;
+        ensure!(
+            !cancelled.load(Ordering::Acquire),
+            "Android video opening was cancelled"
+        );
+        if let Err(error) = session.read_metadata() {
+            log::warn!("Could not read Android video metadata: {error:#}");
+        }
+        Ok(Box::new(session))
+    }
+}
+
+#[cfg(feature = "video")]
+impl VideoSession for Session {
+    fn timeline_ready(&self) -> bool {
+        AudioSession::timeline(self).is_some()
+    }
+
+    fn is_seekable(&self) -> bool {
+        AudioSession::timeline(self).is_some_and(|timeline| timeline.seekable)
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        AudioSession::timeline(self).and_then(|timeline| timeline.duration)
+    }
+
+    fn position(&self) -> Option<Duration> {
+        AudioSession::timeline(self).map(|timeline| timeline.position)
+    }
+
+    fn metadata(&self) -> Option<Arc<TrackMetadata>> {
+        AudioSession::metadata(self)
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        AudioSession::set_volume(self, volume);
+    }
+
+    fn playback_rate_range(&self) -> std::ops::RangeInclusive<f64> {
+        AudioSession::playback_rate_range(self)
+    }
+
+    fn set_playback_rate(&mut self, rate: f64) -> Result<()> {
+        AudioSession::set_playback_rate(self, rate)
+    }
+
+    fn play(&mut self) -> Result<()> {
+        AudioSession::play(self)
+    }
+
+    fn pause(&mut self) -> Result<()> {
+        AudioSession::pause(self)
+    }
+
+    fn stop(&mut self) -> Result<()> {
+        AudioSession::stop(self)
+    }
+
+    fn seek(&mut self, position: Duration, mode: SeekMode) -> Result<()> {
+        match mode {
+            SeekMode::Accurate => AudioSession::seek(self, position),
+            SeekMode::Preview => {
+                let millis = i64::try_from(position.as_millis()).unwrap_or(i64::MAX);
+                self.command(Command::PreviewSeek, millis, 0.)
+            }
+        }
+    }
+
+    fn next_frame(&mut self) -> Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Android video frame stepping is unavailable",
+        )
+        .into())
     }
 }
 

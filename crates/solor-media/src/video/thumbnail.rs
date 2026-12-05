@@ -25,6 +25,10 @@ pub(super) fn with_cover(
         status.playback.frame.clone()
     };
     if let Some(frame) = frame {
+        #[cfg(target_os = "android")]
+        if !super::android::has_pixels(&frame) {
+            return tags;
+        }
         match encode(&frame) {
             Ok(cover) => Arc::make_mut(&mut tags).cover = Some(cover),
             Err(error) => log::warn!("Could not encode video cover: {error}"),

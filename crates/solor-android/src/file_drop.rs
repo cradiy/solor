@@ -1,5 +1,6 @@
 mod hover;
 
+use super::AndroidWindow;
 use super::{SESSION, WindowLife, bridge::call, documents};
 use anyhow::Result;
 use futures::{StreamExt, future::LocalBoxFuture, stream::FuturesOrdered};
@@ -16,7 +17,6 @@ use solor::{
     px,
 };
 use solor_io::FileHandle;
-use solor_render_cpu::CpuWindow;
 use std::task::{Context, Poll, Waker};
 
 type ResolvedDrop = (NodeId, Result<Vec<FileHandle>>);
@@ -29,7 +29,7 @@ pub(super) struct FileDrop {
 }
 
 impl FileDrop {
-    pub(super) fn sync_hover(&mut self, ui: &mut CpuWindow) -> Result<()> {
+    pub(super) fn sync_hover(&mut self, ui: &mut AndroidWindow) -> Result<()> {
         let target = self
             .position
             .and_then(|position| ui.file_handle_drop_target(position));
@@ -45,7 +45,7 @@ impl FileDrop {
 
     pub(super) fn poll(
         &mut self,
-        ui: &mut CpuWindow,
+        ui: &mut AndroidWindow,
         waker: &Waker,
         life: &WindowLife,
     ) -> Result<()> {

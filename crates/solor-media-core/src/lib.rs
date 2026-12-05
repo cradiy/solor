@@ -36,6 +36,8 @@ pub use audio::{AudioBackend, AudioSession, PlaybackObserver};
 
 #[cfg(feature = "video")]
 mod video;
+#[cfg(all(feature = "video", target_os = "android"))]
+pub use video::AndroidVideoFrame;
 #[cfg(feature = "video")]
 pub use video::{
     SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoObserver,

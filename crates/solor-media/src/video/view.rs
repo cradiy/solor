@@ -3,17 +3,24 @@ use solor::{Context, Div, IntoElement, Render, Styled, div, layout::Origin, px, 
 
 impl Render for VideoPlayer {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let frame = cx.signal(self.playback().frame);
+        let mut current = self.playback().frame;
+        let frame = cx.signal(current.clone());
         cx.spawn(move |cx| async move {
             let mut updates = self.subscribe();
             while let Some(playback) = updates.next().await {
-                cx.set(frame, playback.frame)?;
+                if current != playback.frame {
+                    current = playback.frame;
+                    cx.set(frame, current.clone())?;
+                }
             }
             Ok(())
         });
         div().w_full().h_full().paint(move |cx| {
             if let Some(image) = cx.read(frame)? {
-                #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                #[cfg(any(
+                    target_os = "android",
+                    all(target_arch = "wasm32", target_os = "unknown")
+                ))]
                 let image = solor::ImageFill::from(image).with_live_presentation();
                 cx.paint_image(Origin::default(), cx.size, image, ObjectFit::Contain)?;
             }

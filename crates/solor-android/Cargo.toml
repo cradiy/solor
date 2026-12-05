@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 audio = ["dep:solor-media-core", "solor-media-core/audio"]
+video = ["audio", "solor-media-core/video"]
 system-controls = ["dep:solor-media-core", "solor-media-core/controls"]
 background-playback = ["system-controls"]
 

@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser;
 mod controls;
@@ -163,6 +165,15 @@ impl Shared {
                 status.playback.state = state;
                 true
             }),
+            VideoEvent::Suspended => self.update(id, Change::Controls, |status| {
+                if status.playback.state == PlaybackState::Paused && !status.playback.play_requested
+                {
+                    return false;
+                }
+                status.playback.state = PlaybackState::Paused;
+                status.playback.play_requested = false;
+                true
+            }),
             VideoEvent::Timeline(timeline) => self.update(id, Change::Controls, |status| {
                 if status.playback.duration == timeline.duration
                     && status.playback.seekable == Some(timeline.seekable)
@@ -221,6 +232,24 @@ impl Shared {
                     ),
                 }
             }
+            #[cfg(target_os = "android")]
+            VideoEvent::AndroidFrame { frame, timestamp } => match android::display_image(frame) {
+                Ok(image) => self.present(id, image, timestamp),
+                Err(error) => self.publish(
+                    id,
+                    VideoEvent::State(PlaybackState::Failed(error.to_string())),
+                ),
+            },
+            #[cfg(target_os = "android")]
+            VideoEvent::AndroidPosition(position) => {
+                self.update(id, Change::Presentation, |status| {
+                    if status.playback.timestamp == Some(position) {
+                        return false;
+                    }
+                    status.playback.timestamp = Some(position);
+                    true
+                })
+            }
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             VideoEvent::BrowserFrame { frame, timestamp } => {
                 self.present(id, browser::display_image(frame), timestamp);
@@ -238,6 +267,19 @@ impl Shared {
                 && status.metadata.cover.is_none()
             {
                 initial_cover = Some(status.metadata.clone());
+            }
+            #[cfg(target_os = "android")]
+            if android::has_pixels(&image)
+                && status
+                    .playback
+                    .frame
+                    .as_ref()
+                    .is_none_or(|frame| !android::has_pixels(frame))
+                && status.playback.artwork == MediaArtwork::Automatic
+                && status.metadata.cover.is_none()
+            {
+                status.commands.push_back((id, Command::Thumbnail));
+                self.ready.notify_one();
             }
             status.playback.frame = Some(image);
             status.playback.timestamp = timestamp;
@@ -948,7 +990,17 @@ impl Worker {
                 let _ = reply.send(status.timeline(position.or(status.playback.timestamp)));
                 return true;
             }
-            (Command::NextFrame, Some(s)) => s.next_frame(),
+            (Command::NextFrame, Some(s)) => match s.next_frame() {
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::Unsupported) =>
+                {
+                    log::warn!("Could not advance video frame: {error:#}");
+                    s.pause()
+                }
+                result => result,
+            },
             (Command::Seek(position, mode), Some(s)) if s.is_seekable() => s.seek(position, mode),
             (Command::Seek(..), Some(_)) => return true,
             (_, None) => return true,

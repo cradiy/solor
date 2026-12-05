@@ -196,6 +196,7 @@ pub(super) fn build(
     let libraries = root.join("jni").join(variant);
     let workspace = metadata.workspace_root.as_std_path();
     let mut feature_manifest = None;
+    let mut video = None;
     for &abi in packaging.abis {
         let abi_root = app.join(abi.name());
         let rust = abi_root.join("rust");
@@ -220,6 +221,11 @@ pub(super) fn build(
             *configured == abi_manifest,
             "the selected Android ABIs must enable the same manifest features"
         );
+        let abi_video = features.contains("video");
+        ensure!(
+            *video.get_or_insert(abi_video) == abi_video,
+            "the selected Android ABIs must agree on video support"
+        );
         if options.project.locked {
             manifest::check_locked(&workspace.join("Cargo.lock"), &rust.join("Cargo.lock"))?;
         }
@@ -227,6 +233,7 @@ pub(super) fn build(
         fs::create_dir_all(&native)?;
         stage_library(&llvm, &library, &native.join("libsolor_app.so"))?;
     }
+    let video = video.unwrap_or_default();
 
     if let Some(mut command) = owned {
         command.arg("--no-daemon");
@@ -242,6 +249,7 @@ pub(super) fn build(
         command.args([
             format!("-PsolorAbis={}", abi_names.join(",")),
             format!("-PsolorMinSdk={min_sdk}"),
+            format!("-PsolorVideo={video}"),
         ]);
         let output = root.join("app-artifacts");
         fs::create_dir_all(&output)?;
@@ -281,6 +289,9 @@ pub(super) fn build(
     if options.project.offline {
         command.arg("--offline");
     }
+    if video {
+        command.arg("-Pandroid.useAndroidX=true");
+    }
     command
         .env("JAVA_HOME", &java)
         .env("ANDROID_HOME", sdk)
@@ -303,6 +314,7 @@ pub(super) fn build(
     let version_code = packaging.app.version_code.unwrap_or(1);
     command.args([
         format!("-PsolorAbis={}", abi_names.join(",")),
+        format!("-PsolorVideo={video}"),
         format!("-PsolorSdkMajor={}", compile_sdk.major),
         format!("-PsolorSdkMinor={}", compile_sdk.minor),
         format!("-PsolorMinSdk={min_sdk}"),

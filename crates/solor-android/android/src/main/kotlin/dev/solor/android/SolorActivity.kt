@@ -50,7 +50,9 @@ internal object Bridge {
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
     @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
-    @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, error: String?)
+    @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, suspended: Boolean, error: String?)
+    @JvmStatic external fun videoFrame(id: Long, width: Int, height: Int, position: Long, live: Boolean, pixels: ByteArray?)
+    @JvmStatic external fun hasNativeVideo(): Boolean
     @JvmStatic external fun audioMetadata(id: Long, title: String?, artist: String?, album: String?, cover: ByteArray?)
     @JvmStatic external fun mediaNotificationCommand(id: Long, action: Int, position: Long, rate: Float)
     @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
@@ -92,6 +94,7 @@ open class SolorActivity : Activity() {
     internal lateinit var audioPlaybackHost: AudioPlaybackHost
         private set
     private lateinit var mediaNotificationHost: MediaNotificationHost
+    private var videoLayers: VideoLayers? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -99,6 +102,10 @@ open class SolorActivity : Activity() {
         mediaNotificationHost = MediaNotificationHost(applicationContext, audioPlaybackHost)
         view = SolorView(this)
         val container = FrameLayout(this)
+        if (Bridge.hasNativeVideo()) {
+            view.setZOrderMediaOverlay(true)
+            videoLayers = VideoLayers(container, view, audioPlaybackHost)
+        }
         container.addView(view, FrameLayout.LayoutParams(-1, -1))
         if (Build.VERSION.SDK_INT >= 30) {
             @Suppress("DEPRECATION")
@@ -161,6 +168,8 @@ open class SolorActivity : Activity() {
     override fun onDestroy() {
         runtimePermissions.close()
         mediaNotificationHost.close()
+        videoLayers?.close()
+        videoLayers = null
         audioPlaybackHost.close()
         view.dispose()
         super.onDestroy()
@@ -170,6 +179,9 @@ open class SolorActivity : Activity() {
     @JvmName("openMediaNotification")
     internal fun openMediaNotification(id: Long, name: String, background: Boolean): MediaNotification? =
         mediaNotificationHost.open(id, name, background)
+
+    internal fun syncVideoLayers(rectangles: LongArray, fallback: LongArray): LongArray =
+        videoLayers?.sync(rectangles, fallback) ?: LongArray(0)
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -214,6 +226,10 @@ open class SolorActivity : Activity() {
 internal class SolorView(private val activity: SolorActivity) : SurfaceView(activity), SurfaceHolder.Callback {
     @Suppress("unused") // Called from Rust.
     fun audioPlaybackHost(): AudioPlaybackHost = activity.audioPlaybackHost
+
+    @Suppress("unused") // Called from Rust.
+    fun syncVideoLayers(rectangles: LongArray, fallback: LongArray): LongArray =
+        activity.syncVideoLayers(rectangles, fallback)
 
     private val handler = Handler(Looper.getMainLooper())
     private val choreographer = Choreographer.getInstance()

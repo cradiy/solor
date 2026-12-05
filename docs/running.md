@@ -343,6 +343,7 @@ Solor compiles the selected Rust target and passes these Gradle properties.
 | `solorMinSdk` | Minimum API level used by the Rust linker |
 | `solorNdk` | NDK used to build the Rust library |
 | `solorHost` | Android host directory with the Solor Kotlin sources |
+| `solorVideo` | Whether the resolved Android host enables video |
 | `solorArtifact` | Fresh absolute path where the task writes one APK or AAB |
 
 Add `solorLibraries` to the application's `jniLibs` source set. Match the
@@ -350,6 +351,8 @@ variant's minimum SDK to `solorMinSdk`. The optional CLI `--min-sdk`
 overrides the configured Rust minimum. To use Solor's Activity and JNI bridge,
 include the Kotlin directory at `solorHost/src/main/kotlin` and reference
 `dev.solor.android.SolorActivity` or a subclass in the app's Manifest.
+Include the Kotlin playback sources selected by `solorVideo`. For video builds,
+enable AndroidX and resolve the Media3 dependency from Google's Maven repository.
 Enable `android:enableOnBackInvokedCallback="true"` on the hosting Activity
 to deliver system Back to its close guard on Android 13 and newer.
 When overriding `onRequestPermissionsResult` in a Solor Activity subclass,
@@ -362,12 +365,22 @@ For example, a module with a standard debug APK output can define:
 val solorLibraries = providers.gradleProperty("solorLibraries")
 val solorHost = providers.gradleProperty("solorHost")
 val solorArtifact = providers.gradleProperty("solorArtifact")
+val solorVideo = providers.gradleProperty("solorVideo").map(String::toBoolean).orElse(false)
 
 android {
     sourceSets.getByName("main") {
         solorLibraries.orNull?.let { jniLibs.directories.add(it) }
-        solorHost.orNull?.let { kotlin.directories.add(file(it).resolve("src/main/kotlin").path) }
+        solorHost.orNull?.let {
+            val host = file(it)
+            val playback = if (solorVideo.get()) "video" else "audioOnly"
+            kotlin.directories.add(host.resolve("src/main/kotlin").path)
+            kotlin.directories.add(host.resolve("src/$playback/kotlin").path)
+        }
     }
+}
+
+dependencies {
+    if (solorVideo.get()) implementation("androidx.media3:media3-exoplayer:1.9.0")
 }
 
 tasks.register("exportSolorDebug") {
@@ -709,13 +722,26 @@ INFO and ID3 chunks. Pass artwork explicitly for streams.
 
 ```sh
 cargo solor run web -p solor-gallery --example video --features video
+cargo solor run android -p solor-gallery --example video --features video
 ```
 
 Open a local video from the player toolbar. The player displays a frame while
 paused and supports playback, volume and timeline scrubbing. Applications use
 the same `VideoPlayer` and `SystemVideoBackend` interfaces as on Linux. Use
-`FileHandle` for selected files, or pass an HTTP(S) URL. Cross-origin servers
-must allow CORS so Solor can read the decoded pixels.
+`FileHandle` for selected files. Web also supports HTTP(S) URLs. Cross-origin
+servers must allow CORS so Solor can read the decoded pixels.
+
+On Android, Media3 ExoPlayer opens local paths and document handles and
+plays video and audio on the same clock. Solor-managed builds resolve the
+Media3 dependency when the Android video feature is enabled. During playback, opaque
+rectangular video views can use an Android compositor surface under the
+Solor UI. The decoder writes directly to this surface while Solor paints
+controls and captions above it. Rounded, cropped and filtered video views use
+the CPU composition path. The compositor can retain the last displayed frame
+on pause. Initial previews and paused seeks use the platform frame extractor.
+Android video provides playback, seeking, volume and speed
+controls. Frame stepping and track selection are available on targets that
+implement those commands.
 
 On Web, the browser decodes video and audio on its media clock. Solor retains
 browser video frames when WebCodecs is available. WebGPU uploads them without
@@ -730,4 +756,4 @@ available through the Linux backend.
 
 With system controls enabled, a local file's embedded cover is used when the
 metadata reader exposes one. Automatic artwork falls back to a thumbnail
-from the first decoded frame, including for HTTP(S) video.
+from the first decoded frame, including for HTTP(S) video on supported targets.

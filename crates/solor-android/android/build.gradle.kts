@@ -3,6 +3,7 @@ import java.util.Properties
 plugins { id("com.android.application") version "9.2.1" }
 
 val host = file(providers.gradleProperty("solorHost").get())
+val video = providers.gradleProperty("solorVideo").map(String::toBoolean).get()
 val libraries = file(providers.gradleProperty("solorLibraries").get())
 val ndk = file(providers.gradleProperty("solorNdk").get())
 val ndkProperties = Properties().apply {
@@ -32,6 +33,8 @@ android {
     sourceSets.getByName("main") {
         manifest.srcFile(host.resolve("src/main/AndroidManifest.xml"))
         kotlin.directories.add(host.resolve("src/main/kotlin").absolutePath)
+        val playback = if (video) "video" else "audioOnly"
+        kotlin.directories.add(host.resolve("src/$playback/kotlin").absolutePath)
         providers.gradleProperty("solorAppKotlin").orNull?.let {
             kotlin.directories.add(it)
         }
@@ -44,4 +47,8 @@ android {
         sourceSets.getByName("debug").manifest.srcFile(overlay)
         sourceSets.getByName("release").manifest.srcFile(overlay)
     }
+}
+
+dependencies {
+    if (video) implementation("androidx.media3:media3-exoplayer:1.9.0")
 }

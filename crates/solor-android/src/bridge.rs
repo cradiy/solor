@@ -278,6 +278,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("detachSurface", "()V", detach_surface as *mut c_void),
         method("destroy", "()V", destroy as *mut c_void),
         method("active", "(Z)V", active as *mut c_void),
+        method("hasNativeVideo", "()Z", has_native_video as *mut c_void),
         method(
             "reducedMotionChanged",
             "(Z)V",
@@ -326,6 +327,10 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     ENTRY
         .set(entry)
         .map_err(|_| anyhow::anyhow!("Solor Android entry already registered"))
+}
+
+extern "system" fn has_native_video(_: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    cfg!(feature = "video").into()
 }
 
 pub(super) fn method(name: &str, sig: &str, fn_ptr: *mut c_void) -> NativeMethod {
