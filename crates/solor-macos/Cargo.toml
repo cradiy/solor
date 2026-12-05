@@ -21,6 +21,8 @@ log.workspace = true
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSAccessibility",
+    "NSAppearance",
     "NSApplication",
     "NSButton",
     "NSColor",
@@ -77,6 +79,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSNotification",
     "NSObjCRuntime",
     "NSObject",
+    "NSOperation",
     "NSProcessInfo",
     "NSRange",
     "NSRunLoop",

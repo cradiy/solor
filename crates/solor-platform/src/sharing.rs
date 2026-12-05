@@ -66,15 +66,24 @@ pub fn incoming_shares() -> Result<IncomingShares> {
     }
 }
 
-/// Opens the system share sheet. Success reports that the sheet opened.
+/// Shares text and files through the system share sheet.
 ///
-/// On Android this requires the `sharing` Cargo feature.
+/// On Android this requires the `sharing` Cargo feature and returns after the
+/// share sheet opens. On Web, first poll during user activation. Browser support
+/// varies by payload and success follows the browser's share result.
 pub async fn share(options: ShareOptions) -> Result<()> {
     #[cfg(all(target_os = "android", feature = "sharing"))]
     {
         solor_android::share(options.title, options.text, options.files).await
     }
-    #[cfg(not(all(target_os = "android", feature = "sharing")))]
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        solor_web::share(options.title, options.text, options.files).await
+    }
+    #[cfg(not(any(
+        all(target_os = "android", feature = "sharing"),
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         drop(options);
         Err(unsupported())

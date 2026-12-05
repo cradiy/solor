@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn desktop_preferences_notify_independently_and_stop_at_close() {
+    use super::super::settings::Preferences;
+
+    let window = open_window(None);
+    let handle = window.handle();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = events.clone();
+    let _subscription =
+        handle.observe_reduced_motion(move |value| recorded.borrow_mut().push(value));
+    let schemes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = schemes.clone();
+    let scheme_subscription =
+        handle.observe_color_scheme(move |value| recorded.borrow_mut().push(value));
+    assert!(!handle.prefers_reduced_motion());
+    assert_eq!(handle.color_scheme(), None);
+    let reduced = Preferences {
+        reduced_motion: true,
+        color_scheme: Some(ColorScheme::Dark),
+    };
+    window.update_preferences(reduced);
+    window.update_preferences(reduced);
+    assert!(handle.prefers_reduced_motion());
+    assert_eq!(handle.color_scheme(), Some(ColorScheme::Dark));
+    window.update_preferences(Preferences {
+        color_scheme: Some(ColorScheme::Light),
+        ..reduced
+    });
+    drop(scheme_subscription);
+    window.update_preferences(Preferences::default());
+    handle.close();
+    window.update_preferences(reduced);
+    assert!(!handle.prefers_reduced_motion());
+    assert_eq!(*events.borrow(), [true, false]);
+    assert_eq!(
+        *schemes.borrow(),
+        [Some(ColorScheme::Dark), Some(ColorScheme::Light)]
+    );
+}
+
+#[test]
 fn a_retained_handle_cannot_close_a_replacement_window() {
     let revisit = Rc::new(Cell::new(false));
     let create = || {

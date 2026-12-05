@@ -82,9 +82,15 @@ pub(super) fn editable_file(handle: FileSystemFileHandle) -> FileHandle {
 }
 
 #[derive(Debug)]
-struct EditableFile {
+pub(super) struct EditableFile {
     name: String,
     handle: BrowserResource<FileSystemFileHandle>,
+}
+
+impl EditableFile {
+    pub(super) async fn snapshot(&self) -> Result<web_sys::File> {
+        snapshot(&local_handle(&self.handle)?).await
+    }
 }
 
 impl PlatformFile for EditableFile {

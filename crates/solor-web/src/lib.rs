@@ -15,6 +15,7 @@ mod logging;
 mod navigation;
 mod open_url;
 mod presentation;
+mod sharing;
 mod text;
 mod window_state;
 
@@ -22,14 +23,15 @@ pub use font::register_web_font;
 pub use lifecycle::{app_lifecycle, observe_app_lifecycle};
 pub use logging::init_web_logging;
 pub use open_url::open_url;
+pub use sharing::share;
 
 use presentation::{CanvasRenderer, Frame};
 use solor::{
     Instant, Render, Ui,
     layout::{Origin, Size},
     platform::{
-        PlatformWindow, Renderer, UiWindow, WindowBackground, WindowEvent, WindowHandle,
-        WindowHandler, WindowOptions, WindowState, WindowSubscription,
+        ColorScheme, PlatformWindow, Renderer, UiWindow, WindowBackground, WindowEvent,
+        WindowHandle, WindowHandler, WindowOptions, WindowState, WindowSubscription,
     },
     px,
     raster::RasterScale,
@@ -118,6 +120,7 @@ struct WindowLife {
     pending_title: Cell<Option<String>>,
     state: window_state::State,
     reduced_motion: Option<MediaQueryList>,
+    color_scheme: Option<MediaQueryList>,
     wake: async_channel::Sender<()>,
 }
 
@@ -126,6 +129,41 @@ impl WindowLife {
         if let Some(title) = self.pending_title.take() {
             document.set_title(&title);
         }
+    }
+
+    fn observe_query(
+        &self,
+        query: Option<&MediaQueryList>,
+        mut listener: impl FnMut(bool) + 'static,
+    ) -> WindowSubscription {
+        let Some(query) = query else {
+            return WindowSubscription::default();
+        };
+        let observed = query.clone();
+        let wake = self.wake.downgrade();
+        let mut last = query.matches();
+        let callback = Closure::new(move |_: Event| {
+            let next = observed.matches();
+            if next != last && wake.upgrade().is_some() {
+                last = next;
+                listener(next);
+            }
+        });
+        match Listener::new(query.as_ref(), "change", callback) {
+            Ok(listener) => WindowSubscription::new(move || drop(listener)),
+            Err(error) => {
+                log::warn!("observe browser media query {}: {error:?}", query.media());
+                WindowSubscription::default()
+            }
+        }
+    }
+}
+
+fn color_scheme(dark: bool) -> ColorScheme {
+    if dark {
+        ColorScheme::Dark
+    } else {
+        ColorScheme::Light
     }
 }
 
@@ -170,27 +208,23 @@ impl PlatformWindow for WindowLife {
             .is_some_and(MediaQueryList::matches)
     }
 
-    fn observe_reduced_motion(&self, mut listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
-        let Some(query) = &self.reduced_motion else {
-            return WindowSubscription::default();
-        };
-        let observed = query.clone();
-        let wake = self.wake.downgrade();
-        let mut last = query.matches();
-        let callback = Closure::new(move |_: Event| {
-            let next = observed.matches();
-            if next != last && wake.upgrade().is_some() {
-                last = next;
-                listener(next);
-            }
-        });
-        match Listener::new(query.as_ref(), "change", callback) {
-            Ok(listener) => WindowSubscription::new(move || drop(listener)),
-            Err(error) => {
-                log::warn!("observe browser reduced-motion preference: {error:?}");
-                WindowSubscription::default()
-            }
-        }
+    fn observe_reduced_motion(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
+        self.observe_query(self.reduced_motion.as_ref(), listener)
+    }
+
+    fn color_scheme(&self) -> Option<ColorScheme> {
+        self.color_scheme
+            .as_ref()
+            .map(|query| color_scheme(query.matches()))
+    }
+
+    fn observe_color_scheme(
+        &self,
+        mut listener: Box<dyn FnMut(Option<ColorScheme>)>,
+    ) -> WindowSubscription {
+        self.observe_query(self.color_scheme.as_ref(), move |dark| {
+            listener(Some(color_scheme(dark)))
+        })
     }
 
     fn set_close_guard(&self, _handler: Rc<dyn Fn() -> bool>) {}
@@ -261,6 +295,10 @@ impl WebView {
             state: window_state::State::new(&document),
             reduced_motion: window
                 .match_media("(prefers-reduced-motion: reduce)")
+                .ok()
+                .flatten(),
+            color_scheme: window
+                .match_media("(prefers-color-scheme: dark)")
                 .ok()
                 .flatten(),
             wake,

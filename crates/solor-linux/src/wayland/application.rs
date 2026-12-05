@@ -16,7 +16,7 @@ use anyhow::Context as _;
 use rustix::event::PollFlags;
 use solor::{
     platform::{
-        PlatformWindow, SurfaceRect, WindowBackground, WindowHandle, WindowHandler,
+        ColorScheme, PlatformWindow, SurfaceRect, WindowBackground, WindowHandle, WindowHandler,
         WindowListeners, WindowOptions, WindowState, WindowSubscription,
     },
     raster::Rgba8,
@@ -296,6 +296,9 @@ pub(super) struct WindowLife {
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     state: Cell<Option<WindowState>>,
     state_listeners: WindowListeners<WindowState>,
+    preferences: Cell<super::settings::Preferences>,
+    motion_listeners: WindowListeners<bool>,
+    color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
     client_decorations: Cell<bool>,
     decoration_listeners: WindowListeners<bool>,
     modal_parent: Weak<Self>,
@@ -326,6 +329,9 @@ impl WindowLife {
             should_close: Default::default(),
             state: Default::default(),
             state_listeners: Default::default(),
+            preferences: Default::default(),
+            motion_listeners: Default::default(),
+            color_scheme_listeners: Default::default(),
             client_decorations: Cell::new(false),
             decoration_listeners: Default::default(),
             revisit,
@@ -350,6 +356,18 @@ impl WindowLife {
         }
         self.state_listeners.notify(state);
         true
+    }
+
+    fn update_preferences(&self, preferences: super::settings::Preferences) {
+        if self.is_open() {
+            let previous = self.preferences.replace(preferences);
+            if previous.reduced_motion != preferences.reduced_motion {
+                self.motion_listeners.notify(preferences.reduced_motion);
+            }
+            if previous.color_scheme != preferences.color_scheme {
+                self.color_scheme_listeners.notify(preferences.color_scheme);
+            }
+        }
     }
 
     pub(super) fn set_client_decorations(&self, enabled: bool) -> bool {
@@ -462,6 +480,25 @@ impl PlatformWindow for WindowLife {
         self.state_listeners.observe(listener)
     }
 
+    fn prefers_reduced_motion(&self) -> bool {
+        self.preferences.get().reduced_motion
+    }
+
+    fn observe_reduced_motion(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
+        self.motion_listeners.observe(listener)
+    }
+
+    fn color_scheme(&self) -> Option<ColorScheme> {
+        self.preferences.get().color_scheme
+    }
+
+    fn observe_color_scheme(
+        &self,
+        listener: Box<dyn FnMut(Option<ColorScheme>)>,
+    ) -> WindowSubscription {
+        self.color_scheme_listeners.observe(listener)
+    }
+
     fn is_open(&self) -> bool {
         self.open.get()
     }
@@ -493,6 +530,8 @@ impl PlatformWindow for WindowLife {
         if self.open.replace(false) {
             self.state_listeners.clear();
             self.decoration_listeners.clear();
+            self.motion_listeners.clear();
+            self.color_scheme_listeners.clear();
             if let Some(target) = &self.activation {
                 target.cancel();
             }
@@ -523,6 +562,7 @@ struct EventLoop {
     connection: Connection,
     queue: EventQueue<Desktop>,
     desktop: Desktop,
+    settings: Option<super::settings::Monitor>,
 }
 
 pub(super) struct WindowFactory {
@@ -548,6 +588,7 @@ pub(super) struct WindowFactory {
     presentation: Option<wp_presentation::WpPresentation>,
     verify_shm: bool,
     trace_submissions: bool,
+    preferences: Cell<super::settings::Preferences>,
 }
 
 impl Wayland {
@@ -697,12 +738,17 @@ impl EventLoop {
             globals: Some(globals),
             pending: RefCell::default(),
             revisit: Rc::default(),
+            preferences: Cell::default(),
         };
+        let settings = super::settings::Monitor::start(windows.wake.clone())
+            .map_err(|error| log::debug!("start desktop settings observer: {error:#}"))
+            .ok();
         Ok(Self {
             windows: Rc::new(windows),
             connection,
             queue,
             desktop,
+            settings,
         })
     }
 }
@@ -836,6 +882,7 @@ impl WindowFactory {
             modal_parent,
             control.as_ref(),
         );
+        life.preferences.set(self.preferences.get());
         let handle = life.handle();
         let mut input_region = super::input_region::SurfaceInputRegion::default();
         if matches!(&request, Request::Menu(options) if options.input_transparent) {
@@ -966,6 +1013,22 @@ impl EventLoop {
         let waker = std::task::Waker::from(wake.clone());
         loop {
             self.windows.revisit.set(false);
+            if let Some(preferences) = self.settings.as_ref().and_then(|settings| settings.take()) {
+                self.windows.preferences.set(preferences);
+                let pending: smallvec::SmallVec<[_; 4]> = self
+                    .windows
+                    .pending
+                    .borrow()
+                    .iter()
+                    .map(|window| window.life.clone())
+                    .collect();
+                for life in pending {
+                    life.update_preferences(preferences);
+                }
+                for window in self.desktop.windows.values() {
+                    window.life.update_preferences(preferences);
+                }
+            }
             inboxes.append(&mut self.windows.inboxes.borrow_mut());
             let mut more = false;
             inboxes.retain_mut(|receive| match receive(&app) {

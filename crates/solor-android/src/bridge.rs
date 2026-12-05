@@ -302,6 +302,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             reduced_motion_changed as *mut c_void,
         ),
         method(
+            "colorSchemeChanged",
+            "(I)V",
+            color_scheme_changed as *mut c_void,
+        ),
+        method(
             "windowInsetsChanged",
             "(F[I)V",
             window_insets_changed as *mut c_void,
@@ -454,6 +459,10 @@ extern "system" fn attach(
                 .z()?;
             life.state.set_reduced_motion(reduced);
             life.state.publish();
+            let scheme = env
+                .call_method(&view, "colorSchemePreference", "()I", &[])?
+                .i()?;
+            life.state.update_color_scheme(color_scheme(scheme));
             let thermal = env.call_method(&view, "thermalStatus", "()I", &[])?.i()?;
             life.resources.update_thermal(thermal);
             #[cfg(feature = "audio")]
@@ -505,6 +514,25 @@ extern "system" fn reduced_motion_changed(mut env: JNIEnv<'_>, _: JClass<'_>, re
                 session.life.state.set_reduced_motion(reduced != JNI_FALSE);
             }
         });
+        Ok(())
+    });
+}
+
+fn color_scheme(value: jint) -> Option<solor::platform::ColorScheme> {
+    use solor::platform::ColorScheme;
+
+    match value {
+        1 => Some(ColorScheme::Light),
+        2 => Some(ColorScheme::Dark),
+        _ => None,
+    }
+}
+
+extern "system" fn color_scheme_changed(mut env: JNIEnv<'_>, _: JClass<'_>, scheme: jint) {
+    call(&mut env, |_| {
+        if let Ok(life) = services::current_window() {
+            life.state.update_color_scheme(color_scheme(scheme));
+        }
         Ok(())
     });
 }

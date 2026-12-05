@@ -69,6 +69,15 @@ pub struct WindowState {
     pub fullscreen: bool,
 }
 
+/// The host's preferred color scheme for a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorScheme {
+    /// Prefer a light palette.
+    Light,
+    /// Prefer a dark palette.
+    Dark,
+}
+
 /// The application's foreground or background state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppLifecycle {
@@ -366,6 +375,17 @@ pub trait PlatformWindow: std::any::Any {
     fn observe_reduced_motion(&self, _listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
         WindowSubscription::default()
     }
+    /// Reads the host's color scheme, when reported.
+    fn color_scheme(&self) -> Option<ColorScheme> {
+        None
+    }
+    /// Observes the host's color scheme on the UI thread.
+    fn observe_color_scheme(
+        &self,
+        _listener: Box<dyn FnMut(Option<ColorScheme>)>,
+    ) -> WindowSubscription {
+        WindowSubscription::default()
+    }
     /// Sets the predicate for user-initiated top-level close requests.
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>);
     /// Marks the window closed and schedules native teardown before the event loop sleeps.
@@ -563,6 +583,26 @@ impl WindowHandle {
             .upgrade()
             .filter(|window| window.is_open())
             .map(|window| window.observe_reduced_motion(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Returns the host's color scheme, or `None` when no preference is available.
+    pub fn color_scheme(&self) -> Option<ColorScheme> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())?
+            .color_scheme()
+    }
+
+    /// Receives subsequent color scheme changes on the UI thread.
+    pub fn observe_color_scheme(
+        &self,
+        listener: impl FnMut(Option<ColorScheme>) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_color_scheme(Box::new(listener)))
             .unwrap_or_default()
     }
 

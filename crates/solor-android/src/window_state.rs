@@ -1,6 +1,8 @@
 use solor::{
     layout::Edges,
-    platform::{AppLifecycle, WindowInsets, WindowListeners, WindowState, WindowSubscription},
+    platform::{
+        AppLifecycle, ColorScheme, WindowInsets, WindowListeners, WindowState, WindowSubscription,
+    },
     px,
 };
 use std::cell::Cell;
@@ -48,6 +50,8 @@ pub(super) struct PresentationState {
     reduced_motion: Cell<bool>,
     reported_reduced_motion: Cell<bool>,
     motion_listeners: WindowListeners<bool>,
+    color_scheme: Cell<Option<ColorScheme>>,
+    color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
 }
 
 impl PresentationState {
@@ -107,6 +111,23 @@ impl PresentationState {
         self.motion_listeners.observe(listener)
     }
 
+    pub(super) fn color_scheme(&self) -> Option<ColorScheme> {
+        self.color_scheme.get()
+    }
+
+    pub(super) fn update_color_scheme(&self, scheme: Option<ColorScheme>) {
+        if self.color_scheme.replace(scheme) != scheme {
+            self.color_scheme_listeners.notify(scheme);
+        }
+    }
+
+    pub(super) fn observe_color_scheme(
+        &self,
+        listener: Box<dyn FnMut(Option<ColorScheme>)>,
+    ) -> WindowSubscription {
+        self.color_scheme_listeners.observe(listener)
+    }
+
     pub(super) fn publish(&self) {
         let state = self.get();
         if self.reported.replace(state) != state {
@@ -127,6 +148,7 @@ impl PresentationState {
         self.listeners.clear();
         self.inset_listeners.clear();
         self.motion_listeners.clear();
+        self.color_scheme_listeners.clear();
     }
 }
 

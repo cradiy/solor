@@ -217,7 +217,7 @@ impl PlatformLocation for StorageDirectory {
 }
 
 #[derive(Clone, Debug)]
-struct StorageFile {
+pub(super) struct StorageFile {
     directory: StorageDirectory,
     name: OsString,
     path: PathBuf,
@@ -225,6 +225,10 @@ struct StorageFile {
 }
 
 impl StorageFile {
+    pub(super) async fn snapshot(&self) -> Result<web_sys::File> {
+        snapshot(&self.handle().await?).await
+    }
+
     fn lock_key(&self) -> &str {
         self.key.as_deref().unwrap_or(SELECTED_ENTRIES)
     }
@@ -274,7 +278,7 @@ impl PlatformFile for StorageFile {
 
     fn metadata(&self) -> LocalBoxFuture<'static, Result<FileMetadata>> {
         let file = self.clone();
-        Box::pin(async move { Ok(metadata(&snapshot(&file.handle().await?).await?)) })
+        Box::pin(async move { Ok(metadata(&file.snapshot().await?)) })
     }
 
     fn persist(&self) -> LocalBoxFuture<'static, Result<FileBookmark>> {
@@ -291,7 +295,7 @@ impl PlatformFile for StorageFile {
 
     fn open_read(&self) -> LocalBoxFuture<'static, Result<FileReader>> {
         let file = self.clone();
-        Box::pin(async move { snapshot_reader(snapshot(&file.handle().await?).await?) })
+        Box::pin(async move { snapshot_reader(file.snapshot().await?) })
     }
 
     fn delete(&self) -> LocalBoxFuture<'static, Result<()>> {

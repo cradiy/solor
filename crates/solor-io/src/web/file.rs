@@ -1,6 +1,10 @@
-use super::resource::{BrowserResource, ObjectUrl};
+use super::{
+    edit::EditableFile,
+    resource::{BrowserResource, ObjectUrl},
+    storage::StorageFile,
+};
 use crate::{FileHandle, FileMetadata, FileReader, PlatformFile, PlatformReader};
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use futures::future::LocalBoxFuture;
 use std::{io::SeekFrom, sync::Arc};
 
@@ -34,6 +38,40 @@ impl PlatformFile for BrowserFile {
         let resource = self.resource.clone();
         Box::pin(async move { reader(resource) })
     }
+}
+
+/// Exposes a browser file to platform integrations such as the system share sheet.
+/// Browser-backed handles reuse the browser's file data. Other providers are
+/// read in chunks and copied into a browser File.
+pub async fn file_snapshot(file: &FileHandle) -> Result<web_sys::File> {
+    if let Some(file) = file.downcast_ref::<BrowserFile>() {
+        return file
+            .resource
+            .with(|r| r.file.clone())
+            .context("browser file must be accessed on its owning thread");
+    }
+    if let Some(file) = file.downcast_ref::<EditableFile>() {
+        return file.snapshot().await;
+    }
+    if let Some(file) = file.downcast_ref::<StorageFile>() {
+        return file.snapshot().await;
+    }
+    let data = file.metadata().await?;
+    let name = file
+        .name()
+        .to_str()
+        .context("browser file names require Unicode")?;
+    let mut reader = file.open_read().await?;
+    let parts = js_sys::Array::new();
+    while let Some(bytes) = reader.read_chunk().await? {
+        parts.push(&js_sys::Uint8Array::from(bytes.as_slice()));
+    }
+    let options = web_sys::FilePropertyBag::new();
+    if let Some(mime_type) = data.mime_type {
+        options.set_type(&mime_type);
+    }
+    web_sys::File::new_with_u8_array_sequence_and_options(&parts, name, &options)
+        .map_err(|error| anyhow!("create browser file: {error:?}"))
 }
 
 pub(super) fn metadata(file: &web_sys::File) -> FileMetadata {

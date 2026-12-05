@@ -3,9 +3,31 @@
 #[path = "../src/window_state.rs"]
 mod window_state;
 
-use solor::{layout::Edges, platform::AppLifecycle, px};
+use solor::{
+    layout::Edges,
+    platform::{AppLifecycle, ColorScheme},
+    px,
+};
 use std::{cell::RefCell, rc::Rc};
 use window_state::{LifecycleState, PresentationState, from_android_insets};
+
+#[test]
+fn color_scheme_is_readable_at_mount_and_updates_without_a_frame() {
+    let state = PresentationState::default();
+    state.update_color_scheme(Some(ColorScheme::Dark));
+    assert_eq!(state.color_scheme(), Some(ColorScheme::Dark));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let recorded = seen.clone();
+    let _subscription =
+        state.observe_color_scheme(Box::new(move |scheme| recorded.borrow_mut().push(scheme)));
+    state.update_color_scheme(Some(ColorScheme::Dark));
+    assert!(seen.borrow().is_empty());
+    state.update_color_scheme(Some(ColorScheme::Light));
+    state.update_color_scheme(None);
+    state.clear();
+    state.update_color_scheme(Some(ColorScheme::Dark));
+    assert_eq!(*seen.borrow(), [Some(ColorScheme::Light), None]);
+}
 
 #[test]
 fn application_lifecycle_tracks_visibility_independently_of_window_activation() {

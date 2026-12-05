@@ -19,9 +19,9 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject, Sel},
 };
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor,
-    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags,
-    NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardReadingOptionKey,
+    NSAppearanceCustomization, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType,
+    NSButton, NSColor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
+    NSEventModifierFlags, NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardReadingOptionKey,
     NSPasteboardTypeFileURL, NSScreen, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions,
     NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowDelegate,
@@ -437,7 +437,12 @@ define_class!(
             }
             let record = self.ivars().record.borrow().upgrade();
             if let Some(record) = record {
-                record.borrow_mut().sync_traffic_lights();
+                let life = {
+                    let mut record = record.borrow_mut();
+                    record.sync_traffic_lights();
+                    record.life.clone()
+                };
+                life.update_color_scheme(&self.effectiveAppearance());
             }
         }
 
@@ -1059,6 +1064,7 @@ impl WindowRecord {
             !options.native_decorations,
             Rc::new(move || wake_clone.schedule_tick()),
         );
+        life.initialize_appearance(mtm);
         let handle = life.handle();
         let mut view = WindowView::Cpu(build(handle)?);
         view.set_clipboard(Rc::new(MacClipboard));
@@ -1104,6 +1110,7 @@ impl WindowRecord {
             !options.native_decorations,
             Rc::new(move || wake_clone.schedule_tick()),
         );
+        life.initialize_appearance(mtm);
         let handle = life.handle();
         let metal_layer = objc2_quartz_core::CAMetalLayer::layer();
         let (ns_window, ns_view) = init_native_window_and_view(options, &metal_layer, mtm)?;
@@ -1204,6 +1211,7 @@ impl WindowRecord {
 
         *ns_window.ivars().record.borrow_mut() = Rc::downgrade(&record);
         *ns_view.ivars().record.borrow_mut() = Rc::downgrade(&record);
+        life.update_color_scheme(&ns_view.effectiveAppearance());
         let delegate: &ProtocolObject<dyn NSWindowDelegate> = ProtocolObject::from_ref(&*ns_window);
         ns_window.setDelegate(Some(delegate));
 

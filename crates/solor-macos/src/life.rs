@@ -1,6 +1,13 @@
 //! Window lifecycle, modal hierarchy, and host-state listeners.
+use crate::motion::MotionObserver;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSWorkspace,
+};
+use objc2_foundation::NSArray;
 use solor::platform::{
-    PlatformWindow, SurfaceRect, WindowHandle, WindowListeners, WindowState, WindowSubscription,
+    ColorScheme, PlatformWindow, SurfaceRect, WindowHandle, WindowListeners, WindowState,
+    WindowSubscription,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -13,6 +20,11 @@ pub struct WindowLife {
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     state: Cell<Option<WindowState>>,
     state_listeners: WindowListeners<WindowState>,
+    reduced_motion: Cell<bool>,
+    motion_listeners: WindowListeners<bool>,
+    motion_observer: Cell<Option<MotionObserver>>,
+    color_scheme: Cell<Option<ColorScheme>>,
+    color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
     client_decorations: Cell<bool>,
     decoration_listeners: WindowListeners<bool>,
     modal_parent: Weak<Self>,
@@ -38,6 +50,11 @@ impl WindowLife {
             should_close: RefCell::default(),
             state: Cell::default(),
             state_listeners: WindowListeners::default(),
+            reduced_motion: Cell::default(),
+            motion_listeners: WindowListeners::default(),
+            motion_observer: Cell::default(),
+            color_scheme: Cell::default(),
+            color_scheme_listeners: WindowListeners::default(),
             client_decorations: Cell::new(client_decorations),
             decoration_listeners: WindowListeners::default(),
             modal_parent,
@@ -55,6 +72,44 @@ impl WindowLife {
     pub fn handle(self: &Rc<Self>) -> WindowHandle {
         let weak = Rc::downgrade(self);
         WindowHandle::new(weak)
+    }
+
+    pub(crate) fn initialize_appearance(self: &Rc<Self>, main: MainThreadMarker) {
+        self.reduced_motion
+            .set(NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion());
+        self.motion_observer
+            .set(Some(MotionObserver::new(self, main)));
+        self.update_color_scheme(&NSApplication::sharedApplication(main).effectiveAppearance());
+    }
+
+    pub(crate) fn refresh_reduced_motion(&self) {
+        if self.is_open() {
+            let reduced = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+            if self.reduced_motion.replace(reduced) != reduced {
+                self.motion_listeners.notify(reduced);
+            }
+        }
+    }
+
+    pub(crate) fn update_color_scheme(&self, appearance: &NSAppearance) {
+        if !self.is_open() {
+            return;
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: Both names are immutable AppKit constants.
+        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        let scheme = appearance
+            .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]))
+            .map(|name| {
+                if &*name == dark {
+                    ColorScheme::Dark
+                } else {
+                    ColorScheme::Light
+                }
+            });
+        if self.color_scheme.replace(scheme) != scheme {
+            self.color_scheme_listeners.notify(scheme);
+        }
     }
 
     /// Evaluates the close guard for a user-initiated close request and closes if permitted.
@@ -198,6 +253,25 @@ impl PlatformWindow for WindowLife {
         self.state_listeners.observe(listener)
     }
 
+    fn prefers_reduced_motion(&self) -> bool {
+        self.reduced_motion.get()
+    }
+
+    fn observe_reduced_motion(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
+        self.motion_listeners.observe(listener)
+    }
+
+    fn color_scheme(&self) -> Option<ColorScheme> {
+        self.color_scheme.get()
+    }
+
+    fn observe_color_scheme(
+        &self,
+        listener: Box<dyn FnMut(Option<ColorScheme>)>,
+    ) -> WindowSubscription {
+        self.color_scheme_listeners.observe(listener)
+    }
+
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.should_close.replace(Some(handler));
     }
@@ -206,6 +280,9 @@ impl PlatformWindow for WindowLife {
         if self.open.replace(false) {
             self.state_listeners.clear();
             self.decoration_listeners.clear();
+            self.motion_listeners.clear();
+            self.color_scheme_listeners.clear();
+            self.motion_observer.take();
             if let Some(parent) = self.modal_parent.upgrade() {
                 parent
                     .modal_children

@@ -14,6 +14,7 @@ pub use file_picker::{select_directories, select_files, select_save_path};
 #[cfg(feature = "gpu")]
 mod gpu;
 mod life;
+mod motion;
 mod wake;
 mod window;
 

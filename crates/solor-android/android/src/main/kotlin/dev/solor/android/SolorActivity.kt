@@ -53,6 +53,7 @@ internal object Bridge {
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
     @JvmStatic external fun appForegroundChanged(foreground: Boolean)
+    @JvmStatic external fun colorSchemeChanged(scheme: Int)
     @JvmStatic external fun trimMemory(level: Int)
     @JvmStatic external fun thermalStatusChanged(status: Int)
     @JvmStatic external fun audioOutputsChanged()
@@ -386,6 +387,18 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     fun updateTitle(title: String) { activity.title = title }
 
     fun prefersReducedMotion(): Boolean = motionPreferences.reduced
+    fun colorSchemePreference(): Int =
+        when (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) {
+            Configuration.UI_MODE_NIGHT_NO -> 1
+            Configuration.UI_MODE_NIGHT_YES -> 2
+            else -> 0
+        }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (hasSession) Bridge.colorSchemeChanged(colorSchemePreference())
+    }
+
     fun thermalStatus(): Int = resourceMonitor.thermalStatus
 
     private fun audioRoutes(): AudioRoutes {

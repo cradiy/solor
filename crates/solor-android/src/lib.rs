@@ -198,6 +198,15 @@ impl PlatformWindow for WindowLife {
     fn observe_reduced_motion(&self, listener: Box<dyn FnMut(bool)>) -> WindowSubscription {
         self.state.observe_reduced_motion(listener)
     }
+    fn color_scheme(&self) -> Option<solor::platform::ColorScheme> {
+        self.state.color_scheme()
+    }
+    fn observe_color_scheme(
+        &self,
+        listener: Box<dyn FnMut(Option<solor::platform::ColorScheme>)>,
+    ) -> WindowSubscription {
+        self.state.observe_color_scheme(listener)
+    }
     fn set_title(&self, title: &str) -> std::io::Result<()> {
         self.wake.title(title).map_err(std::io::Error::other)
     }

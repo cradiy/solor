@@ -52,11 +52,11 @@ pub mod android {
 mod system;
 
 pub use solor::platform::{
-    AppLifecycle, AudioOutput, AudioOutputKind, AudioOutputState, FileFilter, FilePickerOptions,
-    GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel, PendingContentSize,
-    PickerOptions, Renderer, ResizeEdge, ScreenOrientation, SurfaceRect, SystemBarAppearance,
-    SystemBarStyle, ThermalState, WindowBackground, WindowContentSize, WindowControl, WindowHandle,
-    WindowInsets, WindowOptions, WindowState, WindowSubscription,
+    AppLifecycle, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme, FileFilter,
+    FilePickerOptions, GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel,
+    PendingContentSize, PickerOptions, Renderer, ResizeEdge, ScreenOrientation, SurfaceRect,
+    SystemBarAppearance, SystemBarStyle, ThermalState, WindowBackground, WindowContentSize,
+    WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
