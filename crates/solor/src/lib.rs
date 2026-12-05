@@ -107,7 +107,7 @@ pub use uniform_list::{
 
 pub use crate::layout::Edges;
 pub use crate::{
-    state::{Signal, SignalVec},
+    state::{ReadContext, Signal, SignalVec},
     tree::NodeId,
 };
 mod bitmap;
@@ -158,11 +158,40 @@ struct Mount<'a> {
     owned: Owned,
 }
 
+struct ContextScope {
+    parent: Option<Rc<ContextScope>>,
+    key: std::any::TypeId,
+    value: Box<dyn std::any::Any>,
+}
+
+impl ContextScope {
+    fn extend<T: 'static>(parent: Option<Rc<Self>>, value: T) -> Rc<Self> {
+        Rc::new(Self {
+            parent,
+            key: std::any::TypeId::of::<T>(),
+            value: Box::new(value),
+        })
+    }
+
+    fn get<T: 'static>(&self) -> Option<&T> {
+        let target = std::any::TypeId::of::<T>();
+        let mut current = Some(self);
+        while let Some(scope) = current {
+            if scope.key == target {
+                return scope.value.downcast_ref::<T>();
+            }
+            current = scope.parent.as_deref();
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 struct Owned {
     signals: Vec<SignalId>,
     subscriptions: Option<NodeId>,
     tasks: TaskScope,
+    context_scope: Option<Rc<ContextScope>>,
 }
 
 impl Owned {
@@ -235,6 +264,32 @@ impl Context<'_> {
             owned.signals.push(signal.id());
         }
         signal
+    }
+
+    /// Creates a derived signal recomputed on flush when any read source changes.
+    /// Owned by the current component mount (or application if outside a component).
+    pub fn derived<T: PartialEq + 'static>(
+        &mut self,
+        compute: impl Fn(&ReadContext<'_>) -> Result<T> + 'static,
+    ) -> Result<Signal<T>> {
+        let owner = if self.owned.is_some() {
+            Some(self.subscription_target()?)
+        } else {
+            None
+        };
+        let signal = self.state.create_derived(owner, compute)?;
+        if let Some(owned) = self.owned.as_deref_mut() {
+            owned.signals.push(signal.id());
+        }
+        Ok(signal)
+    }
+
+    /// Reads the nearest ancestor-provided context value of type `T`.
+    pub fn use_context<T: 'static>(&self) -> Option<&T> {
+        self.owned
+            .as_deref()
+            .and_then(|owned| owned.context_scope.as_deref())
+            .and_then(ContextScope::get::<T>)
     }
 
     /// Borrows the signal's current value.
@@ -320,6 +375,32 @@ pub fn component<E: IntoElement, F: FnOnce(&mut Context<'_>) -> E>(factory: F) -
 impl<E: IntoElement, F: FnOnce(&mut Context<'_>) -> E> Render for Component<F> {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
         (self.0)(cx)
+    }
+}
+
+/// Element wrapper providing a typed context value to its subtree and callbacks.
+pub struct ProvideContext {
+    build: Box<dyn FnOnce(Option<Rc<ContextScope>>) -> Rc<ContextScope>>,
+    child: AnyElement,
+}
+
+/// Provides a context value of type `T` to `child`, its subtree, and its callbacks.
+/// Nested providers of the same type shadow outer values within their subtree without affecting siblings.
+pub fn provide_context<T: 'static>(value: T, child: impl IntoElement) -> ProvideContext {
+    ProvideContext {
+        build: Box::new(move |parent| ContextScope::extend(parent, value)),
+        child: child.into_element(),
+    }
+}
+
+impl IntoElement for ProvideContext {
+    fn into_element(self) -> AnyElement {
+        let build = self.build;
+        self.child.with_mount_hook(move |cx| {
+            if let Some(owned) = cx.owned.as_deref_mut() {
+                owned.context_scope = Some(build(owned.context_scope.clone()));
+            }
+        })
     }
 }
 
@@ -1021,7 +1102,10 @@ impl Instance {
     ) -> Result<()> {
         let mut mount = Mount {
             state: cx.state,
-            owned: Owned::default(),
+            owned: Owned {
+                context_scope: self.bodies[&parent].owned.context_scope.clone(),
+                ..Owned::default()
+            },
         };
         let Installation {
             mut node,

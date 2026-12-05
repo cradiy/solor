@@ -1497,6 +1497,13 @@ enum Target<'a> {
 pub struct AnyElement(Install);
 
 impl AnyElement {
+    pub(crate) fn with_mount_hook(self, before: impl FnOnce(&mut Context<'_>) + 'static) -> Self {
+        Self(Box::new(move |target, cx, resources| {
+            before(cx);
+            (self.0)(target, cx, resources)
+        }))
+    }
+
     fn new<E: Element>(
         fixed_label: bool,
         make: impl FnOnce(&mut Context<'_>, MountResources<'_>) -> Result<Node<E>> + 'static,

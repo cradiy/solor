@@ -33,6 +33,18 @@ impl<E: Element> Node<E> {
         self
     }
 
+    /// Runs when focus-visible status changes on this element (`true` on visible focus entry,
+    /// `false` when blurred, clicked with pointer, or window loses keyboard focus).
+    pub fn on_focus_visible(
+        mut self,
+        handler: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .focus_visible = Some(Box::new(handler));
+        self
+    }
+
     /// Runs when keyboard focus leaves this element or its window.
     pub fn on_blur(mut self, handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static) -> Self {
         self.handlers.get_or_insert_with(Default::default).blur = Some(Box::new(handler));

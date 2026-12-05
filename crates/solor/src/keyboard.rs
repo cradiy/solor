@@ -244,7 +244,9 @@ impl Instance {
         tasks: &crate::Tasks,
     ) -> Option<crate::FocusHandle> {
         let previous = self.effective_focus();
+        let prev_visible = previous.filter(|_| self.show_focus_indicator);
         let current = next.filter(|_| active);
+        let next_visible = current.filter(|_| show_indicator);
         if previous != current {
             self.cancel_focused_preedit(state);
             self.focus_generation
@@ -260,35 +262,60 @@ impl Instance {
         if let Some(id) = current {
             self.set_focus_indicator(id, show_indicator);
         }
-        if previous == current {
-            return None;
-        }
         let mut request = None;
-        for (target, entering) in [(previous, false), (current, true)] {
-            let Some(node) = target.and_then(|id| self.bodies.get_mut(&id)) else {
-                continue;
-            };
-            let Some(handlers) = &node.handlers else {
-                continue;
-            };
-            if handlers.text_input.is_some() {
-                self.repaints.borrow_mut().invalidate(node.id);
+        if previous != current {
+            for (target, entering) in [(previous, false), (current, true)] {
+                let Some(node) = target.and_then(|id| self.bodies.get_mut(&id)) else {
+                    continue;
+                };
+                let Some(handlers) = &node.handlers else {
+                    continue;
+                };
+                if handlers.text_input.is_some() {
+                    self.repaints.borrow_mut().invalidate(node.id);
+                }
+                let callback = if entering {
+                    &handlers.focus
+                } else {
+                    &handlers.blur
+                };
+                if let Some(callback) = callback
+                    && let Err(err) = callback(&mut Context {
+                        state,
+                        engine,
+                        tasks,
+                        owned: Some(&mut node.owned),
+                        focus: Some(self.pointer.callback_focus(current, &mut request)),
+                    })
+                {
+                    log::error!("focus listener failed: {err:#}");
+                }
             }
-            let callback = if entering {
-                &handlers.focus
-            } else {
-                &handlers.blur
-            };
-            if let Some(callback) = callback
-                && let Err(err) = callback(&mut Context {
-                    state,
-                    engine,
-                    tasks,
-                    owned: Some(&mut node.owned),
-                    focus: Some(self.pointer.callback_focus(current, &mut request)),
-                })
-            {
-                log::error!("focus listener failed: {err:#}");
+        }
+        if prev_visible != next_visible {
+            for (target, visible) in [(prev_visible, false), (next_visible, true)] {
+                let Some(node) = target.and_then(|id| self.bodies.get_mut(&id)) else {
+                    continue;
+                };
+                let Some(callback) = node
+                    .handlers
+                    .as_deref()
+                    .and_then(|handlers| handlers.focus_visible.as_ref())
+                else {
+                    continue;
+                };
+                if let Err(err) = callback(
+                    visible,
+                    &mut Context {
+                        state,
+                        engine,
+                        tasks,
+                        owned: Some(&mut node.owned),
+                        focus: Some(self.pointer.callback_focus(current, &mut request)),
+                    },
+                ) {
+                    log::error!("focus_visible listener failed: {err:#}");
+                }
             }
         }
         request

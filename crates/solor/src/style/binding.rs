@@ -212,6 +212,22 @@ impl<T: 'static> Property<T> {
         self.read(cx.state)
     }
 
+    pub(crate) fn read_with<'a>(
+        &self,
+        read_signal: impl FnOnce(
+            SignalId,
+        )
+            -> std::result::Result<&'a dyn std::any::Any, crate::state::StateError>,
+    ) -> std::result::Result<T, crate::state::StateError>
+    where
+        T: Clone,
+    {
+        match &self.0 {
+            Source::Fixed(value) => Ok(value.clone()),
+            Source::Signal(id, read) => Ok(read.get(read_signal(*id)?)),
+        }
+    }
+
     pub(crate) fn source_id(&self) -> Option<SignalId> {
         match self.0 {
             Source::Fixed(_) => None,

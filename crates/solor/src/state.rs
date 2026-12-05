@@ -1,6 +1,8 @@
 //! Explicit signal-to-node bindings with batched, deduplicated updates.
 
+mod derived;
 mod signal_vec;
+pub use derived::ReadContext;
 pub use signal_vec::SignalVec;
 
 use std::any::Any;
@@ -160,7 +162,12 @@ impl<N> Bindings<N> {
         }
     }
 
-    fn remove(&mut self, key: BindingKey, signals: &mut SlotMap<SignalKey, SignalEntry>) {
+    fn remove(
+        &mut self,
+        key: BindingKey,
+        signals: &mut SlotMap<SignalKey, SignalEntry>,
+        derived: &derived::DerivedStore,
+    ) {
         let binding = self.entries.remove(key).expect("binding is live");
         if let Some(index) = binding.pending_index {
             self.remove_pending(index);
@@ -185,7 +192,10 @@ impl<N> Bindings<N> {
         }
 
         let source = &signals[binding.signal];
-        if source.retire_after_unbind && source.bindings.is_empty() {
+        if source.retire_after_unbind
+            && source.bindings.is_empty()
+            && !derived.has_subscribers(binding.signal)
+        {
             signals.remove(binding.signal);
         }
         // Release user captures only after every index is consistent.
@@ -205,6 +215,7 @@ pub struct Runtime<N> {
     tree: Tree<N>,
     signals: SlotMap<SignalKey, SignalEntry>,
     bindings: Bindings<N>,
+    derived: derived::DerivedStore,
     vector_disposers: HashMap<SignalKey, DisposeItems<N>>,
 }
 
@@ -215,6 +226,7 @@ impl<N> Runtime<N> {
             tree: Tree::new(root),
             signals: SlotMap::with_key(),
             bindings: Bindings::new(),
+            derived: derived::DerivedStore::default(),
             vector_disposers: HashMap::new(),
         }
     }
@@ -235,11 +247,13 @@ impl<N> Runtime<N> {
             tree,
             signals,
             bindings,
+            derived,
             ..
         } = self;
         tree.remove_subtree_with(node, |node| {
+            derived.remove_by_owner(node, signals);
             while let Some(&key) = bindings.by_node.get(&node).and_then(|keys| keys.last()) {
-                bindings.remove(key, signals);
+                bindings.remove(key, signals, derived);
             }
         })
     }
@@ -259,6 +273,25 @@ impl<N> Runtime<N> {
             },
             marker: PhantomData,
         }
+    }
+
+    /// Creates a derived signal initialized immediately from `compute`, tracking read sources.
+    pub fn create_derived<T: PartialEq + 'static>(
+        &mut self,
+        owner: Option<NodeId>,
+        compute: impl Fn(&ReadContext<'_>) -> anyhow::Result<T> + 'static,
+    ) -> anyhow::Result<Signal<T>> {
+        if let Some(node) = owner
+            && self.tree.get(node).is_none()
+        {
+            return Err(StateError::Tree(TreeError::InvalidNode(node)).into());
+        }
+        let read_cx = ReadContext::new(self);
+        let initial = compute(&read_cx)?;
+        let deps: Vec<SignalKey> = read_cx.into_deps().into_iter().map(|id| id.key).collect();
+        let output = self.create_signal(initial);
+        self.derived.register(owner, output.id.key, deps, compute);
+        Ok(output)
     }
 
     /// Borrows the current value of a live signal.
@@ -336,6 +369,7 @@ impl<N> Runtime<N> {
     }
 
     fn queue_subscribers(&mut self, key: SignalKey) {
+        self.derived.mark_signal_dirty(key);
         let entry = &mut self.signals[key];
         if !entry.all_queued {
             for &key in &entry.bindings {
@@ -431,7 +465,8 @@ impl<N> Runtime<N> {
         if binding.owner != self.tree.root() || !self.bindings.entries.contains_key(binding.key) {
             return Err(StateError::InvalidBinding);
         }
-        self.bindings.remove(binding.key, &mut self.signals);
+        self.bindings
+            .remove(binding.key, &mut self.signals, &self.derived);
         Ok(())
     }
 
@@ -443,9 +478,10 @@ impl<N> Runtime<N> {
     /// Removes a signal by identity, including its bindings and pending work.
     pub fn remove_signal_by_id(&mut self, id: SignalId) -> Result<(), StateError> {
         self.signal(id)?;
+        self.derived.remove_by_signal(id.key, &mut self.signals);
         self.signals[id.key].retire_after_unbind = false;
         while let Some(&key) = self.signals[id.key].bindings.last() {
-            self.bindings.remove(key, &mut self.signals);
+            self.bindings.remove(key, &mut self.signals, &self.derived);
         }
         let entry = self.signals.remove(id.key).expect("validated signal");
         if let Some(dispose) = self.vector_disposers.remove(&id.key) {
@@ -459,12 +495,50 @@ impl<N> Runtime<N> {
     /// A panicking callback is consumed; remaining tasks stay pending. Changes to
     /// its target are not rolled back and the panic propagates to the caller.
     pub fn flush(&mut self) -> usize {
-        let mut applied = 0;
+        let mut applied = self.flush_derived();
         while let Some(key) = self.bindings.pending.pop() {
             self.apply_binding(key);
             applied += 1;
         }
         applied
+    }
+
+    fn flush_derived(&mut self) -> usize {
+        let mut updated = 0;
+        let max_steps = self.derived.entries.len().saturating_mul(8).max(16);
+        let mut steps = 0;
+        while let Some(dkey) = self.derived.pop_shallowest_dirty() {
+            steps += 1;
+            if steps > max_steps {
+                log::error!("aborted derived signal flush after {steps} steps (possible cycle)");
+                break;
+            }
+            let Some(mut eval) = self.derived.entries[dkey].eval.take() else {
+                continue;
+            };
+            let output_key = self.derived.entries[dkey].output;
+            let read_cx = ReadContext::new(self);
+            let result = eval(&read_cx);
+            let next_deps: Vec<SignalKey> =
+                read_cx.into_deps().into_iter().map(|id| id.key).collect();
+            if self.derived.entries.contains_key(dkey) {
+                self.derived.entries[dkey].eval = Some(eval);
+                self.derived.update_deps(dkey, next_deps, &mut self.signals);
+                let apply = self.derived.entries[dkey].apply;
+                match result {
+                    Ok(next) => {
+                        if apply(self.signals[output_key].value.as_mut(), next) {
+                            self.queue_subscribers(output_key);
+                        }
+                        updated += 1;
+                    }
+                    Err(error) => {
+                        log::error!("derived signal computation failed: {error:#}");
+                    }
+                }
+            }
+        }
+        updated
     }
 
     fn apply_binding(&mut self, key: BindingKey) {
@@ -481,7 +555,7 @@ impl<N> Runtime<N> {
 
     /// Returns the number of pending updates tracked by the runtime.
     pub fn pending_count(&self) -> usize {
-        self.bindings.pending.len()
+        self.bindings.pending.len() + self.derived.dirty_count()
     }
 
     /// Returns the number of live signal bindings.
@@ -499,5 +573,11 @@ impl<N> Runtime<N> {
             return Err(StateError::InvalidSignal);
         }
         self.signals.get(id.key).ok_or(StateError::InvalidSignal)
+    }
+}
+
+impl<N> derived::SignalLookup for Runtime<N> {
+    fn read_any(&self, id: SignalId) -> Result<&dyn Any, StateError> {
+        self.signal_value(id)
     }
 }

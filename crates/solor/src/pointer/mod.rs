@@ -245,6 +245,7 @@ pub(crate) struct Handlers {
     pub(crate) click: Option<crate::element::EventHandler>,
     pub(crate) focus: Option<crate::element::EventHandler>,
     pub(crate) blur: Option<crate::element::EventHandler>,
+    pub(crate) focus_visible: Option<HoverHandler>,
 }
 
 impl Handlers {
