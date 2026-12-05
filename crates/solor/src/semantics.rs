@@ -1225,7 +1225,7 @@ impl Instance {
     }
 
     fn is_semantic_node(&self, id: NodeId) -> bool {
-        if id == self.scene.root() {
+        if id == self.content_root {
             return true;
         }
         let Some(body) = self.bodies.get(&id) else {
@@ -1455,7 +1455,7 @@ impl Instance {
         let list_item = self.list_item_context(id);
 
         let role = sem.and_then(|s| s.role).unwrap_or_else(|| {
-            if id == self.scene.root() {
+            if id == self.content_root {
                 Role::Window
             } else if let Some(input) = handlers.and_then(|h| h.text_input) {
                 if input.multiline {
@@ -1773,7 +1773,7 @@ impl Instance {
         let Some(body) = self.bodies.get(&id) else {
             return Ok(());
         };
-        let is_root = id == self.scene.root();
+        let is_root = id == self.content_root;
         if !is_root && (!body.visible || body.inert) {
             return Ok(());
         }
@@ -1820,15 +1820,24 @@ impl Instance {
             layout_ready: scope.layout_ready,
             secret_parent: scope.secret_parent
                 || sem.is_some_and(|s| s.role == Some(Role::PasswordInput)),
+            collect_children: true,
         };
         let stop_descent = merge || (is_root && (!body.visible || body.inert));
         let include = self.is_semantic_node(id);
 
         if include {
             let mut semantic_children = Vec::new();
-            if !stop_descent {
+            if !stop_descent && scope.collect_children {
                 for child in self.scene.children(id)? {
-                    self.collect_semantic_subtree(child, child_scope, cx, &mut semantic_children)?;
+                    self.collect_semantic_subtree(
+                        child,
+                        SemanticCollectScope {
+                            collect_children: true,
+                            ..child_scope
+                        },
+                        cx,
+                        &mut semantic_children,
+                    )?;
                 }
             }
             let mut node = self.resolve_semantic_node(
@@ -1838,7 +1847,10 @@ impl Instance {
                 scope.secret_parent,
                 cx.state,
             )?;
-            if !stop_descent && let Some(hook) = body.semantic_hook {
+            if !stop_descent
+                && scope.collect_children
+                && let Some(hook) = body.semantic_hook
+            {
                 let synthetic = {
                     let mut sem_cx = SemanticContext {
                         owner: id,
@@ -1961,22 +1973,56 @@ impl Instance {
         &self,
         state: &Runtime<()>,
     ) -> Result<(SemanticTree, Vec<SemanticNodeId>)> {
-        let root_node = self.scene.root();
+        let root_node = self.content_root;
         let root = SemanticNodeId::Element(root_node);
         let mut nodes = HashMap::new();
         let mut root_ids = Vec::new();
         let mut active_synthetic = Vec::new();
+        let layout_ready = !self.scene.is_pending();
         let mut cx = SemanticCollectContext {
             state,
             nodes: &mut nodes,
             active_synthetic: &mut active_synthetic,
         };
+        let modal_index = self.active_overlays.iter().rposition(|ov| ov.modal);
         let scope = SemanticCollectScope {
             parent_origin: Origin::default(),
-            layout_ready: !self.scene.is_pending(),
+            layout_ready,
             secret_parent: false,
+            collect_children: modal_index.is_none(),
         };
         self.collect_semantic_subtree(root_node, scope, &mut cx, &mut root_ids)?;
+        let overlays = match modal_index {
+            Some(idx) => &self.active_overlays[idx..],
+            None => &self.active_overlays[..],
+        };
+        if !overlays.is_empty() {
+            let mut overlay_children = Vec::new();
+            for ov in overlays {
+                let parent_origin = if layout_ready {
+                    self.scene
+                        .geometry(ov.slot_node)
+                        .map(|g| g.origin)
+                        .unwrap_or_default()
+                } else {
+                    Origin::default()
+                };
+                self.collect_semantic_subtree(
+                    ov.content_node,
+                    SemanticCollectScope {
+                        parent_origin,
+                        layout_ready,
+                        secret_parent: false,
+                        collect_children: true,
+                    },
+                    &mut cx,
+                    &mut overlay_children,
+                )?;
+            }
+            if let Some(root_semantic) = nodes.get_mut(&root) {
+                root_semantic.children.extend(overlay_children);
+            }
+        }
         let focused = self.resolved_semantic_focus(&nodes, &active_synthetic, state)?;
         let mut tree = SemanticTree {
             generation: self.semantic_state.generation,
@@ -2001,6 +2047,7 @@ struct SemanticCollectScope {
     parent_origin: Origin,
     layout_ready: bool,
     secret_parent: bool,
+    collect_children: bool,
 }
 
 struct SemanticCollectContext<'a> {

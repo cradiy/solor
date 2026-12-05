@@ -515,6 +515,27 @@ impl Ui {
         }
         let mods = event.modifiers;
         if event.state == KeyState::Down
+            && event.key == Key::Named(NamedKey::Escape)
+            && mods == Modifiers::default()
+        {
+            let mut dismiss_request = None;
+            if let Some(result) = instance.dismiss_top_overlay_on_escape(
+                &self.tasks,
+                &self.engine,
+                self.state.get_mut(),
+                &mut dismiss_request,
+            ) {
+                result?;
+                instance.apply_focus_request(
+                    dismiss_request,
+                    self.state.get_mut(),
+                    &self.engine,
+                    &self.tasks,
+                );
+                return Ok(KeyDispatch::Consumed);
+            }
+        }
+        if event.state == KeyState::Down
             && event.key == Key::Enter
             && !mods.alt
             && !mods.meta

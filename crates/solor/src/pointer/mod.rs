@@ -219,6 +219,7 @@ type CancelHandler = Box<dyn Fn(PointerId, &mut Context<'_>) -> Result<()>>;
 #[derive(Default)]
 pub(crate) struct Handlers {
     pub(crate) focus_handle: Option<crate::FocusHandle>,
+    pub(crate) anchor_handle: Option<crate::AnchorHandle>,
     pub(crate) text_input: Option<crate::text::TextInputBinding>,
     pub(crate) text_input_action: Option<crate::text::TextInputActionHandler>,
     pub(crate) tab_stop: Option<crate::style::Property<bool>>,

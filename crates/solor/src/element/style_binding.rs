@@ -504,7 +504,16 @@ impl crate::Instance {
                 }
             })?;
             prepared?;
+            let display_none = item.display_none;
             self.scene.set_item_style(id, item, sizing)?;
+            if id == self.content_root {
+                self.scene.edit_layout::<crate::overlay::ViewportHost>(
+                    self.scene.root(),
+                    |host| {
+                        host.content_visible = !display_none;
+                    },
+                )?;
+            }
             if let Some(handlers) = node.handlers.as_mut()
                 && handlers.padding != padding
             {

@@ -675,15 +675,17 @@ impl Instance {
         self.fixed_draws = Default::default();
         self.semantic_state.mark_structure_dirty();
         // Retained draw commands include absolute origins and inherited clips.
-        let mut paint = self.repaints.borrow_mut();
-        if !paint.has_cached_paint() {
-            return Ok(true);
+        {
+            let mut paint = self.repaints.borrow_mut();
+            if paint.has_cached_paint() {
+                let mut pending: Vec<_> = self.scene.children(owner)?.collect();
+                while let Some(id) = pending.pop() {
+                    paint.forget_commands(id);
+                    pending.extend(self.scene.children(id)?);
+                }
+            }
         }
-        let mut pending: Vec<_> = self.scene.children(owner)?.collect();
-        while let Some(id) = pending.pop() {
-            paint.forget_commands(id);
-            pending.extend(self.scene.children(id)?);
-        }
+        self.refresh_anchored_overlays_if_needed()?;
         Ok(true)
     }
 }

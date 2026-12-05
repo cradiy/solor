@@ -141,12 +141,15 @@ impl Delivery<'_> {
     }
 
     fn hover_changed(&mut self) -> Result<()> {
-        let router = &mut self.instance.pointer;
-        let changes = router.hover.reconcile(
-            router.frame.as_ref(),
+        let mut hover = std::mem::take(&mut self.instance.pointer.hover);
+        let changes = hover.reconcile(
+            self.instance.pointer.frame.as_ref(),
             &self.instance.bodies,
-            router.fixed_size,
+            self.instance.pointer.fixed_size,
+            |id| !self.instance.blocked_by_modal(id),
         );
+        self.instance.pointer.hover = hover;
+        let router = &mut self.instance.pointer;
         router
             .tooltips
             .reconcile(&router.hover, self.tooltip_style, &self.instance.bodies);
@@ -240,6 +243,24 @@ impl Delivery<'_> {
             return Ok(None);
         }
         let capture = router.capture(sample.id);
+        if capture.is_none() && !self.instance.active_overlays.is_empty() {
+            let hit_leaf = self
+                .instance
+                .pointer
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.hit(sample.position))
+                .map(|(leaf, _)| leaf);
+            if self.instance.handle_overlay_pointer_down(
+                hit_leaf,
+                self.tasks,
+                self.engine,
+                self.state,
+                &mut self.focus_request,
+            )? {
+                return Ok(None);
+            }
+        }
         let target = match capture {
             Some(owner) => Some(owner),
             None => self.press_target(sample, button)?,
@@ -289,7 +310,10 @@ impl Delivery<'_> {
         let Some(mut owner) = self
             .instance
             .hit_recipient(sample.position, |r| r.scroll)
-            .filter(|id| self.instance.bodies.get(id).is_some_and(|b| !b.inert))
+            .filter(|id| {
+                self.instance.bodies.get(id).is_some_and(|b| !b.inert)
+                    && !self.instance.blocked_by_modal(*id)
+            })
         else {
             return Ok(delta);
         };
@@ -342,7 +366,10 @@ impl Delivery<'_> {
                 press.eligible &= target == Some(press.owner);
             }
         }
-        let Some(target) = target.filter(|&id| self.instance.is_pointer_active(id)) else {
+        let Some(target) = target
+            .filter(|&id| self.instance.is_pointer_active(id))
+            .filter(|&id| capture.is_some() || !self.instance.blocked_by_modal(id))
+        else {
             return Ok(());
         };
         let event = self.event(target, sample, None)?;

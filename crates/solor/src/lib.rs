@@ -78,6 +78,10 @@ pub mod keyboard;
 pub mod layout;
 mod length;
 pub mod node_store;
+pub mod overlay;
+pub use overlay::{
+    AnchorHandle, AnchorOptions, Overlay, OverlayAlignment, OverlayPlacement, OverlayPosition,
+};
 mod pixels;
 pub mod platform;
 pub mod pointer;
@@ -414,6 +418,32 @@ struct Branch {
     make: Factory,
 }
 
+struct OverlayRegistration {
+    target: NodeId,
+    declarer: NodeId,
+    make: Factory,
+    position: OverlayPosition,
+    modal: bool,
+    restore_focus: bool,
+    dismiss_on_escape: bool,
+    dismiss_on_outside_pointer: bool,
+    consume_outside_pointer: bool,
+    on_dismiss: Option<overlay::DismissHandler>,
+}
+
+struct MountedOverlay {
+    path: Path,
+    slot_path: Path,
+    slot_node: NodeId,
+    content_node: NodeId,
+    position: OverlayPosition,
+    modal: bool,
+    dismiss_on_escape: bool,
+    dismiss_on_outside_pointer: bool,
+    consume_outside_pointer: bool,
+    on_dismiss: Option<overlay::DismissHandler>,
+}
+
 #[derive(Default)]
 struct PaintState {
     #[cfg(any(feature = "gif", feature = "webp"))]
@@ -524,6 +554,7 @@ type ContentUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), ContentUpdate>>>;
 
 struct Instance {
     focus_targets: HashMap<FocusHandle, NodeId>,
+    anchor_targets: HashMap<AnchorHandle, NodeId>,
     semantic_targets: HashMap<SemanticHandle, NodeId>,
     focused: Option<NodeId>,
     keyboard_active: bool,
@@ -537,6 +568,7 @@ struct Instance {
     transitions: transition::Transitions,
     frame_handlers: HashMap<NodeId, element::FrameHandler>,
     scope: NodeId,
+    content_root: NodeId,
     paint_reads: RefCell<Vec<SignalId>>,
     observers: RefCell<HashMap<NodeId, Vec<(SignalId, BindingId)>>>,
     pointer: pointer::PointerRouter,
@@ -548,6 +580,9 @@ struct Instance {
     visible_nodes: usize,
     nodes: BTreeMap<Path, NodeId>,
     branches: BTreeMap<Path, Branch>,
+    overlay_registrations: BTreeMap<Path, OverlayRegistration>,
+    active_overlays: Vec<MountedOverlay>,
+    next_overlay_id: usize,
     lists: BTreeMap<Path, uniform_list::UpdateList>,
     list_handles: HashMap<NodeId, uniform_list::ListScrollHandle>,
     tracked_scroll: HashMap<NodeId, pointer::TrackedScroll>,
@@ -559,6 +594,7 @@ struct Attachment<'a> {
     scope: NodeId,
     state: &'a mut Runtime<()>,
     pending: &'a Pending,
+    overlay_pending: &'a Pending,
     styles: &'a StyleUpdates,
     content_updates: &'a ContentUpdates,
     visibility: &'a VisibilityUpdates,
@@ -572,7 +608,8 @@ struct Attachment<'a> {
 impl Instance {
     fn layout_pass(&mut self, size: layout::Size) -> Result<(usize, bool)> {
         let layout_pending = self.scene.is_pending();
-        let changed = self.scene.run_assigned(size, false)?;
+        let mut changed = self.scene.run_assigned(size, false)?;
+        changed += self.sync_anchored_overlays(size)?;
         if changed != 0 {
             self.pointer.scroll_offsets.retain(|id, offset| {
                 self.scene.geometry(*id).is_none_or(|geometry| {
@@ -587,6 +624,199 @@ impl Instance {
             self.semantic_state.mark_structure_dirty();
         }
         Ok((changed, layout_pending || changed != 0))
+    }
+
+    pub(crate) fn refresh_anchored_overlays_if_needed(&mut self) -> Result<()> {
+        if !self
+            .active_overlays
+            .iter()
+            .any(|ov| matches!(ov.position, OverlayPosition::Anchor(_, _)))
+        {
+            return Ok(());
+        }
+        let Some(viewport) = self
+            .scene
+            .geometry(self.scene.root())
+            .map(|g| g.metrics.size)
+        else {
+            return Ok(());
+        };
+        if self.sync_anchored_overlays(viewport)? != 0 {
+            self.invalidate_geometry();
+            self.semantic_state.mark_structure_dirty();
+        }
+        Ok(())
+    }
+
+    fn anchor_viewport_rect(&self, anchor: NodeId) -> Option<platform::SurfaceRect> {
+        let anchor_geom = self.scene.geometry(anchor)?;
+        let mut origin = layout::Origin::default();
+        let mut current = anchor;
+        let host_root = self.scene.root();
+        while let Ok(Some(parent)) = self.scene.parent(current) {
+            let geom = self.scene.geometry(current)?;
+            origin.x += geom.origin.x;
+            origin.y += geom.origin.y;
+            if let Some(scroll) = self.pointer.scroll_offsets.get(&parent)
+                && let Some(parent_geom) = self.scene.geometry(parent)
+            {
+                let limit = self.bodies[&parent].scroll_axes.limit(parent_geom);
+                origin.x = origin.x - scroll.x.min(limit.width);
+                origin.y = origin.y - scroll.y.min(limit.height);
+            }
+            if parent == host_root {
+                return Some(platform::SurfaceRect {
+                    origin,
+                    size: anchor_geom.metrics.size,
+                });
+            }
+            current = parent;
+        }
+        None
+    }
+
+    fn sync_anchored_overlays(&mut self, viewport: layout::Size) -> Result<usize> {
+        if !self
+            .active_overlays
+            .iter()
+            .any(|ov| matches!(ov.position, OverlayPosition::Anchor(_, _)))
+        {
+            return Ok(0);
+        }
+        let mut total_changed = 0;
+        for _ in 0..2 {
+            let mut updates: Vec<(usize, overlay::OverlaySlotLayout)> = Vec::new();
+            let host = self
+                .scene
+                .body::<overlay::ViewportHost>(self.scene.root())?;
+            for (idx, ov) in self.active_overlays.iter().enumerate() {
+                let OverlayPosition::Anchor(handle, options) = ov.position else {
+                    continue;
+                };
+                let Some(&anchor_id) = self.anchor_targets.get(&handle) else {
+                    continue;
+                };
+                let Some(anchor_rect) = self.anchor_viewport_rect(anchor_id) else {
+                    continue;
+                };
+                let overlay_size = self
+                    .scene
+                    .geometry(ov.content_node)
+                    .or_else(|| self.scene.geometry(ov.slot_node))
+                    .map(|g| g.metrics.size)
+                    .unwrap_or_default();
+                let next_layout =
+                    overlay::resolve_anchor_layout(anchor_rect, overlay_size, viewport, &options);
+                if host.placements.get(idx).copied() != Some(next_layout) {
+                    updates.push((idx, next_layout));
+                }
+            }
+            if updates.is_empty() {
+                break;
+            }
+            self.scene
+                .edit_layout::<overlay::ViewportHost>(self.scene.root(), |host| {
+                    for (idx, next) in updates {
+                        if let Some(slot) = host.placements.get_mut(idx) {
+                            *slot = next;
+                        }
+                    }
+                })?;
+            total_changed += self.scene.run_assigned(viewport, false)?;
+        }
+        Ok(total_changed)
+    }
+
+    pub(crate) fn is_descendant_or_self(&self, mut node: NodeId, ancestor: NodeId) -> bool {
+        loop {
+            if node == ancestor {
+                return true;
+            }
+            let Ok(Some(parent)) = self.scene.parent(node) else {
+                return false;
+            };
+            node = parent;
+        }
+    }
+
+    pub(crate) fn blocked_by_modal(&self, node: NodeId) -> bool {
+        let Some(modal_index) = self.active_overlays.iter().rposition(|ov| ov.modal) else {
+            return false;
+        };
+        !self.active_overlays[modal_index..]
+            .iter()
+            .any(|ov| self.is_descendant_or_self(node, ov.slot_node))
+    }
+
+    pub(crate) fn dismiss_top_overlay_on_escape(
+        &mut self,
+        tasks: &Tasks,
+        engine: &TextSystem,
+        state: &mut Runtime<()>,
+        request: &mut Option<FocusHandle>,
+    ) -> Option<Result<()>> {
+        let mut target = None;
+        for (idx, ov) in self.active_overlays.iter().enumerate().rev() {
+            if ov.dismiss_on_escape {
+                target = Some(idx);
+                break;
+            }
+            if ov.modal {
+                return None;
+            }
+        }
+        let idx = target?;
+        let slot_node = self.active_overlays[idx].slot_node;
+        let handler = self.active_overlays[idx].on_dismiss.as_ref()?;
+        let body = self.bodies.get_mut(&slot_node)?;
+        Some(handler(&mut Context {
+            focus: Some(self.pointer.callback_focus(self.focused, request)),
+            tasks,
+            engine,
+            state,
+            owned: Some(&mut body.owned),
+        }))
+    }
+
+    pub(crate) fn handle_overlay_pointer_down(
+        &mut self,
+        hit_leaf: Option<NodeId>,
+        tasks: &Tasks,
+        engine: &TextSystem,
+        state: &mut Runtime<()>,
+        request: &mut Option<FocusHandle>,
+    ) -> Result<bool> {
+        if self.active_overlays.is_empty() {
+            return Ok(false);
+        }
+        let count = self.active_overlays.len();
+        for idx in (0..count).rev() {
+            let slot_node = self.active_overlays[idx].slot_node;
+            if hit_leaf.is_some_and(|leaf| self.is_descendant_or_self(leaf, slot_node)) {
+                return Ok(false);
+            }
+            if self.active_overlays[idx].dismiss_on_outside_pointer {
+                let consume = self.active_overlays[idx].modal
+                    || self.active_overlays[idx].consume_outside_pointer;
+                if let Some(handler) = self.active_overlays[idx].on_dismiss.as_ref()
+                    && let Some(body) = self.bodies.get_mut(&slot_node)
+                {
+                    handler(&mut Context {
+                        focus: Some(self.pointer.callback_focus(self.focused, request)),
+                        tasks,
+                        engine,
+                        state,
+                        owned: Some(&mut body.owned),
+                    })?;
+                }
+                if consume {
+                    return Ok(true);
+                }
+            } else if self.active_overlays[idx].modal {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn observe_paint(&self, node: NodeId, runtime: &mut Runtime<()>) -> Result<()> {
@@ -1006,6 +1236,20 @@ impl Instance {
             }
         }
         if let Some(handle) = self.bodies[&parent]
+            .handlers
+            .as_deref()
+            .and_then(|h| h.anchor_handle)
+        {
+            match self.anchor_targets.entry(handle) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(parent);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    anyhow::bail!("anchor handle already attached in this view")
+                }
+            }
+        }
+        if let Some(handle) = self.bodies[&parent]
             .semantics
             .as_deref()
             .and_then(|s| s.handle)
@@ -1086,6 +1330,50 @@ impl Instance {
                         return Err(error.into());
                     }
                     self.branches.insert(position, Branch { target, make });
+                }
+                Child::Overlay(overlay) => {
+                    let initial = overlay.open.read(cx.state)?;
+                    let is_signal = overlay.open.is_signal();
+                    let target = cx.state.append(cx.scope, ())?;
+                    let overlay_pending = cx.overlay_pending.clone();
+                    let key = position.clone();
+                    let scope = cx.scope;
+                    let restore_focus = overlay.restore_focus.unwrap_or(overlay.modal);
+                    let consume_outside_pointer = overlay.modal
+                        || overlay
+                            .consume_outside_pointer
+                            .unwrap_or(overlay.dismiss_on_outside_pointer);
+                    if is_signal
+                        && let Err(error) =
+                            overlay.open.observe_value(cx.state, target, move |open| {
+                                overlay_pending
+                                    .borrow_mut()
+                                    .entry(scope)
+                                    .or_default()
+                                    .insert(key.clone(), open);
+                            })
+                    {
+                        cx.state.remove_subtree(target)?;
+                        return Err(error);
+                    }
+                    self.overlay_registrations.insert(
+                        position.clone(),
+                        OverlayRegistration {
+                            target,
+                            declarer: parent,
+                            make: overlay.make,
+                            position: overlay.position,
+                            modal: overlay.modal,
+                            restore_focus,
+                            dismiss_on_escape: overlay.dismiss_on_escape,
+                            dismiss_on_outside_pointer: overlay.dismiss_on_outside_pointer,
+                            consume_outside_pointer,
+                            on_dismiss: overlay.on_dismiss,
+                        },
+                    );
+                    if initial {
+                        self.reconcile_overlay(&position, true, cx)?;
+                    }
                 }
             }
         }
@@ -1170,6 +1458,12 @@ impl Instance {
             let branch = self.branches.remove(&key).expect("registered branch");
             cx.state.remove_subtree(branch.target)?;
         }
+        for key in subtree_keys(&self.overlay_registrations, path) {
+            self.reconcile_overlay(&key, false, cx)?;
+            if let Some(reg) = self.overlay_registrations.remove(&key) {
+                cx.state.remove_subtree(reg.target)?;
+            }
+        }
         let keys = subtree_keys(&self.nodes, path);
         let restore_candidates: Vec<_> = keys
             .iter()
@@ -1199,6 +1493,14 @@ impl Instance {
             && self.focus_targets.get(&handle) == Some(&node)
         {
             self.focus_targets.remove(&handle);
+        }
+        if let Some(handle) = self.bodies[&node]
+            .handlers
+            .as_deref()
+            .and_then(|h| h.anchor_handle)
+            && self.anchor_targets.get(&handle) == Some(&node)
+        {
+            self.anchor_targets.remove(&handle);
         }
         if let Some(handle) = self.bodies[&node]
             .semantics
@@ -1270,6 +1572,95 @@ impl Instance {
         }
         self.insert(parent, index, path, element, cx)
     }
+
+    fn reconcile_overlay(
+        &mut self,
+        path: &Path,
+        open: bool,
+        cx: &mut Attachment<'_>,
+    ) -> Result<()> {
+        let active_index = self.active_overlays.iter().position(|ov| ov.path == *path);
+        if active_index.is_some() == open {
+            return Ok(());
+        }
+        if !open {
+            let idx = active_index.expect("active overlay");
+            let mounted = self.active_overlays.remove(idx);
+            self.scene
+                .edit_layout::<overlay::ViewportHost>(self.scene.root(), |host| {
+                    if idx < host.placements.len() {
+                        host.placements.remove(idx);
+                    }
+                })?;
+            return self.remove(&mounted.slot_path, cx);
+        }
+        let Some(reg) = self.overlay_registrations.get(path) else {
+            return Ok(());
+        };
+        let declarer = reg.declarer;
+        let position = reg.position;
+        let modal = reg.modal;
+        let restore_focus = reg.restore_focus;
+        let dismiss_on_escape = reg.dismiss_on_escape;
+        let dismiss_on_outside_pointer = reg.dismiss_on_outside_pointer;
+        let consume_outside_pointer = reg.consume_outside_pointer;
+        let on_dismiss = reg.on_dismiss.clone();
+        let element = (reg.make)();
+
+        let declarer_scope = self
+            .bodies
+            .get(&declarer)
+            .and_then(|body| body.owned.context_scope.clone());
+        let saved_focus = restore_focus.then_some(self.focused).flatten();
+        if modal && self.focused.is_some() {
+            self.set_focus(None, false, cx.state, cx.engine, cx.tasks);
+        }
+
+        let host_root = self.scene.root();
+        let slot_node = self.scene.mount(host_root, overlay::OverlaySlot)?;
+        self.scene
+            .edit_layout::<overlay::ViewportHost>(host_root, |host| {
+                host.placements.push(position.into());
+            })?;
+        self.bodies.insert(
+            slot_node,
+            MountedNode::overlay_slot(slot_node, modal, restore_focus, saved_focus, declarer_scope),
+        );
+        self.visible_nodes += 1;
+        self.sync_focus_trap(slot_node);
+
+        let overlay_id = self.next_overlay_id;
+        self.next_overlay_id += 1;
+        let slot_path = vec![usize::MAX, overlay_id];
+        let content_path = vec![usize::MAX, overlay_id, 0];
+        self.nodes.insert(slot_path.clone(), slot_node);
+
+        if let Err(error) = self.insert(slot_node, 0, &content_path, element, cx) {
+            self.remove(&slot_path, cx)?;
+            self.scene
+                .edit_layout::<overlay::ViewportHost>(host_root, |host| {
+                    host.placements.pop();
+                })?;
+            return Err(error);
+        }
+        let content_node = self.nodes[&content_path];
+        self.active_overlays.push(MountedOverlay {
+            path: path.clone(),
+            slot_path,
+            slot_node,
+            content_node,
+            position,
+            modal,
+            dismiss_on_escape,
+            dismiss_on_outside_pointer,
+            consume_outside_pointer,
+            on_dismiss,
+        });
+        self.tab_order = None;
+        self.invalidate_geometry();
+        self.semantic_state.mark_structure_dirty();
+        Ok(())
+    }
 }
 
 fn subtree_keys<V>(map: &BTreeMap<Path, V>, path: &[usize]) -> Vec<Path> {
@@ -1297,6 +1688,7 @@ pub struct Ui {
     engine: TextSystem,
     instances: HashMap<ViewId, Instance>,
     pending: Pending,
+    overlay_pending: Pending,
     styles: StyleUpdates,
     content_updates: ContentUpdates,
     visibility: VisibilityUpdates,
@@ -1370,22 +1762,22 @@ impl Ui {
         };
         let mut cx = mount.context(&self.engine, &self.tasks);
         let item = item.render(&mut cx).into_element();
-        let (
-            scene,
-            Installation {
-                node: mut root_node,
-                scroll_handle,
-                on_frame,
-                children,
-                watches,
-            },
-        ) = item.root(&mut cx, (units, &self.assets))?;
+        let mut scene = Scene::new(overlay::ViewportHost::default());
+        let host_root = scene.root();
+        let Installation {
+            node: mut root_node,
+            scroll_handle,
+            on_frame,
+            children,
+            watches,
+        } = item.attach_root(&mut scene, host_root, &mut cx, (units, &self.assets))?;
         let scope = mount.state.append(mount.state.tree().root(), ())?;
         root_node.owned = std::mem::take(&mut mount.owned);
         drop(mount);
-        let root = scene.root();
+        let root = root_node.id;
         let mut instance = Instance {
             focus_targets: HashMap::new(),
+            anchor_targets: HashMap::new(),
             semantic_targets: HashMap::new(),
             focused: None,
             keyboard_active,
@@ -1402,6 +1794,7 @@ impl Ui {
                 .map(|handler| (root, handler))
                 .collect(),
             scope,
+            content_root: root,
             paint_reads: Default::default(),
             observers: Default::default(),
             pointer: Default::default(),
@@ -1409,10 +1802,16 @@ impl Ui {
             units,
             repaints: Repaints::default(),
             scene,
-            visible_nodes: usize::from(root_node.visible),
-            bodies: HashMap::from([(root, root_node)]),
+            visible_nodes: 1 + usize::from(root_node.visible),
+            bodies: HashMap::from([
+                (host_root, MountedNode::host_root(host_root)),
+                (root, root_node),
+            ]),
             nodes: BTreeMap::from([(Vec::new(), root)]),
             branches: BTreeMap::new(),
+            overlay_registrations: BTreeMap::new(),
+            active_overlays: Vec::new(),
+            next_overlay_id: 0,
             lists: BTreeMap::new(),
             list_handles: HashMap::new(),
             tracked_scroll: HashMap::new(),
@@ -1423,6 +1822,7 @@ impl Ui {
             scope,
             state: self.state.get_mut(),
             pending: &self.pending,
+            overlay_pending: &self.overlay_pending,
             styles: &self.styles,
             content_updates: &self.content_updates,
             visibility: &self.visibility,
@@ -1490,6 +1890,7 @@ impl Ui {
     pub fn has_pending_bindings(&self) -> bool {
         self.state.borrow().pending_count() != 0
             || !self.pending.borrow().is_empty()
+            || !self.overlay_pending.borrow().is_empty()
             || !self.styles.borrow().is_empty()
             || !self.content_updates.borrow().is_empty()
             || !self.visibility.borrow().is_empty()
@@ -1505,7 +1906,8 @@ impl Ui {
         loop {
             self.state.get_mut().flush();
             let batch = std::mem::take(&mut *self.pending.borrow_mut());
-            if batch.is_empty() {
+            let overlay_batch = std::mem::take(&mut *self.overlay_pending.borrow_mut());
+            if batch.is_empty() && overlay_batch.is_empty() {
                 let mut failure = None;
                 self.styles.borrow_mut().retain(|&(view, id), update| {
                     if let Some(instance) = self.instances.get_mut(&view)
@@ -1584,6 +1986,7 @@ impl Ui {
                     scope,
                     state: self.state.get_mut(),
                     pending: &self.pending,
+                    overlay_pending: &self.overlay_pending,
                     styles: &self.styles,
                     content_updates: &self.content_updates,
                     visibility: &self.visibility,
@@ -1598,6 +2001,39 @@ impl Ui {
                     visited += 1;
                     if let Err(error) = instance.reconcile(&path, open, &mut cx) {
                         self.pending
+                            .borrow_mut()
+                            .entry(scope)
+                            .or_default()
+                            .insert(path, open);
+                        failure.get_or_insert(error);
+                    }
+                }
+            }
+            for (scope, updates) in overlay_batch {
+                let instance = self
+                    .instances
+                    .get_mut(&ViewId(scope))
+                    .expect("queued scope is live");
+                let mut cx = Attachment {
+                    tasks: &self.tasks,
+                    assets: &self.assets,
+                    scope,
+                    state: self.state.get_mut(),
+                    pending: &self.pending,
+                    overlay_pending: &self.overlay_pending,
+                    styles: &self.styles,
+                    content_updates: &self.content_updates,
+                    visibility: &self.visibility,
+                    disabled_updates: &self.disabled_updates,
+                    inert_updates: &self.inert_updates,
+                    focus_trap_updates: &self.focus_trap_updates,
+                    semantic_updates: &self.semantic_updates,
+                    engine: &self.engine,
+                };
+                for (path, open) in updates {
+                    visited += 1;
+                    if let Err(error) = instance.reconcile_overlay(&path, open, &mut cx) {
+                        self.overlay_pending
                             .borrow_mut()
                             .entry(scope)
                             .or_default()
@@ -1679,7 +2115,7 @@ impl Ui {
 
     /// Returns the retained root of a mounted view.
     pub fn root(&self, view: ViewId) -> Result<NodeId> {
-        Ok(self.instance(view)?.scene.root())
+        Ok(self.instance(view)?.content_root)
     }
 
     /// Returns the element holding logical focus in this view.
@@ -1765,6 +2201,7 @@ impl Ui {
                 scope: view.0,
                 state: self.state.get_mut(),
                 pending: &self.pending,
+                overlay_pending: &self.overlay_pending,
                 styles: &self.styles,
                 content_updates: &self.content_updates,
                 visibility: &self.visibility,
@@ -1825,6 +2262,7 @@ impl Ui {
         self.set_window_keyboard_focus(scope, false)?;
         self.state.get_mut().remove_subtree(scope.0)?;
         self.pending.borrow_mut().remove(&scope.0);
+        self.overlay_pending.borrow_mut().remove(&scope.0);
         self.visibility.borrow_mut().remove(&scope);
         self.disabled_updates.borrow_mut().remove(&scope);
         self.inert_updates.borrow_mut().remove(&scope);

@@ -271,7 +271,7 @@ fn nested_initial_bindings_and_simultaneous_parent_removal() -> Result<()> {
     let i = &host.instances[&label];
     assert_eq!(
         i.scene
-            .body::<StyledBody<Text>>(i.scene.root())?
+            .body::<StyledBody<Text>>(i.content_root)?
             .content
             .content(),
         "Standalone"
@@ -339,7 +339,7 @@ fn mixed_state_uses_independent_typed_handles_and_one_scope_cleanup() -> Result<
     }))?;
     let (open, muted, volume, device) = handles.get().unwrap();
     host.flush()?;
-    assert!(host.click(scope, host.instances[&scope].scene.root())?);
+    assert!(host.click(scope, host.instances[&scope].content_root)?);
     assert_eq!(host.state.get_mut().pending_count(), 0);
     assert!(!*host.state.get_mut().read(open)?);
     assert!(*host.state.get_mut().read(muted)?);

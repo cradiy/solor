@@ -1290,6 +1290,78 @@ impl MountedNode {
         }
     }
 
+    pub(super) fn host_root(id: NodeId) -> Self {
+        Self::portal_node(id, 0, false, false, None, None)
+    }
+
+    pub(super) fn overlay_slot(
+        id: NodeId,
+        focus_trap: bool,
+        restore_focus: bool,
+        saved_focus: Option<NodeId>,
+        context_scope: Option<Rc<crate::ContextScope>>,
+    ) -> Self {
+        Self::portal_node(
+            id,
+            i32::MAX,
+            focus_trap,
+            restore_focus,
+            saved_focus,
+            context_scope,
+        )
+    }
+
+    fn portal_node(
+        id: NodeId,
+        z_index: i32,
+        focus_trap: bool,
+        restore_focus: bool,
+        saved_focus: Option<NodeId>,
+        context_scope: Option<Rc<crate::ContextScope>>,
+    ) -> Self {
+        Self {
+            id,
+            offset: 0,
+            local_visible: true,
+            local_disabled: false,
+            disabled: false,
+            local_inert: false,
+            inert: false,
+            focus_trap,
+            restore_focus,
+            saved_focus,
+            semantics: None,
+            semantic_hook: None,
+            focusable: false,
+            auto_focus: false,
+            visible: true,
+            frame_paint: FramePaint::Empty,
+            paint_mode: RefreshMode::OnDemand.into(),
+            binding_target: None,
+            handlers: None,
+            opacity: 1.0,
+            gradient_map: None,
+            z_index,
+            overflow_clip: OverflowClip::default(),
+            scroll_axes: crate::pointer::ScrollAxes::default(),
+            cursor: None,
+            hit_testable: false,
+            text_style: InheritedText::default(),
+            text_color: Foreground::Fixed(crate::Rgba::new(0, 0, 0, 0).into()),
+            corner_radii: Corners::default(),
+            backdrop_blur: px(0.0),
+            background: None,
+            border: None,
+            outline: None,
+            shadows: None,
+            owned: crate::Owned {
+                context_scope,
+                ..Default::default()
+            },
+            record: None,
+        }
+    }
+
     pub(super) fn paint(
         &self,
         instance: &crate::Instance,
@@ -1484,7 +1556,10 @@ type Install =
     Box<dyn FnOnce(Target<'_>, &mut Context<'_>, MountResources<'_>) -> Result<Installation>>;
 
 enum Target<'a> {
-    Root(&'a mut Option<Scene>),
+    RootContent {
+        scene: &'a mut Scene,
+        host: NodeId,
+    },
     Child {
         scene: &'a mut Scene,
         parent: NodeId,
@@ -1616,7 +1691,7 @@ impl AnyElement {
                 None => false,
             };
             let inherited = match &target {
-                Target::Root(_) => &InheritedText::default(),
+                Target::RootContent { .. } => &InheritedText::default(),
                 Target::Child { inherited, .. } => inherited,
             };
             let mounted = style_binding::prepare(&mut node, inherited, cx, units)?;
@@ -1632,14 +1707,21 @@ impl AnyElement {
             }
             node.body.prepare_content(style)?;
             let body = StyledBody::new(node.body, style, units, mounted.scroll_axes.gutter)?;
-            let item_sizing = body.bounds.item_sizing(style, units, false)?;
+            let mut item_sizing = body.bounds.item_sizing(style, units, false)?;
             if let Some(handlers) = node.handlers.as_mut() {
                 handlers.padding = body.bounds.content_insets();
             }
             let id = match target {
-                Target::Root(slot) => slot
-                    .insert(Scene::with_root_style(body, item, item_sizing))
-                    .root(),
+                Target::RootContent { scene, host } => {
+                    if let Some(sizing) = &mut item_sizing {
+                        sizing.position = crate::layout::Positioning::Flow;
+                    }
+                    let content_visible = !item.display_none;
+                    scene.edit_layout::<crate::overlay::ViewportHost>(host, |viewport| {
+                        viewport.content_visible = content_visible;
+                    })?;
+                    scene.mount_entry(host, Some(0), body, item, item_sizing)?
+                }
                 Target::Child {
                     scene,
                     parent,
@@ -1672,17 +1754,14 @@ impl AnyElement {
         }))
     }
 
-    pub(super) fn root(
+    pub(super) fn attach_root(
         self,
+        scene: &mut Scene,
+        host: NodeId,
         cx: &mut Context<'_>,
         resources: MountResources<'_>,
-    ) -> Result<(Scene, Installation)> {
-        let mut scene = None;
-        let installed = (self.0)(Target::Root(&mut scene), cx, resources)?;
-        Ok((
-            scene.expect("successful root attachment creates a scene"),
-            installed,
-        ))
+    ) -> Result<Installation> {
+        (self.0)(Target::RootContent { scene, host }, cx, resources)
     }
 
     pub(super) fn attach(
@@ -1719,6 +1798,7 @@ pub(super) enum Child {
     List(crate::uniform_list::UpdateList),
     Fixed(AnyElement),
     When(Signal<bool>, Factory),
+    Overlay(crate::overlay::Overlay),
 }
 
 /// Ordered child declarations owned by a component until it places them in a container.
@@ -1770,6 +1850,12 @@ pub trait ParentElement: Sized {
         self.children_mut()
             .0
             .push(Child::When(open, Box::new(move || make().into_element())));
+        self
+    }
+
+    /// Declares a viewport-level overlay portal anchored to the view above this container.
+    fn overlay(mut self, overlay: crate::overlay::Overlay) -> Self {
+        self.children_mut().0.push(Child::Overlay(overlay));
         self
     }
 }
@@ -1872,6 +1958,14 @@ impl<E: Element> Node<E> {
     /// Captures prior focus when shown or mounted and restores it when hidden, inert, or removed.
     pub fn restore_focus(mut self, enabled: bool) -> Self {
         self.restore_focus = enabled;
+        self
+    }
+
+    /// Registers an `AnchorHandle` so anchored overlays track this element's viewport bounds.
+    pub fn track_anchor(mut self, handle: crate::AnchorHandle) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .anchor_handle = Some(handle);
         self
     }
 
