@@ -1,4 +1,6 @@
 //! Media playback for Solor applications.
+//!
+//! Enable `audio` or `video` and supply a playback backend when creating a player.
 #[cfg(feature = "audio")]
 mod audio;
 #[cfg(feature = "audio")]

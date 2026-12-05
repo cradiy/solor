@@ -41,11 +41,11 @@ fn album_cover(url: Url) -> impl IntoElement {
 }
 ```
 
-Parse a user's URL at the input boundary with `Url::parse(...)?`. Let the image element load it. For huge images requiring tiling, implement the `ImageRenderer` interface behind `CustomImage` and render the requested region. For symbol icons with a theme color use `svg(name).text_color(ink)`; for illustrations use `svg(name).preserve_colors()`. [Bitmap element](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/element/image.rs) · [Custom image tests](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-render-cpu/tests/custom_image.rs) · [Asset packs](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/assets.rs) · [SVG example](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-platform/examples/svg/main.rs)
+Parse a user's URL at the input boundary with `Url::parse(...)?`. Let the image element load it. For huge images requiring tiling, implement the `ImageRenderer` interface behind `CustomImage` and render the requested region. For symbol icons with a theme color use `svg(name).text_color(ink)`; for illustrations use `svg(name).preserve_colors()`. [Bitmap element](https://github.com/cradiy/solor/blob/main/crates/solor/src/element/image.rs) · [Custom image tests](https://github.com/cradiy/solor/blob/main/crates/solor-render-cpu/tests/custom_image.rs) · [Asset packs](https://github.com/cradiy/solor/blob/main/crates/solor/src/assets.rs) · [SVG example](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/svg/main.rs)
 
 ## Open a video with application-owned controls
 
-Enable the `video` feature on both `solor-media` and `solor-media-backend`. Create the player once for the screen or application that owns playback. A cloned player refers to the same session. On Linux, opening a file prepares its first frame paused; the user can start it with the Play control.
+Enable `video` on both `solor-media` and `solor-media-backend`. Create the player once for the screen or application that owns playback. A cloned player refers to the same session. On Linux, opening a file prepares its first frame paused; the user can start it with the Play control.
 
 ```rust
 use solor::{Render, Styled, component, div};
@@ -54,7 +54,7 @@ use solor_media_backend::SystemVideoBackend;
 use std::path::PathBuf;
 
 fn video_screen(path: PathBuf) -> anyhow::Result<impl Render> {
-    let player = VideoPlayer::new(SystemVideoBackend::default())?;
+    let player = VideoPlayer::with_backend(SystemVideoBackend::default())?;
     player.open(path)?;
     Ok(component(move |_| {
         let play = player.clone();
@@ -71,4 +71,4 @@ fn video_screen(path: PathBuf) -> anyhow::Result<impl Render> {
 }
 ```
 
-Give the screen a bounded height so the flexible video surface has space. Open the next source on the same player to keep controls attached. For status labels or custom subtitles, call `player.observe(cx, ...)` and update the signals that those controls display. For authenticated media, enable the backend's `network` feature and pass a `MediaRequest` with headers to `open`. For audio-only playback use `AudioPlayer` and `SystemAudioBackend`. [Player lifecycle](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-media/src/video.rs) · [Video container and overlays](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-media/src/video/view.rs) · [Player controls and subtitles](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-gallery/examples/video/player.rs) · [Audio UI](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-gallery/src/audio.rs)
+Give the screen a bounded height so the flexible video surface has space. Open the next source on the same player to keep controls attached. For status labels or custom subtitles, call `player.observe(cx, ...)` and update the signals that those controls display. For authenticated media, pass a `MediaRequest` with headers to `open` on a backend that supports them. Enable `solor-media-backend/network` for desktop network media. For audio-only playback enable `audio` on both crates and use `AudioPlayer::with_backend(SystemAudioBackend)`. With an application-supplied backend, enable `audio` or `video` and use the player's `with_backend` constructor. [Player lifecycle](https://github.com/cradiy/solor/blob/main/crates/solor-media/src/video.rs) · [Video container and overlays](https://github.com/cradiy/solor/blob/main/crates/solor-media/src/video/view.rs) · [Player controls and subtitles](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/examples/video/player.rs) · [Audio UI](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/audio.rs)

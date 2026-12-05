@@ -90,7 +90,7 @@ fn replacing_an_open_interrupts_preroll_even_with_a_full_command_queue() -> Resu
     let (started, pending) = mpsc::channel();
     let (register, registration) = mpsc::channel();
     let (opened, sessions) = mpsc::sync_channel(0);
-    let player = VideoPlayer::new(DelayedBackend {
+    let player = VideoPlayer::with_backend(DelayedBackend {
         started,
         register: registration,
         next: Backend(opened),
@@ -112,7 +112,7 @@ fn replacing_an_open_interrupts_preroll_even_with_a_full_command_queue() -> Resu
 fn pausing_during_a_refill_overrides_automatic_resume() -> Result<()> {
     let (opened, sessions) = mpsc::sync_channel(0);
     let wait = Duration::from_secs(3);
-    let player = VideoPlayer::new(Backend(opened))?;
+    let player = VideoPlayer::with_backend(Backend(opened))?;
     player.open("clip")?;
     let (notify, output) = sessions.recv_timeout(wait)?;
     assert_eq!(output.recv_timeout(wait)?, Output::Gain(1.0));
@@ -139,7 +139,7 @@ fn pausing_during_a_refill_overrides_automatic_resume() -> Result<()> {
 fn host_suspension_leaves_the_next_toggle_ready_to_play() -> Result<()> {
     let (opened, sessions) = mpsc::sync_channel(0);
     let wait = Duration::from_secs(3);
-    let player = VideoPlayer::new(Backend(opened))?;
+    let player = VideoPlayer::with_backend(Backend(opened))?;
     player.open("clip")?;
     let (notify, output) = sessions.recv_timeout(wait)?;
     assert_eq!(output.recv_timeout(wait)?, Output::Gain(1.0));
@@ -159,7 +159,7 @@ fn host_suspension_leaves_the_next_toggle_ready_to_play() -> Result<()> {
 fn mute_survives_source_replacement_and_restores_the_selected_gain() -> Result<()> {
     let wait = Duration::from_secs(3);
     let (opened, sessions) = mpsc::sync_channel(0);
-    let player = VideoPlayer::new(Backend(opened))?;
+    let player = VideoPlayer::with_backend(Backend(opened))?;
     player.set_volume(0.35)?;
     player.open("first")?;
     let (_, output) = sessions.recv_timeout(wait)?;
@@ -179,7 +179,7 @@ fn mute_survives_source_replacement_and_restores_the_selected_gain() -> Result<(
 #[test]
 fn queued_scrubs_keep_the_latest_preview_and_preserve_the_release_position() -> Result<()> {
     let (opened, sessions) = mpsc::sync_channel(0);
-    let player = VideoPlayer::new(Backend(opened))?;
+    let player = VideoPlayer::with_backend(Backend(opened))?;
     player.open("clip")?;
     let id = player.playback().source_id.unwrap();
     let release = Duration::from_secs(2);
@@ -223,7 +223,7 @@ fn media_controls_sleep_through_frames_and_wake_on_pause() -> Result<()> {
 
     let wait = Duration::from_secs(3);
     let (opened, sessions) = mpsc::sync_channel(0);
-    let player = VideoPlayer::new(Backend(opened))?;
+    let player = VideoPlayer::with_backend(Backend(opened))?;
     player.open("clip")?;
     let (notify, output) = sessions.recv_timeout(wait)?;
     player.set_volume(0.5)?;
@@ -249,7 +249,7 @@ fn media_controls_sleep_through_frames_and_wake_on_pause() -> Result<()> {
 #[test]
 fn replacement_retires_frames_metadata_and_errors_from_the_previous_decoder() -> Result<()> {
     let (opened, sessions) = mpsc::sync_channel(0);
-    let player = VideoPlayer::new(Backend(opened))?;
+    let player = VideoPlayer::with_backend(Backend(opened))?;
     player.open("first")?;
     let (first, _) = sessions.recv_timeout(Duration::from_secs(3))?;
     first(frame(40));
@@ -300,7 +300,7 @@ fn mounted_player_updates_beneath_an_overlay_that_spans_the_letterbox() -> Resul
     use std::{cell::Cell, rc::Rc, task::Waker};
 
     let (opened, sessions) = mpsc::sync_channel(0);
-    let player = VideoPlayer::new(Backend(opened))?;
+    let player = VideoPlayer::with_backend(Backend(opened))?;
     player.open("clip")?;
     let (notify, _) = sessions.recv_timeout(Duration::from_secs(3))?;
     let size = Size {

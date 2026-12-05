@@ -1,6 +1,6 @@
 # Build lists around row identity
 
-Choose separately how data is stored and how rows are displayed. A small fixed menu can use `.children(items.into_iter().map(...))`. A million generated indices can use `uniform_list(count, height, build)` with no million-item allocation. A queue of independently editable records can use `SignalVec<T>` with either list layout. [List inputs and builders](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/uniform_list.rs)
+Choose separately how data is stored and how rows are displayed. A small fixed menu can use `.children(items.into_iter().map(...))`. A million generated indices can use `uniform_list(count, height, build)` with no million-item allocation. A queue of independently editable records can use `SignalVec<T>` with either list layout. [List inputs and builders](https://github.com/cradiy/solor/blob/main/crates/solor/src/uniform_list.rs)
 
 ## Preserve an editor while the row moves
 
@@ -40,7 +40,7 @@ fn drafts() -> impl Render {
 }
 ```
 
-If a row is removed, release application references or subscriptions that no longer need it. A copied handle does not own the removed item; its storage retires when the final reactive binding detaches. A durable database ID belongs in the model if an item must be recognized across UI sessions. [Collection operations and lifecycle](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/state/signal_vec.rs) · [Reorder, edit and disposal tests](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/signal_vec.rs)
+If a row is removed, release application references or subscriptions that no longer need it. A copied handle does not own the removed item; its storage retires when the final reactive binding detaches. A durable database ID belongs in the model if an item must be recognized across UI sessions. [Collection operations and lifecycle](https://github.com/cradiy/solor/blob/main/crates/solor/src/state/signal_vec.rs) · [Reorder, edit and disposal tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/signal_vec.rs)
 
 ## Apply data from elsewhere
 
@@ -53,7 +53,7 @@ If a row is removed, release application references or subscriptions that no lon
 | A refresh returns all records with stable business IDs | Match records by ID. Edit surviving signals, move changed positions and splice new/removed ranges when retaining row identity matters. Replacing every row via `splice(0..len, ...)` creates new identities. |
 | The UI only tracks membership or order | Use `rows.subscribe_order(cx, |handles| ...)?`. The callback receives the final slice once per batch. A row-value subscription receives the item's edits independently. |
 
-For frequent updates identified by domain ID, an application can keep an ID-to-signal map, populated from handles returned by `push` or `insert` and maintained on removal. Reserve `index_of` for operations that need a current position. For a large paged dataset, `cx.signal_vec_with_capacity(initial, expected_total)?` reserves handle slots without creating signals for unloaded rows. [SignalVec implementation and guarantees](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/state/signal_vec.rs)
+For frequent updates identified by domain ID, an application can keep an ID-to-signal map, populated from handles returned by `push` or `insert` and maintained on removal. Reserve `index_of` for operations that need a current position. For a large paged dataset, `cx.signal_vec_with_capacity(initial, expected_total)?` reserves handle slots without creating signals for unloaded rows. [SignalVec implementation and guarantees](https://github.com/cradiy/solor/blob/main/crates/solor/src/state/signal_vec.rs)
 
 ## Append a page after a background read
 
@@ -82,8 +82,8 @@ fn load_more(
 }
 ```
 
-Start the task from the owning list/parent when it should continue after a row scrolls out. Keep the loading flag in that same lifetime. For search results that can change while loading, capture a query generation and compare it on completion before modifying that generation's rows or loading indicator. Drive automatic paging from `.on_visible_range_change(...)`; check the exclusive range end against the loaded length and track exhaustion from the data source. [Async collection operations](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/tasks.rs) · [Visible range callbacks](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/uniform_list.rs)
+Start the task from the owning list/parent when it should continue after a row scrolls out. Keep the loading flag in that same lifetime. For search results that can change while loading, capture a query generation and compare it on completion before modifying that generation's rows or loading indicator. Drive automatic paging from `.on_visible_range_change(...)`; check the exclusive range end against the loaded length and track exhaustion from the data source. [Async collection operations](https://github.com/cradiy/solor/blob/main/crates/solor/src/tasks.rs) · [Visible range callbacks](https://github.com/cradiy/solor/blob/main/crates/solor/src/uniform_list.rs)
 
 ## Scroll behavior
 
-Attach `ListScrollHandle` with `.scroll_handle(&handle)` when controls outside the list need to seek. Use `scroll_to` for a row and alignment, `scroll_to_offset_px` for a logical pixel offset, or `scroll_to_percent(100.0)` for the end. `position()` becomes available after layout; `with_position_signal(cx)` provides a binding for live scroll indicators. Use `.follow_tail()` for log output and `.anchor_to_item()` for fixed-height feeds where inserting above the viewport should preserve the visible anchor. Variable-height lists already anchor by item. [Scroll API](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/uniform_list/scroll.rs) · [Virtual list and scrollbar example](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-gallery/src/lists.rs)
+Attach `ListScrollHandle` with `.scroll_handle(&handle)` when controls outside the list need to seek. Use `scroll_to` for a row and alignment, `scroll_to_offset_px` for a logical pixel offset, or `scroll_to_percent(100.0)` for the end. `position()` becomes available after layout; `with_position_signal(cx)` provides a binding for live scroll indicators. Use `.follow_tail()` for log output and `.anchor_to_item()` for fixed-height feeds where inserting above the viewport should preserve the visible anchor. Variable-height lists already anchor by item. [Scroll API](https://github.com/cradiy/solor/blob/main/crates/solor/src/uniform_list/scroll.rs) · [Virtual list and scrollbar example](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/lists.rs)

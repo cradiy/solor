@@ -284,7 +284,9 @@ impl Gallery {
             ui,
             Self {
                 #[cfg(feature = "media")]
-                player: solor_media::AudioPlayer::new(solor_media_backend::SystemAudioBackend)?,
+                player: solor_media::AudioPlayer::with_backend(
+                    solor_media_backend::SystemAudioBackend,
+                )?,
                 clipboard,
                 ramp,
                 patterns,

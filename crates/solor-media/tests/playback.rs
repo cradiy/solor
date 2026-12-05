@@ -94,7 +94,7 @@ impl AudioSession for Session {
 #[test]
 fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<()> {
     let (opened, sessions) = mpsc::channel();
-    let player = AudioPlayer::new(Backend(opened))?;
+    let player = AudioPlayer::with_backend(Backend(opened))?;
     let timeout = Duration::from_secs(2);
     let mut ui = Ui::new();
     let shown = Rc::new(RefCell::new(None));
@@ -147,7 +147,7 @@ fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<(
 #[test]
 fn asynchronous_seek_completion_updates_the_published_clock_for_the_current_source() -> Result<()> {
     let (opened, sessions) = mpsc::channel();
-    let player = AudioPlayer::new(Backend(opened))?;
+    let player = AudioPlayer::with_backend(Backend(opened))?;
     let timeout = Duration::from_secs(2);
     player.open("track.wav")?;
     let first = sessions.recv_timeout(timeout)?;
@@ -184,7 +184,7 @@ fn asynchronous_seek_completion_updates_the_published_clock_for_the_current_sour
 fn embedded_artwork_is_published_only_for_its_opening() -> Result<()> {
     use solor_media::{MediaArtwork, Url};
     let (opened, sessions) = mpsc::channel();
-    let player = AudioPlayer::new(Backend(opened))?;
+    let player = AudioPlayer::with_backend(Backend(opened))?;
     let timeout = Duration::from_secs(2);
     player.open("track.m4a")?;
     let old_metadata = sessions
@@ -224,7 +224,7 @@ fn embedded_artwork_is_published_only_for_its_opening() -> Result<()> {
 fn a_late_audio_cover_cannot_replace_the_next_openings_cover() -> Result<()> {
     use solor_media::{MediaArtwork, Url};
     let (opened, sessions) = mpsc::channel();
-    let player = AudioPlayer::new(Backend(opened))?;
+    let player = AudioPlayer::with_backend(Backend(opened))?;
     player.open("track")?;
     drop(sessions.recv_timeout(Duration::from_secs(2))?);
     let first = player.playback();

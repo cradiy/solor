@@ -14,8 +14,8 @@ workspace = true
 
 [features]
 background-playback = ["media", "solor-media/background-playback"]
-media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network", "solor-platform/audio-routing"]
-video = ["dep:solor-media", "dep:solor-media-backend", "solor-media/video", "solor-media/system-controls", "solor-media-backend/video"]
+media = ["dep:solor-media", "solor-media/audio", "solor-media-backend/audio", "solor-media/system-controls", "solor-media-backend/network", "solor-platform/audio-routing"]
+video = ["dep:solor-media", "solor-media/video", "solor-media-backend/video", "solor-media/system-controls"]
 network = ["solor-media-backend?/network"]
 gpu = ["shader", "solor-platform/gpu"]
 shader = ["solor-platform/shader", "solor-render-cpu/shader"]
@@ -31,10 +31,6 @@ solor-media-backend = { workspace = true, optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 solor-platform = { workspace = true, features = ["gpu"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-solor-media.workspace = true
-solor-media-backend.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }

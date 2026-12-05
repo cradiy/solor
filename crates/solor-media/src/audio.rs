@@ -155,7 +155,7 @@ pub struct AudioPlayer(PlayerRef<Controller>);
 impl AudioPlayer {
     /// Creates a player using an application-selected backend.
     #[cfg(not(target_family = "wasm"))]
-    pub fn new(backend: impl AudioBackend + Send + 'static) -> Result<Self> {
+    pub fn with_backend(backend: impl AudioBackend + Send + 'static) -> Result<Self> {
         let shared = Self::initial_state();
         let (commands, receiver) = mpsc::sync_channel(32);
         let state = shared.clone();
@@ -175,7 +175,7 @@ impl AudioPlayer {
 
     /// Creates a player using an application-selected UI-thread backend.
     #[cfg(target_family = "wasm")]
-    pub fn new(backend: impl AudioBackend + 'static) -> Result<Self> {
+    pub fn with_backend(backend: impl AudioBackend + 'static) -> Result<Self> {
         Ok(Self(PlayerRef::new(Controller {
             worker: RefCell::new(Worker {
                 backend: Box::new(backend),

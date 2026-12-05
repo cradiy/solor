@@ -84,7 +84,7 @@ pub(super) fn run() -> Result<()> {
     } else {
         SystemVideoBackend::default()
     };
-    let player = VideoPlayer::new(backend)?;
+    let player = VideoPlayer::with_backend(backend)?;
     let source = args
         .remove_one::<PathBuf>("source")
         .map(source)
@@ -122,7 +122,7 @@ pub(super) fn run() -> Result<()> {
     all(target_arch = "wasm32", target_os = "unknown")
 ))]
 pub(super) fn run() -> Result<()> {
-    let player = VideoPlayer::new(SystemVideoBackend::default())?;
+    let player = VideoPlayer::with_backend(SystemVideoBackend::default())?;
     run_window(
         WindowOptions::new("Solor · Video").size(px(840.), px(534.)),
         Ui::new(),

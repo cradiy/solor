@@ -389,7 +389,7 @@ pub struct VideoPlayer(PlayerRef<Controller>);
 impl VideoPlayer {
     /// Starts a playback worker using the selected video backend.
     #[cfg(not(target_family = "wasm"))]
-    pub fn new(backend: impl VideoBackend + Send + 'static) -> Result<Self> {
+    pub fn with_backend(backend: impl VideoBackend + Send + 'static) -> Result<Self> {
         let shared = Self::initial_state();
         let state = shared.clone();
         let worker = thread::Builder::new()
@@ -403,7 +403,7 @@ impl VideoPlayer {
 
     /// Creates a player with a browser-thread video backend.
     #[cfg(target_family = "wasm")]
-    pub fn new(backend: impl VideoBackend + 'static) -> Result<Self> {
+    pub fn with_backend(backend: impl VideoBackend + 'static) -> Result<Self> {
         Ok(Self(PlayerRef::new(Controller {
             shared: Self::initial_state(),
             worker: RefCell::new(Worker::new(backend)),

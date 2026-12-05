@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
 
 The factory runs once per attachment. Each mounted settings component owns its own `open`. Its click handler changes the stored value, and `child_when` mounts or removes the detail at the next flush. Use `.when(...)` for a condition already known when building the declaration. Put state that must survive closing a branch in its parent. For state shared by components in the same UI, create it in their common owner or with `ui.context().signal(...)`, then pass the handle down.
 
-For the platform entry point and the component lifecycle, see the [mounted window example](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-platform/examples/mounted_window.rs) and [composition tests](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/composition.rs).
+For the platform entry point and the component lifecycle, see the [mounted window example](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/mounted_window.rs) and [composition tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/composition.rs).
 
 ## Choose state by what changes together
 
