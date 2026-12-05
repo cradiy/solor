@@ -27,7 +27,22 @@ fn document_picker() -> impl Render {
 }
 ```
 
-Retain the `solor_io::FileHandle` in the application model when it needs later access. Use `open_read()` and read chunks for large files. `path()` is optional and is useful for native integrations that take a filesystem path.
+Retain the `solor_io::FileHandle` in the application model for later access. Use `open_read()` and read chunks for large files. `read_limited(max_bytes)` is useful when the application has an explicit size budget. A provider may expose a file name and reader without a local filesystem path.
+
+## Edit, export or share a file
+
+| Intent | API |
+| --- | --- |
+| Read several files or browse one directory | Use `pick_files` for a list of file handles or `pick_directory` for an optional `LocationHandle`. Cancelling yields an empty list or `None`, respectively. |
+| Save back to the selected file | Use `pick_file_for_edit` and retain the writable handle. Use `pick_directory_for_edit` when the app needs a writable directory. Check provider capabilities before offering an operation. |
+| Choose a destination for repeated writes | Use `pick_save_file`. If the provider supports atomic replacement, use `open_write(WriteOptions::atomic_replace())`, write the data and await `close()`. |
+| Export a one-off buffer | Await `export_file(name, bytes)`. On desktop and Android, `false` means the dialog was cancelled. On Web, `true` means a download was requested and the browser controls the outcome. |
+| Open a file with another installed app | Await `open_file_with_system(&file)`. Desktop needs a local path. Android needs `solor-platform/sharing` and grants temporary read access. |
+| Send text or files through the share sheet | Await `share(ShareOptions { title, text, files })` on Android or Web. Android needs `solor-platform/sharing`. Web support varies by browser and payload. |
+
+On Web, first poll a picker, download, external link or share operation from the triggering user gesture before awaiting unrelated work. Handle cancellation and unsupported operations. On Android, incoming shares use `incoming_shares()` with one reader per window and the application's declared `share-mime-types`.
+
+[File pickers](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/file_picker.rs) · [Export and save-as](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/file_export.rs) · [File handle contract](https://github.com/cradiy/solor/blob/main/crates/solor-io/src/file.rs) · [Sharing](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/sharing.rs)
 
 ## Choose an image source
 

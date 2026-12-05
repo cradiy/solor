@@ -1,6 +1,14 @@
 # Build lists around row identity
 
-Choose separately how data is stored and how rows are displayed. A small fixed menu can use `.children(items.into_iter().map(...))`. A million generated indices can use `uniform_list(count, height, build)` with no million-item allocation. A queue of independently editable records can use `SignalVec<T>` with either list layout. [List inputs and builders](https://github.com/cradiy/solor/blob/main/crates/solor/src/uniform_list.rs)
+Choose data ownership and viewport layout separately. A small fixed menu can use `.children(items.into_iter().map(...))`. Give a virtual list a bounded height or a flexible slot in a constrained parent. Use `uniform_list` for fixed row height and `variable_list` for measured rows with an estimate.
+
+| List data | Input |
+| --- | --- |
+| Generate rows from indices | Pass a `usize` or `Signal<usize>`. The builder constructs visible rows and its mounted buffer without allocating a handle for each index. |
+| Reorder a sequence of stable keys with data owned elsewhere | Pass a `Vec<K>` or `Signal<Vec<K>>` of unique keys and bind each row to its associated data. |
+| Own rows that are independently editable, inserted, removed or moved | Use `SignalVec<T>`. The builder receives each row's stable `Signal<T>`. The collection allocates a signal for each loaded row. |
+
+See the [list inputs and builders](https://github.com/cradiy/solor/blob/main/crates/solor/src/uniform_list.rs).
 
 ## Preserve an editor while the row moves
 

@@ -10,6 +10,17 @@
 
 Copy a handle into callbacks, and use the context supplied at invocation time. The handle grants access through the owning UI; storing it elsewhere does not extend the owner's lifetime. Separate native windows created with separate `Ui` instances need explicit application data or messages between them. [Context and mount ownership](https://github.com/cradiy/solor/blob/main/crates/solor/src/lib.rs) · [Handle identity](https://github.com/cradiy/solor/blob/main/crates/solor/src/state.rs) · [Multiple windows](https://github.com/cradiy/solor/blob/main/crates/solor-platform/examples/multiple_windows.rs)
 
+## Choose a state representation and write path
+
+Use plain values for fixed declarations. Use `Signal<T>` for data that changes while the view is mounted, keeping fields together when consumers need one consistent snapshot. For list membership and row state, choose among counts, key sequences and `SignalVec<T>` using the [list guide](lists.md).
+
+| Write | When to use it |
+| --- | --- |
+| `cx.set(signal, next)?` | Replace a `PartialEq` value. Equal values skip notification. |
+| `cx.update(signal, edit)?` | Edit a small `Clone + PartialEq` value. Solor edits a copy and compares the result. |
+| `cx.update_in_place(signal, edit)?` | Borrow a large or non-cloneable value mutably. Each call schedules notification. |
+| `cx.notify(signal)?` | Notify after a change made through interior mutability or another external write path. |
+
 ## Model a custom value
 
 Suppose a download has a changing byte count and total size. A progress bar consumes both together. Keep them in one struct so paint always sees a consistent pair. The type below needs neither cloning nor equality for the chosen update path.
