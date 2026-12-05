@@ -75,10 +75,6 @@ async fn pick_open_files(
     writable: bool,
 ) -> Result<Vec<FileHandle>> {
     options.validate()?;
-    ensure!(
-        !options.directories,
-        "Android document selection requires a file picker"
-    );
     let extensions: Vec<_> = options
         .filters
         .into_iter()

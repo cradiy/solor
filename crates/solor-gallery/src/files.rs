@@ -5,7 +5,7 @@ use solor::{
     Styled, component, div, layout::Origin, px, rgb, scrollbar, style::Cursor, text, uniform_list,
 };
 use solor_io::{DirectoryEntryKind, FileHandle, FileSystem, LocationHandle, SystemLocation};
-use solor_platform::{FilePickerOptions, export_file, pick_directory, pick_files};
+use solor_platform::{FilePickerOptions, PickerOptions, export_file, pick_directory, pick_files};
 use std::{
     cell::Cell,
     ffi::OsStr,
@@ -344,7 +344,7 @@ pub(super) fn file_drop() -> impl IntoElement {
                 let selection = picker_selection.clone();
                 let revision = selection.revision.get();
                 cx.spawn(move |cx| async move {
-                    let options = FilePickerOptions::files()
+                    let options = FilePickerOptions::default()
                         .title("Select images")
                         .accept_label("Select")
                         .filter("Images", ["png", "jpg", "jpeg", "webp"]);
@@ -380,7 +380,7 @@ pub(super) fn file_drop() -> impl IntoElement {
                 let selection = folder_selection.clone();
                 let mut revision = selection.revision.get();
                 cx.spawn(move |cx| async move {
-                    let options = FilePickerOptions::folders().title("Select a folder");
+                    let options = PickerOptions::default().title("Select a folder");
                     let result = async {
                         if let Some(directory) = pick_directory(options).await?
                             && selection.revision.get() == revision

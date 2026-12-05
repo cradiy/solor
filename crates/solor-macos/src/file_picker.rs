@@ -8,7 +8,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
-use solor::platform::FilePickerOptions;
+use solor::platform::{FileFilter, FilePickerOptions, PickerOptions};
 
 struct PendingPanel<'a>(Option<&'a NSSavePanel>);
 
@@ -26,10 +26,25 @@ impl Drop for PendingPanel<'_> {
 /// Opens an AppKit file picker on the main thread. Cancelling returns an empty list.
 pub async fn select_files(options: FilePickerOptions, multiple: bool) -> Result<Vec<PathBuf>> {
     options.validate()?;
+    select_paths(options.dialog, options.filters, false, multiple).await
+}
+
+/// Opens an AppKit folder picker on the main thread. Cancelling returns an empty list.
+pub async fn select_directories(options: PickerOptions, multiple: bool) -> Result<Vec<PathBuf>> {
+    options.validate()?;
+    select_paths(options, Vec::new(), true, multiple).await
+}
+
+async fn select_paths(
+    options: PickerOptions,
+    filters: Vec<FileFilter>,
+    directories: bool,
+    multiple: bool,
+) -> Result<Vec<PathBuf>> {
     let mtm = MainThreadMarker::new().context("open the file picker on the main thread")?;
     let panel = NSOpenPanel::openPanel(mtm);
-    panel.setCanChooseFiles(!options.directories);
-    panel.setCanChooseDirectories(options.directories);
+    panel.setCanChooseFiles(!directories);
+    panel.setCanChooseDirectories(directories);
     panel.setAllowsMultipleSelection(multiple);
     if let Some(title) = &options.title {
         panel.setTitle(Some(&NSString::from_str(title)));
@@ -41,9 +56,8 @@ pub async fn select_files(options: FilePickerOptions, multiple: bool) -> Result<
         let url = NSURL::from_directory_path(dir).context("invalid picker directory")?;
         panel.setDirectoryURL(Some(&url));
     }
-    if !options.filters.is_empty() {
-        let types = options
-            .filters
+    if !filters.is_empty() {
+        let types = filters
             .iter()
             .flat_map(|filter| &filter.extensions)
             .map(|ext| {

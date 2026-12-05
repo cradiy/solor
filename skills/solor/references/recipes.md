@@ -6,18 +6,18 @@ Use `solor-platform` for the picker and a `Signal<SharedString>` for the label. 
 
 ```rust
 use solor::{Render, SharedString, component, div, text};
-use solor_platform::{FilePickerOptions, pick_path};
+use solor_platform::{FilePickerOptions, pick_file};
 
 fn document_picker() -> impl Render {
     component(|cx| {
         let name = cx.signal(SharedString::from("Choose a document"));
         div().child(text(name)).on_click(move |cx| {
-            cx.spawn(async move |cx| {
-                let options = FilePickerOptions::files()
+            cx.spawn(move |cx| async move {
+                let options = FilePickerOptions::default()
                     .title("Open document")
                     .filter("Text", ["txt", "md"]);
-                if let Some(path) = pick_path(options).await? {
-                    cx.set(name, path.display().to_string().into())?;
+                if let Some(file) = pick_file(options).await? {
+                    cx.set(name, file.name().to_string_lossy().into_owned().into())?;
                 }
                 Ok(())
             });
@@ -27,11 +27,11 @@ fn document_picker() -> impl Render {
 }
 ```
 
-If the application needs the actual file later, keep its `PathBuf` in the document model; display text is only a label. To load large file contents on native targets, move the owned path into `cx.spawn_blocking` inside the task. [Picker API](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor-platform/src/lib.rs) · [Filters and options](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/src/platform/file_picker.rs) · [Foreground and blocking tasks](state.md)
+Retain the `solor_io::FileHandle` in the application model when it needs later access. Use `open_read()` and read chunks for large files. `path()` is optional and is useful for native integrations that take a filesystem path.
 
 ## Choose an image source
 
-For a filename supplied by a picker, pass an absolute `PathBuf`. For icons shipped by another library, accept names and compose its `AssetSource` with your application's pack using `with_assets((app_pack, library_pack))`; the first pack to return a value wins. A pack returns `Ok(None)` for names it does not own. For a remote cover, enable `network` and the source format (e.g. `webp`) on the application's `solor` dependency. The URL itself carries the source kind.
+When the selected file exposes a native path, pass it as an absolute `PathBuf`. For a provider-backed handle, read the bytes and build an `ImageAsset`. For icons shipped by another library, accept names and compose its `AssetSource` with your application's pack using `with_assets((app_pack, library_pack))`; the first pack to return a value wins. A pack returns `Ok(None)` for names it does not own. For a remote cover, enable `network` and the source format (e.g. `webp`) on the application's `solor` dependency. The URL itself carries the source kind.
 
 ```rust
 use solor::{IntoElement, Styled, Url, image, px, style::ObjectFit};

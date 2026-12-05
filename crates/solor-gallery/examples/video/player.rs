@@ -391,7 +391,7 @@ fn view(
             .on_click(move |cx| {
                 let player = choose.clone();
                 cx.spawn(move |cx| async move {
-                    match pick_file(FilePickerOptions::files().title("Open video")).await {
+                    match pick_file(FilePickerOptions::default().title("Open video")).await {
                         Ok(Some(file)) => {
                             let source = MediaSource::from(file);
                             let name = SharedString::from(source.display_name().as_ref());

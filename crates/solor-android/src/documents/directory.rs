@@ -1,8 +1,8 @@
 use super::{Document, JavaResource, get_string, select};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use futures::future::LocalBoxFuture;
 use jni::objects::{JObjectArray, JValue};
-use solor::platform::FilePickerOptions;
+use solor::platform::PickerOptions;
 use solor_io::{
     CreateOptions, DirectoryEntry, DirectoryEntryKind, FileHandle, IoExecutor, LocationBookmark,
     LocationHandle, PlatformLocation,
@@ -14,14 +14,10 @@ pub(super) const WRITABLE_BOOKMARK_PROVIDER: &str = "android-directory-writable"
 
 /// Selects a document tree using the foreground Activity.
 pub async fn pick_directory(
-    options: FilePickerOptions,
+    options: PickerOptions,
     writable: bool,
 ) -> Result<Option<LocationHandle>> {
     options.validate()?;
-    ensure!(
-        options.directories,
-        "Android directory selection requires a directory picker"
-    );
     let mut selected = select(
         false,
         move |resource| Directory::handle(resource, writable),

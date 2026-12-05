@@ -53,7 +53,7 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             cx.set(picking, true)?;
             let player = open_player.clone();
             cx.spawn(move |cx| async move {
-                let selection = pick_file(FilePickerOptions::files().title("Open audio")).await;
+                let selection = pick_file(FilePickerOptions::default().title("Open audio")).await;
                 cx.set(picking, false)?;
                 let result = selection.and_then(|file| {
                     if let Some(file) = file {

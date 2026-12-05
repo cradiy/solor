@@ -86,6 +86,10 @@ impl Host {
     }
 }
 
+#[cfg(not(any(
+    target_os = "android",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 pub(super) async fn select_files(
     _: super::FilePickerOptions,
     _: bool,

@@ -8,7 +8,7 @@ use dbus::{
     message::MatchRule,
 };
 use futures_channel::oneshot;
-use solor::platform::FilePickerOptions;
+use solor::platform::{FileFilter, FilePickerOptions, PickerOptions};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -20,7 +20,25 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(25);
 /// Opens the desktop portal's file chooser. Cancelling returns an empty list.
 pub async fn select_files(options: FilePickerOptions, multiple: bool) -> Result<Vec<PathBuf>> {
     options.validate()?;
-    on_portal_thread(move |conn, cancelled| open_files(conn, options, multiple, cancelled)).await
+    select_paths(options.dialog, options.filters, false, multiple).await
+}
+
+/// Opens the desktop portal's folder chooser. Cancelling returns an empty list.
+pub async fn select_directories(options: PickerOptions, multiple: bool) -> Result<Vec<PathBuf>> {
+    options.validate()?;
+    select_paths(options, Vec::new(), true, multiple).await
+}
+
+async fn select_paths(
+    picker: PickerOptions,
+    filters: Vec<FileFilter>,
+    directories: bool,
+    multiple: bool,
+) -> Result<Vec<PathBuf>> {
+    on_portal_thread(move |conn, cancelled| {
+        open_paths(conn, picker, filters, directories, multiple, cancelled)
+    })
+    .await
 }
 
 /// Opens the desktop portal's save dialog. Cancelling returns `None`.
@@ -73,15 +91,17 @@ async fn on_portal_thread<T: Send + 'static>(
     rx.await?
 }
 
-fn open_files(
+fn open_paths(
     conn: &Connection,
-    picker: FilePickerOptions,
+    picker: PickerOptions,
+    filters: Vec<FileFilter>,
+    directories: bool,
     multiple: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<PathBuf>> {
     let mut options = PropMap::new();
     options.insert("multiple".into(), Variant(Box::new(multiple)));
-    if picker.directories {
+    if directories {
         let portal = conn.with_proxy(PORTAL, DESKTOP_PATH, CALL_TIMEOUT);
         let version: u32 = portal.get(FILE_CHOOSER, "version")?;
         ensure!(
@@ -101,9 +121,8 @@ fn open_files(
         bytes.push(0);
         options.insert("current_folder".into(), Variant(Box::new(bytes)));
     }
-    if !picker.filters.is_empty() {
-        let filters: Vec<_> = picker
-            .filters
+    if !filters.is_empty() {
+        let filters: Vec<_> = filters
             .into_iter()
             .map(|filter| {
                 let patterns: Vec<_> = filter
@@ -119,7 +138,7 @@ fn open_files(
     let title = picker
         .title
         .as_deref()
-        .unwrap_or(match (picker.directories, multiple) {
+        .unwrap_or(match (directories, multiple) {
             (true, true) => "Open Folders",
             (true, false) => "Open Folder",
             (false, true) => "Open Files",

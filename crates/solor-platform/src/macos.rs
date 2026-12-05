@@ -61,7 +61,7 @@ impl Host {
     }
 }
 
-pub(super) use solor_macos::{select_files, select_save_path};
+pub(super) use solor_macos::{select_directories, select_files, select_save_path};
 
 pub(super) async fn open_url(url: &str) -> Result<()> {
     solor_macos::open_url(url)
