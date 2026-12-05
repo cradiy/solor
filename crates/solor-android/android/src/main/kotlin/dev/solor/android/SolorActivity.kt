@@ -55,6 +55,7 @@ internal object Bridge {
     @JvmStatic external fun hasNativeVideo(): Boolean
     @JvmStatic external fun hasSharing(): Boolean
     @JvmStatic external fun receiveShare(text: String?, mimeType: String?, files: Array<AndroidDocument>)
+    @JvmStatic external fun receiveUrl(url: String)
     @JvmStatic external fun audioMetadata(id: Long, title: String?, artist: String?, album: String?, cover: ByteArray?)
     @JvmStatic external fun mediaNotificationCommand(id: Long, action: Int, position: Long, rate: Float)
     @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
@@ -97,7 +98,7 @@ open class SolorActivity : Activity() {
         private set
     private lateinit var mediaNotificationHost: MediaNotificationHost
     private var videoLayers: VideoLayers? = null
-    private val pendingShares = ArrayDeque<IncomingShare>()
+    private val pendingOpenRequests = ArrayDeque<() -> Unit>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -126,24 +127,38 @@ open class SolorActivity : Activity() {
                 insets
             }
         }
-        if (state == null) receiveShare(intent)
+        if (state == null) receiveOpenRequest(intent)
         setContentView(container)
         view.requestFocus()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        receiveShare(intent)
+        receiveOpenRequest(intent)
     }
 
-    private fun receiveShare(intent: Intent?) {
-        if (intent == null || !Bridge.hasSharing()) return
-        val share = IncomingShare.read(intent, contentResolver) ?: return
-        if (view.hasSession) share.deliver() else pendingShares.addLast(share)
+    private fun receiveOpenRequest(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                if (uri.scheme.isNullOrEmpty()) return
+                val url = uri.toString()
+                deliverOpenRequest { Bridge.receiveUrl(url) }
+            }
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                if (!Bridge.hasSharing()) return
+                val share = IncomingShare.read(intent, contentResolver) ?: return
+                deliverOpenRequest(share::deliver)
+            }
+        }
     }
 
-    internal fun deliverPendingShares() {
-        while (pendingShares.isNotEmpty()) pendingShares.removeFirst().deliver()
+    private fun deliverOpenRequest(deliver: () -> Unit) {
+        if (view.hasSession) deliver() else pendingOpenRequests.addLast(deliver)
+    }
+
+    internal fun deliverPendingOpenRequests() {
+        while (pendingOpenRequests.isNotEmpty()) pendingOpenRequests.removeFirst().invoke()
     }
 
     override fun onStart() {
@@ -591,7 +606,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         insetsDirty = false
         Bridge.attach(this, holder.surface, width, height, resources.displayMetrics.density, latestInsets)
         hasSession = true
-        activity.deliverPendingShares()
+        activity.deliverPendingOpenRequests()
         attached = true
         focusChanged()
         wake()

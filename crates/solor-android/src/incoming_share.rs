@@ -1,17 +1,10 @@
-use super::{WindowLife, bridge, documents, services};
+use super::{bridge, documents, inbox::Reader, services};
 use anyhow::{Result, ensure};
-use futures::{StreamExt, future::LocalBoxFuture, stream::FuturesOrdered, task::AtomicWaker};
 use jni::{
     JNIEnv, NativeMethod,
     objects::{JClass, JObjectArray, JString},
 };
 use solor_io::FileHandle;
-use std::{
-    cell::{Cell, RefCell},
-    future::poll_fn,
-    rc::{Rc, Weak},
-    task::Poll,
-};
 
 /// Content received from another Android application.
 pub struct ReceivedShare {
@@ -23,59 +16,25 @@ pub struct ReceivedShare {
     pub files: Vec<FileHandle>,
 }
 
-#[derive(Default)]
-pub(super) struct ShareQueue {
-    pending: RefCell<FuturesOrdered<LocalBoxFuture<'static, Result<ReceivedShare>>>>,
-    ready: AtomicWaker,
-    listening: Cell<bool>,
-}
-
-impl ShareQueue {
-    pub(super) fn close(&self) {
-        self.pending.borrow_mut().clear();
-        self.ready.wake();
-    }
-}
-
 /// The incoming share reader for an open Solor Activity.
-pub struct IncomingShares(Weak<WindowLife>);
+pub struct IncomingShares(Reader<Result<ReceivedShare>>);
 
 impl IncomingShares {
     /// Waits for the next share. Returns `None` when the Activity closes.
     pub async fn next(&mut self) -> Option<Result<ReceivedShare>> {
-        poll_fn(|cx| {
-            let Some(window) = self.0.upgrade().filter(|window| window.open.get()) else {
-                return Poll::Ready(None);
-            };
-            window.shares.ready.register(cx.waker());
-            let mut pending = window.shares.pending.borrow_mut();
-            if pending.is_empty() {
-                Poll::Pending
-            } else {
-                pending.poll_next_unpin(cx)
-            }
-        })
-        .await
-    }
-}
-
-impl Drop for IncomingShares {
-    fn drop(&mut self) {
-        if let Some(window) = self.0.upgrade() {
-            window.shares.listening.set(false);
-            window.shares.ready.take();
-        }
+        self.0.next().await
     }
 }
 
 /// Opens the Activity's share reader on the UI thread. Only one reader may be active.
 pub fn incoming_shares() -> Result<IncomingShares> {
     let window = services::current_window()?;
-    ensure!(
-        !window.shares.listening.replace(true),
-        "an Android share reader is already active"
-    );
-    Ok(IncomingShares(Rc::downgrade(&window)))
+    Reader::open(
+        &window,
+        |window| &window.shares,
+        "an Android share reader is already active",
+    )
+    .map(IncomingShares)
 }
 
 pub(super) fn receive_method() -> NativeMethod {
@@ -111,24 +70,19 @@ extern "system" fn receive_share(
                 documents::transferred_files(env, &files, "receiving Android shared files")?;
             Ok((text, mime_type, files))
         });
-        window
-            .shares
-            .pending
-            .borrow_mut()
-            .push_back(Box::pin(async move {
-                let (text, mime_type, files) = content?;
-                let files = files.await?;
-                ensure!(
-                    text.is_some() || !files.is_empty(),
-                    "no readable content in Android share"
-                );
-                Ok(ReceivedShare {
-                    text,
-                    mime_type,
-                    files,
-                })
-            }));
-        window.shares.ready.wake();
+        window.shares.push(async move {
+            let (text, mime_type, files) = content?;
+            let files = files.await?;
+            ensure!(
+                text.is_some() || !files.is_empty(),
+                "no readable content in Android share"
+            );
+            Ok(ReceivedShare {
+                text,
+                mime_type,
+                files,
+            })
+        });
         Ok(())
     });
 }

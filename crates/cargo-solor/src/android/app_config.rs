@@ -20,6 +20,15 @@ pub(super) struct AppConfig {
     icon: Option<Icon>,
     permissions: BTreeMap<String, Option<i32>>,
     share_mime_types: BTreeSet<String>,
+    deep_links: Vec<DeepLink>,
+}
+
+struct DeepLink {
+    schemes: BTreeSet<String>,
+    host: Option<String>,
+    port: Option<u16>,
+    path: Option<(&'static str, String)>,
+    auto_verify: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -50,6 +59,7 @@ impl AppConfig {
             icon: None,
             permissions: BTreeMap::new(),
             share_mime_types: BTreeSet::new(),
+            deep_links: Vec::new(),
         };
         let fields = package
             .metadata
@@ -159,6 +169,66 @@ impl AppConfig {
                         app.share_mime_types.insert(mime.to_ascii_lowercase());
                     }
                 }
+                "deep-links" => {
+                    let links = value
+                        .as_array()
+                        .context("Android deep-links must be an array")?;
+                    for link in links {
+                        let fields = link
+                            .as_object()
+                            .context("Android deep-links entries must be tables")?;
+                        let mut link = DeepLink {
+                            schemes: BTreeSet::new(),
+                            host: None,
+                            port: None,
+                            path: None,
+                            auto_verify: false,
+                        };
+                        for (key, value) in fields {
+                            match key.as_str() {
+                                "schemes" => {
+                                    let schemes = value
+                                        .as_array()
+                                        .context("Android deep link schemes must be an array")?;
+                                    for scheme in schemes {
+                                        let scheme = scheme.as_str().filter(|scheme| valid_scheme(scheme))
+                                            .context("Android deep link schemes require valid URI scheme strings")?;
+                                        link.schemes.insert(scheme.to_ascii_lowercase());
+                                    }
+                                }
+                                "host" => {
+                                    let host = value.as_str().filter(|host| valid_link_host(host))
+                                        .context("Android deep link host must be a hostname, IP address, or wildcard host")?;
+                                    link.host = Some(host.to_ascii_lowercase());
+                                }
+                                "port" => {
+                                    link.port = Some(value.as_u64().and_then(|port| u16::try_from(port).ok())
+                                        .context("Android deep link port must be an integer from 0 to 65535")?);
+                                }
+                                "path" | "path-prefix" => {
+                                    ensure!(
+                                        link.path.is_none(),
+                                        "declare either path or path-prefix per Android deep link"
+                                    );
+                                    let path = value.as_str()
+                                        .filter(|path| path.starts_with('/') && !path.chars().any(char::is_control))
+                                        .context("Android deep link paths must start with / and contain no control characters")?;
+                                    let attribute =
+                                        if key == "path" { "path" } else { "pathPrefix" };
+                                    link.path = Some((attribute, path.into()));
+                                }
+                                "auto-verify" => {
+                                    link.auto_verify = value.as_bool().context(
+                                        "Android deep link auto-verify must be a boolean",
+                                    )?;
+                                }
+                                _ => anyhow::bail!("unknown Android deep link setting {key:?}"),
+                            }
+                        }
+                        link.validate()?;
+                        app.deep_links.push(link);
+                    }
+                }
                 "gradle" => {
                     let fields = value
                         .as_object()
@@ -202,8 +272,8 @@ impl AppConfig {
             "declare the application ID, icons and permissions in the app-owned Gradle project"
         );
         ensure!(
-            app.gradle.is_none() || app.share_mime_types.is_empty(),
-            "declare incoming share intent filters in the app-owned Gradle project's AndroidManifest.xml"
+            app.gradle.is_none() || (app.share_mime_types.is_empty() && app.deep_links.is_empty()),
+            "declare share and deep link intent filters in the app-owned Gradle project's AndroidManifest.xml"
         );
         if app.gradle.is_none() && app.application_id.is_none() {
             app.application_id = crate::configured_application_id(package)?.map(str::to_owned);
@@ -255,6 +325,7 @@ impl AppConfig {
         if icon.is_some()
             || !self.permissions.is_empty()
             || !self.share_mime_types.is_empty()
+            || !self.deep_links.is_empty()
             || *features != FeatureManifest::default()
         {
             fs::create_dir_all(&generated)?;
@@ -286,36 +357,25 @@ impl AppConfig {
             }
             xml.push_str(" />\n");
         }
+        let activity_filters = !self.share_mime_types.is_empty() || !self.deep_links.is_empty();
         let components = !features.receivers.is_empty()
             || !features.services.is_empty()
             || !features.providers.is_empty()
-            || !self.share_mime_types.is_empty();
+            || activity_filters;
         if icon.is_some() || components {
             xml.push_str("    <application");
             if let Some(icon) = icon {
-                let icon = icon
-                    .replace('&', "&amp;")
-                    .replace('"', "&quot;")
-                    .replace('<', "&lt;");
+                let icon = xml_attribute(icon);
                 write!(xml, " android:icon=\"{icon}\"")?;
             }
             if !components {
                 xml.push_str(" />\n");
             } else {
                 xml.push_str(">\n");
-                if !self.share_mime_types.is_empty() {
-                    xml.push_str(concat!(
-                        "        <activity android:name=\"${solorActivity}\">\n",
-                        "            <intent-filter>\n",
-                        "                <action android:name=\"android.intent.action.SEND\" />\n",
-                        "                <action android:name=\"android.intent.action.SEND_MULTIPLE\" />\n",
-                        "                <category android:name=\"android.intent.category.DEFAULT\" />\n",
-                    ));
-                    for mime in &self.share_mime_types {
-                        let mime = mime.replace('&', "&amp;");
-                        writeln!(xml, "                <data android:mimeType=\"{mime}\" />")?;
-                    }
-                    xml.push_str("            </intent-filter>\n        </activity>\n");
+                if activity_filters {
+                    xml.push_str("        <activity android:name=\"${solorActivity}\">\n");
+                    self.write_intent_filters(&mut xml)?;
+                    xml.push_str("        </activity>\n");
                 }
                 for name in &features.receivers {
                     writeln!(
@@ -341,6 +401,110 @@ impl AppConfig {
         xml.push_str("</manifest>\n");
         Ok(xml)
     }
+
+    fn write_intent_filters(&self, xml: &mut String) -> std::fmt::Result {
+        if !self.share_mime_types.is_empty() {
+            xml.push_str(concat!(
+                "            <intent-filter>\n",
+                "                <action android:name=\"android.intent.action.SEND\" />\n",
+                "                <action android:name=\"android.intent.action.SEND_MULTIPLE\" />\n",
+                "                <category android:name=\"android.intent.category.DEFAULT\" />\n",
+            ));
+            for mime in &self.share_mime_types {
+                let mime = xml_attribute(mime);
+                writeln!(xml, "                <data android:mimeType=\"{mime}\" />")?;
+            }
+            xml.push_str("            </intent-filter>\n");
+        }
+        for link in &self.deep_links {
+            link.write_filter(xml)?;
+        }
+        Ok(())
+    }
+}
+
+impl DeepLink {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.schemes.is_empty(),
+            "Android deep links require at least one scheme"
+        );
+        ensure!(
+            self.host.is_some()
+                || (self.path.is_none()
+                    && self.port.is_none()
+                    && !self.schemes.contains("http")
+                    && !self.schemes.contains("https")),
+            "Android HTTP and HTTPS deep links and links with a path or port require a host"
+        );
+        if self.auto_verify {
+            ensure!(
+                self.schemes.len() == 2
+                    && self.schemes.contains("http")
+                    && self.schemes.contains("https"),
+                "Android App Links require the http and https schemes with auto-verify"
+            );
+        }
+        Ok(())
+    }
+
+    fn write_filter(&self, xml: &mut String) -> std::fmt::Result {
+        xml.push_str("            <intent-filter");
+        if self.auto_verify {
+            xml.push_str(" android:autoVerify=\"true\"");
+        }
+        xml.push_str(concat!(
+            ">\n",
+            "                <action android:name=\"android.intent.action.VIEW\" />\n",
+            "                <category android:name=\"android.intent.category.DEFAULT\" />\n",
+            "                <category android:name=\"android.intent.category.BROWSABLE\" />\n",
+        ));
+        for scheme in &self.schemes {
+            writeln!(xml, "                <data android:scheme=\"{scheme}\" />")?;
+        }
+        if let Some(host) = &self.host {
+            write!(xml, "                <data android:host=\"{host}\"")?;
+            if let Some(port) = self.port {
+                write!(xml, " android:port=\"{port}\"")?;
+            }
+            if let Some((attribute, path)) = &self.path {
+                let path = xml_attribute(path);
+                write!(xml, " android:{attribute}=\"{path}\"")?;
+            }
+            xml.push_str(" />\n");
+        }
+        xml.push_str("            </intent-filter>\n");
+        Ok(())
+    }
+}
+
+fn xml_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+}
+
+fn valid_scheme(scheme: &str) -> bool {
+    scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        && scheme
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"+.-".contains(&ch))
+}
+
+fn valid_link_host(host: &str) -> bool {
+    if let Some(ipv6) = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+    {
+        return ipv6.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    !host.is_empty()
+        && host
+            .strip_prefix('*')
+            .unwrap_or(host)
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"-._".contains(&ch))
 }
 
 fn share_mime_type(mime: &str) -> bool {

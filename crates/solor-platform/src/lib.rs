@@ -87,6 +87,47 @@ pub async fn open_url(url: &str) -> Result<()> {
     system::open_url(url.as_str()).await
 }
 
+/// Reads URLs delivered by the system to the current application window.
+pub struct UrlRequests {
+    #[cfg(target_os = "android")]
+    inner: solor_android::UrlRequests,
+    #[cfg(not(target_os = "android"))]
+    _unavailable: std::convert::Infallible,
+}
+
+impl UrlRequests {
+    /// Waits for the next URL in delivery order. Returns `None` when the window closes.
+    pub async fn next(&mut self) -> Option<String> {
+        #[cfg(target_os = "android")]
+        {
+            self.inner.next().await
+        }
+        #[cfg(not(target_os = "android"))]
+        match self._unavailable {}
+    }
+}
+
+/// Opens the URL request reader from a UI task. One reader may be active per window.
+///
+/// Android delivers deep links through this reader. Other platforms return an
+/// unsupported error.
+pub fn open_url_requests() -> Result<UrlRequests> {
+    #[cfg(target_os = "android")]
+    {
+        Ok(UrlRequests {
+            inner: solor_android::open_url_requests()?,
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "URL open requests are unavailable on this platform",
+        )
+        .into())
+    }
+}
+
 /// Opens the system file picker from a UI task. Cancelling returns `None`.
 pub async fn pick_path(options: FilePickerOptions) -> Result<Option<std::path::PathBuf>> {
     Ok(system::select_files(options, false).await?.pop())

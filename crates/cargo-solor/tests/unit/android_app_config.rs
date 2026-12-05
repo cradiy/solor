@@ -150,6 +150,93 @@ project = "android"
 }
 
 #[test]
+fn generates_independent_intent_filters_for_share_and_deep_link_routes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let config = AppConfig::read(&package(
+        root,
+        r#"
+[package.metadata.solor.android]
+share-mime-types = ["text/plain"]
+
+[[package.metadata.solor.android.deep-links]]
+schemes = ["Solor-Gallery"]
+host = "Open"
+port = 8042
+path = '/album/&"preview"'
+
+[[package.metadata.solor.android.deep-links]]
+schemes = ["HTTPS", "http", "https"]
+host = "*.Example.org"
+path-prefix = "/gallery/"
+auto-verify = true
+"#,
+    ))
+    .unwrap();
+    let xml = config
+        .manifest_overlay(None, &FeatureManifest::default())
+        .unwrap();
+    let filters = xml.split("<intent-filter").skip(1).collect::<Vec<_>>();
+    assert_eq!(filters.len(), 3);
+    assert!(filters[0].contains("android.intent.action.SEND"));
+    assert!(filters[0].contains("android:mimeType=\"text/plain\""));
+    assert!(!filters[0].contains("android.intent.action.VIEW"));
+    for filter in &filters[1..] {
+        assert!(filter.contains("android.intent.action.VIEW"));
+        assert!(filter.contains("android.intent.category.DEFAULT"));
+        assert!(filter.contains("android.intent.category.BROWSABLE"));
+        assert!(!filter.contains("android:mimeType"));
+    }
+    assert!(filters[1].contains("android:scheme=\"solor-gallery\""));
+    assert!(filters[1].contains("android:host=\"open\" android:port=\"8042\" android:path=\"/album/&amp;&quot;preview&quot;\""));
+    assert!(!filters[1].contains("android:autoVerify"));
+    assert!(!filters[1].contains("example.org"));
+    assert!(filters[2].contains("android:autoVerify=\"true\""));
+    assert!(filters[2].contains("android:scheme=\"http\""));
+    assert_eq!(filters[2].matches("android:scheme=\"https\"").count(), 1);
+    assert!(filters[2].contains("android:host=\"*.example.org\" android:pathPrefix=\"/gallery/\""));
+    assert!(!filters[2].contains("solor-gallery"));
+}
+
+#[test]
+fn rejects_deep_links_that_android_cannot_match_as_declared() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for fields in [
+        "schemes = []",
+        "schemes = [\"has a space\"]",
+        "schemes = [\"solor\"]\npath-prefix = \"/open/\"",
+        "schemes = [\"https\"]",
+        "schemes = [\"https\"]\nhost = \"example.org:4040\"",
+        "schemes = [\"https\"]\nhost = \"example.org\"\npath = \"foo\"",
+        "schemes = [\"https\"]\nhost = \"example.org\"\npath = \"/foo\"\npath-prefix = \"/bar/\"",
+        "schemes = [\"http\", \"https\", \"solor\"]\nhost = \"example.org\"\nauto-verify = true",
+    ] {
+        let package = package(
+            root,
+            &format!("[[package.metadata.solor.android.deep-links]]\n{fields}\n"),
+        );
+        assert!(AppConfig::read(&package).is_err(), "accepted {fields:?}");
+    }
+    let package = package(
+        root,
+        r#"
+[[package.metadata.solor.android.deep-links]]
+schemes = ["solor"]
+[package.metadata.solor.android.gradle]
+project = "android"
+"#,
+    );
+    assert!(
+        AppConfig::read(&package)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("AndroidManifest.xml")
+    );
+}
+
+#[test]
 fn managed_builds_require_a_configured_application_id_and_allow_an_override() {
     use crate::AndroidAppOptions;
 

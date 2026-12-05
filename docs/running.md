@@ -508,6 +508,47 @@ cx.spawn(|_| async move {
 });
 ```
 
+#### Android deep links
+
+Declare the URLs your app handles in `Cargo.toml`. Solor generates a
+separate `VIEW` intent filter for each entry on the configured Activity.
+
+```toml
+[[package.metadata.solor.android.deep-links]]
+schemes = ["solor-gallery"]
+host = "open"
+
+[[package.metadata.solor.android.deep-links]]
+schemes = ["http", "https"]
+host = "gallery.example.com"
+path-prefix = "/gallery/"
+auto-verify = true
+```
+
+Use `path` for an exact path or `path-prefix` for a prefix. A port or path
+requires a host. For verified Android App Links, use `auto-verify = true`
+with HTTP and HTTPS and publish a Digital Asset Links file for the
+application's package name and signing certificate.
+[Digital Asset Links setup](https://developer.android.com/training/app-links/configure-assetlinks)
+
+In an app-owned Gradle project, define the filters in your
+`AndroidManifest.xml` and call `super.onNewIntent(intent)` if you override it.
+
+Read requests from a task that lives as long as your window. Android sends
+the original URL string, including its query and fragment. The reader also
+receives the URL that launched the Activity. Validate and route the URL in
+your app before acting on its contents.
+
+```rust,ignore
+cx.spawn(|_| async move {
+    let mut requests = solor_platform::open_url_requests()?;
+    while let Some(url) = requests.next().await {
+        route_url(&url)?;
+    }
+    Ok(())
+});
+```
+
 ## Logging
 
 Call `solor_platform::init_logging` before starting the UI to choose a log

@@ -9,6 +9,7 @@ mod documents;
 mod file_drop;
 mod ime;
 mod ime_edit;
+mod inbox;
 #[cfg(feature = "sharing")]
 mod incoming_share;
 #[cfg(feature = "system-controls")]
@@ -19,6 +20,7 @@ mod services;
 #[cfg(feature = "sharing")]
 mod sharing;
 mod surface;
+mod url_requests;
 #[cfg(feature = "video")]
 mod video_layers;
 mod window_state;
@@ -60,6 +62,7 @@ pub use permissions::{PermissionStatus, permission_status, request_permissions};
 pub use services::{open_url, with_activity};
 #[cfg(feature = "sharing")]
 pub use sharing::{open_file_with_system, share};
+pub use url_requests::{UrlRequests, open_url_requests};
 
 /// Installs a Rust logger that writes to Android logcat with the `Solor` tag.
 pub fn init_logging(level: log::LevelFilter) -> Result<(), log::SetLoggerError> {
@@ -121,7 +124,8 @@ struct WindowLife {
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     wake: Arc<bridge::WakeHost>,
     #[cfg(feature = "sharing")]
-    shares: incoming_share::ShareQueue,
+    shares: inbox::Inbox<Result<ReceivedShare>>,
+    urls: inbox::Inbox<String>,
 }
 
 impl WindowLife {
@@ -136,6 +140,7 @@ impl WindowLife {
         self.state.clear();
         #[cfg(feature = "sharing")]
         self.shares.close();
+        self.urls.close();
         true
     }
 }

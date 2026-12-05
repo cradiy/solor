@@ -281,6 +281,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("hasNativeVideo", "()Z", has_native_video as *mut c_void),
         method("hasSharing", "()Z", has_sharing as *mut c_void),
         method(
+            "receiveUrl",
+            "(Ljava/lang/String;)V",
+            super::url_requests::receive_url as *mut c_void,
+        ),
+        method(
             "reducedMotionChanged",
             "(Z)V",
             reduced_motion_changed as *mut c_void,
@@ -389,6 +394,7 @@ extern "system" fn attach(
                         close_guard: RefCell::default(),
                         #[cfg(feature = "sharing")]
                         shares: Default::default(),
+                        urls: Default::default(),
                         wake: Arc::new(WakeHost {
                             vm: env.get_java_vm()?,
                             view: env.new_global_ref(&view)?,
