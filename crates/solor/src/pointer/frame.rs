@@ -3,13 +3,16 @@ use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 use anyhow::{Context as _, ensure};
 
-use super::{PointerButton, PointerEvent, PointerSample, scroll_rows::PlacedRowTargets};
+use super::{
+    PointerButton, PointerEvent, PointerKind, PointerSample, scroll_rows::PlacedRowTargets,
+};
 use crate::clip::{NodeClips, OverflowClip};
 use crate::{
     Instance, NodeId, Result, Ui, ViewId,
     element::{FramePaint, MountedNode},
     layout::{Origin, Size},
     platform::{SurfaceRect, TextInputScrollBounds},
+    px,
     styled_body::{ContentInsets, StyledBody},
     text::{InputHorizontalScroll, Text},
 };
@@ -42,6 +45,11 @@ impl<T> Recipients<T> {
 struct InteractiveBox {
     entry: usize,
     padding: ContentInsets,
+}
+
+struct TouchSlopEntry {
+    entry: usize,
+    expanded: SurfaceRect,
 }
 
 struct Entry {
@@ -124,6 +132,7 @@ pub(super) struct HitGeometry {
     row_targets: Vec<PlacedRowTargets>,
     // Entry indices sorted by node identity, independent of paint order.
     focus_only: Vec<usize>,
+    touch_slop: Vec<TouchSlopEntry>,
     hover_parents: HashMap<NodeId, Option<NodeId>>,
     scroll_parents: HashMap<NodeId, NodeId>,
     scroll_viewports: HashMap<NodeId, ScrollViewport>,
@@ -227,6 +236,59 @@ impl PointerFrame {
             hit.recipients
                 .map(|key| key.map(|key| hit.node.in_same_tree(key))),
         ))
+    }
+
+    pub(super) fn hit_for_kind(
+        &self,
+        p: Origin,
+        kind: PointerKind,
+    ) -> Option<(NodeId, Recipients)> {
+        let exact = self.hit(p);
+        if kind != PointerKind::Touch || self.geometry.touch_slop.is_empty() {
+            return exact;
+        }
+        if exact
+            .as_ref()
+            .is_some_and(|(_, r)| r.pointer.is_some() || r.focus.is_some())
+        {
+            return exact;
+        }
+        if !self.geometry.entries.first()?.area.contains(p) {
+            return exact;
+        }
+        let mut best: Option<(&Entry, f64)> = None;
+        for slop in self.geometry.touch_slop.iter().rev() {
+            if !slop.expanded.contains(p) {
+                continue;
+            }
+            let entry = &self.geometry.entries[slop.entry];
+            if !self.geometry.clips[entry.clips].contains(p) {
+                continue;
+            }
+            let dx = f64::from(
+                (entry.area.origin.x - p.x)
+                    .max(px(0.0))
+                    .max(p.x - (entry.area.origin.x + entry.area.size.width)),
+            );
+            let dy = f64::from(
+                (entry.area.origin.y - p.y)
+                    .max(px(0.0))
+                    .max(p.y - (entry.area.origin.y + entry.area.size.height)),
+            );
+            let dist_sq = dx * dx + dy * dy;
+            if best.is_none_or(|(_, best_dist)| dist_sq < best_dist) {
+                best = Some((entry, dist_sq));
+            }
+        }
+        if let Some((hit, _)) = best {
+            Some((
+                hit.node,
+                hit.recipients
+                    .map(|key| key.map(|key| hit.node.in_same_tree(key))),
+            ))
+        } else {
+            exact
+        }
     }
 
     pub(super) fn same_geometry(&self, other: &Self) -> bool {
@@ -475,6 +537,7 @@ impl HitGeometry {
             interactive: HashMap::new(),
             row_targets: Vec::new(),
             focus_only: Vec::new(),
+            touch_slop: Vec::new(),
             hover_parents: HashMap::new(),
             scroll_parents: HashMap::new(),
             scroll_viewports: HashMap::new(),
@@ -661,6 +724,37 @@ impl HitGeometry {
                     last.end += 1;
                 } else {
                     frame.hit_ranges.push(index..index + 1);
+                }
+                if !body.disabled
+                    && (recipients.pointer.is_some() || recipients.focus.is_some())
+                    && let Some(handlers) = pointer_handlers
+                {
+                    let pad_x = handlers.touch_min_size.map_or(px(0.0), |min_size| {
+                        (min_size.width - area.size.width).max(px(0.0)) / 2.0
+                    });
+                    let pad_y = handlers.touch_min_size.map_or(px(0.0), |min_size| {
+                        (min_size.height - area.size.height).max(px(0.0)) / 2.0
+                    });
+                    let slop = handlers.touch_hit_slop;
+                    let left = slop.left.max(px(0.0)) + pad_x;
+                    let right = slop.right.max(px(0.0)) + pad_x;
+                    let top = slop.top.max(px(0.0)) + pad_y;
+                    let bottom = slop.bottom.max(px(0.0)) + pad_y;
+                    if left > px(0.0) || right > px(0.0) || top > px(0.0) || bottom > px(0.0) {
+                        frame.touch_slop.push(TouchSlopEntry {
+                            entry: index,
+                            expanded: SurfaceRect {
+                                origin: Origin {
+                                    x: area.origin.x - left,
+                                    y: area.origin.y - top,
+                                },
+                                size: Size {
+                                    width: area.size.width + left + right,
+                                    height: area.size.height + top + bottom,
+                                },
+                            },
+                        });
+                    }
                 }
             }
             frame.entries.push(Entry {

@@ -68,6 +68,11 @@ impl KeyDownContext<'_> {
     pub fn prevent_default(&mut self) {
         self.prevented = true;
     }
+
+    /// Returns whether an earlier listener already prevented default key handling.
+    pub fn is_default_prevented(&self) -> bool {
+        self.prevented
+    }
 }
 
 impl_event_context!(KeyDownContext);

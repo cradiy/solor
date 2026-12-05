@@ -113,7 +113,16 @@ impl Instance {
         position: crate::layout::Origin,
         select: impl FnOnce(Recipients) -> Option<NodeId>,
     ) -> Option<NodeId> {
-        let (leaf, recipients) = self.pointer.frame.as_ref()?.hit(position)?;
+        self.hit_recipient_for_kind(position, super::PointerKind::Mouse, select)
+    }
+
+    fn hit_recipient_for_kind(
+        &self,
+        position: crate::layout::Origin,
+        kind: super::PointerKind,
+        select: impl FnOnce(Recipients) -> Option<NodeId>,
+    ) -> Option<NodeId> {
+        let (leaf, recipients) = self.pointer.frame.as_ref()?.hit_for_kind(position, kind)?;
         let recipient = select(recipients)?;
         // A retired or inert frontmost hit blocks everything underneath, even if its ancestor survives.
         (self.bodies.get(&leaf).is_some_and(|b| !b.inert) && self.bodies.contains_key(&recipient))
@@ -201,7 +210,7 @@ impl Delivery<'_> {
         let Some(frame) = self.instance.pointer.frame.as_ref() else {
             return Ok(None);
         };
-        let Some((leaf, recipients)) = frame.hit(sample.position) else {
+        let Some((leaf, recipients)) = frame.hit_for_kind(sample.position, sample.kind) else {
             if button == PointerButton::Primary {
                 self.instance
                     .set_focus(None, false, self.state, self.engine, self.tasks);
@@ -249,7 +258,7 @@ impl Delivery<'_> {
                 .pointer
                 .frame
                 .as_ref()
-                .and_then(|frame| frame.hit(sample.position))
+                .and_then(|frame| frame.hit_for_kind(sample.position, sample.kind))
                 .map(|(leaf, _)| leaf);
             if self.instance.handle_overlay_pointer_down(
                 hit_leaf,
@@ -359,8 +368,10 @@ impl Delivery<'_> {
 
     fn moved(&mut self, sample: PointerSample) -> Result<()> {
         let capture = self.instance.pointer.capture(sample.id);
-        let target =
-            capture.or_else(|| self.instance.hit_recipient(sample.position, |r| r.pointer));
+        let target = capture.or_else(|| {
+            self.instance
+                .hit_recipient_for_kind(sample.position, sample.kind, |r| r.pointer)
+        });
         if let Some(presses) = self.instance.pointer.presses.get_mut(&sample.id) {
             for press in presses {
                 press.eligible &= target == Some(press.owner);
@@ -390,7 +401,10 @@ impl Delivery<'_> {
             return Ok(None);
         };
         let Some(target) = capture
-            .or_else(|| self.instance.hit_recipient(sample.position, |r| r.pointer))
+            .or_else(|| {
+                self.instance
+                    .hit_recipient_for_kind(sample.position, sample.kind, |r| r.pointer)
+            })
             .filter(|&id| self.instance.is_pointer_active(id))
         else {
             return Ok(None);

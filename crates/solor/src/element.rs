@@ -1969,6 +1969,22 @@ impl<E: Element> Node<E> {
         self
     }
 
+    /// Expands the hit-testing bounds outward per edge for touch contacts (`PointerKind::Touch`).
+    pub fn touch_hit_slop(mut self, slop: crate::Edges) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .touch_hit_slop = slop;
+        self
+    }
+
+    /// Guarantees a minimum touch hit-testing extent by symmetrically expanding smaller boxes.
+    pub fn touch_min_size(mut self, min_size: crate::layout::Size) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .touch_min_size = Some(min_size);
+        self
+    }
+
     /// Makes this element focusable and exposes its editing state to the host while focused.
     /// The first visible label bound to the same state supplies the insertion point.
     pub fn text_input(self, state: crate::Signal<crate::text::TextInputState>) -> Self {

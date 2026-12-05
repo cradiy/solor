@@ -928,7 +928,7 @@ impl SemanticTracker {
 }
 
 impl<E: Element> Node<E> {
-    fn semantics_mut(&mut self) -> &mut NodeSemantics {
+    pub(crate) fn semantics_mut(&mut self) -> &mut NodeSemantics {
         self.semantics.get_or_insert_with(Default::default)
     }
 
