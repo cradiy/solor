@@ -28,6 +28,8 @@ impl PaintContext<'_> {
 }
 
 /// Draws a bitmap at its intrinsic size unless constrained by layout.
+///
+/// An unavailable or invalid local image leaves its styled box empty.
 pub fn image(asset: impl Into<ImageSource>) -> impl Styled + IntoElement {
     Image {
         asset: asset.into(),
@@ -110,11 +112,9 @@ impl IntoElement for Image {
                 ImageSource::Fixed(asset) => (ImageContent::bitmap(asset), None),
                 ImageSource::Region(region) => (ImageContent::Bitmap(region), None),
                 #[cfg(feature = "image")]
-                ImageSource::File(file) => (ImageContent::file(file)?, None),
+                ImageSource::File(file) => (ImageContent::file(file), None),
                 #[cfg(feature = "image")]
-                ImageSource::Bytes(bytes) => {
-                    (ImageContent::bitmap(ImageAsset::from_bytes(&bytes)?), None)
-                }
+                ImageSource::Bytes(bytes) => (ImageContent::bytes(&bytes), None),
                 #[cfg(feature = "network")]
                 ImageSource::Url(url) => {
                     return ImageBody::from_url(url, self.style, cx, (units, assets));
@@ -126,21 +126,20 @@ impl IntoElement for Image {
                             return ImageBody::from_url(url, self.style, cx, (units, assets))
                                 .with_context(|| format!("opening image {name}"));
                         }
-                        crate::ImageResource::Custom(image) => Ok(ImageContent::Custom(image)),
+                        crate::ImageResource::Custom(image) => ImageContent::Custom(image),
                         #[cfg(not(feature = "image"))]
                         crate::ImageResource::Path(_) | crate::ImageResource::Bytes(_) => {
-                            Err(anyhow::anyhow!("encoded image support is disabled"))
+                            anyhow::bail!(
+                                "opening image {name}: encoded image support is disabled"
+                            );
                         }
                         #[cfg(feature = "image")]
                         crate::ImageResource::Path(path) => {
                             ImageContent::file(crate::ImageFile::new(path.into_owned()))
                         }
                         #[cfg(feature = "image")]
-                        crate::ImageResource::Bytes(bytes) => {
-                            ImageAsset::from_bytes(&bytes).map(ImageContent::bitmap)
-                        }
-                    }
-                    .with_context(|| format!("opening image {name}"))?;
+                        crate::ImageResource::Bytes(bytes) => ImageContent::bytes(&bytes),
+                    };
                     (image, None)
                 }
                 ImageSource::Bound(signal) => (
@@ -174,9 +173,18 @@ impl IntoElement for Image {
     }
 }
 
+pub(super) fn load_image_for_view<T>(result: Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            log::warn!("{error:#}");
+            None
+        }
+    }
+}
+
 #[derive(PartialEq)]
 pub(super) enum ImageContent {
-    #[cfg(feature = "network")]
     Empty,
     Bitmap(ImageFill),
     Custom(crate::CustomImage),
@@ -184,7 +192,11 @@ pub(super) enum ImageContent {
     #[cfg(feature = "image")]
     File(crate::ImageFile, Size),
     #[cfg(any(feature = "gif", feature = "webp"))]
-    PlaybackFile(crate::ImageFile, Size, std::cell::OnceCell<ImageFill>),
+    PlaybackFile(
+        crate::ImageFile,
+        Size,
+        std::cell::OnceCell<Option<ImageFill>>,
+    ),
 }
 impl ImageContent {
     fn bitmap(asset: impl Into<ImageFill>) -> Self {
@@ -192,19 +204,26 @@ impl ImageContent {
     }
 
     #[cfg(feature = "image")]
-    fn file(file: crate::ImageFile) -> Result<Self> {
-        let (dimensions, _may_animate) = file.info()?;
+    fn file(file: crate::ImageFile) -> Self {
+        let Some((dimensions, _may_animate)) = load_image_for_view(file.info()) else {
+            return Self::Empty;
+        };
         let size = dimensions.at_unit_scale();
         #[cfg(any(feature = "gif", feature = "webp"))]
         if _may_animate {
-            return Ok(Self::PlaybackFile(file, size, Default::default()));
+            return Self::PlaybackFile(file, size, Default::default());
         }
-        Ok(Self::File(file, size))
+        Self::File(file, size)
+    }
+
+    #[cfg(feature = "image")]
+    fn bytes(bytes: &[u8]) -> Self {
+        load_image_for_view(ImageAsset::from_bytes(bytes).context("decoding image bytes"))
+            .map_or(Self::Empty, Self::bitmap)
     }
 
     fn size(&self) -> Size {
         match self {
-            #[cfg(feature = "network")]
             Self::Empty => Size::default(),
             Self::Custom(image) => image.dimensions().at_unit_scale(),
             Self::Bitmap(image) => image.intrinsic_size(),
@@ -369,7 +388,6 @@ impl LayoutNode for ImageBody {
         query: Query,
     ) -> layout::Result<Metrics> {
         let intrinsic = self.image.size();
-        #[cfg(feature = "network")]
         if matches!(self.image, ImageContent::Empty) {
             return Ok(Metrics {
                 size: Size {
@@ -417,7 +435,6 @@ impl Element for ImageBody {
             return Ok(());
         }
         match &self.image {
-            #[cfg(feature = "network")]
             ImageContent::Empty => Ok(()),
             ImageContent::Custom(image) => {
                 let mut image = image.clone();
@@ -431,10 +448,13 @@ impl Element for ImageBody {
                 if !Self::image_visible(cx)? {
                     return Ok(());
                 }
-                if decoded.get().is_none() {
-                    let _ = decoded.set(file.decode_for_playback()?.into());
+                let decoded = decoded.get_or_init(|| {
+                    load_image_for_view(file.decode_for_playback()).map(ImageFill::from)
+                });
+                match decoded {
+                    Some(image) => self.paint_bitmap(cx, image),
+                    None => Ok(()),
                 }
-                self.paint_bitmap(cx, decoded.get().expect("decoded file image"))
             }
             #[cfg(feature = "image")]
             ImageContent::File(file, _) => {

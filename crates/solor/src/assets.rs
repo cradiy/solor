@@ -1,13 +1,19 @@
 //! Named resources supplied by applications and reusable component libraries.
 use crate::{SharedString, SvgAsset, Ui};
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use std::{
     borrow::Cow,
     cell::RefCell,
     collections::HashMap,
+    fs::{File, Metadata},
     path::Path,
     rc::{Rc, Weak},
 };
+
+pub(crate) fn open_image_file(path: &Path) -> Result<(File, Metadata)> {
+    ensure!(path.is_absolute(), "expected an absolute image path");
+    Ok(solor_io::open_regular_file(path)?)
+}
 
 /// A named bitmap returned by a resource pack.
 pub enum ImageResource<'a> {

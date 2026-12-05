@@ -176,7 +176,7 @@ impl Images {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: FrameImages,
-    ) -> Result<Vec<wgpu::BindGroup>> {
+    ) -> Vec<Option<wgpu::BindGroup>> {
         // Only recycle textures whose old pixels are unused by every draw in this submission.
         let mut reusable = HashMap::<(u32, u32, wgpu::TextureUsages), Vec<Texture>>::new();
         for (asset, texture) in self
@@ -197,51 +197,64 @@ impl Images {
                     .downcast_ref::<crate::video::WindowTexture>()
                 && image.device == *device
             {
-                groups.push(self.bind(device, &image.texture));
+                groups.push(Some(self.bind(device, &image.texture)));
                 continue;
             }
-            let size = asset.dimensions();
-            let entry = match self.resident.entry(asset) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    ensure!(
-                        size.width.max(size.height) <= device.limits().max_texture_dimension_2d,
-                        "image exceeds GPU texture dimensions"
-                    );
-                    let extent = wgpu::Extent3d {
-                        width: size.width,
-                        height: size.height,
-                        depth_or_array_layers: 1,
-                    };
-                    let usage = entry.key().texture_usage();
-                    let texture = reusable
-                        .get_mut(&(size.width, size.height, usage))
-                        .and_then(Vec::pop)
-                        .unwrap_or_else(|| {
-                            Texture::new(device, &self.bindings, &self.sampler, extent, usage)
-                        });
-                    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                    if let Some(frame) = entry.key().browser_frame()
-                        && self.browser_upload.upload(queue, &texture.pixels, frame)
-                    {
-                        groups.push(entry.insert(texture).group.clone());
-                        continue;
+            let prepared = (|| -> Result<_> {
+                let size = asset.dimensions();
+                let entry = match self.resident.entry(asset) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        ensure!(
+                            size.width != 0
+                                && size.height != 0
+                                && size.width.max(size.height)
+                                    <= device.limits().max_texture_dimension_2d,
+                            "invalid GPU image extent {} × {}",
+                            size.width,
+                            size.height
+                        );
+                        let extent = wgpu::Extent3d {
+                            width: size.width,
+                            height: size.height,
+                            depth_or_array_layers: 1,
+                        };
+                        let usage = entry.key().texture_usage();
+                        let texture = reusable
+                            .get_mut(&(size.width, size.height, usage))
+                            .and_then(Vec::pop)
+                            .unwrap_or_else(|| {
+                                Texture::new(device, &self.bindings, &self.sampler, extent, usage)
+                            });
+                        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                        if let Some(frame) = entry.key().browser_frame()
+                            && self.browser_upload.upload(queue, &texture.pixels, frame)
+                        {
+                            return Ok(entry.insert(texture).group.clone());
+                        }
+                        queue.write_texture(
+                            texture.pixels.as_image_copy(),
+                            &entry.key().pixels()?,
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(size.width * 4),
+                                rows_per_image: None,
+                            },
+                            extent,
+                        );
+                        entry.insert(texture)
                     }
-                    queue.write_texture(
-                        texture.pixels.as_image_copy(),
-                        &entry.key().pixels()?,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(size.width * 4),
-                            rows_per_image: None,
-                        },
-                        extent,
-                    );
-                    entry.insert(texture)
+                };
+                Ok(entry.group.clone())
+            })();
+            groups.push(match prepared {
+                Ok(group) => Some(group),
+                Err(error) => {
+                    log::warn!("preparing GPU image: {error:#}");
+                    None
                 }
-            };
-            groups.push(entry.group.clone());
+            });
         }
-        Ok(groups)
+        groups
     }
 }

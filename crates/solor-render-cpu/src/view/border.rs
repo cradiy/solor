@@ -7,7 +7,7 @@ use solor::{
     raster::{Clip, Damage, RasterScale},
     style::BorderPaint,
 };
-use std::io::{Error, Result};
+use std::io::Result;
 
 mod pattern;
 use pattern::Pattern;
@@ -309,7 +309,7 @@ impl Surface {
             if !clips[i].empty()
                 && let Some(fill) = fill
             {
-                resolved[i] = Some(images.resolve(fill).map_err(Error::other)?);
+                resolved[i] = images.resolve_for_paint(fill);
             }
         }
         let mut brushes = [const { None }; 4];

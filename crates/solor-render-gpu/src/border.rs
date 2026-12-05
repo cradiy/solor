@@ -1,6 +1,6 @@
 use super::{GradientBrush, Material, rgba};
 use solor::{
-    Fill,
+    Fill, ImageCache,
     layout::{Origin, Size},
     raster::{BorderMarks, DeviceSize, RasterScale},
     style::{BorderPaint, BorderStyle},
@@ -11,15 +11,18 @@ pub(super) fn quad(
     extent: Size,
     paint: &BorderPaint,
     bounds: [f32; 4],
-    size: DeviceSize,
-    scale: RasterScale,
+    (size, scale): (DeviceSize, RasterScale),
     stops: &mut Vec<[[f32; 4]; 2]>,
+    images: &mut ImageCache,
 ) -> Result<([[f32; 4]; 6], Material), &'static str> {
     let fills = paint.visible_fills();
     let mut edge_paints = [[0.; 4]; 4];
     let mut gradient_mask = 0u32;
     for (side, fill) in fills.iter().copied().enumerate() {
-        let Some(fill) = fill else { continue };
+        let Some(fill) = fill.and_then(|fill| images.resolve_for_paint(fill)) else {
+            continue;
+        };
+        let fill = fill.as_ref();
         edge_paints[side] = match fill {
             Fill::Solid(color) => {
                 let [r, g, b, a] = rgba(*color);

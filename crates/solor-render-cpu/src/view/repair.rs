@@ -20,14 +20,14 @@ pub(crate) struct RepairIndex {
 }
 
 impl RepairIndex {
-    pub(crate) fn new(draws: &[Draw], scale: RasterScale, canvas: Clip) -> Result<Self> {
+    pub(crate) fn new(draws: &[Draw], scale: RasterScale, canvas: Clip) -> Self {
         let mut index = Self::default();
         for (i, draw) in draws.iter().enumerate() {
-            if let Some(input) = super::backdrop::footprint(draw, scale, canvas)? {
+            if let Some(input) = super::backdrop::footprint(draw, scale, canvas) {
                 index.backdrop_inputs.insert(i, input);
             }
         }
-        Ok(index)
+        index
     }
 
     pub(crate) fn damage(
@@ -45,7 +45,7 @@ impl RepairIndex {
         let inputs = &mut self.backdrop_inputs;
         let mut compare = |offset, before: &[Draw], after: &[Draw], damage: &mut Damage| {
             include_changes(before, after, scale, canvas, damage, &mut |i, draw| {
-                if let Some(input) = super::backdrop::footprint(draw, scale, canvas)? {
+                if let Some(input) = super::backdrop::footprint(draw, scale, canvas) {
                     inputs.insert(offset + i, input);
                 } else if !inputs.is_empty() {
                     inputs.remove(&(offset + i));
@@ -54,7 +54,7 @@ impl RepairIndex {
             })
         };
         if old.len() != new.len() {
-            *self = Self::new(new, scale, canvas)?;
+            *self = Self::new(new, scale, canvas);
             include_changes(
                 before,
                 after,
@@ -130,7 +130,7 @@ impl RepairIndex {
         'search: for (i, block) in draws.chunks(step).enumerate().rev() {
             if let Some(slot) = self.blocks.get_mut(i) {
                 if matches!(slot, Block::Unmeasured) {
-                    *slot = Block::Measured(draw_bounds(block, scale)?);
+                    *slot = Block::Measured(draw_bounds(block, scale));
                 }
                 if let Block::Measured(bounds) = slot
                     && bounds.intersect(clip).empty()
@@ -159,7 +159,7 @@ impl RepairIndex {
                 scale,
                 clip,
                 &mut replay,
-            )?;
+            );
         }
         Ok(())
     }

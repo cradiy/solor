@@ -147,16 +147,14 @@ impl PlatformFile for NativeFile {
         let path = self.path.clone();
         let executor = self.executor.clone();
         self.executor.run(move || {
-            Ok(FileReader::from_seekable(
-                open_regular_file(&path)?,
-                executor,
-            ))
+            let (file, _) = open_regular_file(&path)?;
+            Ok(FileReader::from_seekable(file, executor))
         })
     }
     fn read_limited(&self, max_bytes: usize) -> LocalBoxFuture<'static, Result<Vec<u8>>> {
         let path = self.path.clone();
         self.executor.run(move || {
-            let mut file = open_regular_file(&path)?;
+            let (mut file, _) = open_regular_file(&path)?;
             let mut contents = Vec::new();
             (&mut file)
                 .take(max_bytes as u64)
@@ -210,11 +208,13 @@ impl PlatformFile for NativeFile {
     }
 }
 
-fn open_regular_file(path: &Path) -> io::Result<File> {
+/// Opens a regular local file and verifies the opened handle's metadata.
+#[doc(hidden)]
+pub fn open_regular_file(path: &Path) -> io::Result<(File, Metadata)> {
     require_regular_file(std::fs::metadata(path)?)?;
     let file = open_options().read(true).open(path)?;
-    require_regular_file(file.metadata()?)?;
-    Ok(file)
+    let metadata = require_regular_file(file.metadata()?)?;
+    Ok((file, metadata))
 }
 
 fn open_regular_writer(path: &Path, mode: WriteMode) -> io::Result<File> {

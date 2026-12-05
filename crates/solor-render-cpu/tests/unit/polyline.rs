@@ -122,7 +122,7 @@ fn clipped_gradient_uses_the_full_retraced_stroke_box() -> anyhow::Result<()> {
         top: 8,
         bottom: 16,
     };
-    partial.replay(frame.draws(), scale, crop, &mut Default::default())?;
+    partial.replay(frame.draws(), scale, crop, &mut Default::default());
     let stride = physical.width as usize * 4;
     for y in crop.top..crop.bottom {
         let row = y as usize * stride;

@@ -31,7 +31,7 @@ Retain the `solor_io::FileHandle` in the application model when it needs later a
 
 ## Choose an image source
 
-When the selected file exposes a native path, pass it as an absolute `PathBuf`. For a provider-backed handle, read the bytes and build an `ImageAsset`. For icons shipped by another library, accept names and compose its `AssetSource` with your application's pack using `with_assets((app_pack, library_pack))`; the first pack to return a value wins. A pack returns `Ok(None)` for names it does not own. For a remote cover, enable `network` and the source format (e.g. `webp`) on the application's `solor` dependency. The URL itself carries the source kind.
+When the selected file exposes a native path, pass it as an absolute `PathBuf`. For a provider-backed handle, read the bytes and build an `ImageAsset`. An unavailable or invalid local image leaves the styled box empty. Use explicit decoding in an application that wants its own placeholder or error state. For icons shipped by another library, accept names and compose its `AssetSource` with your application's pack using `with_assets((app_pack, library_pack))`; the first pack to return a value wins. A pack returns `Ok(None)` for names it does not own. For a remote cover, enable `network` and the source format (e.g. `webp`) on the application's `solor` dependency. The URL itself carries the source kind.
 
 ```rust
 use solor::{IntoElement, Styled, Url, image, px, style::ObjectFit};

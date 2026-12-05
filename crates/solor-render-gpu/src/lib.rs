@@ -11,7 +11,7 @@ mod masks;
 mod path;
 mod shadow;
 pub mod video;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use images::{FrameImages, Images, TextureSource};
 use solor::{
     ColorSpace, Draw, EffectShader, Fill, GradientKind, Rgba, ViewFrame,
@@ -317,7 +317,7 @@ impl Renderer {
         scale: RasterScale,
         depth: usize,
         frame: &mut FrameData,
-    ) -> Result<()> {
+    ) {
         let mut clips = ClipTable::default();
         for (index, cmd) in draws.iter().enumerate() {
             let clip_id = clips.index(cmd.content_clip(), scale, &mut frame.stops);
@@ -333,7 +333,7 @@ impl Renderer {
                     depth + 1,
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 ));
-                self.record_draws(draws, size, scale, depth + 1, frame)?;
+                self.record_draws(draws, size, scale, depth + 1, frame);
                 if frame.quads.len() == first {
                     frame.passes.truncate(parent_passes);
                     continue;
@@ -366,380 +366,407 @@ impl Renderer {
                 passes,
             } = frame;
             let batches = &mut passes.last_mut().expect("active paint pass").batches;
-            let unsupported = |reason: &str| {
-                anyhow::anyhow!(
-                    "GPU draw #{} (Draw::{}): {reason}",
-                    index + 1,
-                    draw_name(cmd)
-                )
-            };
-            if let Draw::Shadow {
-                origin,
-                size: extent,
-                corner_radii,
-                shadow,
-                clip,
-            } = cmd
-            {
-                let geometry = solor::raster::BoxShadowGeometry::new(
-                    *origin,
-                    *extent,
-                    *corner_radii,
-                    *shadow,
-                    scale,
-                );
-                if let Some(quad) = shadow::quad(&geometry, clip.as_deref(), size, scale, stops) {
-                    let index = quads.len() as u32;
-                    quads.push(quad);
-                    batch(batches, Material::Shadow, clip_id, index..index + 1);
-                }
-                continue;
-            }
-            if let Some(path) = path::Path::from_draw(cmd).map_err(unsupported)? {
-                let first = quads.len();
-                path.record(size, scale, quads, stops)?;
-                if quads.len() > first {
-                    let material = match path.shader() {
-                        Some(shader) => {
-                            Material::Effect(self.effect_pipeline(shader, effect::Target::Path)?)
-                        }
-                        None => Material::Path,
-                    };
-                    batch(batches, material, clip_id, first as u32..quads.len() as u32);
-                }
-                continue;
-            }
-            let raster = match cmd {
-                Draw::Text {
-                    clip,
+            let quad_start = quads.len();
+            let stop_start = stops.len();
+            let batch_start = batches.len();
+            let last_batch_end = batches.last().map(|batch| batch.instances.end);
+            let result = (|| -> Result<()> {
+                if let Draw::Shadow {
                     origin,
-                    size,
-                    color,
-                    ..
-                } => Some((clip, origin, size, Some(color))),
-                Draw::Svg {
+                    size: extent,
+                    corner_radii,
+                    shadow,
                     clip,
-                    origin,
-                    size,
-                    tint,
-                    ..
-                } => Some((clip, origin, size, tint.as_ref())),
-                _ => None,
-            };
-            if let Some((clip, origin, extent, ink)) = raster {
-                let viewport = scale.bounds(*origin, *extent);
-                let bounds = clipped_pixels(viewport, clip.as_deref(), size, scale);
-                if bounds.empty() {
-                    continue;
-                }
-                let clip_edges = [
-                    bounds.left as f32,
-                    bounds.top as f32,
-                    bounds.right as f32,
-                    bounds.bottom as f32,
-                ];
-                let svg = if let Draw::Svg {
-                    asset,
-                    rounded_clip,
-                    ..
                 } = cmd
                 {
-                    let region = solor::raster::svg::SvgRaster::new(asset, viewport, bounds)?;
-                    let region_size = region.size();
-                    let width = region_size.width as f32;
-                    let height = region_size.height as f32;
-                    let rect = [clip_edges[0], clip_edges[1], width, height];
-                    let (rect, radii) = rounded_clip.as_ref().map_or((rect, [0.; 4]), |clip| {
-                        let device = |v: solor::Pixels| (f64::from(v) * scale.0) as f32;
-                        let r = clip.radii;
-                        (
+                    let geometry = solor::raster::BoxShadowGeometry::new(
+                        *origin,
+                        *extent,
+                        *corner_radii,
+                        *shadow,
+                        scale,
+                    );
+                    if let Some(quad) = shadow::quad(&geometry, clip.as_deref(), size, scale, stops)
+                    {
+                        let index = quads.len() as u32;
+                        quads.push(quad);
+                        batch(batches, Material::Shadow, clip_id, index..index + 1);
+                    }
+                    return Ok(());
+                }
+                if let Draw::Polygon { fill, .. } = cmd
+                    && self.files.resolve_for_paint(fill).is_none()
+                {
+                    return Ok(());
+                }
+                if let Some(path) = path::Path::from_draw(cmd).map_err(anyhow::Error::msg)? {
+                    let first = quads.len();
+                    path.record(size, scale, quads, stops)?;
+                    if quads.len() > first {
+                        let material = match path.shader() {
+                            Some(shader) => Material::Effect(
+                                self.effect_pipeline(shader, effect::Target::Path)?,
+                            ),
+                            None => Material::Path,
+                        };
+                        batch(batches, material, clip_id, first as u32..quads.len() as u32);
+                    }
+                    return Ok(());
+                }
+                let raster = match cmd {
+                    Draw::Text {
+                        clip,
+                        origin,
+                        size,
+                        color,
+                        ..
+                    } => Some((clip, origin, size, Some(color))),
+                    Draw::Svg {
+                        clip,
+                        origin,
+                        size,
+                        tint,
+                        ..
+                    } => Some((clip, origin, size, tint.as_ref())),
+                    _ => None,
+                };
+                if let Some((clip, origin, extent, ink)) = raster {
+                    let viewport = scale.bounds(*origin, *extent);
+                    let bounds = clipped_pixels(viewport, clip.as_deref(), size, scale);
+                    if bounds.empty() {
+                        return Ok(());
+                    }
+                    let clip_edges = [
+                        bounds.left as f32,
+                        bounds.top as f32,
+                        bounds.right as f32,
+                        bounds.bottom as f32,
+                    ];
+                    let svg = if let Draw::Svg {
+                        asset,
+                        rounded_clip,
+                        ..
+                    } = cmd
+                    {
+                        let region = solor::raster::svg::SvgRaster::new(asset, viewport, bounds)?;
+                        let region_size = region.size();
+                        let width = region_size.width as f32;
+                        let height = region_size.height as f32;
+                        let rect = [clip_edges[0], clip_edges[1], width, height];
+                        let (rect, radii) = rounded_clip.as_ref().map_or((rect, [0.; 4]), |clip| {
+                            let device = |v: solor::Pixels| (f64::from(v) * scale.0) as f32;
+                            let r = clip.radii;
+                            (
+                                [
+                                    device(clip.origin.x),
+                                    device(clip.origin.y),
+                                    device(clip.size.width),
+                                    device(clip.size.height),
+                                ],
+                                [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+                                    .map(device),
+                            )
+                        });
+                        if ink.is_none() {
+                            let image = frame_images.index(TextureSource::Svg(region));
+                            let index = quads.len() as u32;
+                            quads.push([
+                                rect,
+                                radii,
+                                clip_edges,
+                                [
+                                    clip_edges[0] - rect[0],
+                                    clip_edges[1] - rect[1],
+                                    width,
+                                    height,
+                                ],
+                                [size.width as f32, size.height as f32, 1., 1.],
+                                [0., 0., width, height],
+                            ]);
+                            batch(batches, Material::Image(image), clip_id, index..index + 1);
+                            return Ok(());
+                        }
+                        Some((region, rect, radii))
+                    } else {
+                        None
+                    };
+                    let mut effect = None;
+                    let (params, ramp, oklab) = match ink {
+                        Some(solor::Ink::Solid(color)) if color.alpha == 0 => return Ok(()),
+                        Some(solor::Ink::Solid(color)) => (rgba(*color), None, 0.),
+                        Some(solor::Ink::Gradient(g)) => {
+                            let brush = GradientBrush::prepare(g, *extent, stops);
+                            (brush.params, Some(brush.ramp), brush.oklab)
+                        }
+                        Some(solor::Ink::Shader(fill)) => {
+                            effect =
+                                Some(self.effect_pipeline(&fill.shader, effect::Target::Mask)?);
+                            (fill.params, Some([0.; 4]), 0.)
+                        }
+                        _ => return Err(anyhow::anyhow!("unsupported mask ink")),
+                    };
+                    let paint_box = ramp.map_or(0., |ramp| {
+                        let index = stops.len();
+                        stops.push([
                             [
-                                device(clip.origin.x),
-                                device(clip.origin.y),
-                                device(clip.size.width),
-                                device(clip.size.height),
+                                origin.x.get(),
+                                origin.y.get(),
+                                extent.width.get(),
+                                extent.height.get(),
                             ],
-                            [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(device),
-                        )
+                            ramp,
+                        ]);
+                        index as f32
                     });
-                    if ink.is_none() {
-                        let image = frame_images.index(TextureSource::Svg(region));
+                    let mut emit = |page, rect: [f32; 4], radii, uv: [f32; 2]| {
                         let index = quads.len() as u32;
                         quads.push([
                             rect,
                             radii,
                             clip_edges,
-                            [
-                                clip_edges[0] - rect[0],
-                                clip_edges[1] - rect[1],
-                                width,
-                                height,
-                            ],
-                            [size.width as f32, size.height as f32, 1., 1.],
-                            [0., 0., width, height],
+                            params,
+                            [size.width as f32, size.height as f32, 1., oklab],
+                            [uv[0], uv[1], paint_box, scale.0 as f32],
                         ]);
-                        batch(batches, Material::Image(image), clip_id, index..index + 1);
-                        continue;
-                    }
-                    Some((region, rect, radii))
-                } else {
-                    None
-                };
-                let mut effect = None;
-                let (params, ramp, oklab) = match ink {
-                    Some(solor::Ink::Solid(color)) if color.alpha == 0 => continue,
-                    Some(solor::Ink::Solid(color)) => (rgba(*color), None, 0.),
-                    Some(solor::Ink::Gradient(g)) => {
-                        let brush = GradientBrush::prepare(g, *extent, stops);
-                        (brush.params, Some(brush.ramp), brush.oklab)
-                    }
-                    Some(solor::Ink::Shader(fill)) => {
-                        effect = Some(self.effect_pipeline(&fill.shader, effect::Target::Mask)?);
-                        (fill.params, Some([0.; 4]), 0.)
-                    }
-                    _ => return Err(unsupported("unsupported mask ink")),
-                };
-                let paint_box = ramp.map_or(0., |ramp| {
-                    let index = stops.len();
-                    stops.push([
-                        [
-                            origin.x.get(),
-                            origin.y.get(),
-                            extent.width.get(),
-                            extent.height.get(),
-                        ],
-                        ramp,
-                    ]);
-                    index as f32
-                });
-                let mut emit = |page, rect: [f32; 4], radii, uv: [f32; 2]| {
-                    let index = quads.len() as u32;
-                    quads.push([
-                        rect,
-                        radii,
-                        clip_edges,
-                        params,
-                        [size.width as f32, size.height as f32, 1., oklab],
-                        [uv[0], uv[1], paint_box, scale.0 as f32],
-                    ]);
-                    batch(
-                        batches,
-                        Material::Mask { page, effect },
-                        clip_id,
-                        index..index + 1,
-                    );
-                };
-                if let Some((region, rect, radii)) = svg {
-                    let tile = self
-                        .masks
-                        .svg(&self.device, &self.queue, &self.images, region)?;
-                    emit(
-                        tile.page,
-                        rect,
-                        radii,
-                        [
-                            tile.uv[0] as f32 + (rect[0] - bounds.left as f32),
-                            tile.uv[1] as f32 + (rect[1] - bounds.top as f32),
-                        ],
-                    );
-                } else if let Draw::Text { paragraph, .. } = cmd {
-                    if let Some(raster) = &paragraph.platform_raster {
-                        let masks = self.masks.platform_text(
-                            &self.device,
-                            &self.queue,
-                            &self.images,
-                            raster,
-                            (*origin, scale, bounds),
-                        )?;
-                        for (extent, tile) in masks {
-                            emit(
-                                tile.page,
-                                [
-                                    extent.left as f32,
-                                    extent.top as f32,
-                                    tile.size[0] as f32,
-                                    tile.size[1] as f32,
-                                ],
-                                [0.; 4],
-                                tile.uv.map(|v| v as f32),
-                            );
-                        }
-                        continue;
-                    }
-                    self.rasterizer.visit(
-                        paragraph,
-                        *origin,
-                        scale,
-                        bounds,
-                        |key, [x, y], rasterize| {
-                            let Some(tile) = self.masks.resolve(
+                        batch(
+                            batches,
+                            Material::Mask { page, effect },
+                            clip_id,
+                            index..index + 1,
+                        );
+                    };
+                    if let Some((region, rect, radii)) = svg {
+                        let tile =
+                            self.masks
+                                .svg(&self.device, &self.queue, &self.images, region)?;
+                        emit(
+                            tile.page,
+                            rect,
+                            radii,
+                            [
+                                tile.uv[0] as f32 + (rect[0] - bounds.left as f32),
+                                tile.uv[1] as f32 + (rect[1] - bounds.top as f32),
+                            ],
+                        );
+                    } else if let Draw::Text { paragraph, .. } = cmd {
+                        if let Some(raster) = &paragraph.platform_raster {
+                            let masks = self.masks.platform_text(
                                 &self.device,
                                 &self.queue,
                                 &self.images,
-                                key,
-                                rasterize,
-                            )?
-                            else {
-                                return Ok(());
-                            };
-                            let left = x.saturating_add(i64::from(tile.offset[0]));
-                            let top = y.saturating_add(i64::from(tile.offset[1]));
-                            if (Clip {
-                                left,
-                                top,
-                                right: left.saturating_add(tile.size[0].into()),
-                                bottom: top.saturating_add(tile.size[1].into()),
-                            })
-                            .intersect(bounds)
-                            .empty()
-                            {
-                                return Ok(());
+                                raster,
+                                (*origin, scale, bounds),
+                            )?;
+                            for (extent, tile) in masks {
+                                emit(
+                                    tile.page,
+                                    [
+                                        extent.left as f32,
+                                        extent.top as f32,
+                                        tile.size[0] as f32,
+                                        tile.size[1] as f32,
+                                    ],
+                                    [0.; 4],
+                                    tile.uv.map(|v| v as f32),
+                                );
                             }
-                            emit(
-                                tile.page,
-                                [
-                                    left as f32,
-                                    top as f32,
-                                    tile.size[0] as f32,
-                                    tile.size[1] as f32,
-                                ],
-                                [0.; 4],
-                                tile.uv.map(|v| v as f32),
-                            );
-                            Ok(())
-                        },
-                    )?;
+                            return Ok(());
+                        }
+                        self.rasterizer.visit(
+                            paragraph,
+                            *origin,
+                            scale,
+                            bounds,
+                            |key, [x, y], rasterize| {
+                                let Some(tile) = self.masks.resolve(
+                                    &self.device,
+                                    &self.queue,
+                                    &self.images,
+                                    key,
+                                    rasterize,
+                                )?
+                                else {
+                                    return Ok(());
+                                };
+                                let left = x.saturating_add(i64::from(tile.offset[0]));
+                                let top = y.saturating_add(i64::from(tile.offset[1]));
+                                if (Clip {
+                                    left,
+                                    top,
+                                    right: left.saturating_add(tile.size[0].into()),
+                                    bottom: top.saturating_add(tile.size[1].into()),
+                                })
+                                .intersect(bounds)
+                                .empty()
+                                {
+                                    return Ok(());
+                                }
+                                emit(
+                                    tile.page,
+                                    [
+                                        left as f32,
+                                        top as f32,
+                                        tile.size[0] as f32,
+                                        tile.size[1] as f32,
+                                    ],
+                                    [0.; 4],
+                                    tile.uv.map(|v| v as f32),
+                                );
+                                Ok(())
+                            },
+                        )?;
+                    }
+                    return Ok(());
                 }
-                continue;
-            }
-            if let Draw::Border {
-                origin,
-                size: extent,
-                paint,
-                clip,
-            } = cmd
-            {
-                let Some(bounds) = visible_bounds(*origin, *extent, clip.as_deref(), size, scale)
-                else {
-                    continue;
-                };
-                let (quad, material) =
-                    border::quad(*origin, *extent, paint, bounds, size, scale, stops)
-                        .map_err(unsupported)?;
-                let index = quads.len() as u32;
-                quads.push(quad);
-                batch(batches, material, clip_id, index..index + 1);
-                continue;
-            }
-            let underline_fill;
-            let (origin, extent, clip, radii, fill, mut material) = match cmd {
-                Draw::Fill {
+                if let Draw::Border {
                     origin,
-                    size,
+                    size: extent,
+                    paint,
                     clip,
-                    corner_radii: r,
-                    fill,
-                } => (
-                    origin,
-                    size,
-                    clip,
-                    [
-                        r.top_left.get(),
-                        r.top_right.get(),
-                        r.bottom_right.get(),
-                        r.bottom_left.get(),
-                    ],
-                    fill,
-                    Material::Brush,
-                ),
-                Draw::WavyUnderline {
-                    origin,
-                    size,
-                    clip,
-                    color,
-                } => {
-                    underline_fill = color.clone().into();
-                    (
+                } = cmd
+                {
+                    let Some(bounds) =
+                        visible_bounds(*origin, *extent, clip.as_deref(), size, scale)
+                    else {
+                        return Ok(());
+                    };
+                    let (quad, material) = border::quad(
+                        *origin,
+                        *extent,
+                        paint,
+                        bounds,
+                        (size, scale),
+                        stops,
+                        &mut self.files,
+                    )
+                    .map_err(anyhow::Error::msg)?;
+                    let index = quads.len() as u32;
+                    quads.push(quad);
+                    batch(batches, material, clip_id, index..index + 1);
+                    return Ok(());
+                }
+                let underline_fill;
+                let (origin, extent, clip, radii, fill, mut material) = match cmd {
+                    Draw::Fill {
                         origin,
                         size,
                         clip,
-                        [0.; 4],
-                        &underline_fill,
-                        Material::Underline,
-                    )
-                }
-                _ => return Err(unsupported("command not implemented")),
-            };
-            let [w, h] = [extent.width.get(), extent.height.get()];
-            if w == 0. || h == 0. {
-                continue;
-            }
-            let Some(bounds) = visible_bounds(*origin, *extent, clip.as_deref(), size, scale)
-            else {
-                continue;
-            };
-            let fill = self.files.resolve(fill)?;
-            let (params, ramp, material_option) = match fill.as_ref() {
-                Fill::Solid(color) => (rgba(*color), [0.; 4], 0.),
-                Fill::Shader(f) => {
-                    let target = if material == Material::Underline {
-                        effect::Target::Underline
-                    } else {
-                        effect::Target::Fill
-                    };
-                    material = Material::Effect(self.effect_pipeline(&f.shader, target)?);
-                    (f.params, [0.; 4], 0.)
-                }
-                Fill::Image(image) => {
-                    let (offset, fit) = image.bounds(*extent)?;
-                    if fit.width.get() == 0. || fit.height.get() == 0. {
-                        continue;
-                    }
-                    let src = image.source_bounds();
-                    let ramp = [
-                        src.left as f32,
-                        src.top as f32,
-                        src.right as f32,
-                        src.bottom as f32,
-                    ];
-                    let nearest = f32::from(image.sampling() == solor::ImageSampling::Nearest);
-                    material = Material::Image(
-                        frame_images.index(TextureSource::Bitmap(image.asset().clone())),
-                    );
-                    (
+                        corner_radii: r,
+                        fill,
+                    } => (
+                        origin,
+                        size,
+                        clip,
                         [
-                            offset.x.get(),
-                            offset.y.get(),
-                            fit.width.get(),
-                            fit.height.get(),
+                            r.top_left.get(),
+                            r.top_right.get(),
+                            r.bottom_right.get(),
+                            r.bottom_left.get(),
                         ],
-                        ramp,
-                        nearest,
-                    )
+                        fill,
+                        Material::Brush,
+                    ),
+                    Draw::WavyUnderline {
+                        origin,
+                        size,
+                        clip,
+                        color,
+                    } => {
+                        underline_fill = color.clone().into();
+                        (
+                            origin,
+                            size,
+                            clip,
+                            [0.; 4],
+                            &underline_fill,
+                            Material::Underline,
+                        )
+                    }
+                    _ => return Err(anyhow::anyhow!("command not implemented")),
+                };
+                let [w, h] = [extent.width.get(), extent.height.get()];
+                if w == 0. || h == 0. {
+                    return Ok(());
                 }
-                other => {
-                    let brush = brush::Brush::from_fill(other)
-                        .ok_or_else(|| unsupported("unsupported fill"))?;
-                    brush.parameters(*extent, scale, stops)
+                let Some(bounds) = visible_bounds(*origin, *extent, clip.as_deref(), size, scale)
+                else {
+                    return Ok(());
+                };
+                let Some(fill) = self.files.resolve_for_paint(fill) else {
+                    return Ok(());
+                };
+                let (params, ramp, material_option) = match fill.as_ref() {
+                    Fill::Solid(color) => (rgba(*color), [0.; 4], 0.),
+                    Fill::Shader(f) => {
+                        let target = if material == Material::Underline {
+                            effect::Target::Underline
+                        } else {
+                            effect::Target::Fill
+                        };
+                        material = Material::Effect(self.effect_pipeline(&f.shader, target)?);
+                        (f.params, [0.; 4], 0.)
+                    }
+                    Fill::Image(image) => {
+                        let (offset, fit) = image.bounds(*extent)?;
+                        if fit.width.get() == 0. || fit.height.get() == 0. {
+                            return Ok(());
+                        }
+                        let src = image.source_bounds();
+                        let ramp = [
+                            src.left as f32,
+                            src.top as f32,
+                            src.right as f32,
+                            src.bottom as f32,
+                        ];
+                        let nearest = f32::from(image.sampling() == solor::ImageSampling::Nearest);
+                        material = Material::Image(
+                            frame_images.index(TextureSource::Bitmap(image.asset().clone())),
+                        );
+                        (
+                            [
+                                offset.x.get(),
+                                offset.y.get(),
+                                fit.width.get(),
+                                fit.height.get(),
+                            ],
+                            ramp,
+                            nearest,
+                        )
+                    }
+                    other => {
+                        let brush = brush::Brush::from_fill(other)
+                            .ok_or_else(|| anyhow::anyhow!("unsupported fill"))?;
+                        brush.parameters(*extent, scale, stops)
+                    }
+                };
+                let index = quads.len() as u32;
+                quads.push([
+                    [origin.x.get(), origin.y.get(), w, h],
+                    radii,
+                    bounds,
+                    params,
+                    [
+                        size.width as f32,
+                        size.height as f32,
+                        scale.0 as f32,
+                        material_option,
+                    ],
+                    ramp,
+                ]);
+                batch(batches, material, clip_id, index..index + 1);
+                Ok(())
+            })()
+            .with_context(|| format!("GPU draw #{} (Draw::{})", index + 1, draw_name(cmd)));
+            if let Err(error) = result {
+                quads.truncate(quad_start);
+                stops.truncate(stop_start);
+                batches.truncate(batch_start);
+                if let Some(end) = last_batch_end {
+                    batches[batch_start - 1].instances.end = end;
                 }
-            };
-            let index = quads.len() as u32;
-            quads.push([
-                [origin.x.get(), origin.y.get(), w, h],
-                radii,
-                bounds,
-                params,
-                [
-                    size.width as f32,
-                    size.height as f32,
-                    scale.0 as f32,
-                    material_option,
-                ],
-                ramp,
-            ]);
-            batch(batches, material, clip_id, index..index + 1);
+                log::warn!("{error:#}");
+            }
         }
-        Ok(())
     }
 
     fn draw_frame(
@@ -756,7 +783,7 @@ impl Renderer {
             images: FrameImages::default(),
             passes: vec![layers::Pass::new(0, wgpu::LoadOp::Clear(clear))],
         };
-        self.record_draws(frame.draws(), size, scale, 0, &mut frame_data)?;
+        self.record_draws(frame.draws(), size, scale, 0, &mut frame_data);
         // A presentation view may be render-only. A root blur needs a sampleable backdrop.
         if frame_data
             .passes
@@ -807,9 +834,7 @@ impl Renderer {
         if let Some(filter) = &mut self.backdrop {
             filter.prepare(&self.device, &passes, size);
         }
-        let image_groups = self
-            .images
-            .prepare(&self.device, &self.queue, frame_images)?;
+        let image_groups = self.images.prepare(&self.device, &self.queue, frame_images);
         let quad_bytes = bytemuck::cast_slice(&quads);
         let stop_bytes = bytemuck::cast_slice(&stops);
         let q_len = (quad_bytes.len() as u64).max(96);
@@ -1001,8 +1026,11 @@ impl Renderer {
                         pass.set_bind_group(1, self.masks.group(page), &[]);
                     }
                     Material::Image(i) => {
+                        let Some(group) = &image_groups[i] else {
+                            continue;
+                        };
                         pass.set_pipeline(&self.image_pipeline);
-                        pass.set_bind_group(1, &image_groups[i], &[]);
+                        pass.set_bind_group(1, group, &[]);
                     }
                 }
                 // Each clip selects six procedural vertices. Instance indices stay contiguous across batches.

@@ -20,7 +20,9 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use bytes::Bytes;
-use std::{fmt, sync::Arc};
+use std::{borrow::Cow, fmt, sync::Arc};
+#[cfg(feature = "image")]
+use std::{collections::VecDeque, path::Path, sync::Weak};
 
 /// Immutable premultiplied RGBA pixels, shared by elements, backgrounds and recorded frames.
 #[derive(Clone)]
@@ -354,27 +356,64 @@ impl Placement {
     }
 }
 
-/// Window-owned decoded file images. Each cache retains at most 64 MiB and 128 entries.
+#[cfg(feature = "image")]
+const FILE_IMAGE_CACHE_ENTRIES: usize = 128;
+
+/// Window-owned decoded file images. Each cache retains at most 64 MiB and 128 decoded entries.
 #[derive(Default)]
 pub struct ImageCache {
     #[cfg(feature = "image")]
-    entries: std::collections::VecDeque<(Arc<std::path::Path>, ImageAsset)>,
+    entries: VecDeque<(Arc<Path>, ImageAsset)>,
+    #[cfg(feature = "image")]
+    failed_sources: VecDeque<Weak<Path>>,
     #[cfg(feature = "image")]
     bytes: usize,
 }
 
 impl ImageCache {
     /// Resolves file pixels for a visible paint command, keeping its placement.
-    pub fn resolve<'a>(&mut self, fill: &'a Fill) -> Result<std::borrow::Cow<'a, Fill>> {
+    pub fn resolve<'a>(&mut self, fill: &'a Fill) -> Result<Cow<'a, Fill>> {
         #[cfg(feature = "image")]
         if let Fill::ImageFile(file) = fill {
             let asset = self.load(file)?;
-            return Ok(std::borrow::Cow::Owned(Fill::Image(ImageFill::new(
+            return Ok(Cow::Owned(Fill::Image(ImageFill::new(
                 asset,
                 file.placement,
             ))));
         }
-        Ok(std::borrow::Cow::Borrowed(fill))
+        Ok(Cow::Borrowed(fill))
+    }
+
+    /// Resolves a fill for the renderer. Failed local images leave the covered area unpainted.
+    ///
+    /// The window remembers failures for live image sources. A fresh `ImageFile` can retry
+    /// the same path. Use `resolve` when the caller needs the decode error.
+    #[doc(hidden)]
+    pub fn resolve_for_paint<'a>(&mut self, fill: &'a Fill) -> Option<Cow<'a, Fill>> {
+        #[cfg(feature = "image")]
+        if let Fill::ImageFile(file) = fill {
+            let source = Arc::as_ptr(&file.path);
+            if self
+                .failed_sources
+                .iter()
+                .any(|path| std::ptr::eq(path.as_ptr(), source))
+            {
+                return None;
+            }
+            return match self.resolve(fill) {
+                Ok(fill) => Some(fill),
+                Err(error) => {
+                    log::warn!("{error:#}");
+                    self.failed_sources.retain(|path| path.strong_count() != 0);
+                    if self.failed_sources.len() == FILE_IMAGE_CACHE_ENTRIES {
+                        self.failed_sources.pop_front();
+                    }
+                    self.failed_sources.push_back(Arc::downgrade(&file.path));
+                    None
+                }
+            };
+        }
+        Some(Cow::Borrowed(fill))
     }
 
     #[cfg(feature = "image")]
@@ -390,7 +429,7 @@ impl ImageCache {
         let asset = file.decode()?;
         let bytes = asset.0.rgba.retained_bytes();
         if bytes <= BUDGET {
-            while self.bytes + bytes > BUDGET || self.entries.len() >= 128 {
+            while self.bytes + bytes > BUDGET || self.entries.len() >= FILE_IMAGE_CACHE_ENTRIES {
                 let (_, oldest) = self.entries.pop_front().expect("nonempty image cache");
                 self.bytes -= oldest.0.rgba.retained_bytes();
             }

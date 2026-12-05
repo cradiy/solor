@@ -16,6 +16,7 @@ layout-audit = ["solor/layout-audit"]
 [dependencies]
 solor-shader = { workspace = true, optional = true, features = ["cpu"] }
 anyhow.workspace = true
+log.workspace = true
 solor = { workspace = true, features = ["glyph-raster", "svg-raster"] }
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]

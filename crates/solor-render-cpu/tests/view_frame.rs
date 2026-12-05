@@ -238,42 +238,49 @@ fn vertical_gradient_rows_match_solid_compositing_at_fractional_edges() -> Resul
 }
 
 #[test]
-fn late_recording_failure_preserves_earlier_nodes_repaint_requests() -> Result<()> {
+fn a_failed_background_does_not_hide_children_or_siblings() -> Result<()> {
     let mut ui = Ui::new();
     let source = Cell::new(None);
     let owner = ui.mount(component(|cx| {
         source.set(Some(cx.signal(Fill::Solid(rgb(0xffffff)))));
         div()
     }))?;
-    let visible = ui.context().signal(true);
     let first = ui.context().signal(Fill::Solid(rgb(0)));
     let last = source.get().unwrap();
     let view = ui.mount(component(|_| {
-        div().bg(first).child_when(visible, move || div().bg(last))
+        div()
+            .bg(first)
+            .flex_row()
+            .child(
+                div()
+                    .size(px(8.))
+                    .bg(last)
+                    .child(div().size(px(8.)).bg(rgb(0x00ff00))),
+            )
+            .child(div().size(px(8.)).bg(rgb(0x0000ff)))
     }))?;
     let size = DeviceSize {
-        width: 20,
-        height: 20,
-    }
-    .at_unit_scale();
+        width: 24,
+        height: 8,
+    };
+    let scale = RasterScale::ONE;
     ui.flush()?;
-    ui.layout(view, size)?;
+    ui.layout(view, size.at_unit_scale())?;
     ui.record_frame(view)?;
     ui.context().set(first, Fill::Solid(rgb(0xff0000)))?;
     ui.flush()?;
     ui.unmount(owner)?;
-    assert!(ui.record_frame(view).is_err());
+
+    let frame = ui.record_frame(view)?;
+    assert_eq!(frame.draws().len(), 3);
     let mut ready = Vec::new();
     ui.collect_repaints(view, &mut ready)?;
-    assert_eq!(ready, [ui.root(view)?]);
-    ui.context().set(visible, false)?;
-    ui.flush()?;
-    ui.layout(view, size)?;
-    let frame = ui.record_frame(view)?;
-    ready.clear();
-    ui.collect_repaints(view, &mut ready)?;
     assert!(ready.is_empty());
-    assert_eq!(frame.draws().len(), 1);
+    let surface = Surface::draw_view(&frame, size, scale)?;
+    let row = &surface.rgba.as_chunks::<4>().0[..24];
+    assert_eq!(row[4], [0, 255, 0, 255]);
+    assert_eq!(row[12], [0, 0, 255, 255]);
+    assert_eq!(row[20], [255, 0, 0, 255]);
     Ok(())
 }
 
@@ -1416,5 +1423,75 @@ fn transparent_window_repairs_corners_when_the_candidate_radius_changes() -> Res
         }
         window.frame_submitted()?;
     }
+    Ok(())
+}
+
+#[test]
+fn an_invalid_draw_does_not_abort_pixel_repair_or_hide_its_siblings() -> Result<()> {
+    use solor::{
+        DisplayImage, ImageAsset, ImageFill, ImageSurface, image,
+        layout::Size,
+        platform::{ViewRenderer, WindowBackground},
+        rgba,
+    };
+    use solor_render_cpu::CpuRenderer;
+    use std::sync::Arc;
+
+    struct Unreadable;
+
+    impl ImageSurface for Unreadable {
+        fn dimensions(&self) -> DeviceSize {
+            DeviceSize {
+                width: 1,
+                height: 1,
+            }
+        }
+
+        fn readback(&self) -> Result<&ImageAsset> {
+            anyhow::bail!("readback unavailable");
+        }
+    }
+
+    let mut ui = Ui::new();
+    let invalid = ui.context().signal(false);
+    let sibling = ui.context().signal(rgb(0x00ff00));
+    let view = ui.mount(component(move |_| {
+        let unreadable = DisplayImage::Surface(Arc::new(Unreadable));
+        div()
+            .flex_row()
+            .child(div().size(px(8.)).paint(move |cx| {
+                let width = if *cx.read(invalid)? { px(-8.) } else { px(8.) };
+                cx.fill(
+                    Size {
+                        width,
+                        height: px(8.),
+                    },
+                    rgba(0xff000066),
+                );
+                Ok(())
+            }))
+            .child(image(ImageFill::from(&unreadable)).size(px(8.)))
+            .child(div().size(px(8.)).bg(sibling))
+    }))?;
+    let size = DeviceSize {
+        width: 24,
+        height: 8,
+    }
+    .at_unit_scale();
+    let scale = RasterScale::ONE;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let mut renderer = CpuRenderer::from(WindowBackground::Opaque);
+    let before = renderer.render(ui.record_frame(view)?, size, scale, false)?;
+    assert_eq!(before.rgba.as_chunks::<4>().0[20], [0, 255, 0, 255]);
+
+    ui.context().set(invalid, true)?;
+    ui.context().set(sibling, rgb(0x0000ff))?;
+    ui.flush()?;
+    let after = renderer.render(ui.record_frame(view)?, size, scale, false)?;
+    let row = &after.rgba.as_chunks::<4>().0[..24];
+    assert_eq!(row[4], [255; 4]);
+    assert_eq!(row[12], [255; 4]);
+    assert_eq!(row[20], [0, 0, 255, 255]);
     Ok(())
 }

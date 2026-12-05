@@ -23,6 +23,8 @@ pub use blocking::run_blocking_when_ready;
 pub use executor::IoExecutor;
 pub use file::*;
 pub use location::*;
+#[doc(hidden)]
+pub use native::open_regular_file;
 pub use session::*;
 pub use transfer::*;
 

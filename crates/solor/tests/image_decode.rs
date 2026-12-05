@@ -111,3 +111,151 @@ fn file_element_repaints_at_webp_deadlines_and_rests_on_the_final_frame() -> Res
     assert!(ui.next_redraw(view).is_none());
     Ok(())
 }
+
+#[cfg(feature = "png")]
+#[test]
+fn bad_local_assets_leave_their_boxes_and_keep_siblings_paintable() -> Result<()> {
+    use solor::{Draw, Fill, Styled, Ui, component, div, image, layout::Size, px, rgb, svg};
+    use std::io::Write as _;
+
+    let directory = std::env::temp_dir();
+    let corrupt = directory.join(format!("solor-invalid-image-{}.png", std::process::id()));
+    std::fs::File::create_new(&corrupt)?.write_all(b"not a bitmap or an SVG")?;
+    let missing = corrupt.with_extension("svg");
+    let broken = corrupt.clone();
+    let mut ui = Ui::new();
+    let marker = rgb(0x00804a);
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .child(image(missing.as_path()).size(px(8.)))
+            .child(image(broken.as_path()).size(px(8.)))
+            .child(image(b"invalid encoded bitmap".as_slice()).size(px(8.)))
+            .child(svg(missing.as_path()).size(px(8.)))
+            .child(svg(broken.as_path()).size(px(8.)))
+            .child(div().size(px(8.)).bg(marker))
+    }));
+    std::fs::remove_file(corrupt)?;
+    let view = view?;
+    ui.layout(
+        view,
+        Size {
+            width: px(48.),
+            height: px(8.),
+        },
+    )?;
+    let children = ui.children(view, ui.root(view)?)?.collect::<Vec<_>>();
+    assert_eq!(children.len(), 6);
+    for (index, child) in children.into_iter().enumerate() {
+        let geometry = ui.geometry(view, child).expect("the styled box is kept");
+        assert_eq!(geometry.origin.x, px(index as f32 * 8.));
+        assert_eq!(geometry.metrics.size.width, px(8.));
+    }
+    let frame = ui.record_frame(view)?;
+    assert!(matches!(
+        frame.draws(),
+        [Draw::Fill { origin, fill: Fill::Solid(color), .. }]
+            if origin.x == px(40.) && *color == marker
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn lazy_decode_failure_skips_only_the_fill_and_a_new_source_can_retry() -> Result<()> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    use solor::{
+        Draw, Fill, ImageCache, ImageFile, Styled, Ui, component, div, image, layout::Size, px, rgb,
+    };
+    use std::io::Write as _;
+
+    let path =
+        std::env::temp_dir().join(format!("solor-image-replaced-{}.png", std::process::id()));
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(&[20, 128, 72, 255], 1, 1, ExtendedColorType::Rgba8)?;
+    std::fs::File::create_new(&path)?.write_all(&png)?;
+
+    let file = ImageFile::new(path.clone());
+    let fill = Fill::from(file.clone());
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .child(image(file).size(px(8.)))
+            .child(div().size(px(8.)).bg(rgb(0x297c40)))
+    }))?;
+    ui.layout(
+        view,
+        Size {
+            width: px(16.),
+            height: px(8.),
+        },
+    )?;
+    std::fs::remove_file(&path)?;
+
+    let frame = ui.record_frame(view)?;
+    let [
+        Draw::Fill { fill: image, .. },
+        Draw::Fill { fill: sibling, .. },
+    ] = frame.draws()
+    else {
+        anyhow::bail!("expected the lazy image and its painted sibling");
+    };
+    let mut cache = ImageCache::default();
+    assert!(cache.resolve_for_paint(image).is_none());
+    assert!(cache.resolve_for_paint(&fill).is_none());
+    assert!(matches!(
+        cache.resolve_for_paint(sibling).as_deref(),
+        Some(Fill::Solid(_))
+    ));
+    assert!(cache.resolve(image).is_err());
+
+    std::fs::File::create_new(&path)?.write_all(&png)?;
+    let fresh = Fill::from(ImageFile::new(path.clone()));
+    let pixels = cache.resolve_for_paint(&fresh);
+    std::fs::remove_file(path)?;
+    let Some(Fill::Image(bitmap)) = pixels.as_deref() else {
+        anyhow::bail!("a fresh image source should find its replacement");
+    };
+    assert_eq!(bitmap.asset().readback()?.pixels(), &[[20, 128, 72, 255]]);
+    Ok(())
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn removed_animated_file_leaves_the_sibling_frame_and_does_not_request_animation() -> Result<()> {
+    use solor::{Draw, Fill, Styled, Ui, component, div, image, layout::Size, px, rgb};
+    use std::io::Write as _;
+
+    let path = std::env::temp_dir().join(format!(
+        "solor-animation-removed-{}.webp",
+        std::process::id()
+    ));
+    std::fs::File::create_new(&path)?.write_all(include_bytes!("fixtures/red-blue.webp"))?;
+    let animation = path.clone();
+    let mut ui = Ui::new();
+    let marker = rgb(0x00804a);
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .child(image(animation).size(px(8.)))
+            .child(div().size(px(8.)).bg(marker))
+    }))?;
+    ui.layout(
+        view,
+        Size {
+            width: px(16.),
+            height: px(8.),
+        },
+    )?;
+    std::fs::remove_file(path)?;
+    for _ in 0..2 {
+        let frame = ui.record_frame(view)?;
+        assert!(matches!(
+            frame.draws(),
+            [Draw::Fill { fill: Fill::Solid(color), .. }] if *color == marker
+        ));
+        assert!(ui.next_redraw(view).is_none());
+    }
+    Ok(())
+}

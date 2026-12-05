@@ -422,32 +422,39 @@ impl Ui {
         let state = self.state.try_borrow()?;
         let mut hits = HashMap::with_capacity(geometry.fields.len());
         for (&owner, field) in &geometry.fields {
-            let body = instance.scene.body::<StyledBody<Text>>(field.label)?;
-            let size = body.content_size(field.size);
-            let paragraph = body
-                .content
-                .resolve(crate::layout::Query::Exact(size.width))?;
-            let input = state.read(field.source)?;
-            let position = input.label_position();
-            let horizontal = body
-                .content
-                .scroll_for_caret(&paragraph, size.width, position);
-            let mut origin = field
-                .origin
-                .checked_add(body.origin())
-                .context("invalid text origin")?;
-            if let Some(scroll) = horizontal {
-                origin.x = origin.x - scroll.offset;
-            }
-            hits.insert(
-                owner,
-                TextHit {
+            let hit = (|| -> Result<TextHit> {
+                let body = instance.scene.body::<StyledBody<Text>>(field.label)?;
+                let size = body.content_size(field.size);
+                let paragraph = body
+                    .content
+                    .resolve(crate::layout::Query::Exact(size.width))?;
+                let input = state.read(field.source)?;
+                let position = input.label_position();
+                let horizontal = body
+                    .content
+                    .scroll_for_caret(&paragraph, size.width, position);
+                let mut origin = field
+                    .origin
+                    .checked_add(body.origin())
+                    .context("invalid text origin")?;
+                if let Some(scroll) = horizontal {
+                    origin.x = origin.x - scroll.offset;
+                }
+                Ok(TextHit {
                     paragraph,
                     origin,
                     start: input.preedit().is_none().then_some(position.start),
                     horizontal,
-                },
-            );
+                })
+            })();
+            match hit {
+                Ok(hit) => {
+                    hits.insert(owner, hit);
+                }
+                Err(error) => {
+                    log::warn!("preparing text geometry for element {owner:?}: {error:#}")
+                }
+            }
         }
         frame.text_hits = Some(Rc::new(hits));
         Ok(frame)

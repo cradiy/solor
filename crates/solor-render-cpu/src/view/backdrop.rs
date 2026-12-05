@@ -10,24 +10,20 @@ pub(super) fn reads_backdrop(draw: &Draw) -> bool {
     }
 }
 
-pub(super) fn footprint(
-    draw: &Draw,
-    scale: RasterScale,
-    canvas: Clip,
-) -> std::io::Result<Option<Clip>> {
+pub(super) fn footprint(draw: &Draw, scale: RasterScale, canvas: Clip) -> Option<Clip> {
     if !reads_backdrop(draw) {
-        return Ok(None);
+        return None;
     }
-    let output = super::device_bounds(draw, scale)?.intersect(canvas);
+    let output = super::device_bounds(draw, scale).ok()?.intersect(canvas);
     if output.empty() {
-        return Ok(None);
+        return None;
     }
     // A group's children sample only the isolated layer.
     let Draw::BackdropBlur { radius, .. } = draw else {
-        return Ok(Some(output));
+        return Some(output);
     };
     let halo = (f64::from(*radius) * scale.0).ceil() as i64;
-    Ok(Some(
+    Some(
         Clip {
             left: output.left.saturating_sub(halo),
             right: output.right.saturating_add(halo),
@@ -35,7 +31,7 @@ pub(super) fn footprint(
             bottom: output.bottom.saturating_add(halo),
         }
         .intersect(canvas),
-    ))
+    )
 }
 
 struct Kernel {

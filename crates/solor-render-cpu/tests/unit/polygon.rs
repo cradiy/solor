@@ -124,7 +124,7 @@ fn winding_rule_selects_the_star_center_during_full_and_clipped_replay() -> anyh
             }
         );
         let mut part = Surface::cleared(SIZE, scale, 255)?;
-        part.replay(frame.draws(), scale, crop, &mut Default::default())?;
+        part.replay(frame.draws(), scale, crop, &mut Default::default());
         for y in crop.top..crop.bottom {
             for x in crop.left..crop.right {
                 assert_eq!(

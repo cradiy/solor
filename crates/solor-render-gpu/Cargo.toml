@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 solor-media-core.workspace = true
 anyhow.workspace = true
+log.workspace = true
 solor = { workspace = true, features = ["shader", "glyph-raster", "svg-raster"] }
 naga.workspace = true
 wgpu.workspace = true

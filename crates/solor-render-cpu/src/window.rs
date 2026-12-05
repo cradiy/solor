@@ -57,33 +57,49 @@ impl ViewRenderer for CpuRenderer {
         // Take ownership before mutating pixels. On a raster error, retry from a clean image.
         let (surface, damage, index) = match self.retained.take() {
             Some(mut old) if old.logical == size && old.scale == scale => {
-                let damage = old.index.damage(&old.frame, &frame, scale, canvas)?;
-                for &area in damage.rects() {
-                    old.index.repair(
-                        &mut old.surface,
-                        frame.draws(),
-                        scale,
-                        area,
-                        self.clear_byte,
-                        &mut self.caches,
-                    )?;
+                let repaired = (|| -> std::io::Result<Damage> {
+                    let damage = old.index.damage(&old.frame, &frame, scale, canvas)?;
+                    for &area in damage.rects() {
+                        old.index.repair(
+                            &mut old.surface,
+                            frame.draws(),
+                            scale,
+                            area,
+                            self.clear_byte,
+                            &mut self.caches,
+                        )?;
+                    }
+                    Ok(damage)
+                })();
+                match repaired {
+                    Ok(damage) => (old.surface, damage, old.index),
+                    Err(error) => {
+                        log::warn!("repairing CPU frame: {error}");
+                        old.surface.reset(physical, scale, self.clear_byte)?;
+                        old.surface
+                            .replay(frame.draws(), scale, canvas, &mut self.caches);
+                        (
+                            old.surface,
+                            Damage::from_rect(canvas),
+                            RepairIndex::new(frame.draws(), scale, canvas),
+                        )
+                    }
                 }
-                (old.surface, damage, old.index)
             }
             Some(mut old) => {
                 old.surface.reset(physical, scale, self.clear_byte)?;
                 old.surface
-                    .replay(frame.draws(), scale, canvas, &mut self.caches)?;
+                    .replay(frame.draws(), scale, canvas, &mut self.caches);
                 (
                     old.surface,
                     Damage::from_rect(canvas),
-                    RepairIndex::new(frame.draws(), scale, canvas)?,
+                    RepairIndex::new(frame.draws(), scale, canvas),
                 )
             }
             None => (
                 Surface::raster_view(&frame, physical, scale, self.clear_byte, &mut self.caches)?,
                 Damage::from_rect(canvas),
-                RepairIndex::new(frame.draws(), scale, canvas)?,
+                RepairIndex::new(frame.draws(), scale, canvas),
             ),
         };
         let animate = frame.requests_animation_frame();

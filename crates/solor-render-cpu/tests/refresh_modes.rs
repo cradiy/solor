@@ -126,7 +126,7 @@ fn pixel(rgba: &[u8], x: usize, y: usize) -> &[u8] {
 }
 
 #[test]
-fn paint_dependencies_follow_successful_branches_and_retire_with_the_element() -> Result<()> {
+fn failed_paint_discards_its_draws_and_keeps_dependencies_for_recovery() -> Result<()> {
     struct History(Vec<u16>);
 
     let mut ui = Ui::new();
@@ -190,10 +190,15 @@ fn paint_dependencies_follow_successful_branches_and_retire_with_the_element() -
 
     ui.context().set(use_second, true)?;
     ui.flush()?;
-    assert!(ui.record_frame(view).is_err());
+    let frame = ui.record_frame(view)?;
+    assert_eq!(frame.draws().len(), 1);
+    assert!(matches!(&frame.draws()[0], solor::Draw::Fill { size, .. } if size.width == px(14.)));
     ui.context()
         .update_in_place(second, |history| history.0.push(21))?;
-    assert!(!ui.has_pending_bindings());
+    ui.flush()?;
+    ready.clear();
+    ui.collect_repaints(view, &mut ready)?;
+    assert_eq!(ready, [children[1]]);
     ui.record_frame(view)?;
 
     ui.context().set(first, 15)?;

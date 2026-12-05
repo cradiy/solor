@@ -29,10 +29,7 @@ impl ImageFile {
     }
 
     fn reader(&self) -> Result<ImageReader<BufReader<File>>> {
-        ensure!(self.path.is_absolute(), "expected an absolute image path");
-        let file = File::open(&self.path)?;
-        let meta = file.metadata()?;
-        ensure!(meta.is_file(), "expected a regular image file");
+        let (file, meta) = crate::assets::open_image_file(&self.path)?;
         ensure!(meta.len() <= ENCODED_LIMIT, "encoded image exceeds 64 MiB");
         let mut reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
         let mut limits = image::Limits::default();
@@ -42,8 +39,12 @@ impl ImageFile {
     }
 
     pub(crate) fn info(&self) -> Result<(DeviceSize, bool)> {
-        self.probe()
-            .with_context(|| format!("reading image dimensions from {}", self.path.display()))
+        let probe = || {
+            let (size, may_animate) = self.probe()?;
+            ensure!(size.width > 0 && size.height > 0, "empty image dimensions");
+            Ok((size, may_animate))
+        };
+        probe().with_context(|| format!("reading image dimensions from {}", self.path.display()))
     }
 
     fn probe(&self) -> Result<(DeviceSize, bool)> {

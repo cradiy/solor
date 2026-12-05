@@ -193,7 +193,7 @@ impl Surface {
         caches: &mut ViewCaches,
     ) -> Result<Self> {
         let mut surface = Self::cleared(size, scale, clear_byte)?;
-        surface.replay(frame.draws(), scale, Clip::canvas(size), caches)?;
+        surface.replay(frame.draws(), scale, Clip::canvas(size), caches);
         Ok(surface)
     }
 
@@ -203,7 +203,7 @@ impl Surface {
         scale: RasterScale,
         clip: Clip,
         caches: &mut ViewCaches,
-    ) -> Result<()> {
+    ) {
         self.replay_commands(draws, scale, clip, &mut caches.replay())
     }
 
@@ -213,17 +213,31 @@ impl Surface {
         scale: RasterScale,
         clip: Clip,
         replay: &mut Replay<'_>,
-    ) -> Result<()> {
+    ) {
         for draw in draws {
-            let visible = device_bounds(draw, scale)?;
-            let bounds = visible.intersect(clip);
-            if bounds.empty() {
-                continue;
+            if let Err(error) = self.replay_draw(draw, scale, clip, replay) {
+                log::warn!("rasterizing CPU draw: {error}");
             }
-            let edges = draw
-                .content_clip()
-                .and_then(|clip| clip.rounded.as_deref())
-                .map(|corners| SavedEdges::capture(self, bounds, scale, corners));
+        }
+    }
+
+    fn replay_draw(
+        &mut self,
+        draw: &Draw,
+        scale: RasterScale,
+        clip: Clip,
+        replay: &mut Replay<'_>,
+    ) -> Result<()> {
+        let visible = device_bounds(draw, scale)?;
+        let bounds = visible.intersect(clip);
+        if bounds.empty() {
+            return Ok(());
+        }
+        let edges = draw
+            .content_clip()
+            .and_then(|clip| clip.rounded.as_deref())
+            .map(|corners| SavedEdges::capture(self, bounds, scale, corners));
+        let result = (|| -> Result<()> {
             match draw {
                 Draw::Group {
                     alpha,
@@ -252,9 +266,11 @@ impl Surface {
                     ))]
                     if crate::underlay::is_cutout(fill) {
                         self.clear_region(bounds, [0; 4]);
-                        continue;
+                        return Ok(());
                     }
-                    let fill = replay.images.resolve(fill).map_err(Error::other)?;
+                    let Some(fill) = replay.images.resolve_for_paint(fill) else {
+                        return Ok(());
+                    };
                     #[cfg(feature = "shader")]
                     if let Fill::Shader(shader) = &*fill {
                         // Consume large shader images in bands so only one temporary is live.
@@ -276,10 +292,7 @@ impl Surface {
                                 };
                                 self.fill_box(*origin, *size, &fill, *corner_radii, scale, band)?;
                             }
-                            if let Some(edges) = edges {
-                                edges.apply(self);
-                            }
-                            continue;
+                            return Ok(());
                         }
                     }
                     self.fill_box(*origin, *size, &fill, *corner_radii, scale, bounds)?;
@@ -335,7 +348,9 @@ impl Surface {
                     rule,
                     ..
                 } => {
-                    let fill = replay.images.resolve(fill).map_err(Error::other)?;
+                    let Some(fill) = replay.images.resolve_for_paint(fill) else {
+                        return Ok(());
+                    };
                     self.fill_polygon(*origin, contours, &fill, *rule, scale, bounds)?;
                 }
                 Draw::Polyline {
@@ -393,11 +408,12 @@ impl Surface {
                     raster.draw(self, *origin, *allocated, paragraph, color, bounds)?;
                 }
             }
-            if let Some(edges) = edges {
-                edges.apply(self);
-            }
+            Ok(())
+        })();
+        if let Some(edges) = edges {
+            edges.apply(self);
         }
-        Ok(())
+        result
     }
 
     fn composite_group(
@@ -436,12 +452,19 @@ impl Surface {
                 backdrop.extend_from_slice(row);
                 row.fill(0);
             }
-            self.replay_commands(draws, scale, band, replay)?;
+            self.replay_commands(draws, scale, band, replay);
             for (y, saved) in (band.top..band.bottom).zip(backdrop.chunks_exact(width * 4)) {
                 let start = row_start(y);
                 let pixels = self.rgba[start..start + width * 4].as_chunks_mut::<4>().0;
-                if let Some((sample, strength)) = &mut sampler {
-                    map_colors(pixels, sample, *strength)?;
+                if let Some((sample, strength)) = &mut sampler
+                    && let Err(error) = map_colors(pixels, sample, *strength)
+                {
+                    for (y, saved) in (band.top..band.bottom).zip(backdrop.chunks_exact(width * 4))
+                    {
+                        let start = row_start(y);
+                        self.rgba[start..start + width * 4].copy_from_slice(saved);
+                    }
+                    return Err(error);
                 }
                 for (pixel, &background) in pixels.iter_mut().zip(saved.as_chunks::<4>().0) {
                     if alpha == 255 && pixel[3] == 255 {
@@ -624,25 +647,26 @@ fn clip_to_content(
     bounds
 }
 
-fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Result<Clip> {
+fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
     let mut total: Option<Clip> = None;
     for draw in draws {
-        let bounds = device_bounds(draw, scale)?;
-        if !bounds.empty() {
+        if let Ok(bounds) = device_bounds(draw, scale)
+            && !bounds.empty()
+        {
             total = Some(total.map_or(bounds, |old| old.union(bounds)));
         }
     }
-    Ok(total.unwrap_or(Clip {
+    total.unwrap_or(Clip {
         left: 0,
         top: 0,
         right: 0,
         bottom: 0,
-    }))
+    })
 }
 
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
-        Draw::Group { draws, .. } => draw_bounds(draws, scale),
+        Draw::Group { draws, .. } => Ok(draw_bounds(draws, scale)),
         Draw::Polygon {
             origin, contours, ..
         } => crate::path::PathBounds::new(*origin, contours, scale)?.clip(0.0),

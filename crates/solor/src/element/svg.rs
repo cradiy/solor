@@ -1,7 +1,7 @@
 //! Retained vector artwork.
 use super::{
     AnyElement, Draw, IntoElement, PaintContext,
-    image::{ImageBody, ImageContent},
+    image::{ImageBody, ImageContent, load_image_for_view},
 };
 use crate::{
     Ink, RoundedClip, StyleRefinement, Styled,
@@ -11,7 +11,7 @@ use crate::{
     style::ObjectFit,
 };
 use anyhow::{Context as _, Result};
-use std::{path::PathBuf, rc::Rc};
+use std::{io::Read as _, path::PathBuf, rc::Rc};
 
 /// A parsed SVG document shared by elements and recorded frames.
 #[derive(Clone, Debug)]
@@ -21,12 +21,11 @@ impl SvgAsset {
     /// Reads and parses a self-contained SVG from a local file.
     pub fn from_path(path: impl AsRef<std::path::Path>) -> Result<Self> {
         let path = path.as_ref();
-        anyhow::ensure!(
-            path.is_absolute(),
-            "expected an absolute SVG path: {}",
-            path.display()
-        );
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let (mut file, _) = crate::assets::open_image_file(path)
+            .with_context(|| format!("opening SVG {}", path.display()))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .with_context(|| format!("reading SVG {}", path.display()))?;
         Self::from_bytes(&bytes).with_context(|| format!("parsing SVG from {}", path.display()))
     }
 
@@ -153,6 +152,8 @@ pub struct Svg {
 }
 
 /// Draws the asset's silhouette in the inherited foreground color.
+///
+/// An unavailable or invalid local file leaves its styled box empty.
 pub fn svg(asset: impl Into<SvgSource>) -> Svg {
     Svg {
         asset: asset.into(),
@@ -180,23 +181,22 @@ impl IntoElement for Svg {
         AnyElement::new(false, move |cx, (units, assets)| {
             let mut watch = None;
             let asset = match self.asset {
-                SvgSource::Asset(asset) => asset,
+                SvgSource::Asset(asset) => Some(asset),
                 SvgSource::Bound(signal) => {
                     watch = Some(super::content_watch(
                         signal,
                         crate::ContentUpdate::Svg(signal, self.preserve_colors),
                     ));
-                    cx.read(signal)?.clone()
+                    Some(cx.read(signal)?.clone())
                 }
-                SvgSource::Name(name) => assets.named.svg(&name)?,
-                SvgSource::Bytes(bytes) => SvgAsset::from_bytes(&bytes)?,
-                SvgSource::Path(path) => SvgAsset::from_path(path)?,
+                SvgSource::Name(name) => Some(assets.named.svg(&name)?),
+                SvgSource::Bytes(bytes) => load_image_for_view(SvgAsset::from_bytes(&bytes)),
+                SvgSource::Path(path) => load_image_for_view(SvgAsset::from_path(path)),
             };
-            let mut node = ImageBody::node(
-                ImageContent::Svg(asset, self.preserve_colors),
-                self.style,
-                units,
-            );
+            let content = asset.map_or(ImageContent::Empty, |asset| {
+                ImageContent::Svg(asset, self.preserve_colors)
+            });
+            let mut node = ImageBody::node(content, self.style, units);
             if let Some(watch) = watch {
                 node.watches.push(watch);
             }

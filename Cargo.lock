@@ -3232,6 +3232,7 @@ name = "solor-render-cpu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "log",
  "rayon",
  "solor",
  "solor-linux",
@@ -3247,6 +3248,7 @@ dependencies = [
  "bytemuck",
  "color",
  "js-sys",
+ "log",
  "naga",
  "pollster",
  "rustix",

@@ -239,7 +239,7 @@ impl MountedNode {
         state: &mut Runtime<()>,
         draws: &mut Vec<Draw>,
     ) -> Result<bool> {
-        if !self.frame_paint.is_fixed_draw() && instance.replay_commands(self.id, draws) {
+        if instance.replay_commands(self.id, draws) {
             return Ok(false);
         }
         self.record_at(offset, clips, instance, state, draws)
@@ -254,10 +254,30 @@ impl MountedNode {
         draws: &mut Vec<Draw>,
     ) -> Result<bool> {
         let start = draws.len();
-        let next_frame = self.paint(instance, state, Some((clips, offset)), draws)?;
-        translate_draws(&mut draws[start..], offset)?;
+        let painted = self
+            .paint(instance, state, Some((clips, offset)), draws)
+            .and_then(|next_frame| {
+                translate_draws(&mut draws[start..], offset)?;
+                Ok(next_frame)
+            });
+        // Reads made before a failure can invalidate the empty paint and let it recover.
+        let observed = if self.frame_paint.is_fixed_draw() {
+            Ok(())
+        } else {
+            instance.observe_paint(self.id, state)
+        };
+        let next_frame = match (painted, observed) {
+            (Ok(next_frame), Ok(())) => next_frame,
+            (Err(error), _) | (_, Err(error)) => {
+                draws.truncate(start);
+                let mut saved = instance.repaints.borrow_mut();
+                saved.forget_commands(self.id);
+                saved.commands.insert(self.id, Vec::new());
+                log::warn!("painting element {:?}: {error:#}", self.id);
+                return Ok(false);
+            }
+        };
         if !self.frame_paint.is_fixed_draw() {
-            instance.observe_paint(self.id, state)?;
             let mut saved = instance.repaints.borrow_mut();
             if next_frame {
                 saved.commands.remove(&self.id);
@@ -429,8 +449,9 @@ impl Ui {
         Ok(())
     }
 
-    /// Records the whole laid-out view. Repaint requests are acknowledged together
-    /// after successful recording. Input continues to use the last accepted frame.
+    /// Records the laid-out view, omitting commands from elements whose painting fails.
+    /// A content change or relayout can retry their paint. Input continues to use the
+    /// last accepted frame until this one is submitted.
     pub fn record_frame(&self, view: ViewId) -> Result<ViewFrame> {
         let instance = self.instance(view)?;
         #[cfg(any(feature = "gif", feature = "webp"))]
@@ -542,10 +563,15 @@ impl Ui {
         }
         groups.advance(usize::MAX, instance, &mut draws);
         let content_len = draws.len();
-        instance
-            .pointer
-            .tooltips
-            .paint(&pointer, instance, &self.engine, &mut draws)?;
+        if let Err(error) =
+            instance
+                .pointer
+                .tooltips
+                .paint(&pointer, instance, &self.engine, &mut draws)
+        {
+            draws.truncate(content_len);
+            log::warn!("painting tooltip: {error:#}");
+        }
         cache.previous_peak.set(Some(groups.peak.max(draws.len())));
         instance.repaints.borrow_mut().dirty.clear();
         Ok(ViewFrame {

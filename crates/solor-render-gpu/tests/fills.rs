@@ -191,13 +191,8 @@ fn draw_gpu_only_effect(
     let scale = RasterScale(1.);
     ui.layout(view, size.at_unit_scale())?;
     let frame = ui.record_frame(view)?;
-    let cpu = Surface::draw_view(&frame, size, scale)
-        .err()
-        .expect("requires GPU");
-    assert!(
-        cpu.to_string().contains("CPU renderer cannot execute"),
-        "{cpu}"
-    );
+    let cpu = Surface::draw_view(&frame, size, scale)?;
+    assert_eq!(cpu.rgba.as_slice(), &[255; 12]);
     assert_eq!(
         pixels(device, queue, renderer, &frame, size, scale)?,
         [255, 0, 0, 255, 255, 255, 0, 255, 255, 255, 255, 255]
@@ -1240,5 +1235,61 @@ fn compare_rounded_subtree(
             assert!(cpu.rgba.iter().zip(&gpu).all(|(c, g)| c.abs_diff(*g) <= 3));
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn unsupported_draws_and_failed_gpu_image_uploads_do_not_hide_other_draws() -> Result<()> {
+    use solor::{DisplayImage, ImageAsset, ImageFill, ImageSurface, image};
+    use std::sync::Arc;
+
+    struct Unreadable;
+
+    impl ImageSurface for Unreadable {
+        fn dimensions(&self) -> DeviceSize {
+            DeviceSize {
+                width: 1,
+                height: 1,
+            }
+        }
+
+        fn readback(&self) -> Result<&ImageAsset> {
+            anyhow::bail!("readback unavailable");
+        }
+    }
+
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|_| {
+        let unreadable = DisplayImage::Surface(Arc::new(Unreadable));
+        let unsupported = ImageAsset::from_rgba8(1, 1, vec![255; 4]).expect("one opaque pixel");
+        div()
+            .flex_row()
+            .child(
+                div()
+                    .size(px(8.))
+                    .border(px(2.))
+                    .border_fill(ImageFill::from(unsupported)),
+            )
+            .child(image(ImageFill::from(&unreadable)).size(px(8.)))
+            .child(div().size(px(8.)).bg(rgb(0x00ff00)))
+    }))?;
+    let size = DeviceSize {
+        width: 24,
+        height: 8,
+    };
+    let scale = RasterScale::ONE;
+    ui.layout(view, size.at_unit_scale())?;
+    let frame = ui.record_frame(view)?;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm)?;
+    let pixels = pixels(&device, &queue, &mut renderer, &frame, size, scale)?;
+    let row = &pixels.as_slice().as_chunks::<4>().0[..24];
+    assert_eq!(row[1], [255; 4]);
+    assert_eq!(row[12], [255; 4]);
+    assert_eq!(row[20], [0, 255, 0, 255]);
     Ok(())
 }
