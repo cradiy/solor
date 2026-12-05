@@ -5,10 +5,12 @@ use solor_io::{FileHandle, LocationHandle};
 
 mod file_export;
 mod logging;
+mod resources;
 mod sharing;
 
 pub use file_export::{export_file, pick_save_file};
 pub use logging::init_logging;
+pub use resources::{observe_memory_trim, observe_thermal_state, thermal_state};
 pub use sharing::{
     IncomingShares, ReceivedShare, ShareOptions, incoming_shares, open_file_with_system, share,
 };
@@ -34,9 +36,9 @@ pub mod android {
 mod system;
 
 pub use solor::platform::{
-    AppLifecycle, FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback,
-    PendingContentSize, Renderer, SurfaceRect, WindowBackground, WindowHandle, WindowOptions,
-    WindowState,
+    AppLifecycle, FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback, MemoryTrimLevel,
+    PendingContentSize, Renderer, SurfaceRect, ThermalState, WindowBackground, WindowHandle,
+    WindowOptions, WindowState,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};

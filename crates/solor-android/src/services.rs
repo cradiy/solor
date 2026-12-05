@@ -6,7 +6,7 @@ use jni::{
 };
 use solor::{
     clipboard::{ClipboardRead, PlatformClipboard},
-    platform::{AppLifecycle, WindowSubscription},
+    platform::{AppLifecycle, MemoryTrimLevel, ThermalState, WindowSubscription},
 };
 use std::{
     cell::RefCell,
@@ -50,6 +50,40 @@ pub fn observe_app_lifecycle(
     listener: impl FnMut(AppLifecycle) + 'static,
 ) -> Result<WindowSubscription> {
     Ok(current_window()?.lifecycle.observe(Box::new(listener)))
+}
+
+/// Receives Android's requests to free rebuildable memory on the UI thread.
+pub fn observe_memory_trim(
+    listener: impl FnMut(MemoryTrimLevel) + 'static,
+) -> Result<WindowSubscription> {
+    Ok(current_window()?
+        .resources
+        .observe_memory_trim(Box::new(listener)))
+}
+
+/// Reads the latest system thermal state reported to this Android Activity.
+pub fn thermal_state() -> Result<ThermalState> {
+    let window = current_window()?;
+    read_thermal_state(&window)
+}
+
+/// Receives subsequent changes in thermal state on the UI thread.
+pub fn observe_thermal_state(
+    listener: impl FnMut(ThermalState) + 'static,
+) -> Result<WindowSubscription> {
+    let window = current_window()?;
+    read_thermal_state(&window)?;
+    Ok(window.resources.observe_thermal(Box::new(listener)))
+}
+
+fn read_thermal_state(window: &WindowLife) -> Result<ThermalState> {
+    window.resources.thermal().ok_or_else(|| {
+        Error::new(
+            ErrorKind::Unsupported,
+            "Android thermal status requires an available thermal service on API 29 or newer",
+        )
+        .into()
+    })
 }
 
 /// Calls an Android API with the current Activity on the Solor UI thread.

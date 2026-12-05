@@ -268,6 +268,23 @@ path. Persist the directory handle to retain tree access when offered.
 Use `pick_directory_for_edit` for a read/write tree grant and to create
 directories and files or edit supported documents within the tree.
 
+#### Android memory and thermal events
+
+Use `solor_platform::observe_memory_trim()` to receive system requests
+to release rebuildable allocations. `UiHidden` is suitable for releasing
+resources used only by the on-screen UI, and `Background` for shrinking
+rebuildable caches. Android can deliver these requests while the Activity
+is stopped. The same request can arrive more than once.
+[Android memory levels](https://developer.android.com/reference/android/content/ComponentCallbacks2)
+
+Read the current thermal state with `thermal_state()` and use
+`observe_thermal_state()` for subsequent changes in severity. Both require
+Android API 29 or newer and an available thermal status service. Neither
+observer requires a Manifest permission.
+
+Both callbacks run on the UI thread. Keep the returned subscriptions or
+use `.bind_to(cx)` to keep them with the current component.
+
 #### App-owned Android code and resources
 
 The selected Cargo package can contain `android/kotlin/` and `android/res/`.

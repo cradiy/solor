@@ -16,6 +16,7 @@ mod incoming_share;
 mod media_notification;
 mod mouse;
 mod permissions;
+mod resource_state;
 mod services;
 #[cfg(feature = "sharing")]
 mod sharing;
@@ -59,7 +60,10 @@ pub use incoming_share::{IncomingShares, ReceivedShare, incoming_shares};
 #[cfg(feature = "system-controls")]
 pub use media_notification::MediaNotification;
 pub use permissions::{PermissionStatus, permission_status, request_permissions};
-pub use services::{app_lifecycle, observe_app_lifecycle, open_url, with_activity};
+pub use services::{
+    app_lifecycle, observe_app_lifecycle, observe_memory_trim, observe_thermal_state, open_url,
+    thermal_state, with_activity,
+};
 #[cfg(feature = "sharing")]
 pub use sharing::{open_file_with_system, share};
 pub use url_requests::{UrlRequests, open_url_requests};
@@ -122,6 +126,7 @@ struct WindowLife {
     open: Cell<bool>,
     state: PresentationState,
     lifecycle: LifecycleState,
+    resources: resource_state::ResourceState,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     wake: Arc<bridge::WakeHost>,
     #[cfg(feature = "sharing")]
@@ -140,6 +145,7 @@ impl WindowLife {
         }
         self.state.clear();
         self.lifecycle.clear();
+        self.resources.clear();
         #[cfg(feature = "sharing")]
         self.shares.close();
         self.urls.close();

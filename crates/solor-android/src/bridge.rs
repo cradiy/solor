@@ -283,6 +283,12 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             "(Z)V",
             app_foreground_changed as *mut c_void,
         ),
+        method("trimMemory", "(I)V", trim_memory as *mut c_void),
+        method(
+            "thermalStatusChanged",
+            "(I)V",
+            thermal_status_changed as *mut c_void,
+        ),
         method("hasNativeVideo", "()Z", has_native_video as *mut c_void),
         method("hasSharing", "()Z", has_sharing as *mut c_void),
         method(
@@ -398,6 +404,7 @@ extern "system" fn attach(
                         open: Cell::new(true),
                         state: Default::default(),
                         lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),
+                        resources: Default::default(),
                         close_guard: RefCell::default(),
                         #[cfg(feature = "sharing")]
                         shares: Default::default(),
@@ -431,6 +438,8 @@ extern "system" fn attach(
                 .z()?;
             life.state.set_reduced_motion(reduced);
             life.state.publish();
+            let thermal = env.call_method(&view, "thermalStatus", "()I", &[])?.i()?;
+            life.resources.update_thermal(thermal);
             #[cfg(feature = "audio")]
             super::audio::bind(env, &view)?;
             services::bind(&life);
@@ -480,6 +489,24 @@ extern "system" fn reduced_motion_changed(mut env: JNIEnv<'_>, _: JClass<'_>, re
                 session.life.state.set_reduced_motion(reduced != JNI_FALSE);
             }
         });
+        Ok(())
+    });
+}
+
+extern "system" fn trim_memory(mut env: JNIEnv<'_>, _: JClass<'_>, level: jint) {
+    call(&mut env, |_| {
+        if let Ok(life) = services::current_window() {
+            life.resources.trim_memory(level);
+        }
+        Ok(())
+    });
+}
+
+extern "system" fn thermal_status_changed(mut env: JNIEnv<'_>, _: JClass<'_>, status: jint) {
+    call(&mut env, |_| {
+        if let Ok(life) = services::current_window() {
+            life.resources.update_thermal(status);
+        }
         Ok(())
     });
 }

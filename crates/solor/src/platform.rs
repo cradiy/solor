@@ -78,6 +78,32 @@ pub enum AppLifecycle {
     Background,
 }
 
+/// A system request to release rebuildable allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryTrimLevel {
+    /// The application's UI is hidden. Release resources used only by the UI.
+    UiHidden,
+    /// The system may reclaim the background process. Reduce rebuildable caches.
+    Background,
+    /// The system reports memory pressure. Release unused allocations.
+    Moderate,
+    /// The system reports severe memory pressure. Release nonessential allocations promptly.
+    Critical,
+}
+
+/// The severity of the system's current thermal constraints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThermalState {
+    /// The system reports no thermal constraints.
+    Nominal,
+    /// The system reports light thermal constraints.
+    Fair,
+    /// The system reports moderate or severe thermal constraints.
+    Serious,
+    /// The system reports critical or higher thermal constraints.
+    Critical,
+}
+
 /// Host occlusion and avoidance measured from the window edges in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowInsets {
