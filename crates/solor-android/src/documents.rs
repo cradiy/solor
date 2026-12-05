@@ -252,17 +252,17 @@ impl Document {
         Self::from_resource(resource, false)
     }
 
-    fn from_resource(resource: JavaResource, dropped: bool) -> Result<FileHandle> {
+    fn from_resource(resource: JavaResource, reject_directories: bool) -> Result<FileHandle> {
         let (name, url, writable) =
             resource.call("reading Android document details", |env, document| {
                 let url = get_string(env, document, "providerUrl")?
                     .context("missing Android document URI")?;
                 let snapshot = document_metadata(env, document)?;
-                if dropped {
+                if reject_directories {
                     ensure!(
                         get_string(env, &snapshot, "getMimeType")?.as_deref()
                             != Some("vnd.android.document/directory"),
-                        "a dropped Android directory is not a file"
+                        "the Android document is a directory"
                     );
                 }
                 let name = get_string(env, &snapshot, "getName")?
@@ -537,11 +537,12 @@ fn retain_documents(
         .collect()
 }
 
-pub(super) fn dropped_files(
+pub(super) fn transferred_files(
     env: &mut JNIEnv<'_>,
     documents: &JObjectArray<'_>,
+    operation: &'static str,
 ) -> Result<LocalBoxFuture<'static, Result<Vec<FileHandle>>>> {
-    let documents = scoped_jni(env, "receiving Android file drop", |env| {
+    let documents = scoped_jni(env, operation, |env| {
         let count = env.get_array_length(documents)?;
         retain_documents(env, documents, count)
     })?;
@@ -551,7 +552,7 @@ pub(super) fn dropped_files(
             .filter_map(|document| match Document::from_resource(document, true) {
                 Ok(file) => Some(file),
                 Err(error) => {
-                    log::warn!("Unable to read dropped document details: {error:#}");
+                    log::warn!("{operation}: {error:#}");
                     None
                 }
             })

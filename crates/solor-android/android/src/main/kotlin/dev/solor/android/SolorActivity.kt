@@ -53,6 +53,8 @@ internal object Bridge {
     @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, suspended: Boolean, error: String?)
     @JvmStatic external fun videoFrame(id: Long, width: Int, height: Int, position: Long, live: Boolean, pixels: ByteArray?)
     @JvmStatic external fun hasNativeVideo(): Boolean
+    @JvmStatic external fun hasSharing(): Boolean
+    @JvmStatic external fun receiveShare(text: String?, mimeType: String?, files: Array<AndroidDocument>)
     @JvmStatic external fun audioMetadata(id: Long, title: String?, artist: String?, album: String?, cover: ByteArray?)
     @JvmStatic external fun mediaNotificationCommand(id: Long, action: Int, position: Long, rate: Float)
     @JvmStatic external fun windowInsetsChanged(density: Float, insets: IntArray)
@@ -95,6 +97,7 @@ open class SolorActivity : Activity() {
         private set
     private lateinit var mediaNotificationHost: MediaNotificationHost
     private var videoLayers: VideoLayers? = null
+    private val pendingShares = ArrayDeque<IncomingShare>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -123,8 +126,24 @@ open class SolorActivity : Activity() {
                 insets
             }
         }
+        if (state == null) receiveShare(intent)
         setContentView(container)
         view.requestFocus()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receiveShare(intent)
+    }
+
+    private fun receiveShare(intent: Intent?) {
+        if (intent == null || !Bridge.hasSharing()) return
+        val share = IncomingShare.read(intent, contentResolver) ?: return
+        if (view.hasSession) share.deliver() else pendingShares.addLast(share)
+    }
+
+    internal fun deliverPendingShares() {
+        while (pendingShares.isNotEmpty()) pendingShares.removeFirst().deliver()
     }
 
     override fun onStart() {
@@ -572,6 +591,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         insetsDirty = false
         Bridge.attach(this, holder.surface, width, height, resources.displayMetrics.density, latestInsets)
         hasSession = true
+        activity.deliverPendingShares()
         attached = true
         focusChanged()
         wake()

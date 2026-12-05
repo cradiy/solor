@@ -279,6 +279,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         method("destroy", "()V", destroy as *mut c_void),
         method("active", "(Z)V", active as *mut c_void),
         method("hasNativeVideo", "()Z", has_native_video as *mut c_void),
+        method("hasSharing", "()Z", has_sharing as *mut c_void),
         method(
             "reducedMotionChanged",
             "(Z)V",
@@ -322,6 +323,8 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     methods.extend(super::audio::methods());
     #[cfg(feature = "system-controls")]
     methods.push(super::media_notification::command_method());
+    #[cfg(feature = "sharing")]
+    methods.push(super::incoming_share::receive_method());
     env.register_native_methods("dev/solor/android/Bridge", &methods)
         .context("registering the Solor Android host")?;
     ENTRY
@@ -331,6 +334,10 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
 
 extern "system" fn has_native_video(_: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
     cfg!(feature = "video").into()
+}
+
+extern "system" fn has_sharing(_: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
+    cfg!(feature = "sharing").into()
 }
 
 pub(super) fn method(name: &str, sig: &str, fn_ptr: *mut c_void) -> NativeMethod {
@@ -380,6 +387,8 @@ extern "system" fn attach(
                         open: Cell::new(true),
                         state: Default::default(),
                         close_guard: RefCell::default(),
+                        #[cfg(feature = "sharing")]
+                        shares: Default::default(),
                         wake: Arc::new(WakeHost {
                             vm: env.get_java_vm()?,
                             view: env.new_global_ref(&view)?,

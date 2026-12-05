@@ -9,6 +9,8 @@ mod documents;
 mod file_drop;
 mod ime;
 mod ime_edit;
+#[cfg(feature = "sharing")]
+mod incoming_share;
 #[cfg(feature = "system-controls")]
 mod media_notification;
 mod mouse;
@@ -50,6 +52,8 @@ pub use audio::SystemAudioBackend;
 pub use audio::SystemVideoBackend;
 pub use bridge::{initialize, jni};
 pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_file};
+#[cfg(feature = "sharing")]
+pub use incoming_share::{IncomingShares, ReceivedShare, incoming_shares};
 #[cfg(feature = "system-controls")]
 pub use media_notification::MediaNotification;
 pub use permissions::{PermissionStatus, permission_status, request_permissions};
@@ -116,6 +120,8 @@ struct WindowLife {
     state: PresentationState,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     wake: Arc<bridge::WakeHost>,
+    #[cfg(feature = "sharing")]
+    shares: incoming_share::ShareQueue,
 }
 
 impl WindowLife {
@@ -128,6 +134,8 @@ impl WindowLife {
             return false;
         }
         self.state.clear();
+        #[cfg(feature = "sharing")]
+        self.shares.close();
         true
     }
 }

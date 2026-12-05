@@ -115,7 +115,7 @@ pub(super) extern "system" fn drop_files(
                 return Ok(JNI_FALSE);
             };
             // Capture the recipient at release while provider I/O runs on a worker.
-            let files = documents::dropped_files(env, &files)?;
+            let files = documents::transferred_files(env, &files, "receiving Android file drop")?;
             session
                 .file_drop
                 .pending

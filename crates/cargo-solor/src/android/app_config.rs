@@ -19,6 +19,7 @@ pub(super) struct AppConfig {
     pub(super) gradle: Option<GradleProject>,
     icon: Option<Icon>,
     permissions: BTreeMap<String, Option<i32>>,
+    share_mime_types: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -48,6 +49,7 @@ impl AppConfig {
             gradle: None,
             icon: None,
             permissions: BTreeMap::new(),
+            share_mime_types: BTreeSet::new(),
         };
         let fields = package
             .metadata
@@ -142,6 +144,21 @@ impl AppConfig {
                         );
                     }
                 }
+                "share-mime-types" => {
+                    let types = value
+                        .as_array()
+                        .context("Android share-mime-types must be an array")?;
+                    for mime in types {
+                        let mime = mime
+                            .as_str()
+                            .context("Android share-mime-types requires MIME type strings")?;
+                        ensure!(
+                            share_mime_type(mime),
+                            "invalid Android share MIME type {mime:?}"
+                        );
+                        app.share_mime_types.insert(mime.to_ascii_lowercase());
+                    }
+                }
                 "gradle" => {
                     let fields = value
                         .as_object()
@@ -184,6 +201,10 @@ impl AppConfig {
                     && app.permissions.is_empty()),
             "declare the application ID, icons and permissions in the app-owned Gradle project"
         );
+        ensure!(
+            app.gradle.is_none() || app.share_mime_types.is_empty(),
+            "declare incoming share intent filters in the app-owned Gradle project's AndroidManifest.xml"
+        );
         if app.gradle.is_none() && app.application_id.is_none() {
             app.application_id = crate::configured_application_id(package)?.map(str::to_owned);
         }
@@ -192,6 +213,14 @@ impl AppConfig {
 
     pub(super) fn activity(&self) -> &str {
         self.activity.as_deref().unwrap_or(DEFAULT_ACTIVITY)
+    }
+
+    pub(super) fn validate_features(&self, features: &BTreeSet<String>) -> Result<()> {
+        ensure!(
+            self.share_mime_types.is_empty() || features.contains("sharing"),
+            "Android share-mime-types requires the sharing Cargo feature on solor-platform or solor-android"
+        );
+        Ok(())
     }
 
     pub(super) fn configure(
@@ -223,7 +252,10 @@ impl AppConfig {
             Some(Icon::Resource(resource)) => Some(resource.as_str()),
             None => None,
         };
-        if icon.is_some() || !self.permissions.is_empty() || *features != FeatureManifest::default()
+        if icon.is_some()
+            || !self.permissions.is_empty()
+            || !self.share_mime_types.is_empty()
+            || *features != FeatureManifest::default()
         {
             fs::create_dir_all(&generated)?;
             let overlay = generated.join("AndroidManifest.xml");
@@ -256,7 +288,8 @@ impl AppConfig {
         }
         let components = !features.receivers.is_empty()
             || !features.services.is_empty()
-            || !features.providers.is_empty();
+            || !features.providers.is_empty()
+            || !self.share_mime_types.is_empty();
         if icon.is_some() || components {
             xml.push_str("    <application");
             if let Some(icon) = icon {
@@ -270,6 +303,20 @@ impl AppConfig {
                 xml.push_str(" />\n");
             } else {
                 xml.push_str(">\n");
+                if !self.share_mime_types.is_empty() {
+                    xml.push_str(concat!(
+                        "        <activity android:name=\"${solorActivity}\">\n",
+                        "            <intent-filter>\n",
+                        "                <action android:name=\"android.intent.action.SEND\" />\n",
+                        "                <action android:name=\"android.intent.action.SEND_MULTIPLE\" />\n",
+                        "                <category android:name=\"android.intent.category.DEFAULT\" />\n",
+                    ));
+                    for mime in &self.share_mime_types {
+                        let mime = mime.replace('&', "&amp;");
+                        writeln!(xml, "                <data android:mimeType=\"{mime}\" />")?;
+                    }
+                    xml.push_str("            </intent-filter>\n        </activity>\n");
+                }
                 for name in &features.receivers {
                     writeln!(
                         xml,
@@ -294,6 +341,19 @@ impl AppConfig {
         xml.push_str("</manifest>\n");
         Ok(xml)
     }
+}
+
+fn share_mime_type(mime: &str) -> bool {
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || b"!#$%&'+-.^_`|~".contains(&ch))
+    };
+    mime == "*/*"
+        || mime
+            .split_once('/')
+            .is_some_and(|(kind, subtype)| token(kind) && (subtype == "*" || token(subtype)))
 }
 
 impl FeatureManifest {

@@ -475,6 +475,39 @@ inside its manifest's `application` element:
     android:grantUriPermissions="true" />
 ```
 
+To receive shares, opt into the MIME types your application handles in its
+`Cargo.toml`:
+
+```toml
+[package.metadata.solor.android]
+share-mime-types = ["text/plain", "image/*"]
+```
+
+The `sharing` Cargo feature is required. Solor adds `SEND` and
+`SEND_MULTIPLE` filters to the selected Activity for these types. With an
+app-owned Gradle project, add the corresponding filters to your own
+`AndroidManifest.xml`. An Activity that extends `SolorActivity` should call
+`super.onNewIntent(intent)` when overriding `onNewIntent`.
+
+Open `incoming_shares()` from a UI task that lives as long as the window.
+The reader receives shares in order, including the share that launched the
+Activity. `mime_type` is a hint supplied by the sender. Files use read-only
+`FileHandle`s backed by Android URI grants. Copy the file into an
+app-owned directory to keep it after the grant expires.
+
+```rust,ignore
+cx.spawn(|_| async move {
+    let mut shares = solor_platform::incoming_shares()?;
+    while let Some(share) = shares.next().await {
+        match share {
+            Ok(share) => import_share(share).await?,
+            Err(error) => log::warn!("Unable to receive share: {error:#}"),
+        }
+    }
+    Ok(())
+});
+```
+
 ## Logging
 
 Call `solor_platform::init_logging` before starting the UI to choose a log

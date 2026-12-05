@@ -216,6 +216,7 @@ pub(super) fn build(
                 host: &host_package.id,
             },
         )?;
+        app_config.validate_features(&features)?;
         let abi_manifest = FeatureManifest::read(&host_package, &features)?;
         let configured = feature_manifest.get_or_insert_with(|| abi_manifest.clone());
         ensure!(

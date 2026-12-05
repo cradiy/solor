@@ -69,6 +69,87 @@ permissions = [
 }
 
 #[test]
+fn generates_share_filters_only_for_declared_mime_types() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let config = AppConfig::read(&package(
+        root,
+        r#"
+[package.metadata.solor.android]
+activity = "com.example.app.MainActivity"
+share-mime-types = ["TEXT/PLAIN", "text/plain", "image/*", "application/vnd.example+json"]
+"#,
+    ))
+    .unwrap();
+    assert!(config.validate_features(&BTreeSet::new()).is_err());
+    config
+        .validate_features(&BTreeSet::from(["sharing".into()]))
+        .unwrap();
+
+    let project = root.join("target/gradle");
+    let mut command = Command::new("gradle");
+    config
+        .configure(&project, &FeatureManifest::default(), &mut command)
+        .unwrap();
+    assert!(
+        command
+            .get_args()
+            .any(|arg| arg == "-PsolorActivity=com.example.app.MainActivity")
+    );
+    let xml = fs::read_to_string(project.join("solor-app/AndroidManifest.xml")).unwrap();
+    assert!(xml.contains("<activity android:name=\"${solorActivity}\">"));
+    assert!(xml.contains("android.intent.action.SEND\""));
+    assert!(xml.contains("android.intent.action.SEND_MULTIPLE\""));
+    assert!(xml.contains("android.intent.category.DEFAULT"));
+    assert_eq!(xml.matches("android:mimeType=\"text/plain\"").count(), 1);
+    assert!(xml.contains("android:mimeType=\"image/*\""));
+    assert!(xml.contains("android:mimeType=\"application/vnd.example+json\""));
+
+    let config = AppConfig::read(&package(root, "")).unwrap();
+    assert!(
+        !config
+            .manifest_overlay(None, &FeatureManifest::default())
+            .unwrap()
+            .contains("intent-filter")
+    );
+}
+
+#[test]
+fn rejects_invalid_incoming_share_declarations() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for mime in [
+        "text",
+        "*/plain",
+        "text/plain; charset=utf-8",
+        "image/",
+        "text/<plain>",
+    ] {
+        let package = package(
+            root,
+            &format!("[package.metadata.solor.android]\nshare-mime-types = [{mime:?}]\n"),
+        );
+        assert!(AppConfig::read(&package).is_err(), "accepted {mime:?}");
+    }
+    let package = package(
+        root,
+        r#"
+[package.metadata.solor.android]
+share-mime-types = ["*/*"]
+[package.metadata.solor.android.gradle]
+project = "android"
+"#,
+    );
+    assert!(
+        AppConfig::read(&package)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("AndroidManifest.xml")
+    );
+}
+
+#[test]
 fn managed_builds_require_a_configured_application_id_and_allow_an_override() {
     use crate::AndroidAppOptions;
 
