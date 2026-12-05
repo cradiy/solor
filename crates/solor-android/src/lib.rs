@@ -46,7 +46,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use window_state::PresentationState;
+use window_state::{LifecycleState, PresentationState};
 
 #[cfg(feature = "audio")]
 pub use audio::SystemAudioBackend;
@@ -59,7 +59,7 @@ pub use incoming_share::{IncomingShares, ReceivedShare, incoming_shares};
 #[cfg(feature = "system-controls")]
 pub use media_notification::MediaNotification;
 pub use permissions::{PermissionStatus, permission_status, request_permissions};
-pub use services::{open_url, with_activity};
+pub use services::{app_lifecycle, observe_app_lifecycle, open_url, with_activity};
 #[cfg(feature = "sharing")]
 pub use sharing::{open_file_with_system, share};
 pub use url_requests::{UrlRequests, open_url_requests};
@@ -121,6 +121,7 @@ impl Session {
 struct WindowLife {
     open: Cell<bool>,
     state: PresentationState,
+    lifecycle: LifecycleState,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     wake: Arc<bridge::WakeHost>,
     #[cfg(feature = "sharing")]
@@ -138,6 +139,7 @@ impl WindowLife {
             return false;
         }
         self.state.clear();
+        self.lifecycle.clear();
         #[cfg(feature = "sharing")]
         self.shares.close();
         self.urls.close();

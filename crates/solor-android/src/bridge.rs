@@ -14,8 +14,8 @@ use solor::{
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Origin,
     platform::{
-        HapticFeedback, ScreenOrientation, SystemBarAppearance, SystemBarStyle, WindowEvent,
-        WindowHandler, WindowInsets,
+        AppLifecycle, HapticFeedback, ScreenOrientation, SystemBarAppearance, SystemBarStyle,
+        WindowEvent, WindowHandler, WindowInsets,
     },
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     raster::RasterScale,
@@ -272,12 +272,17 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     let mut methods = Vec::from([
         method(
             "attach",
-            "(Ldev/solor/android/SolorView;Landroid/view/Surface;IIF[I)V",
+            "(Ldev/solor/android/SolorView;Landroid/view/Surface;IIF[IZ)V",
             attach as *mut c_void,
         ),
         method("detachSurface", "()V", detach_surface as *mut c_void),
         method("destroy", "()V", destroy as *mut c_void),
         method("active", "(Z)V", active as *mut c_void),
+        method(
+            "appForegroundChanged",
+            "(Z)V",
+            app_foreground_changed as *mut c_void,
+        ),
         method("hasNativeVideo", "()Z", has_native_video as *mut c_void),
         method("hasSharing", "()Z", has_sharing as *mut c_void),
         method(
@@ -377,6 +382,7 @@ extern "system" fn attach(
     height: jint,
     density: jfloat,
     insets: JIntArray<'_>,
+    foreground: jboolean,
 ) {
     call(&mut env, |env| {
         let insets = (!insets.is_null())
@@ -391,6 +397,7 @@ extern "system" fn attach(
                     life: Rc::new(WindowLife {
                         open: Cell::new(true),
                         state: Default::default(),
+                        lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),
                         close_guard: RefCell::default(),
                         #[cfg(feature = "sharing")]
                         shares: Default::default(),
@@ -438,6 +445,29 @@ extern "system" fn attach(
                 result == ExitCode::SUCCESS && mounted,
                 "Solor Android entry did not mount a window"
             );
+        }
+        Ok(())
+    });
+}
+
+fn lifecycle_phase(foreground: jboolean) -> AppLifecycle {
+    if foreground == JNI_FALSE {
+        AppLifecycle::Background
+    } else {
+        AppLifecycle::Foreground
+    }
+}
+
+extern "system" fn app_foreground_changed(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    foreground: jboolean,
+) {
+    call(&mut env, |_| {
+        // Activity callbacks run even when the host has stopped scheduling frames.
+        // Keep session borrows out of listeners that call back into window services.
+        if let Ok(life) = services::current_window() {
+            life.lifecycle.update(lifecycle_phase(foreground));
         }
         Ok(())
     });

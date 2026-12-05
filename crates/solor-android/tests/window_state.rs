@@ -3,9 +3,57 @@
 #[path = "../src/window_state.rs"]
 mod window_state;
 
-use solor::{layout::Edges, px};
+use solor::{layout::Edges, platform::AppLifecycle, px};
 use std::{cell::RefCell, rc::Rc};
-use window_state::{PresentationState, from_android_insets};
+use window_state::{LifecycleState, PresentationState, from_android_insets};
+
+#[test]
+fn application_lifecycle_tracks_visibility_independently_of_window_activation() {
+    let lifecycle = Rc::new(LifecycleState::new(AppLifecycle::Foreground));
+    let presentation = PresentationState::default();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let values = seen.clone();
+    let current = Rc::downgrade(&lifecycle);
+    let subscription = lifecycle.observe(Box::new(move |phase| {
+        assert_eq!(current.upgrade().unwrap().get(), phase);
+        values.borrow_mut().push(phase);
+    }));
+
+    assert_eq!(lifecycle.get(), AppLifecycle::Foreground);
+    presentation.set_active(true);
+    presentation.publish();
+    presentation.set_active(false);
+    presentation.publish();
+    assert_eq!(lifecycle.get(), AppLifecycle::Foreground);
+    assert!(seen.borrow().is_empty());
+
+    lifecycle.update(AppLifecycle::Background);
+    lifecycle.update(AppLifecycle::Background);
+    lifecycle.update(AppLifecycle::Foreground);
+    assert_eq!(
+        *seen.borrow(),
+        [AppLifecycle::Background, AppLifecycle::Foreground]
+    );
+
+    drop(subscription);
+    lifecycle.update(AppLifecycle::Background);
+    assert_eq!(seen.borrow().len(), 2);
+}
+
+#[test]
+fn retirement_releases_application_lifecycle_callbacks() {
+    let lifecycle = LifecycleState::new(AppLifecycle::Foreground);
+    let captured = Rc::new(());
+    let lifetime = Rc::downgrade(&captured);
+    let _subscription = lifecycle.observe(Box::new(move |_| {
+        let _ = &captured;
+        panic!("a retired listener must not receive another event");
+    }));
+
+    lifecycle.clear();
+    assert!(lifetime.upgrade().is_none());
+    lifecycle.update(AppLifecycle::Background);
+}
 
 #[test]
 fn observes_confirmed_activation_once_per_event_loop_turn() {

@@ -1,9 +1,41 @@
 use solor::{
     layout::Edges,
-    platform::{WindowInsets, WindowListeners, WindowState, WindowSubscription},
+    platform::{AppLifecycle, WindowInsets, WindowListeners, WindowState, WindowSubscription},
     px,
 };
 use std::cell::Cell;
+
+pub(super) struct LifecycleState {
+    current: Cell<AppLifecycle>,
+    listeners: WindowListeners<AppLifecycle>,
+}
+
+impl LifecycleState {
+    pub(super) fn new(initial: AppLifecycle) -> Self {
+        Self {
+            current: Cell::new(initial),
+            listeners: WindowListeners::default(),
+        }
+    }
+
+    pub(super) fn get(&self) -> AppLifecycle {
+        self.current.get()
+    }
+
+    pub(super) fn update(&self, phase: AppLifecycle) {
+        if self.current.replace(phase) != phase {
+            self.listeners.notify(phase);
+        }
+    }
+
+    pub(super) fn observe(&self, listener: Box<dyn FnMut(AppLifecycle)>) -> WindowSubscription {
+        self.listeners.observe(listener)
+    }
+
+    pub(super) fn clear(&self) {
+        self.listeners.clear();
+    }
+}
 
 #[derive(Default)]
 pub(super) struct PresentationState {

@@ -8,8 +8,13 @@ type Listener<T> = RefCell<Box<dyn FnMut(T)>>;
 type ListenerList<T> = RefCell<Vec<Rc<Listener<T>>>>;
 
 /// Subscribers owned by a platform window and notified on its UI thread.
-#[derive(Default)]
 pub struct WindowListeners<T>(OnceCell<Rc<ListenerList<T>>>);
+
+impl<T> Default for WindowListeners<T> {
+    fn default() -> Self {
+        Self(OnceCell::new())
+    }
+}
 
 impl<T: Copy + 'static> WindowListeners<T> {
     /// Registers a listener and returns a subscription that unregisters on drop.

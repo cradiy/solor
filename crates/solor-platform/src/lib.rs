@@ -1,6 +1,6 @@
 //! Selects the window system and rendering backend for mounted Solor views.
 use anyhow::Result;
-use solor::{Assets, Render, Ui};
+use solor::{Assets, Render, Ui, platform::WindowSubscription};
 use solor_io::{FileHandle, LocationHandle};
 
 mod file_export;
@@ -34,8 +34,9 @@ pub mod android {
 mod system;
 
 pub use solor::platform::{
-    FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback, PendingContentSize, Renderer,
-    SurfaceRect, WindowBackground, WindowHandle, WindowOptions, WindowState,
+    AppLifecycle, FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback,
+    PendingContentSize, Renderer, SurfaceRect, WindowBackground, WindowHandle, WindowOptions,
+    WindowState,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
@@ -72,6 +73,39 @@ pub async fn register_font(
 /// the size of the canvas. WebGPU initialization completes asynchronously.
 pub fn run_window(options: WindowOptions<'_>, ui: Ui, root: impl Render) -> Result<()> {
     current_platform()?.run_window(options, ui, root)
+}
+
+/// Reads the application's current foreground or background state on the UI thread.
+///
+/// Android reports the state of the Solor Activity. Other hosts return an
+/// unsupported error.
+pub fn app_lifecycle() -> Result<AppLifecycle> {
+    #[cfg(target_os = "android")]
+    {
+        solor_android::app_lifecycle()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+}
+
+/// Receives subsequent application foreground and background transitions.
+///
+/// The callback runs on the UI thread, including when drawing has stopped.
+/// Keep the subscription for as long as the callback is needed.
+pub fn observe_app_lifecycle(
+    listener: impl FnMut(AppLifecycle) + 'static,
+) -> Result<WindowSubscription> {
+    #[cfg(target_os = "android")]
+    {
+        solor_android::observe_app_lifecycle(listener)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        drop(listener);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
 }
 
 /// Opens an absolute HTTP or HTTPS URL with the system handler on desktop and

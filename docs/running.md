@@ -133,6 +133,22 @@ window open. Windows without a guard use Android's system Back behavior.
 resumed, has a rendering surface, and holds window focus. Use `observe_state`
 to receive changes on the UI thread. Changes within one event-loop turn are
 coalesced.
+
+Read the current foreground state with `solor_platform::app_lifecycle()`.
+Use `observe_app_lifecycle()` to receive subsequent changes on the UI thread
+when the Activity starts or stops, even when it has no rendering surface.
+In Android multi-window, an Activity that stays visible remains in the
+foreground while another window has focus. The subscription ends when
+dropped or when the Solor window closes.
+
+```rust,ignore
+use solor_platform::{AppLifecycle, app_lifecycle, observe_app_lifecycle};
+
+let mut refresh = move |phase| set_refresh_enabled(phase == AppLifecycle::Foreground);
+refresh(app_lifecycle()?);
+observe_app_lifecycle(refresh)?.bind_to(cx);
+```
+
 On Android 11 and newer, `WindowHandle::set_fullscreen(true)` requests immersive
 fullscreen. Android hides the status and navigation bars and lets the user
 reveal them temporarily by swiping from an edge. Observe `WindowState::fullscreen`

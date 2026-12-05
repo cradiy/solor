@@ -4,7 +4,10 @@ use jni::{
     JNIEnv,
     objects::{JObject, JString, JValue},
 };
-use solor::clipboard::{ClipboardRead, PlatformClipboard};
+use solor::{
+    clipboard::{ClipboardRead, PlatformClipboard},
+    platform::{AppLifecycle, WindowSubscription},
+};
 use std::{
     cell::RefCell,
     future::ready,
@@ -35,6 +38,18 @@ fn find_window(window: Weak<WindowLife>) -> Result<Rc<WindowLife>> {
 
 pub(super) fn current_window() -> Result<Rc<WindowLife>> {
     find_window(WINDOW.with_borrow(Weak::clone))
+}
+
+/// Reads whether the current Solor Activity is in the foreground.
+pub fn app_lifecycle() -> Result<AppLifecycle> {
+    Ok(current_window()?.lifecycle.get())
+}
+
+/// Receives subsequent foreground and background transitions on the UI thread.
+pub fn observe_app_lifecycle(
+    listener: impl FnMut(AppLifecycle) + 'static,
+) -> Result<WindowSubscription> {
+    Ok(current_window()?.lifecycle.observe(Box::new(listener)))
 }
 
 /// Calls an Android API with the current Activity on the Solor UI thread.

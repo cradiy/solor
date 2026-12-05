@@ -45,10 +45,14 @@ import org.xmlpull.v1.XmlPullParser
 internal object Bridge {
     init { System.loadLibrary("solor_app") }
 
-    @JvmStatic external fun attach(view: SolorView, surface: Surface, width: Int, height: Int, density: Float, insets: IntArray?)
+    @JvmStatic external fun attach(
+        view: SolorView, surface: Surface, width: Int, height: Int, density: Float,
+        insets: IntArray?, foreground: Boolean,
+    )
     @JvmStatic external fun detachSurface()
     @JvmStatic external fun destroy()
     @JvmStatic external fun active(active: Boolean)
+    @JvmStatic external fun appForegroundChanged(foreground: Boolean)
     @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
     @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, suspended: Boolean, error: String?)
     @JvmStatic external fun videoFrame(id: Long, width: Int, height: Int, position: Long, live: Boolean, pixels: ByteArray?)
@@ -99,6 +103,8 @@ open class SolorActivity : Activity() {
     private lateinit var mediaNotificationHost: MediaNotificationHost
     private var videoLayers: VideoLayers? = null
     private val pendingOpenRequests = ArrayDeque<() -> Unit>()
+    internal var inForeground = false
+        private set
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -164,6 +170,7 @@ open class SolorActivity : Activity() {
     override fun onStart() {
         super.onStart()
         audioPlaybackHost.start()
+        setForeground(true)
     }
 
     override fun onResume() {
@@ -196,7 +203,13 @@ open class SolorActivity : Activity() {
 
     override fun onStop() {
         audioPlaybackHost.stop()
+        setForeground(false)
         super.onStop()
+    }
+
+    private fun setForeground(foreground: Boolean) {
+        inForeground = foreground
+        if (view.hasSession) Bridge.appForegroundChanged(foreground)
     }
 
     override fun onDestroy() {
@@ -604,7 +617,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (disposed || width <= 0 || height <= 0) return
         selectionHandles.dismissMagnifier()
         insetsDirty = false
-        Bridge.attach(this, holder.surface, width, height, resources.displayMetrics.density, latestInsets)
+        Bridge.attach(
+            this, holder.surface, width, height, resources.displayMetrics.density,
+            latestInsets, activity.inForeground,
+        )
         hasSession = true
         activity.deliverPendingOpenRequests()
         attached = true

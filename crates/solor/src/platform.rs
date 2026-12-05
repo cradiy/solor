@@ -69,6 +69,15 @@ pub struct WindowState {
     pub fullscreen: bool,
 }
 
+/// The application's foreground or background state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppLifecycle {
+    /// The application is in the foreground, including when it lacks input focus.
+    Foreground,
+    /// The application is in the background.
+    Background,
+}
+
 /// Host occlusion and avoidance measured from the window edges in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowInsets {
