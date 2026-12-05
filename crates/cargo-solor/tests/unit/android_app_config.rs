@@ -119,6 +119,9 @@ background-playback = ["android.permission.FOREGROUND_SERVICE", "android.permiss
 
 [package.metadata.solor.android.feature-services.background-playback]
 "dev.solor.android.MediaPlaybackService" = "mediaPlayback"
+
+[package.metadata.solor.android.feature-providers.sharing]
+"dev.solor.android.ShareFileProvider" = "solor.share"
 "#,
     );
     let app = AppConfig::read(&package(
@@ -131,7 +134,11 @@ permissions = ["android.permission.INTERNET"]
     ))
     .unwrap();
     let project = root.join("target/gradle");
-    let enabled = BTreeSet::from(["system-controls".into(), "background-playback".into()]);
+    let enabled = BTreeSet::from([
+        "system-controls".into(),
+        "background-playback".into(),
+        "sharing".into(),
+    ]);
     let features = FeatureManifest::read(&host, &enabled).unwrap();
     app.configure(&project, &features, &mut Command::new("gradle"))
         .unwrap();
@@ -148,6 +155,11 @@ permissions = ["android.permission.INTERNET"]
     ));
     assert!(xml.contains("android.permission.FOREGROUND_SERVICE\""));
     assert!(xml.contains("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK\""));
+    assert!(xml.contains(concat!(
+        "android:name=\"dev.solor.android.ShareFileProvider\" ",
+        "android:authorities=\"${applicationId}.solor.share\" ",
+        "android:exported=\"false\" android:grantUriPermissions=\"true\""
+    )));
 
     let features =
         FeatureManifest::read(&host, &BTreeSet::from(["system-controls".into()])).unwrap();
@@ -156,6 +168,7 @@ permissions = ["android.permission.INTERNET"]
     let xml = fs::read_to_string(overlay).unwrap();
     assert!(xml.contains("MediaNotificationReceiver"));
     assert!(!xml.contains("MediaPlaybackService"));
+    assert!(!xml.contains("<provider"));
     assert!(!xml.contains("android.permission.FOREGROUND_SERVICE"));
     assert!(xml.contains("android.permission.INTERNET"));
 }

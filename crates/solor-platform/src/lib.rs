@@ -5,9 +5,11 @@ use solor_io::{FileHandle, LocationHandle};
 
 mod file_export;
 mod logging;
+mod sharing;
 
 pub use file_export::{export_file, pick_save_file};
 pub use logging::init_logging;
+pub use sharing::{ShareOptions, open_file_with_system, share};
 #[cfg(target_os = "android")]
 #[doc(hidden)]
 pub use solor_android as __android;

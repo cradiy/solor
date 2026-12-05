@@ -435,6 +435,17 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         }
     }
 
+    @Suppress("unused") // Called from Rust.
+    fun prepareOutgoingFiles(sources: Array<String>): Array<OutgoingFile> =
+        Array(sources.size) { OutgoingFile.prepare(activity.applicationContext, sources[it]) }
+
+    @Suppress("unused") // Called from Rust.
+    fun openSharedFile(files: Array<OutgoingFile>): Boolean = activity.openSharedFile(files.single())
+
+    @Suppress("unused") // Called from Rust.
+    fun shareFiles(title: String?, text: String?, files: Array<OutgoingFile>): Boolean =
+        activity.shareFiles(title, text, files)
+
     fun systemFontFiles(): Array<String> {
         if (Build.VERSION.SDK_INT < 29) return emptyArray()
         return SystemFonts.getAvailableFonts()

@@ -14,6 +14,7 @@ audio = ["dep:solor-media-core", "solor-media-core/audio"]
 video = ["audio", "solor-media-core/video"]
 system-controls = ["dep:solor-media-core", "solor-media-core/controls"]
 background-playback = ["system-controls"]
+sharing = []
 
 [package.metadata.solor.android.feature-receivers]
 system-controls = ["dev.solor.android.MediaNotificationReceiver"]
@@ -23,6 +24,9 @@ background-playback = ["android.permission.FOREGROUND_SERVICE", "android.permiss
 
 [package.metadata.solor.android.feature-services.background-playback]
 "dev.solor.android.MediaPlaybackService" = "mediaPlayback"
+
+[package.metadata.solor.android.feature-providers.sharing]
+"dev.solor.android.ShareFileProvider" = "solor.share"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }

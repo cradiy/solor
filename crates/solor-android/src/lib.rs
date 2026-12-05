@@ -14,6 +14,8 @@ mod media_notification;
 mod mouse;
 mod permissions;
 mod services;
+#[cfg(feature = "sharing")]
+mod sharing;
 mod surface;
 #[cfg(feature = "video")]
 mod video_layers;
@@ -52,6 +54,8 @@ pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_fi
 pub use media_notification::MediaNotification;
 pub use permissions::{PermissionStatus, permission_status, request_permissions};
 pub use services::{open_url, with_activity};
+#[cfg(feature = "sharing")]
+pub use sharing::{open_file_with_system, share};
 
 /// Installs a Rust logger that writes to Android logcat with the `Solor` tag.
 pub fn init_logging(level: log::LevelFilter) -> Result<(), log::SetLoggerError> {

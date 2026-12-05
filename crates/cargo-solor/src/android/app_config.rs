@@ -25,6 +25,7 @@ pub(super) struct FeatureManifest {
     receivers: BTreeSet<String>,
     permissions: BTreeSet<String>,
     services: BTreeMap<String, String>,
+    providers: BTreeMap<String, String>,
 }
 
 enum Icon {
@@ -239,7 +240,9 @@ impl AppConfig {
             }
             xml.push_str(" />\n");
         }
-        let components = !features.receivers.is_empty() || !features.services.is_empty();
+        let components = !features.receivers.is_empty()
+            || !features.services.is_empty()
+            || !features.providers.is_empty();
         if icon.is_some() || components {
             xml.push_str("    <application");
             if let Some(icon) = icon {
@@ -263,6 +266,12 @@ impl AppConfig {
                     writeln!(
                         xml,
                         "        <service android:name=\"{name}\" android:exported=\"false\" android:foregroundServiceType=\"{service_type}\" />"
+                    )?;
+                }
+                for (name, authority) in &features.providers {
+                    writeln!(
+                        xml,
+                        "        <provider android:name=\"{name}\" android:authorities=\"${{applicationId}}.{authority}\" android:exported=\"false\" android:grantUriPermissions=\"true\" />"
                     )?;
                 }
                 xml.push_str("    </application>\n");
@@ -329,6 +338,38 @@ impl FeatureManifest {
                     ensure!(
                         previous.is_none_or(|previous| previous == service_type),
                         "conflicting declarations for Android service {name}"
+                    );
+                }
+            }
+        }
+        if let Some(table) = config.get("feature-providers") {
+            let table = table
+                .as_object()
+                .context("Android feature-providers must be a table")?;
+            for providers in features.iter().filter_map(|feature| table.get(feature)) {
+                for (name, authority) in providers
+                    .as_object()
+                    .context("Android feature provider declarations must be tables")?
+                {
+                    ensure!(
+                        qualified_name(name),
+                        "invalid Android provider name {name:?}"
+                    );
+                    let authority = authority
+                        .as_str()
+                        .filter(|suffix| qualified_name(suffix))
+                        .context("invalid Android provider authority suffix")?;
+                    ensure!(
+                        !manifest
+                            .providers
+                            .iter()
+                            .any(|(class, suffix)| class != name && suffix == authority),
+                        "duplicate Android provider authority suffix {authority}"
+                    );
+                    let previous = manifest.providers.insert(name.clone(), authority.into());
+                    ensure!(
+                        previous.is_none_or(|previous| previous == authority),
+                        "conflicting declarations for Android provider {name}"
                     );
                 }
             }

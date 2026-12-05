@@ -421,6 +421,41 @@ and `--key-alias`. Supply the keystore password through
 `SOLOR_ANDROID_KEY_PASSWORD`. APK signing requires SDK Build-Tools. App
 Bundle signing uses the selected JDK.
 
+#### Android system sharing
+
+Enable the `sharing` feature on `solor-platform` and call
+`share(ShareOptions)` or `open_file_with_system(&file)` from a UI task.
+`ShareOptions` accepts plain text or a URL, one or more files, and an
+optional share sheet title.
+
+```rust,ignore
+use solor_platform::{share, ShareOptions};
+
+share(ShareOptions {
+    text: Some("See the attached document".into()),
+    files: vec![file.clone()],
+    ..ShareOptions::default()
+}).await?;
+```
+
+Use Android document handles or files in `SystemLocation::AppData` or
+`SystemLocation::Cache`. Files are served in place with temporary read-only
+URI grants. Finish writing first and keep the files available while the
+receiving application uses them. Success reports that Android opened the share
+sheet or launched an installed handler.
+
+Solor-managed builds add the provider from the resolved Cargo feature.
+An app-owned Gradle project using the Solor host declares this provider
+inside its manifest's `application` element:
+
+```xml
+<provider
+    android:name="dev.solor.android.ShareFileProvider"
+    android:authorities="${applicationId}.solor.share"
+    android:exported="false"
+    android:grantUriPermissions="true" />
+```
+
 ## Logging
 
 Call `solor_platform::init_logging` before starting the UI to choose a log
