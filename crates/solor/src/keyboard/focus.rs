@@ -76,7 +76,7 @@ impl Context<'_> {
 impl Instance {
     pub(super) fn focus_target(&self, handle: FocusHandle) -> Option<crate::NodeId> {
         let id = *self.focus_targets.get(&handle)?;
-        self.bodies.get(&id)?.visible.then_some(id)
+        self.bodies.get(&id)?.can_focus().then_some(id)
     }
 
     pub(crate) fn apply_focus_request(

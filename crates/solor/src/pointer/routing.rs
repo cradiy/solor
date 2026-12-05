@@ -30,7 +30,7 @@ struct Press {
 #[derive(Default)]
 pub(crate) struct PointerRouter {
     fixed_size: bool,
-    pub(super) frame: Option<PointerFrame>,
+    pub(crate) frame: Option<PointerFrame>,
     pub(crate) scroll_offsets: HashMap<NodeId, crate::layout::Origin>,
     pub(super) scroll_pending: bool,
     pub(super) scroll_rows: RefCell<super::scroll_rows::ScrollRows>,
@@ -102,6 +102,12 @@ struct Delivery<'a> {
 }
 
 impl Instance {
+    fn is_pointer_active(&self, id: NodeId) -> bool {
+        self.bodies
+            .get(&id)
+            .is_some_and(|b| !b.disabled && !b.inert)
+    }
+
     fn hit_recipient(
         &self,
         position: crate::layout::Origin,
@@ -109,8 +115,8 @@ impl Instance {
     ) -> Option<NodeId> {
         let (leaf, recipients) = self.pointer.frame.as_ref()?.hit(position)?;
         let recipient = select(recipients)?;
-        // A retired frontmost hit blocks everything underneath, even if its ancestor survives.
-        (self.bodies.contains_key(&leaf) && self.bodies.contains_key(&recipient))
+        // A retired or inert frontmost hit blocks everything underneath, even if its ancestor survives.
+        (self.bodies.get(&leaf).is_some_and(|b| !b.inert) && self.bodies.contains_key(&recipient))
             .then_some(recipient)
     }
 }
@@ -202,15 +208,22 @@ impl Delivery<'_> {
         let Some(body) = self.instance.bodies.get(&leaf) else {
             return Ok(None);
         };
+        if body.inert {
+            return Ok(None);
+        }
         if button == PointerButton::Primary && body.visible {
-            // A live visible leaf retains its mounted ancestors, all of which are visible.
-            if let Some(owner) = recipients.focus {
+            let focus_target = recipients
+                .focus
+                .filter(|id| self.instance.bodies.get(id).is_some_and(|b| b.can_focus()));
+            if let Some(owner) = focus_target {
                 frame.place_caret(owner, sample.position, self.state)?;
             }
             self.instance
-                .set_focus(recipients.focus, false, self.state, self.engine, self.tasks);
+                .set_focus(focus_target, false, self.state, self.engine, self.tasks);
         }
-        Ok(recipients.pointer)
+        Ok(recipients
+            .pointer
+            .filter(|id| self.instance.is_pointer_active(*id)))
     }
 
     fn down(
@@ -231,7 +244,7 @@ impl Delivery<'_> {
             Some(owner) => Some(owner),
             None => self.press_target(sample, button)?,
         };
-        let Some(owner) = target else {
+        let Some(owner) = target.filter(|&id| self.instance.is_pointer_active(id)) else {
             return Ok(None);
         };
         let event = self.event(owner, sample, Some(button))?;
@@ -273,7 +286,11 @@ impl Delivery<'_> {
     }
 
     fn scroll(&mut self, sample: PointerSample, mut delta: ScrollDelta) -> Result<ScrollDelta> {
-        let Some(mut owner) = self.instance.hit_recipient(sample.position, |r| r.scroll) else {
+        let Some(mut owner) = self
+            .instance
+            .hit_recipient(sample.position, |r| r.scroll)
+            .filter(|id| self.instance.bodies.get(id).is_some_and(|b| !b.inert))
+        else {
             return Ok(delta);
         };
         let vertical_input = delta.x == crate::px(0.0);
@@ -325,7 +342,7 @@ impl Delivery<'_> {
                 press.eligible &= target == Some(press.owner);
             }
         }
-        let Some(target) = target else {
+        let Some(target) = target.filter(|&id| self.instance.is_pointer_active(id)) else {
             return Ok(());
         };
         let event = self.event(target, sample, None)?;
@@ -345,8 +362,9 @@ impl Delivery<'_> {
         let Some(press) = self.instance.pointer.release(sample.id, button) else {
             return Ok(None);
         };
-        let Some(target) =
-            capture.or_else(|| self.instance.hit_recipient(sample.position, |r| r.pointer))
+        let Some(target) = capture
+            .or_else(|| self.instance.hit_recipient(sample.position, |r| r.pointer))
+            .filter(|&id| self.instance.is_pointer_active(id))
         else {
             return Ok(None);
         };
@@ -719,11 +737,19 @@ impl Ui {
     /// recipients disappear from the accepted frame are canceled after the switch.
     pub fn accept_pointer_frame(&mut self, frame: PointerFrame) -> Result<()> {
         self.with_pointer_delivery(frame.view, |delivery| {
+            let bodies = &delivery.instance.bodies;
             let router = &mut delivery.instance.pointer;
             let canceled: Vec<_> = router
                 .presses
                 .iter()
-                .filter(|(_, presses)| presses.iter().any(|p| !frame.has_recipient(p.owner)))
+                .filter(|(_, presses)| {
+                    presses.iter().any(|p| {
+                        !frame.has_recipient(p.owner)
+                            || !bodies
+                                .get(&p.owner)
+                                .is_some_and(|b| b.visible && !b.disabled && !b.inert)
+                    })
+                })
                 .map(|(&id, _)| id)
                 .collect();
             let changed = router

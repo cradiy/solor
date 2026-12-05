@@ -960,6 +960,14 @@ pub(super) struct MountedNode {
     pub(super) frame_paint: FramePaint,
     pub(super) visible: bool,
     pub(super) local_visible: bool,
+    pub(super) local_disabled: bool,
+    pub(crate) disabled: bool,
+    pub(super) local_inert: bool,
+    pub(crate) inert: bool,
+    pub(super) focus_trap: bool,
+    pub(super) restore_focus: bool,
+    pub(super) saved_focus: Option<NodeId>,
+    pub(crate) semantics: Option<Box<crate::semantics::NodeSemantics>>,
     pub(super) focusable: bool,
     pub(super) auto_focus: bool,
     paint_mode: RefreshPolicy,
@@ -1101,12 +1109,25 @@ impl MountedNode {
         self.alpha() < 255 || self.gradient_map.is_some()
     }
 
+    pub(crate) fn can_focus(&self) -> bool {
+        self.visible && self.focusable && !self.disabled && !self.inert
+    }
+
+    pub(crate) fn is_active_focus_trap(&self) -> bool {
+        self.focus_trap && self.visible && !self.inert
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         id: NodeId,
         handlers: Option<Box<Handlers>>,
         focusable: bool,
         auto_focus: bool,
+        local_disabled: bool,
+        local_inert: bool,
+        focus_trap: bool,
+        restore_focus: bool,
+        semantics: Option<Box<crate::semantics::NodeSemantics>>,
         mounted: style_binding::PreparedStyle,
         fixed_label: bool,
         paint_mode: RefreshPolicy,
@@ -1152,6 +1173,14 @@ impl MountedNode {
             id,
             offset: 0,
             local_visible: mounted.visible,
+            local_disabled,
+            disabled: local_disabled,
+            local_inert,
+            inert: local_inert,
+            focus_trap,
+            restore_focus,
+            saved_focus: None,
+            semantics,
             focusable,
             auto_focus,
             visible: mounted.visible,
@@ -1403,6 +1432,29 @@ impl AnyElement {
             let mut node = make(cx, resources)?;
             if let Some(input) = node.handlers.as_deref().and_then(|h| h.text_input) {
                 cx.read(input.state)?;
+                node.watches.push(Box::new(move |cx, target, id, _, _| {
+                    let updates = Rc::clone(cx.semantic_updates);
+                    let view = ViewId(cx.scope);
+                    cx.state.observe(input.state.id(), target, move || {
+                        updates.borrow_mut().insert((view, id));
+                    })?;
+                    Ok(())
+                }));
+            }
+            if let Some(semantics) = node.semantics.as_deref() {
+                let semantic_sources = semantics.validate_and_sources(cx.state)?;
+                if !semantic_sources.is_empty() {
+                    node.watches.push(Box::new(move |cx, target, id, _, _| {
+                        for source in semantic_sources {
+                            let updates = Rc::clone(cx.semantic_updates);
+                            let view = ViewId(cx.scope);
+                            cx.state.observe(source, target, move || {
+                                updates.borrow_mut().insert((view, id));
+                            })?;
+                        }
+                        Ok(())
+                    }));
+                }
             }
             if let Some(source) = node.on_frame.as_ref().and_then(|handler| handler.enabled) {
                 node.watches.push(Box::new(move |cx, target, _, _, _| {
@@ -1411,6 +1463,64 @@ impl AnyElement {
                     Ok(())
                 }));
             }
+            let local_disabled = match node.disabled.take() {
+                Some(prop) => {
+                    let initial = prop.read(cx.state)?;
+                    if prop.is_signal() {
+                        node.watches.push(Box::new(move |cx, target, id, path, _| {
+                            let updates = Rc::clone(cx.disabled_updates);
+                            let view = ViewId(cx.scope);
+                            let path: Rc<[usize]> = path.into();
+                            prop.observe_value(cx.state, target, move |disabled| {
+                                updates
+                                    .borrow_mut()
+                                    .entry(view)
+                                    .or_default()
+                                    .insert(Rc::clone(&path), (id, disabled));
+                            })
+                        }));
+                    }
+                    initial
+                }
+                None => false,
+            };
+            let local_inert = match node.inert.take() {
+                Some(prop) => {
+                    let initial = prop.read(cx.state)?;
+                    if prop.is_signal() {
+                        node.watches.push(Box::new(move |cx, target, id, path, _| {
+                            let updates = Rc::clone(cx.inert_updates);
+                            let view = ViewId(cx.scope);
+                            let path: Rc<[usize]> = path.into();
+                            prop.observe_value(cx.state, target, move |inert| {
+                                updates
+                                    .borrow_mut()
+                                    .entry(view)
+                                    .or_default()
+                                    .insert(Rc::clone(&path), (id, inert));
+                            })
+                        }));
+                    }
+                    initial
+                }
+                None => false,
+            };
+            let focus_trap = match node.focus_trap.take() {
+                Some(prop) => {
+                    let initial = prop.read(cx.state)?;
+                    if prop.is_signal() {
+                        node.watches.push(Box::new(move |cx, target, id, _, _| {
+                            let updates = Rc::clone(cx.focus_trap_updates);
+                            let view = ViewId(cx.scope);
+                            prop.observe_value(cx.state, target, move |enabled| {
+                                updates.borrow_mut().insert((view, id), enabled);
+                            })
+                        }));
+                    }
+                    initial
+                }
+                None => false,
+            };
             let inherited = match &target {
                 Target::Root(_) => &InheritedText::default(),
                 Target::Child { inherited, .. } => inherited,
@@ -1451,6 +1561,11 @@ impl AnyElement {
                     node.handlers,
                     node.focusable,
                     node.auto_focus,
+                    local_disabled,
+                    local_inert,
+                    focus_trap,
+                    node.restore_focus,
+                    node.semantics,
                     mounted,
                     fixed_label,
                     node.paint_mode,
@@ -1568,6 +1683,11 @@ pub trait ParentElement: Sized {
 pub struct Node<E> {
     focusable: bool,
     auto_focus: bool,
+    disabled: Option<crate::style::Property<bool>>,
+    inert: Option<crate::style::Property<bool>>,
+    focus_trap: Option<crate::style::Property<bool>>,
+    restore_focus: bool,
+    pub(crate) semantics: Option<Box<crate::semantics::NodeSemantics>>,
     scroll_handle: Option<crate::ScrollHandle>,
     record: Option<Record>,
     on_frame: Option<FrameHandler>,
@@ -1588,6 +1708,11 @@ fn node<E>(body: E, record: Option<Record>) -> Node<E> {
     Node {
         focusable: false,
         auto_focus: false,
+        disabled: None,
+        inert: None,
+        focus_trap: None,
+        restore_focus: false,
+        semantics: None,
         scroll_handle: None,
         record,
         on_frame: None,
@@ -1629,6 +1754,30 @@ impl<E: Element> Node<E> {
     pub fn auto_focus(mut self) -> Self {
         self.auto_focus = true;
         self.focusable()
+    }
+
+    /// Disables pointer activation, keyboard focus, and semantic actions on this subtree.
+    pub fn disabled(mut self, disabled: impl Into<crate::style::Property<bool>>) -> Self {
+        self.disabled = Some(disabled.into());
+        self
+    }
+
+    /// Excludes this subtree from hit testing, focus, and semantics without hiding its visuals.
+    pub fn inert(mut self, inert: impl Into<crate::style::Property<bool>>) -> Self {
+        self.inert = Some(inert.into());
+        self
+    }
+
+    /// Traps sequential Tab navigation within this subtree while enabled, visible, and non-inert.
+    pub fn focus_trap(mut self, enabled: impl Into<crate::style::Property<bool>>) -> Self {
+        self.focus_trap = Some(enabled.into());
+        self
+    }
+
+    /// Captures prior focus when shown or mounted and restores it when hidden, inert, or removed.
+    pub fn restore_focus(mut self, enabled: bool) -> Self {
+        self.restore_focus = enabled;
+        self
     }
 
     /// Makes this element focusable and exposes its editing state to the host while focused.

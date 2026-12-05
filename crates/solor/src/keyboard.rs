@@ -73,6 +73,7 @@ impl KeyDownContext<'_> {
 impl_event_context!(KeyDownContext);
 
 pub(super) struct TabOrder {
+    root: NodeId,
     stops: Vec<NodeId>,
     dynamic_indices: Vec<(Property<i32>, i32)>,
     cursor: usize,
@@ -84,8 +85,8 @@ enum TabEntry {
 }
 
 impl TabOrder {
-    fn collect(instance: &Instance, state: &Runtime<()>) -> Result<Self> {
-        let mut pending = vec![(instance.scene.root(), 0)];
+    fn collect(instance: &Instance, state: &Runtime<()>, root: NodeId) -> Result<Self> {
+        let mut pending = vec![(root, 0)];
         let mut groups = vec![Vec::new()];
         let mut dynamic_indices = Vec::new();
         let mut read_index = |property: &Property<i32>| -> Result<i32> {
@@ -97,7 +98,7 @@ impl TabOrder {
         };
         while let Some((id, mut group)) = pending.pop() {
             let body = &instance.bodies[&id];
-            if !body.visible {
+            if !body.visible || body.inert || body.disabled {
                 continue;
             }
             let handlers = body.handlers.as_deref();
@@ -107,7 +108,7 @@ impl TabOrder {
                 groups.push(Vec::new());
                 group = child_group;
             }
-            if body.focusable {
+            if body.can_focus() {
                 let index = match handlers.and_then(|h| h.tab_index.as_ref()) {
                     Some(index) => read_index(index)?,
                     None => 0,
@@ -139,6 +140,7 @@ impl TabOrder {
             }
         }
         Ok(Self {
+            root,
             stops,
             dynamic_indices,
             cursor: 0,
@@ -247,6 +249,7 @@ impl Instance {
             self.cancel_focused_preedit(state);
             self.focus_generation
                 .set(self.focus_generation.get().wrapping_add(1));
+            self.semantic_state.mark_focus_dirty();
             if let Some(id) = previous {
                 self.set_focus_indicator(id, false);
             }
@@ -352,24 +355,27 @@ impl Ui {
             .get_mut(&view)
             .ok_or(TreeError::InvalidNode(view.0))?;
         let state = self.state.get_mut();
+        let trap = instance.active_focus_trap();
+        let root = trap.unwrap_or_else(|| instance.scene.root());
+        let effective_wrap = wrap || trap.is_some();
         if match &instance.tab_order {
-            Some(order) => order.indices_changed(state)?,
+            Some(order) => order.root != root || order.indices_changed(state)?,
             None => true,
         } {
-            instance.tab_order = Some(TabOrder::collect(instance, state)?);
+            instance.tab_order = Some(TabOrder::collect(instance, state, root)?);
         }
         let order = instance.tab_order.as_mut().expect("collected tab order");
-        let next = order.step(instance.focused, backwards, wrap, |id| {
-            match instance.bodies[&id]
-                .handlers
-                .as_deref()
-                .and_then(|h| h.tab_stop.as_ref())
-            {
+        let next = order.step(instance.focused, backwards, effective_wrap, |id| {
+            let body = &instance.bodies[&id];
+            if !body.can_focus() {
+                return Ok(false);
+            }
+            match body.handlers.as_deref().and_then(|h| h.tab_stop.as_ref()) {
                 Some(stop) => stop.read(state),
                 None => Ok(true),
             }
         })?;
-        if next.is_some() || !wrap {
+        if next.is_some() || !effective_wrap {
             instance.set_focus(next, true, state, &self.engine, &self.tasks);
         }
         Ok(next)
@@ -407,7 +413,10 @@ impl Ui {
         }
         let mut delivered = false;
         let mut request = None;
-        if let Some(node) = instance.focused.and_then(|id| instance.bodies.get_mut(&id))
+        if let Some(node) = instance
+            .focused
+            .and_then(|id| instance.bodies.get_mut(&id))
+            .filter(|node| node.can_focus())
             && let Some(handlers) = node.handlers.as_deref()
         {
             let mut context = Context {

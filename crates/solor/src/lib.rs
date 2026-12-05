@@ -87,6 +87,10 @@ mod scrollbar;
 pub use scrollbar::{
     Scrollbar, ScrollbarPaintState, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar,
 };
+pub mod semantics;
+pub use semantics::{
+    Checked, Role, SemanticAction, SemanticActionKind, SemanticNode, SemanticTree, SemanticUpdate,
+};
 mod shared_string;
 pub mod state;
 pub mod style;
@@ -361,6 +365,8 @@ impl PaintState {
 type Repaints = Rc<RefCell<PaintState>>;
 type VisibilityBatch = BTreeMap<Rc<[usize]>, (NodeId, bool)>;
 type VisibilityUpdates = Rc<RefCell<HashMap<ViewId, VisibilityBatch>>>;
+type FocusTrapUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), bool>>>;
+type SemanticUpdates = Rc<RefCell<HashSet<(ViewId, NodeId)>>>;
 type Restyle = Rc<dyn Fn(&mut Instance, NodeId, &mut Runtime<()>, bool) -> Result<()>>;
 type StyleUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), PendingStyle>>>;
 
@@ -435,6 +441,8 @@ struct Instance {
     show_focus_indicator: bool,
     focus_generation: Rc<std::cell::Cell<u64>>,
     tab_order: Option<keyboard::TabOrder>,
+    active_focus_traps: Vec<NodeId>,
+    semantic_state: semantics::SemanticTracker,
     transitions: transition::Transitions,
     frame_handlers: HashMap<NodeId, element::FrameHandler>,
     scope: NodeId,
@@ -462,6 +470,10 @@ struct Attachment<'a> {
     styles: &'a StyleUpdates,
     content_updates: &'a ContentUpdates,
     visibility: &'a VisibilityUpdates,
+    disabled_updates: &'a VisibilityUpdates,
+    inert_updates: &'a VisibilityUpdates,
+    focus_trap_updates: &'a FocusTrapUpdates,
+    semantic_updates: &'a SemanticUpdates,
     engine: &'a TextSystem,
 }
 
@@ -476,9 +488,11 @@ impl Instance {
                 })
             });
             self.invalidate_geometry();
+            self.semantic_state.mark_structure_dirty();
         } else if layout_pending {
             // Custom layout can change internal paint data at the same published size.
             self.repaints.borrow_mut().clear_commands();
+            self.semantic_state.mark_structure_dirty();
         }
         Ok((changed, layout_pending || changed != 0))
     }
@@ -545,6 +559,8 @@ impl Instance {
                 body.local_visible = visible;
             }
         }
+        let had_focus = self.focused;
+        let mut restore_candidates = Vec::new();
         let mut pending = Vec::new();
         let mut changed = false;
         for (path, (id, _)) in updates {
@@ -564,8 +580,17 @@ impl Instance {
                 body.visible = visible;
                 if visible {
                     self.visible_nodes += 1;
+                    if body.restore_focus && !body.inert {
+                        body.saved_focus = had_focus;
+                    }
+                    self.sync_focus_trap(id);
                 } else {
                     self.visible_nodes -= 1;
+                    if body.restore_focus
+                        && let Some(saved) = body.saved_focus.take()
+                    {
+                        restore_candidates.push(saved);
+                    }
                     for dimension in layout::Dimension::ALL {
                         if let Some(value) = self.transitions.dimensions.remove((id, dimension)) {
                             self.scene.set_dimension(id, dimension, value)?;
@@ -620,6 +645,7 @@ impl Instance {
                     if let Some(position) = self.transitions.palette_position.remove(id) {
                         body.set_palette_position(position);
                     }
+                    self.remove_focus_trap(id);
                     if self.focused == Some(id) {
                         self.set_focus(None, false, state, engine, tasks);
                     }
@@ -637,8 +663,176 @@ impl Instance {
             }
             self.pointer.invalidate_geometry();
             self.fixed_draws = Default::default();
+            self.semantic_state.mark_structure_dirty();
+            if had_focus.is_some() && self.focused.is_none() {
+                self.restore_focus_if_needed(&restore_candidates, state, engine, tasks);
+            }
         }
         Ok(())
+    }
+
+    fn apply_disabled(
+        &mut self,
+        updates: VisibilityBatch,
+        state: &mut Runtime<()>,
+        engine: &TextSystem,
+        tasks: &Tasks,
+    ) -> Result<()> {
+        for &(id, disabled) in updates.values() {
+            if let Some(body) = self.bodies.get_mut(&id) {
+                body.local_disabled = disabled;
+            }
+        }
+        let mut pending = Vec::new();
+        let mut changed = false;
+        for (path, (id, _)) in updates {
+            if !self.bodies.contains_key(&id) {
+                continue;
+            }
+            let parent_disabled = path
+                .split_last()
+                .is_some_and(|(_, path)| self.bodies[&self.nodes[path]].disabled);
+            pending.push((id, parent_disabled));
+            while let Some((id, parent_disabled)) = pending.pop() {
+                let body = self.bodies.get_mut(&id).expect("mounted disabled target");
+                let disabled = body.local_disabled || parent_disabled;
+                if body.disabled == disabled {
+                    continue;
+                }
+                body.disabled = disabled;
+                if disabled && self.focused == Some(id) {
+                    self.set_focus(None, false, state, engine, tasks);
+                }
+                self.mark_semantic_node_dirty(id);
+                changed = true;
+                pending.extend(self.scene.children(id)?.map(|child| (child, disabled)));
+            }
+        }
+        if changed {
+            self.tab_order = None;
+            self.pointer.invalidate_geometry();
+        }
+        Ok(())
+    }
+
+    fn apply_inert(
+        &mut self,
+        updates: VisibilityBatch,
+        state: &mut Runtime<()>,
+        engine: &TextSystem,
+        tasks: &Tasks,
+    ) -> Result<()> {
+        for &(id, inert) in updates.values() {
+            if let Some(body) = self.bodies.get_mut(&id) {
+                body.local_inert = inert;
+            }
+        }
+        let had_focus = self.focused;
+        let mut restore_candidates = Vec::new();
+        let mut pending = Vec::new();
+        let mut changed = false;
+        for (path, (id, _)) in updates {
+            if !self.bodies.contains_key(&id) {
+                continue;
+            }
+            let parent_inert = path
+                .split_last()
+                .is_some_and(|(_, path)| self.bodies[&self.nodes[path]].inert);
+            pending.push((id, parent_inert));
+            while let Some((id, parent_inert)) = pending.pop() {
+                let body = self.bodies.get_mut(&id).expect("mounted inert target");
+                let inert = body.local_inert || parent_inert;
+                if body.inert == inert {
+                    continue;
+                }
+                body.inert = inert;
+                if inert {
+                    if body.restore_focus
+                        && let Some(saved) = body.saved_focus.take()
+                    {
+                        restore_candidates.push(saved);
+                    }
+                    self.remove_focus_trap(id);
+                    if self.focused == Some(id) {
+                        self.set_focus(None, false, state, engine, tasks);
+                    }
+                } else {
+                    if body.restore_focus && body.visible {
+                        body.saved_focus = had_focus;
+                    }
+                    self.sync_focus_trap(id);
+                }
+                changed = true;
+                pending.extend(self.scene.children(id)?.map(|child| (child, inert)));
+            }
+        }
+        if changed {
+            self.tab_order = None;
+            self.pointer.invalidate_geometry();
+            self.semantic_state.mark_structure_dirty();
+            if had_focus.is_some() && self.focused.is_none() {
+                self.restore_focus_if_needed(&restore_candidates, state, engine, tasks);
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_focus_trap(&mut self, id: NodeId) {
+        if let Some(index) = self.active_focus_traps.iter().position(|&trap| trap == id) {
+            self.active_focus_traps.remove(index);
+            self.tab_order = None;
+        }
+    }
+
+    fn sync_focus_trap(&mut self, id: NodeId) {
+        let active = self
+            .bodies
+            .get(&id)
+            .is_some_and(MountedNode::is_active_focus_trap);
+        if active {
+            if !self.active_focus_traps.contains(&id) {
+                self.active_focus_traps.push(id);
+                self.tab_order = None;
+            }
+        } else {
+            self.remove_focus_trap(id);
+        }
+    }
+
+    pub(crate) fn active_focus_trap(&self) -> Option<NodeId> {
+        let mut current = self.focused;
+        while let Some(id) = current {
+            if self
+                .bodies
+                .get(&id)
+                .is_some_and(MountedNode::is_active_focus_trap)
+            {
+                return Some(id);
+            }
+            current = self.scene.parent(id).ok().flatten();
+        }
+        self.active_focus_traps.iter().rev().copied().find(|id| {
+            self.bodies
+                .get(id)
+                .is_some_and(MountedNode::is_active_focus_trap)
+        })
+    }
+
+    fn restore_focus_if_needed(
+        &mut self,
+        candidates: &[NodeId],
+        state: &mut Runtime<()>,
+        engine: &TextSystem,
+        tasks: &Tasks,
+    ) {
+        if self.focused.is_none()
+            && let Some(&saved) = candidates
+                .iter()
+                .rev()
+                .find(|id| self.bodies.get(id).is_some_and(MountedNode::can_focus))
+        {
+            self.set_focus(Some(saved), self.show_focus_indicator, state, engine, tasks);
+        }
     }
 
     fn update_label(&mut self, node: NodeId, value: &SharedString) -> Result<()> {
@@ -650,6 +844,7 @@ impl Instance {
             if self.bodies[&node].visible {
                 self.repaints.borrow_mut().invalidate(node);
             }
+            self.mark_semantic_node_dirty(node);
         }
         Ok(())
     }
@@ -710,7 +905,7 @@ impl Instance {
             && self
                 .bodies
                 .get(&parent)
-                .is_some_and(|node| node.auto_focus && node.visible)
+                .is_some_and(|node| node.auto_focus && node.can_focus())
         {
             self.set_focus(Some(parent), false, cx.state, cx.engine, cx.tasks);
         }
@@ -788,15 +983,23 @@ impl Instance {
         drop(mount);
         node.offset = *path.last().expect("child position");
         let id = node.id;
-        node.visible &= self.bodies[&parent].visible;
+        let parent_body = &self.bodies[&parent];
+        node.visible &= parent_body.visible;
+        node.disabled |= parent_body.disabled;
+        node.inert |= parent_body.inert;
+        if node.restore_focus && node.visible && !node.inert {
+            node.saved_focus = self.focused;
+        }
         self.visible_nodes += usize::from(node.visible);
         self.bodies.insert(id, node);
+        self.sync_focus_trap(id);
         if let Some(handler) = on_frame {
             self.frame_handlers.insert(id, handler);
         }
         self.nodes.insert(path.to_vec(), id);
         self.tab_order = None;
         self.invalidate_geometry();
+        self.semantic_state.mark_structure_dirty();
         if let Err(error) = self.finish_attachment(id, path, watches, children, scroll_handle, cx) {
             self.remove(path, cx)?;
             return Err(error);
@@ -811,6 +1014,7 @@ impl Instance {
         self.scene.unmount_subtree(*node)?;
         self.tab_order = None;
         self.invalidate_geometry();
+        self.semantic_state.mark_structure_dirty();
         for key in subtree_keys(&self.lists, path) {
             if let Some(handle) = self.lists.remove(&key).and_then(|list| list.scroll) {
                 handle.detach(cx.state);
@@ -824,9 +1028,21 @@ impl Instance {
             let branch = self.branches.remove(&key).expect("registered branch");
             cx.state.remove_subtree(branch.target)?;
         }
-        for key in subtree_keys(&self.nodes, path) {
+        let keys = subtree_keys(&self.nodes, path);
+        let had_focus = self.focused;
+        let restore_candidates: Vec<_> = keys
+            .iter()
+            .filter_map(|key| self.nodes.get(key))
+            .filter_map(|id| self.bodies.get(id))
+            .filter(|body| body.restore_focus)
+            .filter_map(|body| body.saved_focus)
+            .collect();
+        for key in keys {
             let node = self.nodes.remove(&key).expect("mounted node");
             self.retire_node(node, cx)?;
+        }
+        if had_focus.is_some() && self.focused.is_none() {
+            self.restore_focus_if_needed(&restore_candidates, cx.state, cx.engine, cx.tasks);
         }
         Ok(())
     }
@@ -843,6 +1059,7 @@ impl Instance {
         if self.focused == Some(node) {
             self.set_focus(None, false, cx.state, cx.engine, cx.tasks);
         }
+        self.remove_focus_trap(node);
         let mut node = self.bodies.remove(&node).expect("mounted body");
         self.visible_nodes -= usize::from(node.visible);
         if let Some(tracked) = self.tracked_scroll.remove(&node.id) {
@@ -857,6 +1074,12 @@ impl Instance {
             cx.state.remove_subtree(target)?;
             cx.styles.borrow_mut().remove(&(ViewId(cx.scope), node.id));
             cx.content_updates
+                .borrow_mut()
+                .remove(&(ViewId(cx.scope), node.id));
+            cx.focus_trap_updates
+                .borrow_mut()
+                .remove(&(ViewId(cx.scope), node.id));
+            cx.semantic_updates
                 .borrow_mut()
                 .remove(&(ViewId(cx.scope), node.id));
         }
@@ -924,6 +1147,10 @@ pub struct Ui {
     styles: StyleUpdates,
     content_updates: ContentUpdates,
     visibility: VisibilityUpdates,
+    disabled_updates: VisibilityUpdates,
+    inert_updates: VisibilityUpdates,
+    focus_trap_updates: FocusTrapUpdates,
+    semantic_updates: SemanticUpdates,
 }
 
 impl Ui {
@@ -1011,6 +1238,8 @@ impl Ui {
             show_focus_indicator: false,
             focus_generation: Rc::default(),
             tab_order: None,
+            active_focus_traps: Vec::new(),
+            semantic_state: Default::default(),
             transitions: Default::default(),
             frame_handlers: on_frame
                 .into_iter()
@@ -1040,8 +1269,13 @@ impl Ui {
             styles: &self.styles,
             content_updates: &self.content_updates,
             visibility: &self.visibility,
+            disabled_updates: &self.disabled_updates,
+            inert_updates: &self.inert_updates,
+            focus_trap_updates: &self.focus_trap_updates,
+            semantic_updates: &self.semantic_updates,
             engine: &self.engine,
         };
+        instance.sync_focus_trap(root);
         if let Err(error) =
             instance.finish_attachment(root, &[], watches, children, scroll_handle, &mut cx)
         {
@@ -1073,6 +1307,9 @@ impl Ui {
         let Some(node) = instance.bodies.get_mut(&target) else {
             return Ok(false);
         };
+        if !node.visible || node.disabled || node.inert {
+            return Ok(false);
+        }
         let Some(click) = node.handlers.as_deref().and_then(|h| h.click.as_ref()) else {
             return Ok(false);
         };
@@ -1099,6 +1336,10 @@ impl Ui {
             || !self.styles.borrow().is_empty()
             || !self.content_updates.borrow().is_empty()
             || !self.visibility.borrow().is_empty()
+            || !self.disabled_updates.borrow().is_empty()
+            || !self.inert_updates.borrow().is_empty()
+            || !self.focus_trap_updates.borrow().is_empty()
+            || !self.semantic_updates.borrow().is_empty()
     }
 
     /// Applies structural, visibility, label and paint bindings. Returns the number of branch positions visited.
@@ -1128,6 +1369,39 @@ impl Ui {
                         )?;
                     }
                 }
+                for (view, updates) in self.disabled_updates.borrow_mut().drain() {
+                    if let Some(instance) = self.instances.get_mut(&view) {
+                        instance.apply_disabled(
+                            updates,
+                            self.state.get_mut(),
+                            &self.engine,
+                            &self.tasks,
+                        )?;
+                    }
+                }
+                for (view, updates) in self.inert_updates.borrow_mut().drain() {
+                    if let Some(instance) = self.instances.get_mut(&view) {
+                        instance.apply_inert(
+                            updates,
+                            self.state.get_mut(),
+                            &self.engine,
+                            &self.tasks,
+                        )?;
+                    }
+                }
+                for ((view, id), enabled) in self.focus_trap_updates.borrow_mut().drain() {
+                    if let Some(instance) = self.instances.get_mut(&view)
+                        && let Some(body) = instance.bodies.get_mut(&id)
+                    {
+                        body.focus_trap = enabled;
+                        instance.sync_focus_trap(id);
+                    }
+                }
+                for (view, id) in self.semantic_updates.borrow_mut().drain() {
+                    if let Some(instance) = self.instances.get_mut(&view) {
+                        instance.mark_semantic_node_dirty(id);
+                    }
+                }
                 if let Some(error) = failure {
                     return Err(error);
                 }
@@ -1152,6 +1426,10 @@ impl Ui {
                     styles: &self.styles,
                     content_updates: &self.content_updates,
                     visibility: &self.visibility,
+                    disabled_updates: &self.disabled_updates,
+                    inert_updates: &self.inert_updates,
+                    focus_trap_updates: &self.focus_trap_updates,
+                    semantic_updates: &self.semantic_updates,
                     engine: &self.engine,
                 };
                 // Lexicographic paths apply parent removals before updates to their descendants.
@@ -1255,8 +1533,8 @@ impl Ui {
             .get(&target)
             .ok_or(tree::TreeError::InvalidNode(target))?;
         anyhow::ensure!(
-            body.visible && body.focusable,
-            "focus requires a visible, focusable element"
+            body.can_focus(),
+            "focus requires a visible, enabled, non-inert, focusable element"
         );
         instance.set_focus(
             Some(target),
@@ -1325,6 +1603,10 @@ impl Ui {
                 styles: &self.styles,
                 content_updates: &self.content_updates,
                 visibility: &self.visibility,
+                disabled_updates: &self.disabled_updates,
+                inert_updates: &self.inert_updates,
+                focus_trap_updates: &self.focus_trap_updates,
+                semantic_updates: &self.semantic_updates,
                 engine: &self.engine,
             };
             instance.update_lists(&mut cx, layout_changed)?;
@@ -1379,6 +1661,14 @@ impl Ui {
         self.state.get_mut().remove_subtree(scope.0)?;
         self.pending.borrow_mut().remove(&scope.0);
         self.visibility.borrow_mut().remove(&scope);
+        self.disabled_updates.borrow_mut().remove(&scope);
+        self.inert_updates.borrow_mut().remove(&scope);
+        self.focus_trap_updates
+            .borrow_mut()
+            .retain(|(view, _), _| *view != scope);
+        self.semantic_updates
+            .borrow_mut()
+            .retain(|(view, _)| *view != scope);
         self.styles
             .borrow_mut()
             .retain(|(view, _), _| *view != scope);

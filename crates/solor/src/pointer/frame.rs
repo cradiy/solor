@@ -534,15 +534,20 @@ impl HitGeometry {
             }
             let key = id.local_key();
             let node_id = |key| id.in_same_tree(key);
-            let mut recipients = inherited;
-            if body.hit_testable && body.focusable {
-                recipients.focus = Some(key);
+            let mut recipients = if body.inert {
+                Recipients::default()
+            } else {
+                inherited
+            };
+            let hit_enabled = body.hit_testable && !body.inert;
+            if hit_enabled && body.focusable {
+                recipients.focus = (!body.disabled).then_some(key);
             }
-            if body.hit_testable && body.cursor.is_some() {
+            if hit_enabled && body.cursor.is_some() {
                 recipients.cursor = body.cursor;
                 frame.has_cursor = true;
             }
-            let pointer_handlers = body.handlers.as_deref().filter(|_| body.hit_testable);
+            let pointer_handlers = body.handlers.as_deref().filter(|_| hit_enabled);
             if let Some(handlers) = pointer_handlers {
                 frame.interactive.insert(
                     id,
@@ -560,21 +565,25 @@ impl HitGeometry {
                         .insert(id, recipients.hover.map(node_id));
                     recipients.hover = Some(key);
                 }
-                if handlers.file_drop.is_some() || handlers.file_handle_drop.is_some() {
-                    recipients.file_drop = Some(key);
-                }
-                if handlers.file_handle_drop.is_some() {
-                    recipients.file_handle_drop = Some(key);
+                if !body.disabled {
+                    if handlers.file_drop.is_some() || handlers.file_handle_drop.is_some() {
+                        recipients.file_drop = Some(key);
+                    }
+                    if handlers.file_handle_drop.is_some() {
+                        recipients.file_handle_drop = Some(key);
+                    }
                 }
                 if handlers.handles_pointer() {
-                    recipients.pointer = Some(key);
-                    frame.has_cursor |=
-                        matches!(handlers.control, Some(crate::WindowControl::Resize(_)));
+                    recipients.pointer = (!body.disabled).then_some(key);
+                    frame.has_cursor |= !body.disabled
+                        && matches!(handlers.control, Some(crate::WindowControl::Resize(_)));
                 }
-            } else if body.focusable {
+            } else if body.can_focus() {
                 frame.focus_only.push(frame.entries.len());
             }
-            if let Some(owner) = recipients.focus.map(node_id)
+            if !body.disabled
+                && !body.inert
+                && let Some(owner) = recipients.focus.map(node_id)
                 && let Some(input) = instance.bodies[&owner]
                     .handlers
                     .as_deref()
@@ -606,7 +615,7 @@ impl HitGeometry {
                         child_origin.x = origin.x - offset.x.min(limit.width);
                         child_origin.y = origin.y - offset.y.min(limit.height);
                     }
-                    if !scroll_listener && body.hit_testable {
+                    if !scroll_listener && hit_enabled {
                         frame.scroll_viewports.insert(
                             id,
                             ScrollViewport {
@@ -622,7 +631,7 @@ impl HitGeometry {
                     }
                 }
             }
-            if body.hit_testable && scroll_listener {
+            if hit_enabled && scroll_listener {
                 if let Some(parent) = inherited.scroll {
                     frame.scroll_parents.insert(id, node_id(parent));
                 }
@@ -644,7 +653,7 @@ impl HitGeometry {
                 _ => true,
             };
             paint_index += usize::from(paints);
-            if body.hit_testable && intersects_clip {
+            if hit_enabled && intersects_clip {
                 let index = frame.entries.len();
                 if let Some(last) = frame.hit_ranges.last_mut()
                     && last.end == index

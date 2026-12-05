@@ -604,6 +604,7 @@ impl Instance {
         self.pointer.scroll_pending = true;
         self.pointer.geometry.take();
         self.fixed_draws = Default::default();
+        self.semantic_state.mark_structure_dirty();
         // Retained draw commands include absolute origins and inherited clips.
         let mut paint = self.repaints.borrow_mut();
         if !paint.has_cached_paint() {

@@ -526,12 +526,14 @@ impl crate::Instance {
                 node.cursor,
                 node.hit_testable,
             );
-        if scroll_axes != node.scroll_axes
-            && let Some(offset) = self.pointer.scroll_offsets.get_mut(&id)
-            && let Some(geometry) = self.scene.geometry(id)
-            && !scroll_axes.clamp_offset(offset, geometry)
-        {
-            self.pointer.scroll_offsets.remove(&id);
+        if scroll_axes != node.scroll_axes {
+            if let Some(offset) = self.pointer.scroll_offsets.get_mut(&id)
+                && let Some(geometry) = self.scene.geometry(id)
+                && !scroll_axes.clamp_offset(offset, geometry)
+            {
+                self.pointer.scroll_offsets.remove(&id);
+            }
+            self.semantic_state.mark_structure_dirty();
         }
         node.scroll_axes = scroll_axes;
         let was_group = node.is_group();
