@@ -89,8 +89,9 @@ pub use scrollbar::{
 };
 pub mod semantics;
 pub use semantics::{
-    Checked, LiveRegion, Orientation, Role, SemanticAction, SemanticActionKind, SemanticHandle,
-    SemanticNode, SemanticTree, SemanticUpdate,
+    Checked, LiveRegion, Orientation, Role, SemanticAction, SemanticActionKind, SemanticContext,
+    SemanticHandle, SemanticNode, SemanticNodeId, SemanticTree, SemanticUpdate, SyntheticNode,
+    TextRun,
 };
 mod shared_string;
 pub mod state;
@@ -467,6 +468,7 @@ struct Instance {
     nodes: BTreeMap<Path, NodeId>,
     branches: BTreeMap<Path, Branch>,
     lists: BTreeMap<Path, uniform_list::UpdateList>,
+    list_handles: HashMap<NodeId, uniform_list::ListScrollHandle>,
     tracked_scroll: HashMap<NodeId, pointer::TrackedScroll>,
 }
 
@@ -978,6 +980,9 @@ impl Instance {
             position.push(offset);
             match child {
                 Child::List(update) => {
+                    if let Some(handle) = update.scroll.clone() {
+                        self.list_handles.insert(parent, handle);
+                    }
                     self.lists.insert(path.to_vec(), update);
                 }
                 Child::Fixed(element) => {
@@ -1119,6 +1124,7 @@ impl Instance {
         {
             self.semantic_targets.remove(&handle);
         }
+        self.list_handles.remove(&node);
         if self.focused == Some(node) {
             self.set_focus(None, false, cx.state, cx.engine, cx.tasks);
         }
@@ -1324,6 +1330,7 @@ impl Ui {
             nodes: BTreeMap::from([(Vec::new(), root)]),
             branches: BTreeMap::new(),
             lists: BTreeMap::new(),
+            list_handles: HashMap::new(),
             tracked_scroll: HashMap::new(),
         };
         let mut cx = Attachment {

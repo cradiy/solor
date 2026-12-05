@@ -108,10 +108,12 @@ impl<K: Clone + 'static> ListItems<K> {
     }
 }
 
-struct RowLayout {
+pub(crate) struct RowLayout {
     measured: bool,
     height: Pixels,
     first_y: Pixels,
+    pub(crate) total_count: usize,
+    pub(crate) range_start: usize,
 }
 
 impl Element for RowLayout {
@@ -194,6 +196,7 @@ where
         height,
         row,
         style: StyleRefinement::default(),
+        semantics: None,
     }
     .overflow_hidden()
 }
@@ -221,6 +224,7 @@ where
         row,
         measured: true,
         style: StyleRefinement::default(),
+        semantics: None,
     }
     .overflow_hidden()
 }
@@ -236,9 +240,106 @@ pub struct VirtualList<K, F> {
     height: Pixels,
     row: F,
     style: StyleRefinement,
+    semantics: Option<Box<crate::semantics::NodeSemantics>>,
 }
 
 impl<K, F> VirtualList<K, F> {
+    fn semantics_mut(&mut self) -> &mut crate::semantics::NodeSemantics {
+        self.semantics.get_or_insert_with(Default::default)
+    }
+
+    /// Assigns an application-defined identifier for semantic lookup and automation.
+    pub fn automation_id(
+        mut self,
+        id: impl Into<crate::style::Property<crate::SharedString>>,
+    ) -> Self {
+        self.semantics_mut().automation_id = Some(id.into());
+        self
+    }
+
+    /// Assigns the semantic role for the list container (defaults to `Role::List`).
+    pub fn role(mut self, role: crate::semantics::Role) -> Self {
+        self.semantics_mut().role = Some(role);
+        self
+    }
+
+    /// Assigns the accessible label for this list container.
+    pub fn label(mut self, label: impl Into<crate::style::Property<crate::SharedString>>) -> Self {
+        self.semantics_mut().label = Some(label.into());
+        self
+    }
+
+    /// Assigns a supplemental accessible description for this list container.
+    pub fn description(
+        mut self,
+        description: impl Into<crate::style::Property<crate::SharedString>>,
+    ) -> Self {
+        self.semantics_mut().description = Some(description.into());
+        self
+    }
+
+    /// Associates a [`SemanticHandle`](crate::SemanticHandle) with this list container.
+    pub fn semantic_handle(mut self, handle: crate::semantics::SemanticHandle) -> Self {
+        self.semantics_mut().handle = Some(handle);
+        self
+    }
+
+    /// References another element in the same view as this list container's label.
+    pub fn labelled_by(mut self, handle: crate::semantics::SemanticHandle) -> Self {
+        self.semantics_mut().labelled_by = Some(handle);
+        self
+    }
+
+    /// References another element in the same view as this list container's description.
+    pub fn described_by(mut self, handle: crate::semantics::SemanticHandle) -> Self {
+        self.semantics_mut().described_by = Some(handle);
+        self
+    }
+
+    /// References another element in the same view controlled by this list container.
+    pub fn controls(mut self, handle: crate::semantics::SemanticHandle) -> Self {
+        self.semantics_mut().controls = Some(handle);
+        self
+    }
+
+    /// Assigns the live-region announcement policy for this list container.
+    pub fn live(
+        mut self,
+        region: impl Into<crate::style::Property<crate::semantics::LiveRegion>>,
+    ) -> Self {
+        self.semantics_mut().live = Some(region.into());
+        self
+    }
+
+    /// Hides this list subtree from the semantic tree while preserving visuals and pointer input.
+    pub fn exclude_semantics(mut self) -> Self {
+        self.semantics_mut().exclude = true;
+        self
+    }
+
+    /// Declares additional semantic action kinds supported by this list container.
+    pub fn semantic_actions(
+        mut self,
+        actions: impl IntoIterator<Item = crate::semantics::SemanticActionKind>,
+    ) -> Self {
+        let existing = &mut self.semantics_mut().actions;
+        for action in actions {
+            if !existing.contains(&action) {
+                existing.push(action);
+            }
+        }
+        self
+    }
+
+    /// Handles semantic actions dispatched to this list container.
+    pub fn on_semantic_action(
+        mut self,
+        handler: impl Fn(&crate::semantics::SemanticAction, &mut crate::Context<'_>) -> Result<bool>
+        + 'static,
+    ) -> Self {
+        self.semantics_mut().on_action = Some(Box::new(handler));
+        self
+    }
     /// Keeps the first visible keyed row at its within-row offset when items change.
     /// Variable-height lists already use this behavior. If the key disappears, the
     /// row at its former index is aligned to the top, subject to the scroll bounds.
@@ -325,9 +426,7 @@ where
             let offset = cx.signal(0_f64);
             let items = Rc::new(self.items);
             let scroll_items = items.clone();
-            let scroll = self
-                .scroll
-                .or_else(|| self.range_listener.is_some().then(ListScrollHandle::new));
+            let scroll = Some(self.scroll.unwrap_or_default());
             let wheel_handle = scroll.clone();
             let index = self
                 .measured
@@ -337,6 +436,8 @@ where
                 measured: self.measured,
                 height,
                 first_y: px(0.0),
+                total_count: 0,
+                range_start: 0,
             })
             .on_scroll(move |event, cx| {
                 let count = scroll_items.len(cx.state)?;
@@ -353,6 +454,7 @@ where
                 })
             });
             *node.style() = self.style;
+            node.semantics = self.semantics;
             let dirty = Rc::new(Cell::new(true));
             let viewport_dirty = dirty.clone();
             let keys_changed = Rc::new(Cell::new(true));
@@ -530,6 +632,9 @@ impl<K: Clone + Eq + Hash + 'static> Viewport<K> {
         build: &impl Fn(K) -> E,
     ) -> Result<()> {
         let body = instance.scene.body::<StyledBody<RowLayout>>(id)?;
+        let prev_first_y = body.content.first_y;
+        let prev_total_count = body.content.total_count;
+        let prev_range_start = body.content.range_start;
         let size = body.content_size(
             instance
                 .scene
@@ -580,7 +685,7 @@ impl<K: Clone + Eq + Hash + 'static> Viewport<K> {
         );
         let request = self.scroll.as_ref().and_then(ListScrollHandle::pending);
         let refresh_measurements = self.measured.is_some() && self.keys_changed.get();
-        let moved = body.content.first_y != first_y;
+        let moved = prev_first_y != first_y;
         if range != self.range || self.keys_changed.get() {
             let keys = self.items.keys(cx.state, range.clone())?;
             self.rows.reconcile(instance, path, cx, &keys, build)?;
@@ -599,10 +704,23 @@ impl<K: Clone + Eq + Hash + 'static> Viewport<K> {
         if let Some(previous) = &mut self.previous_limit {
             *previous = limit;
         }
+        let metadata_changed = prev_total_count != count || prev_range_start != self.range.start;
         if moved || refresh_measurements {
             instance
                 .scene
-                .edit_layout::<StyledBody<RowLayout>>(id, |body| body.content.first_y = first_y)?;
+                .edit_layout::<StyledBody<RowLayout>>(id, |body| {
+                    body.content.first_y = first_y;
+                    body.content.total_count = count;
+                    body.content.range_start = self.range.start;
+                })?;
+        } else if metadata_changed
+            && let Ok(body) = instance.scene.body_mut::<StyledBody<RowLayout>>(id)
+        {
+            body.content.total_count = count;
+            body.content.range_start = self.range.start;
+        }
+        if moved || metadata_changed {
+            instance.semantic_state.mark_structure_dirty();
         }
         // Retain the target through all passes that mount or remeasure destination rows.
         if let Some(handle) = &self.scroll

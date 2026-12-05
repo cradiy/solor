@@ -46,7 +46,7 @@ impl TextSelection {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
 
-    pub(super) fn validate(self, text: &str) -> Result<()> {
+    pub(crate) fn validate(self, text: &str) -> Result<()> {
         ensure!(
             text.is_char_boundary(self.anchor) && text.is_char_boundary(self.head),
             "selection endpoints must be UTF-8 boundaries within the text"

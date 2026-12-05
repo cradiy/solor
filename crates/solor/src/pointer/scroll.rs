@@ -506,11 +506,12 @@ fn advance(offset: Origin, limit: Size, delta: ScrollDelta) -> (Origin, ScrollDe
 impl Instance {
     pub(crate) fn has_scrollable_ancestor(&self, mut node: NodeId) -> bool {
         while let Ok(Some(parent)) = self.scene.parent(node) {
-            if self
-                .bodies
-                .get(&parent)
-                .is_some_and(|b| b.visible && !b.inert && b.scroll_axes != ScrollAxes::default())
-            {
+            if self.bodies.get(&parent).is_some_and(|b| {
+                b.visible
+                    && !b.inert
+                    && (b.scroll_axes != ScrollAxes::default()
+                        || self.list_handles.contains_key(&parent))
+            }) {
                 return true;
             }
             node = parent;
@@ -544,6 +545,16 @@ impl Instance {
             };
             rel_origin.x += current_geom.origin.x;
             rel_origin.y += current_geom.origin.y;
+            if let Some(handle) = self.list_handles.get(&parent).cloned()
+                && let Ok(row_layout) = self
+                    .scene
+                    .body::<crate::StyledBody<crate::uniform_list::RowLayout>>(parent)
+                && let Some(child_idx) = self.scene.children(parent)?.position(|c| c == current)
+            {
+                let logical_index = row_layout.content.range_start + child_idx;
+                handle.scroll_to(logical_index, crate::uniform_list::ScrollAlignment::Nearest);
+                had_scrollable = true;
+            }
             if let Some(metrics) = self.scroll_metrics(parent) {
                 had_scrollable = true;
                 if metrics.max_offset != Size::default() {

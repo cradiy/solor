@@ -63,6 +63,29 @@ pub trait Element: LayoutNode {
     fn paint(&self, _cx: &mut PaintContext) -> Result<()> {
         Ok(())
     }
+
+    /// Reports whether this element contributes custom semantic metadata or synthetic children.
+    fn has_semantics(&self) -> bool {
+        false
+    }
+
+    /// Appends signals read by [`Element::semantics`] so updates invalidate the semantic tree.
+    fn semantic_sources(&self, _sources: &mut Vec<SignalId>) {}
+
+    /// Populates custom semantic metadata or synthetic child nodes for this element.
+    fn semantics(&self, _cx: &mut crate::semantics::SemanticContext<'_>) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn collect_element_semantics<E: Element>(
+    scene: &Scene,
+    id: NodeId,
+    cx: &mut crate::semantics::SemanticContext<'_>,
+) -> Result<()> {
+    let body = scene.body::<StyledBody<E>>(id)?;
+    cx.set_content_insets(body.bounds.content_insets());
+    body.content.semantics(cx)
 }
 
 impl Element for FlexLayout {
@@ -124,6 +147,54 @@ impl Element for Text {
             }
         }
         self.paint_paragraph(cx, paragraph)
+    }
+    fn has_semantics(&self) -> bool {
+        self.input.is_some()
+    }
+    fn semantic_sources(&self, sources: &mut Vec<SignalId>) {
+        if let Some(input) = &self.input {
+            sources.push(input.source.id());
+        }
+    }
+    fn semantics(&self, cx: &mut crate::semantics::SemanticContext<'_>) -> Result<()> {
+        if cx.is_redacted() || !cx.layout_ready() {
+            return Ok(());
+        }
+        let Some(input) = &self.input else {
+            return Ok(());
+        };
+        let Some(content_size) = cx.content_size() else {
+            return Ok(());
+        };
+        let paragraph = self.resolve(Query::Exact(content_size.width))?;
+        let input_state = cx.read(input.source)?;
+        let h_scroll = self
+            .scroll_for_caret(&paragraph, content_size.width, input_state.label_position())
+            .map_or(px(0.0), |s| s.offset);
+        let content_origin = cx.content_origin();
+        for (line_index, line) in paragraph.lines.iter().enumerate() {
+            let (line_text, run) = paragraph.text_run_for_line(line);
+            let bounds = crate::platform::SurfaceRect {
+                origin: Origin {
+                    x: content_origin.x - h_scroll,
+                    y: content_origin.y + px(line.top),
+                },
+                size: Size {
+                    width: px(line.width),
+                    height: px(line.height),
+                },
+            };
+            cx.push_child(
+                crate::semantics::SyntheticNode::new(
+                    line_index as u64,
+                    crate::semantics::Role::TextRun,
+                )
+                .value(line_text)
+                .bounds(bounds)
+                .text_run(run),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -968,6 +1039,7 @@ pub(super) struct MountedNode {
     pub(super) restore_focus: bool,
     pub(super) saved_focus: Option<NodeId>,
     pub(crate) semantics: Option<Box<crate::semantics::NodeSemantics>>,
+    pub(crate) semantic_hook: Option<crate::semantics::ElementSemanticHook>,
     pub(super) focusable: bool,
     pub(super) auto_focus: bool,
     paint_mode: RefreshPolicy,
@@ -1128,6 +1200,7 @@ impl MountedNode {
         focus_trap: bool,
         restore_focus: bool,
         semantics: Option<Box<crate::semantics::NodeSemantics>>,
+        semantic_hook: Option<crate::semantics::ElementSemanticHook>,
         mounted: style_binding::PreparedStyle,
         fixed_label: bool,
         paint_mode: RefreshPolicy,
@@ -1181,6 +1254,7 @@ impl MountedNode {
             restore_focus,
             saved_focus: None,
             semantics,
+            semantic_hook,
             focusable,
             auto_focus,
             visible: mounted.visible,
@@ -1441,20 +1515,33 @@ impl AnyElement {
                     Ok(())
                 }));
             }
-            if let Some(semantics) = node.semantics.as_deref() {
-                let semantic_sources = semantics.validate_and_sources(cx.state)?;
-                if !semantic_sources.is_empty() {
-                    node.watches.push(Box::new(move |cx, target, id, _, _| {
-                        for source in semantic_sources {
-                            let updates = Rc::clone(cx.semantic_updates);
-                            let view = ViewId(cx.scope);
-                            cx.state.observe(source, target, move || {
-                                updates.borrow_mut().insert((view, id));
-                            })?;
-                        }
-                        Ok(())
-                    }));
+            let semantic_hook = node
+                .body
+                .has_semantics()
+                .then_some(collect_element_semantics::<E> as crate::semantics::ElementSemanticHook);
+            let mut semantic_sources = if let Some(semantics) = node.semantics.as_deref() {
+                semantics.validate_and_sources(cx.state)?
+            } else {
+                Vec::new()
+            };
+            let mut extra_semantic_sources = Vec::new();
+            node.body.semantic_sources(&mut extra_semantic_sources);
+            for source in extra_semantic_sources {
+                if !semantic_sources.contains(&source) {
+                    semantic_sources.push(source);
                 }
+            }
+            if !semantic_sources.is_empty() {
+                node.watches.push(Box::new(move |cx, target, id, _, _| {
+                    for source in semantic_sources {
+                        let updates = Rc::clone(cx.semantic_updates);
+                        let view = ViewId(cx.scope);
+                        cx.state.observe(source, target, move || {
+                            updates.borrow_mut().insert((view, id));
+                        })?;
+                    }
+                    Ok(())
+                }));
             }
             if let Some(source) = node.on_frame.as_ref().and_then(|handler| handler.enabled) {
                 node.watches.push(Box::new(move |cx, target, _, _, _| {
@@ -1566,6 +1653,7 @@ impl AnyElement {
                     focus_trap,
                     node.restore_focus,
                     node.semantics,
+                    semantic_hook,
                     mounted,
                     fixed_label,
                     node.paint_mode,

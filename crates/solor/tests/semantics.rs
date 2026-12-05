@@ -1,8 +1,13 @@
 //! Option A semantic tree resolution, incremental updates, and coordinate-free actions.
 use anyhow::Result;
 use solor::{
-    Checked, LiveRegion, Orientation, Role, SemanticAction, SemanticActionKind, SemanticHandle,
-    SharedString, Styled, Ui, component, div, layout::Size, px, text, text::TextInputState,
+    Checked, Element, LiveRegion, Orientation, Role, SemanticAction, SemanticActionKind,
+    SemanticContext, SemanticHandle, SemanticNodeId, SharedString, Signal, Styled, SyntheticNode,
+    Ui, component, div, element,
+    layout::{self, LayoutContext, LayoutNode, LayoutOutput, MeasureContext, Metrics, Query, Size},
+    px, text,
+    text::{TextInputState, TextSelection},
+    uniform_list, variable_list,
 };
 
 #[test]
@@ -182,7 +187,7 @@ fn signal_updates_produce_incremental_semantic_diffs_without_layout_or_repaint()
     assert!(diff.removed.is_empty());
     assert_eq!(diff.updated.len(), 1);
     let updated = &diff.updated[0];
-    assert_eq!(updated.id, switch_id);
+    assert_eq!(updated.id, switch_id.into());
     assert_eq!(updated.label.as_deref(), Some("Alerts"));
     assert_eq!(updated.checked, Some(Checked::Checked));
     assert!(updated.disabled);
@@ -212,7 +217,7 @@ fn structural_and_focus_changes_emit_expected_semantic_updates() -> Result<()> {
 
     ui.focus(view, primary)?;
     let focus_only = ui.take_semantic_updates(view)?.unwrap();
-    assert_eq!(focus_only.focused, Some(primary));
+    assert_eq!(focus_only.focused, Some(primary.into()));
     assert!(focus_only.updated.is_empty());
     assert!(focus_only.removed.is_empty());
 
@@ -220,13 +225,13 @@ fn structural_and_focus_changes_emit_expected_semantic_updates() -> Result<()> {
     ui.flush()?;
     let extra = ui.children(view, root)?.nth(1).unwrap();
     let mounted = ui.take_semantic_updates(view)?.unwrap();
-    assert!(mounted.updated.iter().any(|n| n.id == extra));
+    assert!(mounted.updated.iter().any(|n| n.id == extra.into()));
     assert!(mounted.removed.is_empty());
 
     ui.context().set(show_extra, false)?;
     ui.flush()?;
     let unmounted = ui.take_semantic_updates(view)?.unwrap();
-    assert_eq!(unmounted.removed, vec![extra]);
+    assert_eq!(unmounted.removed, vec![extra.into()]);
     Ok(())
 }
 
@@ -364,14 +369,14 @@ fn active_descendant_overrides_semantic_focus_for_focused_container() -> Result<
     // Focusing container activates descendant `alpha`.
     ui.focus(view, listbox)?;
     let update = ui.take_semantic_updates(view)?.unwrap();
-    assert_eq!(update.focused, Some(alpha));
+    assert_eq!(update.focused, Some(alpha.into()));
 
     // Switching active descendant signal emits a focus-only incremental update.
     ui.context().set(active_first, false)?;
     ui.context().set(active_second, true)?;
     ui.flush()?;
     let update = ui.take_semantic_updates(view)?.unwrap();
-    assert_eq!(update.focused, Some(beta));
+    assert_eq!(update.focused, Some(beta.into()));
     Ok(())
 }
 
@@ -497,10 +502,14 @@ fn password_input_redacts_value_and_descendant_text_and_exposes_metadata() -> Re
     assert_eq!(pw.placeholder.as_deref(), Some("Enter password"));
     assert_eq!(pw.value, None);
     assert!(pw.redacted);
+    assert_eq!(pw.text_selection, None);
+    assert_eq!(pw.text_selection_bounds, None);
+    assert!(!pw.actions.contains(&SemanticActionKind::SetTextSelection));
     let pw_child = tree.get(pw.children[0]).unwrap();
     assert!(pw_child.redacted);
     assert_eq!(pw_child.label, None);
     assert_eq!(pw_child.value, None);
+    assert!(pw_child.children.is_empty());
 
     let status = tree.get(children[2]).unwrap();
     assert_eq!(status.live, LiveRegion::Polite);
@@ -558,7 +567,7 @@ fn semantics_toggle_generation_validation_and_scroll_into_view() -> Result<()> {
     let node = first
         .updated
         .iter()
-        .find(|n| n.id == target)
+        .find(|n| n.id == target.into())
         .expect("bottom button in tree");
     assert!(node.actions.contains(&SemanticActionKind::ScrollIntoView));
     // Initially off-screen at y = 270..300 inside 0..100 viewport.
@@ -602,5 +611,433 @@ fn semantics_toggle_generation_validation_and_scroll_into_view() -> Result<()> {
         SemanticAction::Click,
     )?);
     assert_eq!(*ui.context().read(clicks)?, 1);
+    Ok(())
+}
+
+#[test]
+fn text_input_exposes_selection_caret_bounds_text_runs_and_handles_set_text_selection() -> Result<()>
+{
+    let mut ui = Ui::new();
+    let input = ui.context().signal(TextInputState::new("café world"));
+    let ro_input = ui.context().signal(TextInputState::new("readonly text"));
+    let secret = ui.context().signal(TextInputState::new("secret123"));
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(300.0))
+            .child(
+                div()
+                    .w(px(240.0))
+                    .p(px(6.0))
+                    .text_input(input)
+                    .child(text(input)),
+            )
+            .child(
+                div()
+                    .w(px(240.0))
+                    .read_only(true)
+                    .text_input(ro_input)
+                    .child(text(ro_input)),
+            )
+            .child(
+                div()
+                    .w(px(240.0))
+                    .role(Role::PasswordInput)
+                    .text_input(secret)
+                    .child(text(secret)),
+            )
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(300.0),
+            height: px(200.0),
+        },
+    )?;
+
+    let root = ui.root(view)?;
+    let mut children = ui.children(view, root)?;
+    let field = children.next().unwrap();
+    let ro_field = children.next().unwrap();
+    let pw_field = children.next().unwrap();
+    drop(children);
+
+    let initial = ui.take_semantic_updates(view)?.unwrap();
+    let tree = ui.semantic_tree(view)?;
+
+    let field_node = tree.get(field).unwrap();
+    assert_eq!(field_node.role, Role::TextInput);
+    assert_eq!(
+        field_node.text_selection,
+        Some(TextSelection::caret("café world".len()))
+    );
+    let sel_bounds = field_node
+        .text_selection_bounds
+        .expect("resolved selection bounds");
+    assert!(sel_bounds.anchor.is_some());
+    assert_eq!(sel_bounds.anchor, sel_bounds.head);
+    assert!(
+        field_node
+            .actions
+            .contains(&SemanticActionKind::SetTextSelection)
+    );
+
+    // Verify TextRun synthetic children on the bound `text(input)` leaf.
+    assert_eq!(field_node.children.len(), 1);
+    let label_id = field_node.children[0];
+    let label_node = tree.get(label_id).unwrap();
+    assert!(!label_node.children.is_empty());
+    let run_node = tree.get(label_node.children[0]).unwrap();
+    assert_eq!(run_node.role, Role::TextRun);
+    let run_value = run_node.value.as_deref().expect("TextRun line text");
+    assert_eq!(run_value, "café world");
+    let run = run_node.text_run.as_ref().expect("TextRun metrics");
+    assert_eq!(run.character_lengths.len(), run.character_positions.len());
+    assert_eq!(run.character_lengths.len(), run.character_widths.len());
+    assert_eq!(
+        run.character_lengths.iter().sum::<u32>() as usize,
+        run_value.len()
+    );
+    assert_eq!(
+        run.word_lengths.iter().sum::<u32>() as usize,
+        run.character_lengths.len()
+    );
+    assert!(run_node.bounds.is_some());
+
+    // Dispatch SetTextSelection across multi-byte character ('é' ends at byte 5).
+    let target_sel = TextSelection { anchor: 0, head: 5 };
+    assert!(ui.dispatch_semantic_action_for_generation(
+        view,
+        initial.generation,
+        field,
+        SemanticAction::SetTextSelection(target_sel),
+    )?);
+    ui.flush()?;
+    assert_eq!(ui.context().read(input)?.selection(), target_sel);
+
+    let updated = ui.take_semantic_updates(view)?.unwrap();
+    let updated_field = updated
+        .updated
+        .iter()
+        .find(|n| n.id == field.into())
+        .expect("field updated with new selection");
+    assert_eq!(updated_field.text_selection, Some(target_sel));
+    let updated_bounds = updated_field.text_selection_bounds.unwrap();
+    assert!(updated_bounds.anchor.is_some());
+    assert!(updated_bounds.head.is_some());
+    assert_ne!(updated_bounds.anchor, updated_bounds.head);
+
+    // Invalid non-UTF-8 boundary selection returns Err (byte 4 is inside 'é').
+    assert!(
+        ui.dispatch_semantic_action_for_generation(
+            view,
+            updated.generation,
+            field,
+            SemanticAction::SetTextSelection(TextSelection::caret(4)),
+        )
+        .is_err()
+    );
+
+    // Read-only input allows SetTextSelection but rejects SetValue.
+    let ro_node = tree.get(ro_field).unwrap();
+    assert!(ro_node.read_only);
+    assert!(!ro_node.actions.contains(&SemanticActionKind::SetValue));
+    assert!(
+        ro_node
+            .actions
+            .contains(&SemanticActionKind::SetTextSelection)
+    );
+    assert!(
+        ui.dispatch_semantic_action_for_generation(
+            view,
+            updated.generation,
+            ro_field,
+            SemanticAction::SetValue(SharedString::from_static("blocked")),
+        )
+        .is_err()
+    );
+    assert!(ui.dispatch_semantic_action_for_generation(
+        view,
+        updated.generation,
+        ro_field,
+        SemanticAction::SetTextSelection(TextSelection { anchor: 0, head: 8 }),
+    )?);
+    ui.flush()?;
+
+    // PasswordInput redacts selection, caret bounds, and TextRun synthetic children.
+    let pw_node = tree.get(pw_field).unwrap();
+    assert!(pw_node.redacted);
+    assert_eq!(pw_node.text_selection, None);
+    assert_eq!(pw_node.text_selection_bounds, None);
+    let pw_label = tree.get(pw_node.children[0]).unwrap();
+    assert!(pw_label.children.is_empty());
+    Ok(())
+}
+
+#[test]
+fn virtual_lists_expose_set_metadata_and_support_scroll_into_view() -> Result<()> {
+    let mut ui = Ui::new();
+    let uniform_scroll = solor::ListScrollHandle::new();
+    let uniform_handle = uniform_scroll.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .size(px(200.0))
+            .child(
+                uniform_list(10_usize, px(25.0), |index| {
+                    div().h(px(25.0)).child(text(format!("Row {index}")))
+                })
+                .role(Role::ListBox)
+                .label("Uniform items")
+                .scroll_handle(&uniform_handle)
+                .h(px(50.0))
+                .w(px(200.0)),
+            )
+            .child(
+                variable_list(8_usize, px(20.0), |index| {
+                    let h = if index % 2 == 0 { px(20.0) } else { px(30.0) };
+                    div().h(h).child(text(format!("Variable {index}")))
+                })
+                .label("Variable items")
+                .h(px(50.0))
+                .w(px(200.0)),
+            )
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(200.0),
+            height: px(120.0),
+        },
+    )?;
+    ui.flush()?;
+
+    let first = ui.take_semantic_updates(view)?.unwrap();
+    let tree = ui.semantic_tree(view)?;
+    let root_children = &tree.root_node().unwrap().children;
+    assert_eq!(root_children.len(), 2);
+
+    // Uniform list defaults + ListBoxOption rows.
+    let uniform_node = tree.get(root_children[0]).unwrap();
+    assert_eq!(uniform_node.role, Role::ListBox);
+    assert_eq!(uniform_node.label.as_deref(), Some("Uniform items"));
+    assert_eq!(uniform_node.orientation, Some(Orientation::Vertical));
+    assert_eq!(uniform_node.size_of_set, Some(10));
+    assert_eq!(uniform_node.children.len(), 3); // rows 0, 1 visible + row 2 buffer
+    for (i, &child_id) in uniform_node.children.iter().enumerate() {
+        let row = tree.get(child_id).unwrap();
+        assert_eq!(row.role, Role::ListBoxOption);
+        assert_eq!(row.position_in_set, Some(i + 1));
+        assert_eq!(row.size_of_set, Some(10));
+    }
+
+    // Variable list defaults to Role::List and Role::ListItem rows.
+    let var_node = tree.get(root_children[1]).unwrap();
+    assert_eq!(var_node.role, Role::List);
+    assert_eq!(var_node.label.as_deref(), Some("Variable items"));
+    assert_eq!(var_node.orientation, Some(Orientation::Vertical));
+    assert_eq!(var_node.size_of_set, Some(8));
+    let var_row_0 = tree.get(var_node.children[0]).unwrap();
+    assert_eq!(var_row_0.role, Role::ListItem);
+    assert_eq!(var_row_0.position_in_set, Some(1));
+    assert_eq!(var_row_0.size_of_set, Some(8));
+
+    // Off-screen buffered row 2 advertises ScrollIntoView and scrolls into the viewport.
+    let buffered_row_2_id = uniform_node.children[2];
+    let buffered_row_2 = tree.get(buffered_row_2_id).unwrap();
+    assert!(
+        buffered_row_2
+            .actions
+            .contains(&SemanticActionKind::ScrollIntoView)
+    );
+    assert_eq!(buffered_row_2.bounds.unwrap().origin.y, px(50.0));
+
+    assert!(ui.dispatch_semantic_action_for_generation(
+        view,
+        first.generation,
+        buffered_row_2_id,
+        SemanticAction::ScrollIntoView,
+    )?);
+    ui.layout(
+        view,
+        Size {
+            width: px(200.0),
+            height: px(120.0),
+        },
+    )?;
+
+    let scrolled_update = ui
+        .take_semantic_updates(view)?
+        .expect("scrolling uniform list updates semantics");
+    assert!(scrolled_update.generation > first.generation);
+    let tree = ui.semantic_tree(view)?;
+    let revealed_row_2 = tree.get(buffered_row_2_id).unwrap();
+    assert_eq!(revealed_row_2.position_in_set, Some(3));
+    assert_eq!(revealed_row_2.bounds.unwrap().origin.y, px(25.0));
+
+    // Programmatic scroll further down updates mounted positions.
+    uniform_scroll.scroll_to(7, solor::ScrollAlignment::Top);
+    ui.layout(
+        view,
+        Size {
+            width: px(200.0),
+            height: px(120.0),
+        },
+    )?;
+    let jump_update = ui.take_semantic_updates(view)?.expect("scroll jump diff");
+    assert!(!jump_update.removed.is_empty());
+    let tree = ui.semantic_tree(view)?;
+    let list_children = &tree.get(root_children[0]).unwrap().children;
+    let positions: Vec<_> = list_children
+        .iter()
+        .map(|&id| tree.get(id).unwrap().position_in_set.unwrap())
+        .collect();
+    assert!(positions.contains(&8));
+    Ok(())
+}
+
+struct VirtualChipDeck {
+    items: Signal<Vec<(u64, &'static str, bool)>>,
+}
+
+impl LayoutNode for VirtualChipDeck {
+    fn measure(
+        &mut self,
+        _cx: &mut MeasureContext<'_, '_>,
+        query: Query,
+    ) -> layout::Result<Metrics> {
+        Ok(Metrics {
+            size: Size {
+                width: query.resolve(px(160.0)),
+                height: px(40.0),
+            },
+            baseline: None,
+        })
+    }
+
+    fn layout(
+        &mut self,
+        _cx: &mut LayoutContext<'_, '_>,
+        assigned: Size,
+    ) -> layout::Result<LayoutOutput> {
+        Ok(LayoutOutput {
+            content: assigned,
+            baseline: None,
+        })
+    }
+}
+
+impl Element for VirtualChipDeck {
+    fn has_semantics(&self) -> bool {
+        true
+    }
+
+    fn semantic_sources(&self, sources: &mut Vec<solor::state::SignalId>) {
+        sources.push(self.items.id());
+    }
+
+    fn semantics(&self, cx: &mut SemanticContext<'_>) -> Result<()> {
+        let items = cx.read(self.items)?.clone();
+        let count = items.len();
+        let origin = cx.content_origin();
+        for (idx, (key, label, active)) in items.into_iter().enumerate() {
+            cx.push_child(
+                SyntheticNode::new(key, Role::Tab)
+                    .label(label)
+                    .position_in_set(idx + 1)
+                    .size_of_set(count)
+                    .selected(active)
+                    .active_descendant(active)
+                    .bounds(solor::platform::SurfaceRect::new(
+                        origin.x + px((idx * 50) as f32),
+                        origin.y,
+                        px(45.0),
+                        px(24.0),
+                    ))
+                    .actions([SemanticActionKind::Click]),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn custom_element_synthetic_children_support_reactive_updates_focus_and_actions() -> Result<()> {
+    let mut ui = Ui::new();
+    let chips = ui
+        .context()
+        .signal(vec![(10_u64, "Overview", true), (20_u64, "Details", false)]);
+    let clicked = ui.context().signal(Vec::<u64>::new());
+
+    let view = ui.mount(component(move |_| {
+        element(VirtualChipDeck { items: chips })
+            .role(Role::TabList)
+            .label("Sections")
+            .focusable()
+            .on_synthetic_semantic_action(move |key, action, cx| match action {
+                SemanticAction::Click => {
+                    cx.update(clicked, |log| log.push(key))?;
+                    cx.update(chips, |list| {
+                        for item in list {
+                            item.2 = item.0 == key;
+                        }
+                    })?;
+                    Ok(true)
+                }
+                _ => Ok(false),
+            })
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(200.0),
+            height: px(80.0),
+        },
+    )?;
+
+    let deck_id = ui.root(view)?;
+    let chip_10 = SemanticNodeId::synthetic(deck_id, 10);
+    let chip_20 = SemanticNodeId::synthetic(deck_id, 20);
+
+    let first = ui.take_semantic_updates(view)?.unwrap();
+    assert_eq!(first.focused, None);
+
+    let tree = ui.semantic_tree(view)?;
+    let deck_node = tree.get(deck_id).unwrap();
+    assert_eq!(deck_node.children, vec![chip_10, chip_20]);
+    assert_eq!(
+        tree.get(chip_10).unwrap().label.as_deref(),
+        Some("Overview")
+    );
+    assert_eq!(tree.get(chip_20).unwrap().position_in_set, Some(2));
+
+    // Focusing the owner promotes the active synthetic child to `tree.focused`.
+    ui.focus(view, deck_id)?;
+    let focus_update = ui.take_semantic_updates(view)?.unwrap();
+    assert_eq!(focus_update.focused, Some(chip_10));
+
+    // Generation-checked dispatch routes to the owner's synthetic action handler with key 20.
+    assert!(ui.dispatch_semantic_action_for_generation(
+        view,
+        focus_update.generation,
+        chip_20,
+        SemanticAction::Click,
+    )?);
+    ui.flush()?;
+    assert_eq!(*ui.context().read(clicked)?, vec![20]);
+
+    let after_click = ui.take_semantic_updates(view)?.unwrap();
+    assert_eq!(after_click.focused, Some(chip_20));
+
+    // Removing a synthetic item emits `removed` for `SemanticNodeId::synthetic(deck_id, 10)`.
+    ui.context().update(chips, |list| {
+        list.retain(|item| item.0 != 10);
+    })?;
+    ui.flush()?;
+    let after_remove = ui.take_semantic_updates(view)?.unwrap();
+    assert_eq!(after_remove.removed, vec![chip_10]);
+    assert_eq!(after_remove.focused, Some(chip_20));
     Ok(())
 }

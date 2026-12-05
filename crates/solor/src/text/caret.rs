@@ -115,6 +115,60 @@ impl Paragraph {
         Some(nearest.1)
     }
 
+    pub(crate) fn text_run_for_line(
+        &self,
+        line: &Line,
+    ) -> (crate::SharedString, crate::semantics::TextRun) {
+        let clusters: Vec<Cluster> = line.caret_clusters().collect();
+        if clusters.is_empty() {
+            return (
+                crate::SharedString::from_static(""),
+                crate::semantics::TextRun::default(),
+            );
+        }
+        let min_start = clusters.iter().map(|c| c.bytes.start).min().unwrap_or(0);
+        let max_end = clusters
+            .iter()
+            .map(|c| c.bytes.end)
+            .max()
+            .unwrap_or(min_start);
+        let slice = self.text.get(min_start..max_end).unwrap_or("");
+        let mut character_lengths = Vec::new();
+        let mut character_positions = Vec::new();
+        let mut character_widths = Vec::new();
+        for (rel_start, grapheme) in slice.grapheme_indices(true) {
+            let abs_start = min_start + rel_start;
+            let abs_end = abs_start + grapheme.len();
+            let cluster = clusters
+                .iter()
+                .find(|c| c.bytes.start <= abs_start && abs_start < c.bytes.end)
+                .or_else(|| {
+                    clusters
+                        .iter()
+                        .min_by_key(|c| abs_start.abs_diff(c.bytes.start))
+                })
+                .expect("non-empty clusters");
+            let x0 = cluster.x_at(&self.text, abs_start);
+            let x1 = cluster.x_at(&self.text, abs_end);
+            character_lengths.push(grapheme.len() as u32);
+            character_positions.push(x0.min(x1));
+            character_widths.push((x1 - x0).abs());
+        }
+        let word_lengths = slice
+            .split_word_bounds()
+            .map(|word| word.graphemes(true).count() as u32)
+            .collect();
+        (
+            crate::SharedString::from(slice.to_owned()),
+            crate::semantics::TextRun {
+                character_lengths,
+                character_positions,
+                character_widths,
+                word_lengths,
+            },
+        )
+    }
+
     pub(crate) fn caret_position(&self, offset: usize) -> Option<(f32, &Line)> {
         let mut end = None;
         for line in &self.lines {
@@ -279,7 +333,7 @@ impl FrameCaret {
 }
 
 impl CaretBounds {
-    fn clipped(
+    pub(crate) fn clipped(
         x: f32,
         line: &Line,
         origin: Origin,
