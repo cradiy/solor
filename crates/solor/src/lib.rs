@@ -89,7 +89,8 @@ pub use scrollbar::{
 };
 pub mod semantics;
 pub use semantics::{
-    Checked, Role, SemanticAction, SemanticActionKind, SemanticNode, SemanticTree, SemanticUpdate,
+    Checked, LiveRegion, Orientation, Role, SemanticAction, SemanticActionKind, SemanticHandle,
+    SemanticNode, SemanticTree, SemanticUpdate,
 };
 mod shared_string;
 pub mod state;
@@ -441,6 +442,7 @@ type ContentUpdates = Rc<RefCell<HashMap<(ViewId, NodeId), ContentUpdate>>>;
 
 struct Instance {
     focus_targets: HashMap<FocusHandle, NodeId>,
+    semantic_targets: HashMap<SemanticHandle, NodeId>,
     focused: Option<NodeId>,
     keyboard_active: bool,
     show_focus_indicator: bool,
@@ -920,6 +922,20 @@ impl Instance {
                 }
             }
         }
+        if let Some(handle) = self.bodies[&parent]
+            .semantics
+            .as_deref()
+            .and_then(|s| s.handle)
+        {
+            match self.semantic_targets.entry(handle) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(parent);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    anyhow::bail!("semantic handle already attached in this view")
+                }
+            }
+        }
         if let Some(handle) = scroll_handle {
             self.tracked_scroll
                 .insert(parent, pointer::TrackedScroll::attach(handle)?);
@@ -1094,6 +1110,14 @@ impl Instance {
             && self.focus_targets.get(&handle) == Some(&node)
         {
             self.focus_targets.remove(&handle);
+        }
+        if let Some(handle) = self.bodies[&node]
+            .semantics
+            .as_deref()
+            .and_then(|s| s.handle)
+            && self.semantic_targets.get(&handle) == Some(&node)
+        {
+            self.semantic_targets.remove(&handle);
         }
         if self.focused == Some(node) {
             self.set_focus(None, false, cx.state, cx.engine, cx.tasks);
@@ -1272,6 +1296,7 @@ impl Ui {
         let root = scene.root();
         let mut instance = Instance {
             focus_targets: HashMap::new(),
+            semantic_targets: HashMap::new(),
             focused: None,
             keyboard_active,
             show_focus_indicator: false,

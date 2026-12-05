@@ -130,6 +130,9 @@ exact!(
     WhiteSpace,
     TextOverflow,
     bool,
+    usize,
+    crate::semantics::Orientation,
+    crate::semantics::LiveRegion,
     Option<std::num::NonZeroUsize>
 );
 

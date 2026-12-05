@@ -504,6 +504,64 @@ fn advance(offset: Origin, limit: Size, delta: ScrollDelta) -> (Origin, ScrollDe
 }
 
 impl Instance {
+    pub(crate) fn has_scrollable_ancestor(&self, mut node: NodeId) -> bool {
+        while let Ok(Some(parent)) = self.scene.parent(node) {
+            if self
+                .bodies
+                .get(&parent)
+                .is_some_and(|b| b.visible && !b.inert && b.scroll_axes != ScrollAxes::default())
+            {
+                return true;
+            }
+            node = parent;
+        }
+        false
+    }
+
+    pub(crate) fn scroll_into_view(
+        &mut self,
+        target: NodeId,
+        state: &mut Runtime<()>,
+    ) -> Result<bool> {
+        if self.scene.is_pending()
+            || !self
+                .bodies
+                .get(&target)
+                .is_some_and(|b| b.visible && !b.inert)
+        {
+            return Ok(false);
+        }
+        let Some(target_geom) = self.scene.geometry(target) else {
+            return Ok(false);
+        };
+        let target_size = target_geom.metrics.size;
+        let mut rel_origin = Origin::default();
+        let mut current = target;
+        let mut had_scrollable = false;
+        while let Some(parent) = self.scene.parent(current)? {
+            let Some(current_geom) = self.scene.geometry(current) else {
+                break;
+            };
+            rel_origin.x += current_geom.origin.x;
+            rel_origin.y += current_geom.origin.y;
+            if let Some(metrics) = self.scroll_metrics(parent) {
+                had_scrollable = true;
+                if metrics.max_offset != Size::default() {
+                    let next = ScrollRequest::reveal(rel_origin, target_size).resolve(metrics);
+                    if self.apply_scroll_offset(parent, metrics.offset, next)?
+                        && let Some(tracked) = self.tracked_scroll.get(&parent)
+                    {
+                        tracked.handle.publish(self.scroll_metrics(parent), state);
+                    }
+                    rel_origin.x = rel_origin.x - next.x;
+                    rel_origin.y = rel_origin.y - next.y;
+                }
+            }
+            current = parent;
+        }
+        Ok(had_scrollable)
+    }
+
     fn scroll_metrics(&self, node: NodeId) -> Option<ScrollMetrics> {
         let body = self.bodies.get(&node)?;
         if self.scene.is_pending() || !body.visible || body.scroll_axes == ScrollAxes::default() {
