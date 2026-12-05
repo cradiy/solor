@@ -1,6 +1,8 @@
 //! Mounts Solor UI on the Android main Looper and presents it to a SurfaceView.
 #![cfg(target_os = "android")]
 
+mod accessibility;
+mod accessibility_model;
 #[cfg(feature = "audio")]
 mod audio;
 #[cfg(feature = "audio-routing")]
@@ -107,6 +109,7 @@ struct Session {
     mouse: mouse::Mouse,
     pointer_icon: cursor::PointerIcon,
     file_drop: file_drop::FileDrop,
+    accessibility: accessibility::Accessibility,
 }
 
 impl Session {
@@ -145,6 +148,7 @@ struct WindowLife {
     #[cfg(feature = "usb-host")]
     usb: usb::Session,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
+    pending_a11y_title: RefCell<Option<String>>,
     wake: Arc<bridge::WakeHost>,
     #[cfg(feature = "sharing")]
     shares: inbox::Inbox<Result<ReceivedShare>>,
@@ -208,6 +212,7 @@ impl PlatformWindow for WindowLife {
         self.state.observe_color_scheme(listener)
     }
     fn set_title(&self, title: &str) -> std::io::Result<()> {
+        *self.pending_a11y_title.borrow_mut() = Some(title.to_owned());
         self.wake.title(title).map_err(std::io::Error::other)
     }
     fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
@@ -275,6 +280,7 @@ pub fn run_window<R: Render>(
     life.wake
         .title(options.title)
         .context("setting Android Activity title")?;
+    *life.pending_a11y_title.borrow_mut() = Some(options.title.to_owned());
     ui.set_clipboard(Rc::new(services::ActivityClipboard(Rc::downgrade(&life))));
     let platform: Rc<dyn PlatformWindow> = life.clone();
     let renderer = CpuRenderer::from(options.background);

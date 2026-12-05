@@ -340,6 +340,7 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
         ),
     ]);
     methods.extend(super::ime::methods());
+    methods.extend(super::accessibility::methods());
     #[cfg(feature = "audio")]
     methods.extend(super::audio::methods());
     #[cfg(feature = "audio-routing")]
@@ -427,6 +428,7 @@ extern "system" fn attach(
                         #[cfg(feature = "usb-host")]
                         usb: Default::default(),
                         close_guard: RefCell::default(),
+                        pending_a11y_title: RefCell::default(),
                         #[cfg(feature = "sharing")]
                         shares: Default::default(),
                         urls: Default::default(),
@@ -444,6 +446,7 @@ extern "system" fn attach(
                     mouse: Default::default(),
                     pointer_icon: Default::default(),
                     file_drop: Default::default(),
+                    accessibility: Default::default(),
                 });
             }
             let session = current.as_mut().context("missing Android session")?;
@@ -698,6 +701,12 @@ extern "system" fn poll(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
                 session.file_drop.poll(ui, &waker, &session.life)?;
                 if session.life.open.get() {
                     ui.poll_tasks(&waker)?;
+                    if let Some(title) = session.life.pending_a11y_title.borrow_mut().take() {
+                        session
+                            .accessibility
+                            .set_title(Some(title), session.scale.0 as f32);
+                    }
+                    session.accessibility.sync(ui, session.scale.0 as f32)?;
                 }
             }
             Ok(if session.life.open.get() {
@@ -733,6 +742,12 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
             }
             session.needs_present = false;
             ui.frame_submitted()?;
+            if let Some(title) = session.life.pending_a11y_title.borrow_mut().take() {
+                session
+                    .accessibility
+                    .set_title(Some(title), session.scale.0 as f32);
+            }
+            session.accessibility.sync(ui, session.scale.0 as f32)?;
             session.file_drop.sync_hover(ui)?;
             if session.mouse.hovered() {
                 session.life.wake.sync_pointer_icon(

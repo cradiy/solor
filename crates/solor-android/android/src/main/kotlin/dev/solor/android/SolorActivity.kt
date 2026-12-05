@@ -93,6 +93,13 @@ internal object Bridge {
     @JvmStatic external fun imeContext(session: Long, before: Int, after: Int): AndroidImeContext?
     @JvmStatic external fun imeEdit(session: Long, expectedRevision: Long, operation: Int, text: String?, a: Int, b: Int): Long
     @JvmStatic external fun imeReplaceText(session: Long, expectedRevision: Long, start: Int, end: Int, text: String, cursor: Int): Long
+    @JvmStatic external fun a11ySetEnabled(enabled: Boolean)
+    @JvmStatic external fun a11yRootId(): Int
+    @JvmStatic external fun a11yNode(virtualId: Int): AndroidA11yNode?
+    @JvmStatic external fun a11yFocusedId(): Int
+    @JvmStatic external fun a11yHitTest(x: Float, y: Float): Int
+    @JvmStatic external fun a11yPerformAction(virtualId: Int, action: Int, text: String?, num: Double, arg1: Int, arg2: Int): Boolean
+    @JvmStatic external fun a11yDrainEvents(): IntArray
     @JvmStatic external fun back(): Boolean
     @JvmStatic external fun fileDrag(inside: Boolean, x: Float, y: Float): Boolean
     @JvmStatic external fun dropFiles(files: Array<AndroidDocument>): Boolean
@@ -311,6 +318,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private var inputConnection: SolorInputConnection? = null
     private val selectionHandles = TextSelectionHandles(this)
     private val textEditMenu = TextEditMenu(this)
+    private val accessibility = SolorAccessibilityHost(this)
     private var imeSelectionDirty = false
     private val viewConfiguration = ViewConfiguration.get(activity)
     private val mouse = MouseInput(viewConfiguration)
@@ -347,6 +355,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             val updateSelection = imeSelectionDirty
             imeSelectionDirty = false
             syncIme(updateSelection = updateSelection)
+            accessibility.syncEvents()
             inputConnection?.updateCursorAnchor()
             selectionHandles.update()?.let { textEditMenu.update(it, selectionHandles.editorBounds()) }
             if (delay == 0L || selectionHandles.needsScrollFrame()) requestFrame()
@@ -356,9 +365,16 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     init {
         isFocusableInTouchMode = true
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         holder.setFormat(PixelFormat.RGBA_8888)
         holder.addCallback(this)
     }
+
+    override fun getAccessibilityNodeProvider(): android.view.accessibility.AccessibilityNodeProvider =
+        accessibility.provider
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+        if (accessibility.dispatchHoverEvent(event)) true else super.dispatchHoverEvent(event)
 
     fun wake() {
         if (disposed || wakeQueued.getAndSet(true)) return
@@ -378,6 +394,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
                 if (Bridge.poll()) {
                     screenOrientation.applyPending()
                     syncIme(updateSelection = true)
+                    accessibility.syncEvents()
                     requestFrame()
                 } else activity.finish()
             }
@@ -622,6 +639,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     fun resume() {
         resumed = true
         motionPreferences.resume()
+        accessibility.resume()
         activity.updateCloseGuardBack(closeGuardEnabled)
         focusChanged()
         wake()
@@ -631,6 +649,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         clearFileDrag()
         resumed = false
         motionPreferences.pause()
+        accessibility.pause()
         activity.updateCloseGuardBack(false)
         cancelTouches()
         focusChanged()
@@ -639,6 +658,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun dispose() {
         disposed = true
+        accessibility.dispose()
         resourceMonitor.close()
         audioRoutes?.close()
         audioRoutes = null
