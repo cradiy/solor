@@ -38,6 +38,7 @@ pub(super) struct FeatureManifest {
     permissions: BTreeMap<String, Permission>,
     services: BTreeMap<String, String>,
     providers: BTreeMap<String, String>,
+    hardware: BTreeMap<String, bool>,
 }
 
 enum Icon {
@@ -391,6 +392,12 @@ impl AppConfig {
             }
             xml.push_str(" />\n");
         }
+        for (name, required) in &features.hardware {
+            writeln!(
+                xml,
+                "    <uses-feature android:name=\"{name}\" android:required=\"{required}\" />"
+            )?;
+        }
         let activity_filters = !self.share_mime_types.is_empty() || !self.deep_links.is_empty();
         let components = !features.receivers.is_empty()
             || !features.services.is_empty()
@@ -583,6 +590,30 @@ impl FeatureManifest {
                 .context("Android feature-permissions must be a table")?;
             for permissions in features.iter().filter_map(|feature| table.get(feature)) {
                 read_permissions(permissions, &mut manifest.permissions)?;
+            }
+        }
+        if let Some(table) = config.get("feature-hardware") {
+            let table = table
+                .as_object()
+                .context("Android feature-hardware must be a table")?;
+            for hardware in features.iter().filter_map(|feature| table.get(feature)) {
+                for (name, required) in hardware
+                    .as_object()
+                    .context("Android hardware declarations must be tables")?
+                {
+                    ensure!(
+                        qualified_name(name),
+                        "invalid Android hardware feature name {name:?}"
+                    );
+                    let required = required
+                        .as_bool()
+                        .context("Android hardware feature requirements must be booleans")?;
+                    let previous = manifest.hardware.insert(name.clone(), required);
+                    ensure!(
+                        previous.is_none_or(|previous| previous == required),
+                        "conflicting declarations for Android hardware feature {name}"
+                    );
+                }
             }
         }
         if let Some(table) = config.get("feature-services") {

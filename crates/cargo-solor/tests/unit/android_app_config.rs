@@ -380,6 +380,31 @@ permissions = [{ name = "android.permission.BLUETOOTH_SCAN", never-for-location 
 }
 
 #[test]
+fn usb_host_declaration_is_optional_and_feature_owned() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let host = package(
+        root,
+        r#"
+[package.metadata.solor.android.feature-hardware.usb-host]
+"android.hardware.usb.host" = false
+"#,
+    );
+    let app = AppConfig::read(&package(root, "")).unwrap();
+    let enabled = FeatureManifest::read(&host, &BTreeSet::from(["usb-host".into()])).unwrap();
+    let disabled = FeatureManifest::read(&host, &BTreeSet::new()).unwrap();
+    let xml = app.manifest_overlay(None, &enabled).unwrap();
+    assert!(xml.contains(
+        "<uses-feature android:name=\"android.hardware.usb.host\" android:required=\"false\" />"
+    ));
+    assert!(
+        !app.manifest_overlay(None, &disabled)
+            .unwrap()
+            .contains("android.hardware.usb.host")
+    );
+}
+
+#[test]
 fn only_enabled_host_features_contribute_to_the_manifest() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

@@ -619,6 +619,32 @@ the buffer capacity to suit the device's event rate. The reader reports an
 overflow after delivering its buffered values. Disable notifications
 explicitly or drop the connection to release its subscriptions.
 
+#### Android USB Host
+
+Enable `solor-platform/usb-host` and use the `solor_platform::usb` module.
+Solor-managed builds declare USB host hardware as optional. An app-owned
+project can set its own hardware requirement and configure which devices
+should launch the application when connected.
+
+`devices()` lists attached devices. `observe_devices()` also delivers
+snapshots after plug and unplug events. An attachment ID applies to a
+single insertion, and disconnecting invalidates its handles. Ask for a
+device grant with `UsbDevice::request_permission().await` before opening it.
+Android grants access per device. USB cameras can also require the app's
+camera permission.
+[Android USB Host](https://developer.android.com/develop/connectivity/usb/host)
+
+An open connection supports selecting configurations, claiming interfaces
+with alternate settings, and sending bulk or control transfers. Bulk
+transfers require a claimed interface. Set `force` when claiming only if
+your application intends to detach an existing kernel driver.
+Transfers run on I/O workers and take a caller-specified positive timeout.
+Cancelling the Rust future does not interrupt a transfer already dispatched
+to Android. The connection rejects another operation until that transfer
+finishes. On disconnect or drop, Solor closes the native handle after any
+in-flight operation ends. A successful transfer may return fewer bytes
+than requested.
+
 ## Logging
 
 Call `solor_platform::init_logging` before starting the UI to choose a log

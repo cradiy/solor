@@ -15,6 +15,7 @@ bluetooth-le = ["solor-android/bluetooth-le"]
 gpu = ["solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu"]
 shader = ["solor/shader", "solor-render-cpu/shader", "solor-web/shader"]
 sharing = ["solor-android/sharing"]
+usb-host = ["solor-android/usb-host"]
 
 [dependencies]
 anyhow.workspace = true

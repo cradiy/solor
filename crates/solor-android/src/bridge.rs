@@ -345,6 +345,8 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     ));
     #[cfg(feature = "bluetooth-le")]
     methods.extend(super::bluetooth::methods());
+    #[cfg(feature = "usb-host")]
+    methods.extend(super::usb::methods());
     #[cfg(feature = "system-controls")]
     methods.push(super::media_notification::command_method());
     #[cfg(feature = "sharing")]
@@ -417,6 +419,8 @@ extern "system" fn attach(
                         audio_output_listeners: Default::default(),
                         #[cfg(feature = "bluetooth-le")]
                         bluetooth: Default::default(),
+                        #[cfg(feature = "usb-host")]
+                        usb: Default::default(),
                         close_guard: RefCell::default(),
                         #[cfg(feature = "sharing")]
                         shares: Default::default(),

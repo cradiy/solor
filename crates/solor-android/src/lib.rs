@@ -16,6 +16,7 @@ mod ime_edit;
 mod inbox;
 #[cfg(feature = "sharing")]
 mod incoming_share;
+mod java_resource;
 #[cfg(feature = "system-controls")]
 mod media_notification;
 mod mouse;
@@ -26,6 +27,8 @@ mod services;
 mod sharing;
 mod surface;
 mod url_requests;
+#[cfg(feature = "usb-host")]
+pub mod usb;
 #[cfg(feature = "video")]
 mod video_layers;
 mod window_state;
@@ -139,6 +142,8 @@ struct WindowLife {
     audio_output_listeners: solor::platform::WindowListeners<()>,
     #[cfg(feature = "bluetooth-le")]
     bluetooth: bluetooth::Requests,
+    #[cfg(feature = "usb-host")]
+    usb: usb::Session,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     wake: Arc<bridge::WakeHost>,
     #[cfg(feature = "sharing")]
@@ -162,6 +167,8 @@ impl WindowLife {
         self.audio_output_listeners.clear();
         #[cfg(feature = "bluetooth-le")]
         self.bluetooth.close();
+        #[cfg(feature = "usb-host")]
+        self.usb.close();
         #[cfg(feature = "sharing")]
         self.shares.close();
         self.urls.close();

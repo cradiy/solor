@@ -1,12 +1,12 @@
-use super::{bridge::scoped_jni, services};
+use super::{bridge::scoped_jni, java_resource::JavaResource, services};
 mod directory;
 mod storage;
 use anyhow::{Context, Result, anyhow, ensure};
 pub use directory::pick_directory;
 use futures::{channel::oneshot, future::LocalBoxFuture};
 use jni::{
-    JNIEnv, JavaVM,
-    objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue},
+    JNIEnv,
+    objects::{JClass, JObject, JObjectArray, JString, JValue},
 };
 use solor::platform::FilePickerOptions;
 use solor_io::{
@@ -215,23 +215,6 @@ pub(super) extern "system" fn complete(
 
 pub(super) fn close() {
     PICKER.with_borrow_mut(|picker| picker.pending.take());
-}
-
-#[derive(Clone)]
-struct JavaResource {
-    vm: Arc<JavaVM>,
-    object: GlobalRef,
-}
-
-impl JavaResource {
-    fn call<T>(
-        &self,
-        operation: &'static str,
-        action: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T>,
-    ) -> Result<T> {
-        let mut env = self.vm.attach_current_thread().context(operation)?;
-        scoped_jni(&mut env, operation, |env| action(env, self.object.as_obj()))
-    }
 }
 
 struct Document {

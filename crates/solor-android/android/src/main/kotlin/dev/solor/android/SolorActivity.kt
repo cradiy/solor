@@ -59,6 +59,9 @@ internal object Bridge {
     @JvmStatic external fun bleComplete(token: Long, result: Any?, error: String?)
     @JvmStatic external fun bleDisconnected(connection: Long)
     @JvmStatic external fun bleNotification(connection: Long, characteristic: Int, value: ByteArray)
+    @JvmStatic external fun usbDevicesChanged()
+    @JvmStatic external fun usbDetached(attachment: Long)
+    @JvmStatic external fun usbPermissionResult(token: Int, granted: Boolean, error: String?)
     @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
     @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, suspended: Boolean, error: String?)
     @JvmStatic external fun videoFrame(id: Long, width: Int, height: Int, position: Long, live: Boolean, pixels: ByteArray?)
@@ -280,6 +283,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val resourceMonitor = ResourceMonitor(activity.applicationContext)
     private var audioRoutes: AudioRoutes? = null
     private val bluetoothLe = lazy { BluetoothLe(activity.applicationContext) }
+    private val usb = lazy { UsbHost(activity.applicationContext) }
     @Suppress("unused") // Called from Rust.
     fun audioPlaybackHost(): AudioPlaybackHost = activity.audioPlaybackHost
 
@@ -392,6 +396,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     fun audioOutputSnapshot(): AudioOutputSnapshot = audioRoutes().snapshot()
     fun selectAudioOutput(id: String) = audioRoutes().select(id)
     fun bluetoothLeHost(): BluetoothLe = bluetoothLe.value
+    fun usbHost(): UsbHost = usb.value
 
     private fun reportReducedMotion(reduced: Boolean) {
         pendingReducedMotion = reduced
@@ -625,6 +630,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         audioRoutes?.close()
         audioRoutes = null
         if (bluetoothLe.isInitialized()) bluetoothLe.value.close()
+        if (usb.isInitialized()) usb.value.close()
         motionPreferences.pause()
         if (pointerIcon != null) pointerIcon = null
         activity.updateCloseGuardBack(false)

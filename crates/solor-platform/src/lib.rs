@@ -27,6 +27,10 @@ pub use solor_macros::main;
 #[cfg(all(target_os = "android", feature = "bluetooth-le"))]
 pub use solor_android::bluetooth;
 
+/// USB host devices and connections.
+#[cfg(all(target_os = "android", feature = "usb-host"))]
+pub use solor_android::usb;
+
 /// Access to application-owned Android APIs and callbacks.
 #[cfg(target_os = "android")]
 pub mod android {

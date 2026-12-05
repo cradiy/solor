@@ -17,6 +17,10 @@ video = ["audio", "solor-media-core/video"]
 system-controls = ["dep:solor-media-core", "solor-media-core/controls"]
 background-playback = ["system-controls"]
 sharing = []
+usb-host = []
+
+[package.metadata.solor.android.feature-hardware.usb-host]
+"android.hardware.usb.host" = false
 
 [package.metadata.solor.android.feature-receivers]
 system-controls = ["dev.solor.android.MediaNotificationReceiver"]
