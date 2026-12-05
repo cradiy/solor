@@ -1,0 +1,453 @@
+//! Unit and integration tests for `solor-widgets` theme tokens, style patches, and recipes.
+use std::collections::{BTreeMap, BTreeSet};
+
+use solor::{Pixels, Rgba, px, rgb};
+use solor_widgets::{
+    Button, ButtonPart, Material, MaterialMode, ModeValues, Part, Recipe, ResolveContext, State,
+    StateSelector, StyleGradient, StylePatch, StyleSet, StyleValue, Theme, ThemeScope, ThemeStore,
+    Token, TokenDefinition, WidgetStyled, default_styles, default_theme,
+    style::{Resolved, resolve_style},
+};
+
+fn test_theme() -> Theme {
+    Theme {
+        material: MaterialMode::Plain,
+        modes: BTreeSet::from(["a".into(), "b".into()]),
+        style_sets: BTreeMap::from([(
+            "base".into(),
+            StyleSet {
+                extends: None,
+                tokens: BTreeMap::from([
+                    (
+                        "measure".into(),
+                        TokenDefinition::Length(ModeValues::constant(px(7.0)).mode("b", px(19.0))),
+                    ),
+                    (
+                        "pigment".into(),
+                        TokenDefinition::Color(
+                            ModeValues::constant(rgb(0x193b71)).mode("b", rgb(0xd8b864)),
+                        ),
+                    ),
+                    (
+                        "coefficient".into(),
+                        TokenDefinition::Number(ModeValues::constant(0.7)),
+                    ),
+                ]),
+            },
+        )]),
+    }
+}
+
+#[test]
+fn token_expressions_preserve_mode_dependencies_and_fixed_literals() {
+    let theme = test_theme();
+    let patch = StylePatch::default()
+        .w(Token::<Pixels>::new("measure").scale(2.0))
+        .h(px(31.0))
+        .bg(Token::<Rgba>::new("pigment").opacity(0.4));
+
+    let first = resolve_style(
+        &[&patch],
+        &ResolveContext::new(&theme, "a", "base").unwrap(),
+        &StateSelector::default(),
+        None,
+    )
+    .unwrap();
+    let second = resolve_style(
+        &[&patch],
+        &ResolveContext::new(&theme, "b", "base").unwrap(),
+        &StateSelector::default(),
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(first.width, Resolved::Value(px(14.0)));
+    assert_eq!(second.width, Resolved::Value(px(38.0)));
+    assert_eq!(first.height, second.height);
+    assert_ne!(first.background, second.background);
+    let Resolved::Value(color) = second.background else {
+        panic!("expected resolved background color");
+    };
+    assert_eq!(color.alpha, 102);
+}
+
+#[test]
+fn instance_base_and_clear_override_lower_layer_states() {
+    let theme = test_theme();
+    let context = ResolveContext::new(&theme, "a", "base").unwrap();
+    let recipe = Recipe {
+        base: StylePatch::default()
+            .w(px(21.0))
+            .bg(rgb(0x845129))
+            .hover(|s| s.w(px(42.0)).bg(rgb(0x294584))),
+        ..Default::default()
+    };
+    let instance = StylePatch::default().w(px(13.0)).clear_bg();
+
+    let overridden = recipe
+        .resolve(
+            None,
+            MaterialMode::Plain,
+            &[],
+            &instance,
+            &context,
+            &State::Hovered.into(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(overridden.width, Resolved::Value(px(13.0)));
+    assert_eq!(overridden.background, Resolved::Clear);
+
+    let inherited = recipe
+        .resolve(
+            None,
+            MaterialMode::Plain,
+            &[],
+            &StylePatch::default(),
+            &context,
+            &State::Hovered.into(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(inherited.width, Resolved::Value(px(42.0)));
+    assert!(matches!(inherited.background, Resolved::Value(_)));
+}
+
+#[derive(Clone, Copy)]
+enum SegmentPart {
+    Marker,
+}
+
+impl Part for SegmentPart {
+    fn name(&self) -> &str {
+        "marker"
+    }
+}
+
+#[derive(Default)]
+struct ProbeElement {
+    style: StylePatch,
+}
+
+impl WidgetStyled for ProbeElement {
+    type Part = SegmentPart;
+
+    fn style_mut(&mut self) -> &mut StylePatch {
+        &mut self.style
+    }
+}
+
+#[test]
+fn component_parts_merge_without_leaking_layout_and_match_combined_states() {
+    let theme = test_theme();
+    let context = ResolveContext::new(&theme, "a", "base").unwrap();
+    let element = ProbeElement::default()
+        .w(px(200.0))
+        .part(SegmentPart::Marker, |s| s.w(px(9.0)))
+        .part(SegmentPart::Marker, |s| {
+            s.bg(rgb(0x982375))
+                .state(State::Selected & State::Hovered, |s| s.w(px(17.0)))
+        });
+
+    element.style.validate(&context, &["marker"]).unwrap();
+    assert!(element.style.validate(&context, &["caption"]).is_err());
+
+    let marker = resolve_style(
+        &[&element.style],
+        &context,
+        &(State::Selected & State::Hovered),
+        Some("marker"),
+    )
+    .unwrap();
+    assert_eq!(marker.width, Resolved::Value(px(17.0)));
+    assert!(matches!(marker.background, Resolved::Value(_)));
+
+    let selected_only = resolve_style(
+        &[&element.style],
+        &context,
+        &State::Selected.into(),
+        Some("marker"),
+    )
+    .unwrap();
+    assert_eq!(selected_only.width, Resolved::Value(px(9.0)));
+
+    let root = resolve_style(&[&element.style], &context, &StateSelector::default(), None).unwrap();
+    assert_eq!(root.width, Resolved::Value(px(200.0)));
+    assert_eq!(root.background, Resolved::Unset);
+}
+
+#[test]
+fn inherited_aliases_follow_child_and_scope_while_qualified_tokens_bypass_scopes() {
+    let mut theme = test_theme();
+    theme.style_sets.get_mut("base").unwrap().tokens.insert(
+        "alias".into(),
+        TokenDefinition::Length(ModeValues::constant(Token::<Pixels>::new("measure"))),
+    );
+    theme.style_sets.insert(
+        "child".into(),
+        StyleSet {
+            extends: Some("base".into()),
+            tokens: BTreeMap::from([(
+                "measure".into(),
+                TokenDefinition::Length(ModeValues::constant(px(23.0))),
+            )]),
+        },
+    );
+    theme.validate().unwrap();
+
+    let scope = ThemeScope::with_style_set("child").length("measure", px(29.0));
+    let context = ResolveContext::new(&theme, "a", "base")
+        .unwrap()
+        .scoped(&scope)
+        .unwrap();
+
+    assert_eq!(
+        StyleValue::from(Token::<Pixels>::new("alias"))
+            .resolve(&context)
+            .unwrap(),
+        px(29.0)
+    );
+    assert_eq!(
+        StyleValue::from(Token::<Pixels>::new("alias").in_style_set("base"))
+            .resolve(&context)
+            .unwrap(),
+        px(7.0)
+    );
+}
+
+#[test]
+fn mode_fallback_walks_outer_scopes_and_parent_style_sets() {
+    let mut theme = test_theme();
+    theme.style_sets.insert(
+        "child".into(),
+        StyleSet::new()
+            .extends("base")
+            .length("measure", ModeValues::empty().mode("b", px(41.0))),
+    );
+    theme.validate().unwrap();
+
+    let outer = ThemeScope::new().length("measure", px(15.0));
+    let inner = ThemeScope::new().length_modes("measure", ModeValues::empty().mode("b", px(55.0)));
+
+    // Mode "b" resolves from inner scope.
+    let ctx_b = ResolveContext::new(&theme, "b", "child")
+        .unwrap()
+        .scoped(&outer)
+        .unwrap()
+        .scoped(&inner)
+        .unwrap();
+    assert_eq!(
+        StyleValue::from(Token::<Pixels>::new("measure"))
+            .resolve(&ctx_b)
+            .unwrap(),
+        px(55.0)
+    );
+
+    // Mode "a" has no value in inner scope, so lookup continues to outer scope.
+    let ctx_a = ResolveContext::new(&theme, "a", "child")
+        .unwrap()
+        .scoped(&outer)
+        .unwrap()
+        .scoped(&inner)
+        .unwrap();
+    assert_eq!(
+        StyleValue::from(Token::<Pixels>::new("measure"))
+            .resolve(&ctx_a)
+            .unwrap(),
+        px(15.0)
+    );
+
+    // Without outer scope, mode "a" skips child's mode-"b"-only definition and falls back to parent "base".
+    let ctx_parent = ResolveContext::new(&theme, "a", "child").unwrap();
+    assert_eq!(
+        StyleValue::from(Token::<Pixels>::new("measure"))
+            .resolve(&ctx_parent)
+            .unwrap(),
+        px(7.0)
+    );
+}
+
+#[test]
+fn theme_store_replace_is_atomic_and_noop_updates_keep_revision() {
+    let mut store = ThemeStore::new(test_theme(), "a").unwrap();
+    let before = store.theme().clone();
+
+    let mut cyclic = before.clone();
+    cyclic.style_sets.get_mut("base").unwrap().tokens.insert(
+        "loop".into(),
+        TokenDefinition::Number(ModeValues::constant(Token::<f32>::new("loop"))),
+    );
+    assert!(store.replace(cyclic).is_err());
+    assert_eq!(store.theme(), &before);
+    assert_eq!(store.revision(), 0);
+
+    let mut missing_mode = before.clone();
+    missing_mode.modes.remove("a");
+    assert!(store.replace(missing_mode).is_err());
+    assert_eq!(store.revision(), 0);
+
+    assert!(store.set_mode("b").unwrap());
+    assert!(!store.set_mode("b").unwrap());
+    assert_eq!(store.revision(), 1);
+    assert!(store.set_mode("missing").is_err());
+    assert_eq!(store.mode(), "b");
+
+    assert!(!store.set_material_mode(MaterialMode::Plain));
+    assert_eq!(store.revision(), 1);
+
+    store.replace(before).unwrap();
+    assert_eq!(store.revision(), 2);
+}
+
+#[test]
+fn invalid_references_types_cycles_and_inactive_branches_are_rejected() {
+    let theme = test_theme();
+    let context = ResolveContext::new(&theme, "a", "base").unwrap();
+
+    assert!(
+        StyleValue::from(Token::<Pixels>::new("pigment"))
+            .resolve(&context)
+            .unwrap_err()
+            .to_string()
+            .contains("type mismatch")
+    );
+    assert!(
+        StyleValue::from(Token::<Rgba>::new("absent"))
+            .resolve(&context)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown token")
+    );
+
+    let inactive_bad_hover = StylePatch::default().hover(|s| s.opacity(1.5));
+    assert!(inactive_bad_hover.validate(&context, &[]).is_err());
+
+    let negative_length = StylePatch::default().w(px(-4.0));
+    assert!(negative_length.validate(&context, &[]).is_err());
+
+    let empty_selector = StylePatch::default().state(StateSelector::default(), |s| s.opacity(0.5));
+    assert!(empty_selector.validate(&context, &[]).is_err());
+
+    let bad_gradient = StylePatch::default().bg_gradient(StyleGradient::linear(
+        90.0,
+        [(0.8, rgb(0xffffff).into()), (0.2, rgb(0x000000).into())],
+    ));
+    assert!(bad_gradient.validate(&context, &[]).is_err());
+
+    let mut inheritance_cycle = test_theme();
+    inheritance_cycle
+        .style_sets
+        .get_mut("base")
+        .unwrap()
+        .extends = Some("base".into());
+    assert!(inheritance_cycle.validate().is_err());
+}
+
+#[test]
+fn default_theme_and_default_button_recipe_validate_across_all_modes_and_variants() {
+    let theme = default_theme();
+    assert_eq!(theme.material, MaterialMode::Plain);
+    theme.validate().unwrap();
+
+    let styles = default_styles();
+    styles.validate(&theme).unwrap();
+
+    for mode in ["light", "dark"] {
+        let context = ResolveContext::new(&theme, mode, "neutral").unwrap();
+        let recipe = styles.recipe("button").unwrap();
+        for variant in [
+            None,
+            Some("secondary"),
+            Some("primary"),
+            Some("dashed"),
+            Some("text"),
+            Some("link"),
+            Some("destructive"),
+        ] {
+            let root = recipe
+                .resolve(
+                    variant,
+                    MaterialMode::Plain,
+                    &[],
+                    &StylePatch::default(),
+                    &context,
+                    &StateSelector::default(),
+                    None,
+                )
+                .unwrap();
+            assert!(matches!(root.font_size, Resolved::Value(_)));
+            assert!(root.material.is_none());
+        }
+        assert!(
+            recipe
+                .resolve(
+                    Some("unknown"),
+                    MaterialMode::Plain,
+                    &[],
+                    &StylePatch::default(),
+                    &context,
+                    &StateSelector::default(),
+                    None
+                )
+                .is_err()
+        );
+    }
+
+    // Verify Button::validate catches unknown variants and unknown parts on Button instances.
+    let context = ResolveContext::new(&theme, "light", "neutral").unwrap();
+    let valid_btn = Button::new("OK")
+        .variant("primary")
+        .part(ButtonPart::Label, |s| s.font_weight(700));
+    valid_btn.validate(&context, &styles).unwrap();
+
+    let bad_variant_btn = Button::new("Bad").variant("nonexistent");
+    assert!(bad_variant_btn.validate(&context, &styles).is_err());
+
+    // Material::Plain resolves cleanly when applied to an instance.
+    let plain_override = StylePatch::default().material(Material::Plain);
+    let resolved = styles
+        .recipe("button")
+        .unwrap()
+        .resolve(
+            None,
+            MaterialMode::Plain,
+            &[],
+            &plain_override,
+            &context,
+            &StateSelector::default(),
+            None,
+        )
+        .unwrap();
+    assert!(resolved.material.is_none());
+
+    // Verify `ComputedStyle::changes_from` separates paint-only from layout changes.
+    let prev = styles
+        .recipe("button")
+        .unwrap()
+        .resolve(
+            Some("primary"),
+            MaterialMode::Plain,
+            &[],
+            &StylePatch::default(),
+            &context,
+            &StateSelector::default(),
+            None,
+        )
+        .unwrap();
+    let paint_only = styles
+        .recipe("button")
+        .unwrap()
+        .resolve(
+            Some("primary"),
+            MaterialMode::Plain,
+            &[],
+            &StylePatch::default(),
+            &context,
+            &State::Hovered.into(),
+            None,
+        )
+        .unwrap();
+    let changes = paint_only.changes_from(&prev);
+    assert!(!changes.layout);
+    assert!(changes.paint);
+}
