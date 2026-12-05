@@ -24,7 +24,10 @@ struct Opening {
     released: mpsc::Receiver<()>,
 }
 
-struct Backend(mpsc::Sender<Opening>);
+struct Backend {
+    opened: mpsc::Sender<Opening>,
+    supports_url_sources: bool,
+}
 struct Session {
     closed: mpsc::Sender<()>,
     timeline: mpsc::Sender<TimelineObserver>,
@@ -39,13 +42,17 @@ impl Drop for Session {
 }
 
 impl AudioBackend for Backend {
+    fn supports_url_sources(&self) -> bool {
+        self.supports_url_sources
+    }
+
     fn open(&mut self, _: &MediaSource, notify: PlaybackObserver) -> Result<Box<dyn AudioSession>> {
         let (closed, released) = mpsc::channel();
         let (publish_timeline, timeline) = mpsc::channel();
         let (publish_seek, seek_completed) = mpsc::channel();
         let (publish_metadata, metadata) = mpsc::channel();
         notify(PlaybackState::Paused);
-        self.0
+        self.opened
             .send(Opening {
                 notify,
                 timeline,
@@ -61,6 +68,23 @@ impl AudioBackend for Backend {
             metadata: publish_metadata,
         }))
     }
+}
+
+#[test]
+fn url_source_support_is_available_before_playback() -> Result<()> {
+    for supported in [false, true] {
+        let (opened, sessions) = mpsc::channel();
+        let player = AudioPlayer::with_backend(Backend {
+            opened,
+            supports_url_sources: supported,
+        })?;
+        assert_eq!(player.clone().supports_url_sources(), supported);
+        assert!(matches!(
+            sessions.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+    Ok(())
 }
 
 impl AudioSession for Session {
@@ -94,7 +118,10 @@ impl AudioSession for Session {
 #[test]
 fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<()> {
     let (opened, sessions) = mpsc::channel();
-    let player = AudioPlayer::with_backend(Backend(opened))?;
+    let player = AudioPlayer::with_backend(Backend {
+        opened,
+        supports_url_sources: false,
+    })?;
     let timeout = Duration::from_secs(2);
     let mut ui = Ui::new();
     let shown = Rc::new(RefCell::new(None));
@@ -147,7 +174,10 @@ fn replacing_a_source_retires_its_callbacks_while_views_can_detach() -> Result<(
 #[test]
 fn asynchronous_seek_completion_updates_the_published_clock_for_the_current_source() -> Result<()> {
     let (opened, sessions) = mpsc::channel();
-    let player = AudioPlayer::with_backend(Backend(opened))?;
+    let player = AudioPlayer::with_backend(Backend {
+        opened,
+        supports_url_sources: false,
+    })?;
     let timeout = Duration::from_secs(2);
     player.open("track.wav")?;
     let first = sessions.recv_timeout(timeout)?;
@@ -184,7 +214,10 @@ fn asynchronous_seek_completion_updates_the_published_clock_for_the_current_sour
 fn embedded_artwork_is_published_only_for_its_opening() -> Result<()> {
     use solor_media::{MediaArtwork, Url};
     let (opened, sessions) = mpsc::channel();
-    let player = AudioPlayer::with_backend(Backend(opened))?;
+    let player = AudioPlayer::with_backend(Backend {
+        opened,
+        supports_url_sources: false,
+    })?;
     let timeout = Duration::from_secs(2);
     player.open("track.m4a")?;
     let old_metadata = sessions
@@ -224,7 +257,10 @@ fn embedded_artwork_is_published_only_for_its_opening() -> Result<()> {
 fn a_late_audio_cover_cannot_replace_the_next_openings_cover() -> Result<()> {
     use solor_media::{MediaArtwork, Url};
     let (opened, sessions) = mpsc::channel();
-    let player = AudioPlayer::with_backend(Backend(opened))?;
+    let player = AudioPlayer::with_backend(Backend {
+        opened,
+        supports_url_sources: false,
+    })?;
     player.open("track")?;
     drop(sessions.recv_timeout(Duration::from_secs(2))?);
     let first = player.playback();

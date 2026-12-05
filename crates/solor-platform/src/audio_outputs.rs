@@ -23,7 +23,8 @@ impl AudioOutputUpdates {
 }
 
 /// Reads audio outputs on the UI thread. Android requires API 30 and the
-/// `audio-routing` Cargo feature.
+/// `audio-routing` Cargo feature. Returns `ErrorKind::Unsupported` when
+/// audio routing is unavailable.
 pub fn observe_audio_outputs() -> Result<AudioOutputUpdates> {
     #[cfg(all(target_os = "android", feature = "audio-routing"))]
     {

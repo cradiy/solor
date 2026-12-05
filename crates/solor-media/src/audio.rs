@@ -107,6 +107,7 @@ struct Controller {
     commands: mpsc::SyncSender<(u64, Command)>,
     #[cfg(target_family = "wasm")]
     worker: RefCell<Worker>,
+    supports_url_sources: bool,
     shared: Arc<Shared>,
 }
 
@@ -156,6 +157,7 @@ impl AudioPlayer {
     /// Creates a player using an application-selected backend.
     #[cfg(not(target_family = "wasm"))]
     pub fn with_backend(backend: impl AudioBackend + Send + 'static) -> Result<Self> {
+        let supports_url_sources = backend.supports_url_sources();
         let shared = Self::initial_state();
         let (commands, receiver) = mpsc::sync_channel(32);
         let state = shared.clone();
@@ -170,19 +172,29 @@ impl AudioPlayer {
                     worker.process(source, command, &state);
                 }
             })?;
-        Ok(Self(PlayerRef::new(Controller { commands, shared })))
+        Ok(Self(PlayerRef::new(Controller {
+            commands,
+            supports_url_sources,
+            shared,
+        })))
     }
 
     /// Creates a player using an application-selected UI-thread backend.
     #[cfg(target_family = "wasm")]
     pub fn with_backend(backend: impl AudioBackend + 'static) -> Result<Self> {
         Ok(Self(PlayerRef::new(Controller {
+            supports_url_sources: backend.supports_url_sources(),
             worker: RefCell::new(Worker {
                 backend: Box::new(backend),
                 session: None,
             }),
             shared: Self::initial_state(),
         })))
+    }
+
+    /// Whether the configured backend accepts plain HTTP(S) audio sources.
+    pub fn supports_url_sources(&self) -> bool {
+        self.0.supports_url_sources
     }
 
     fn initial_state() -> Arc<Shared> {

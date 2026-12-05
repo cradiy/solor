@@ -27,6 +27,10 @@ use symphonia::core::io::MediaSource as Input;
 pub struct SystemAudioBackend;
 
 impl AudioBackend for SystemAudioBackend {
+    fn supports_url_sources(&self) -> bool {
+        cfg!(feature = "network")
+    }
+
     fn open(
         &mut self,
         source: &MediaSource,

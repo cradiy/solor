@@ -34,6 +34,10 @@ const EVENTS: [&str; 7] = [
 pub struct SystemAudioBackend;
 
 impl AudioBackend for SystemAudioBackend {
+    fn supports_url_sources(&self) -> bool {
+        true
+    }
+
     fn open(
         &mut self,
         source: &MediaSource,

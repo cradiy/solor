@@ -7,6 +7,12 @@ pub type PlaybackObserver = Box<dyn Fn(PlaybackState) + Send + Sync>;
 
 /// Opens audio sessions on the worker thread on native and the UI thread on Web.
 pub trait AudioBackend {
+    /// Whether the backend accepts plain HTTP(S) audio sources.
+    /// Applications can use this before opening a source to expose URL controls.
+    fn supports_url_sources(&self) -> bool {
+        false
+    }
+
     /// Prepares a paused session and reports its state through `notify`.
     fn open(
         &mut self,

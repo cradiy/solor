@@ -5,7 +5,6 @@ use solor_media::{AudioPlayer, PlaybackState, Url};
 use solor_platform::{FilePickerOptions, pick_file};
 use std::time::Duration;
 
-#[cfg(target_os = "android")]
 mod outputs;
 
 pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElement {
@@ -70,9 +69,7 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             Ok(())
         });
         let sources = div().flex_row().flex_wrap().gap(px(8.)).child(open);
-        let sources = if cfg!(target_os = "android") {
-            sources
-        } else {
+        let sources = if player.supports_url_sources() {
             let stream_player = player.clone();
             sources.child(button("Play URL from clipboard", false, move |cx| {
                 let read = clipboard.read_text();
@@ -93,6 +90,8 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 });
                 Ok(())
             }))
+        } else {
+            sources
         };
         let volume = div()
             .flex_row()
@@ -152,9 +151,8 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             )
             .child(sources)
             .child(controls)
-            .child(volume);
-        #[cfg(target_os = "android")]
-        let page = page.child(outputs::panel());
+            .child(volume)
+            .children(outputs::panel(cx));
         page.child_when(adjustable_rate, move || {
             div()
                 .flex_row()
