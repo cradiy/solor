@@ -3,7 +3,10 @@ use solor::{
     platform::{WindowEvent, WindowHandler},
     text::{CaretBounds, MAX_TEXT_BYTES, Preedit, TextInputEvent, TextInputPurpose, TextSelection},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use wasm_bindgen::{JsCast, JsError, closure::Closure};
 use web_sys::{
     CompositionEvent, DomRect, Event, FocusOptions, HtmlCanvasElement, HtmlElement,
@@ -12,7 +15,7 @@ use web_sys::{
 
 pub(super) struct Ime {
     pub element: HtmlTextAreaElement,
-    session: Option<u64>,
+    pub(super) session: Option<u64>,
     input_mode: &'static str,
     multiline: bool,
     composition: Option<u64>,
@@ -84,14 +87,18 @@ impl Drop for Ime {
 }
 
 pub(super) struct FocusRequest {
-    reset: Option<HtmlCanvasElement>,
-    target: HtmlElement,
+    pub(super) reset: Option<HtmlCanvasElement>,
+    pub(super) target: HtmlElement,
+    pub(super) suppress: Option<Rc<Cell<bool>>>,
 }
 
 impl FocusRequest {
     pub fn apply(self) {
         let options = FocusOptions::new();
         options.set_prevent_scroll(true);
+        if let Some(suppress) = &self.suppress {
+            suppress.set(true);
+        }
         // Synchronous DOM focus events may reenter the host. The dispatcher's
         // mutable view borrow has already been released.
         if let Some(canvas) = self.reset {
@@ -99,6 +106,9 @@ impl FocusRequest {
         }
         if let Err(error) = self.target.focus_with_options(&options) {
             web_sys::console::warn_1(&error);
+        }
+        if let Some(suppress) = self.suppress {
+            suppress.set(false);
         }
     }
 }
@@ -128,8 +138,9 @@ pub(super) fn listen(
     let scroll = Rc::downgrade(state);
     let callback = Closure::new(move |_: Event| {
         dispatch(&scroll, |state| {
+            let rect = state.canvas.get_bounding_client_rect();
+            state.a11y.position(&rect)?;
             if state.ime.session.is_some() {
-                let rect = state.canvas.get_bounding_client_rect();
                 state.position_ime(&rect)?;
             }
             Ok(())
@@ -188,16 +199,26 @@ impl State {
             Some(FocusRequest {
                 reset: reset.then(|| self.canvas.clone()),
                 target: self.ime.element.clone().into(),
+                suppress: None,
             })
         } else if self.keyboard_focused
             && self.canvas.owner_document().is_some_and(|document| {
                 document.active_element().as_ref() == Some(self.ime.element.as_ref())
             })
         {
+            let a11y_target = self
+                .a11y
+                .focused_dom_target()
+                .and_then(|el| el.dyn_into::<HtmlElement>().ok());
+            let suppress = a11y_target
+                .is_some()
+                .then(|| self.a11y.focus_suppress_handle());
+            let target = a11y_target.unwrap_or_else(|| self.canvas.clone().into());
             // An unconsumed Tab proceeds from the canvas in document tab order.
             Some(FocusRequest {
                 reset: None,
-                target: self.canvas.clone().into(),
+                target,
+                suppress,
             })
         } else {
             None

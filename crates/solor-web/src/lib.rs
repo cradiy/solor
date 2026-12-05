@@ -1,31 +1,52 @@
 //! Hosts Solor views in a browser canvas with CPU or WebGPU rendering.
 
-#![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+mod accessibility;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod clipboard;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod cursor;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod drop_files;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod font;
-#[cfg(feature = "gpu")]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "gpu"))]
 mod gpu;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod ime;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod input;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod lifecycle;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod logging;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod navigation;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod open_url;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod presentation;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod sharing;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod text;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod window_state;
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use font::register_web_font;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use lifecycle::{app_lifecycle, observe_app_lifecycle};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use logging::init_web_logging;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use open_url::open_url;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use sharing::share;
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use presentation::{CanvasRenderer, Frame};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use solor::{
     Instant, Render, Ui,
     layout::{Origin, Size},
@@ -36,6 +57,7 @@ use solor::{
     px,
     raster::RasterScale,
 };
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use std::{
     cell::{Cell, RefCell},
     io,
@@ -43,20 +65,25 @@ use std::{
     sync::Arc,
     task::{Wake, Waker},
 };
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use wasm_bindgen::{JsCast, JsError, JsValue, closure::Closure};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use web_sys::{
     Event, EventTarget, HtmlCanvasElement, MediaQueryList, MessageChannel, MessagePort,
     ResizeObserver,
 };
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 type BrowserResult<T> = Result<T, JsValue>;
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 thread_local! {
     static PAGE_VIEW: RefCell<Option<WebView>> = const { RefCell::new(None) };
 }
 
 /// Mounts and retains the application's view on the canvas provided by `cargo solor run`.
 /// Call this from the application's entry point.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub fn run_web(ui: Ui, root: impl Render) -> BrowserResult<()> {
     mount_page(None, WindowBackground::Opaque, Renderer::Cpu, ui, |_| root)
 }
@@ -64,6 +91,7 @@ pub fn run_web(ui: Ui, root: impl Render) -> BrowserResult<()> {
 /// Builds the root with its browser window handle, then mounts the page view.
 /// A WebGPU request starts asynchronous initialization and falls back to CPU
 /// if initialization fails before the visible canvas binds a GPU context.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub fn run_web_with_options<R: Render>(
     options: WindowOptions<'_>,
     ui: Ui,
@@ -78,6 +106,7 @@ pub fn run_web_with_options<R: Render>(
     )
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn mount_page<R: Render>(
     title: Option<&str>,
     background: WindowBackground,
@@ -113,22 +142,29 @@ fn mount_page<R: Render>(
     })
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 struct WindowLife {
     window: web_sys::Window,
     // Window operations can run while an input or frame callback borrows the view.
     open: Cell<bool>,
     pending_title: Cell<Option<String>>,
+    pending_a11y_title: Cell<Option<String>>,
     state: window_state::State,
     reduced_motion: Option<MediaQueryList>,
     color_scheme: Option<MediaQueryList>,
     wake: async_channel::Sender<()>,
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl WindowLife {
     fn apply_title(&self, document: &web_sys::Document) {
         if let Some(title) = self.pending_title.take() {
             document.set_title(&title);
         }
+    }
+
+    fn take_a11y_title(&self) -> Option<String> {
+        self.pending_a11y_title.take()
     }
 
     fn observe_query(
@@ -159,6 +195,7 @@ impl WindowLife {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn color_scheme(dark: bool) -> ColorScheme {
     if dark {
         ColorScheme::Dark
@@ -167,13 +204,16 @@ fn color_scheme(dark: bool) -> ColorScheme {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl PlatformWindow for WindowLife {
     fn is_open(&self) -> bool {
         self.open.get()
     }
 
     fn set_title(&self, title: &str) -> io::Result<()> {
-        self.pending_title.set(Some(title.to_owned()));
+        let owned = title.to_owned();
+        self.pending_title.set(Some(owned.clone()));
+        self.pending_a11y_title.set(Some(owned));
         let _ = self.wake.try_send(());
         Ok(())
     }
@@ -236,6 +276,7 @@ impl PlatformWindow for WindowLife {
 }
 
 /// A mounted view and its browser event loop. Dropping it detaches the view.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub struct WebView {
     state: Rc<RefCell<State>>,
     task_port: MessagePort,
@@ -245,6 +286,7 @@ pub struct WebView {
     added_tab_index: bool,
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl WebView {
     /// Mounts `root` in an existing canvas. Set the canvas size through CSS.
     /// Retain the returned value for as long as the view should receive events.
@@ -292,6 +334,7 @@ impl WebView {
             window: window.clone(),
             open: Cell::new(true),
             pending_title: Cell::new(title.map(str::to_owned)),
+            pending_a11y_title: Cell::new(None),
             state: window_state::State::new(&document),
             reduced_motion: window
                 .match_media("(prefers-reduced-motion: reduce)")
@@ -306,6 +349,12 @@ impl WebView {
         let target = Rc::downgrade(&life);
         let handle = WindowHandle::new(target);
         let mounted = UiWindow::with_renderer(ui, root(handle), presenter).map_err(js_error)?;
+        let auto_enable_a11y = matches!(
+            canvas.get_attribute("data-solor-a11y").as_deref(),
+            Some("always" | "true")
+        );
+        let a11y =
+            accessibility::Accessibility::new(&canvas, title.map(str::to_owned), auto_enable_a11y)?;
         let ime = ime::Ime::new(&canvas)?;
         let state = Rc::new_cyclic(|state: &Weak<RefCell<State>>| {
             let frame_state = state.clone();
@@ -322,6 +371,7 @@ impl WebView {
                 canvas: canvas.clone(),
                 life: life.clone(),
                 mounted,
+                a11y,
                 ime,
                 cursor: cursor::MouseCursor::new(canvas.style()),
                 keyboard_focused: false,
@@ -338,6 +388,7 @@ impl WebView {
         });
 
         let mut listeners = input::listen(&canvas, &state)?;
+        accessibility::listen(&state, &mut listeners)?;
         ime::listen(&state, &mut listeners)?;
         clipboard::listen(&canvas, &state, &mut listeners)?;
         drop_files::listen(&canvas, &state, &mut listeners)?;
@@ -383,9 +434,11 @@ impl WebView {
         if life.is_open() {
             let focus = {
                 let mut state = view.state.borrow_mut();
+                let rect = state.canvas.get_bounding_client_rect();
+                state.a11y.position(&rect)?;
                 state.sync_keyboard_focus()?;
                 state.request_frame()?;
-                state.sync_ime()?
+                state.sync_dom_bridges()?
             };
             if let Some(focus) = focus {
                 focus.apply();
@@ -430,6 +483,7 @@ impl WebView {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl Drop for WebView {
     fn drop(&mut self) {
         self.task_port.close();
@@ -443,12 +497,15 @@ impl Drop for WebView {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn js_error(error: impl std::fmt::Display) -> JsValue {
     JsError::new(&format!("{error:#}")).into()
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 struct BrowserWake(async_channel::Sender<()>);
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl Wake for BrowserWake {
     fn wake(self: Arc<Self>) {
         self.wake_by_ref();
@@ -459,12 +516,14 @@ impl Wake for BrowserWake {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 struct Listener {
     target: EventTarget,
     name: &'static str,
     callback: Closure<dyn FnMut(Event)>,
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl Listener {
     fn new(
         target: &EventTarget,
@@ -480,6 +539,7 @@ impl Listener {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = self
@@ -488,18 +548,21 @@ impl Drop for Listener {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn dispatch(state: &Weak<RefCell<State>>, action: impl FnOnce(&mut State) -> BrowserResult<()>) {
     let Some(state) = state.upgrade() else {
         return;
     };
     let focus = {
-        let mut state = state.borrow_mut();
+        let Ok(mut state) = state.try_borrow_mut() else {
+            return;
+        };
         if !state.life.is_open() {
             return;
         }
         match action(&mut state).and_then(|()| {
             if state.life.is_open() {
-                state.sync_ime()
+                state.sync_dom_bridges()
             } else {
                 Ok(None)
             }
@@ -517,11 +580,13 @@ fn dispatch(state: &Weak<RefCell<State>>, action: impl FnOnce(&mut State) -> Bro
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 struct State {
     window: web_sys::Window,
     canvas: HtmlCanvasElement,
     life: Rc<WindowLife>,
     mounted: UiWindow<CanvasRenderer>,
+    a11y: accessibility::Accessibility,
     ime: ime::Ime,
     cursor: cursor::MouseCursor,
     keyboard_focused: bool,
@@ -536,6 +601,7 @@ struct State {
     file_drop_hover: Option<solor::NodeId>,
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 impl State {
     #[cfg(feature = "gpu")]
     fn finish_gpu_startup(
@@ -640,9 +706,20 @@ impl State {
                 width: px(rect.width() as f32),
                 height: px(rect.height() as f32),
             })?;
+            self.a11y.position(&rect)?;
             self.position_ime(&rect)?;
+            if self.a11y.should_auto_enable() {
+                self.activate_accessibility()?;
+            }
         }
         self.schedule_redraw()
+    }
+
+    fn sync_dom_bridges(&mut self) -> BrowserResult<Option<ime::FocusRequest>> {
+        let title_update = self.life.take_a11y_title();
+        let ime_focus = self.sync_ime()?;
+        let a11y_focus = self.sync_accessibility(title_update)?;
+        Ok(ime_focus.or(a11y_focus))
     }
 
     fn draw(&mut self, size: Size) -> BrowserResult<()> {

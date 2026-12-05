@@ -63,10 +63,15 @@ pub(super) fn listen(
     }
 
     let window = state.borrow().window.clone();
+    let suppress = state.borrow().a11y.focus_suppress_handle();
     for target in [canvas.as_ref(), editor.as_ref(), window.as_ref()] {
         for (name, focused) in [("focus", true), ("blur", false)] {
             let state = Rc::downgrade(state);
+            let suppress = suppress.clone();
             let callback = Closure::new(move |event: Event| {
+                if suppress.get() {
+                    return;
+                }
                 dispatch(&state, |state| {
                     if focused {
                         state.sync_keyboard_focus()
@@ -98,7 +103,7 @@ impl State {
         self.set_keyboard_focus(active)
     }
 
-    fn set_keyboard_focus(&mut self, active: bool) -> BrowserResult<()> {
+    pub(super) fn set_keyboard_focus(&mut self, active: bool) -> BrowserResult<()> {
         if self.keyboard_focused == active {
             return Ok(());
         }
@@ -106,11 +111,13 @@ impl State {
         self.input_event(WindowEvent::KeyboardFocus(active))
     }
 
-    fn owns_focus_target(&self, target: &web_sys::EventTarget) -> bool {
-        target == self.canvas.as_ref() || target == self.ime.element.as_ref()
+    pub(super) fn owns_focus_target(&self, target: &web_sys::EventTarget) -> bool {
+        target == self.canvas.as_ref()
+            || target == self.ime.element.as_ref()
+            || self.a11y.contains_target(target)
     }
 
-    fn key(&mut self, state: KeyState, event: &KeyboardEvent) -> BrowserResult<()> {
+    pub(super) fn key(&mut self, state: KeyState, event: &KeyboardEvent) -> BrowserResult<()> {
         if event.is_composing() || self.ime.is_composing() {
             return Ok(());
         }
