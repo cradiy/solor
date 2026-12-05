@@ -77,24 +77,10 @@ workspace = true
 name = "state_updates"
 harness = false
 
-[[example]]
-name = "node_store"
-path = "examples/node_store/main.rs"
-
-[[example]]
+[[test]]
 name = "layout_contract"
 required-features = ["layout-audit"]
-path = "examples/layout_contract/main.rs"
-
-[[example]]
-name = "layout_cost_one"
-required-features = ["layout-audit"]
-path = "examples/layout_cost/one.rs"
-
-[[example]]
-name = "layout_cost_three"
-required-features = ["layout-audit"]
-path = "examples/layout_cost/three.rs"
+path = "tests/layout_contract/main.rs"
 
 [[bench]]
 name = "refresh"

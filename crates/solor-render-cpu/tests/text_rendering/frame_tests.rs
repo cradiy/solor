@@ -1,8 +1,8 @@
-use solor::px;
+use solor::{px, text::TextStyle};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use crate::frame::{Fault, Mode, Presentation};
+use crate::frame::{Fault, Mode, Presentation, STYLE};
 use crate::layout::{LayoutError, Size};
 
 const SIZE: Size = Size {
@@ -180,7 +180,9 @@ fn resize_failure_keeps_old_allocation_and_owned_frames_outlive_caches_and_scene
 
 #[test]
 fn mixed_updates_match_fresh_paragraphs_and_complete_frame_rebuilding() {
-    crate::frame_cost::verify();
+    verify_mode(Mode::Normal);
+    #[cfg(feature = "layout-audit")]
+    verify_mode(Mode::Pruned);
 }
 
 #[test]
@@ -198,4 +200,60 @@ fn first_preparation_failure_has_no_frame_and_can_publish_on_retry() {
     assert_eq!(view.layout_counts(), counts);
     assert_eq!(retry.frame.revision, 1);
     assert_eq!(retry.frame.draws[0].paragraph.text, "中文");
+}
+
+const SAMPLE: &str = "Solor 中文排版，文字换行与基线。Hello 世界！Rust GUI 123";
+
+fn change(view: &mut Presentation, rows: usize, kind: usize, step: usize) -> Size {
+    let index = step % rows;
+    match kind {
+        0 => view
+            .set_color(index, [(step % 251) as u8, 40, 80, 255])
+            .unwrap(),
+        1 => view
+            .set_content(index, &format!("{SAMPLE} {}", step % 10))
+            .unwrap(),
+        2 => view.set_shift(index, (step % 17) as u32).unwrap(),
+        3 => view
+            .set_style(
+                index,
+                if (step / rows).is_multiple_of(2) {
+                    TextStyle {
+                        size: solor::px(18.0),
+                        line_height: solor::px(28.0),
+                    }
+                } else {
+                    STYLE
+                },
+            )
+            .unwrap(),
+        _ => {}
+    }
+    Size {
+        width: if kind == 4 && step.is_multiple_of(2) {
+            px(160.0)
+        } else {
+            px(240.0)
+        },
+        height: px(50_000.0),
+    }
+}
+
+fn verify_mode(mode: Mode) {
+    let mut incremental = Presentation::new(8, SAMPLE, true);
+    let mut reference = Presentation::new(8, SAMPLE, false);
+    for step in 0..96 {
+        let kind = (step / 3) % 5;
+        let size = change(&mut incremental, 8, kind, step);
+        change(&mut reference, 8, kind, step);
+        let actual = incremental.update(size, mode).unwrap();
+        let expected = reference.update(size, Mode::Forced).unwrap();
+        assert!(
+            actual.frame.same_content(&expected.frame),
+            "frame at step {step}"
+        );
+        if step % 13 == 0 {
+            incremental.release_caches();
+        }
+    }
 }

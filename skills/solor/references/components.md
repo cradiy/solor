@@ -38,7 +38,7 @@ fn bind_disclosure_keys(ui: &mut Ui) {
 }
 ```
 
-Register the binding when setting up the `Ui`. The focused descendant supplies the key context; the ancestor handles the action. Choose key bindings for the control's intended behavior. For reusable slots of heterogeneous children, store `Children` and implement `ParentElement::children_mut`. Reach for `Element` and its `LayoutNode` contract when the primitive needs its own measurement or child placement. [Keyboard dispatch](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/key_bindings.rs) · [Focus and navigation](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/keyboard_navigation.rs) · [Component and slot examples](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/docs/component-api.md)
+Register the binding when setting up the `Ui`. The focused descendant supplies the key context; the ancestor handles the action. Choose key bindings for the control's intended behavior. For reusable slots of heterogeneous children, store `Children` and implement `ParentElement::children_mut`. Reach for `Element` and its `LayoutNode` contract when the primitive needs its own measurement or child placement. [Keyboard dispatch](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/key_bindings.rs) · [Focus and navigation](https://github.com/cradiy/solor/blob/c37558f3de35e6336e5b62ca541c51811b5e93d5/crates/solor/tests/keyboard_navigation.rs)
 
 ## Editable text
 

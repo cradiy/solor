@@ -3232,7 +3232,6 @@ name = "solor-render-cpu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "png",
  "rayon",
  "solor",
  "solor-linux",

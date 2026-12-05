@@ -348,11 +348,6 @@ impl Presentation {
         })
     }
 
-    /// Benchmark baseline only: advance internal layout without collecting a frame.
-    pub fn layout_only(&mut self, size: Size) -> Result<()> {
-        self.layout(size, Mode::Normal).map(|_| ())
-    }
-
     pub fn release_caches(&mut self) {
         for row in &self.rows {
             self.scene.body::<Text>(row.text).unwrap().release_cache();

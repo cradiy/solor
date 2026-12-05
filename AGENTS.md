@@ -25,9 +25,8 @@
   Put each platform and rendering backend implementation in its own crate.
 - Add crates only when an implemented responsibility needs a separate boundary.
   Do not create empty crates for a speculative architecture.
-- Keep development rules in this file, project motivation and ideas in the README,
-  and experiment goals and boundaries in `docs/experiment.md`. Put technical
-  structure and usage documentation in separate files under `docs/` when needed.
+- Keep development rules in this file and project motivation and ideas in the
+  README. Maintain application usage in the Solor user manual.
 - Update affected documentation when code or decisions make it inaccurate.
 
 ## Rust and documentation

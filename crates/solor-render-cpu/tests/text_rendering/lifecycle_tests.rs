@@ -4,7 +4,6 @@ use std::{
     rc::Rc,
 };
 
-mod disposal_cost;
 mod frame_commit;
 
 use solor::{

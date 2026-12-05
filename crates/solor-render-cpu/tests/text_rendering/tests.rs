@@ -225,21 +225,6 @@ fn equal_geometry_still_produces_new_glyphs_when_parent_layout_is_skipped() {
 }
 
 #[test]
-#[ignore = "allocation markers for an external profiler"]
-fn short_label_allocations() {
-    let engine = fixture_engine();
-    let dynamic = String::from("设备");
-    for (name, label) in [("literal", "Audio settings"), ("utf8", dynamic.as_str())] {
-        println!("begin short-label/{name}");
-        for _ in 0..1024 {
-            let node = Text::new(engine.clone(), std::hint::black_box(label), STYLE, true).unwrap();
-            std::hint::black_box(node);
-        }
-        println!("end short-label/{name}");
-    }
-}
-
-#[test]
 fn shared_source_across_nodes_and_widths() {
     let engine = fixture_engine();
     let source = solor::SharedString::from(SAMPLE.repeat(16));
