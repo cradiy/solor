@@ -879,6 +879,22 @@ parser as desktop for local audio files, fetching blocks on demand. For M4A it
 seeks over media data to locate the movie box. WAV tags are read from RIFF
 INFO and ID3 chunks. Pass artwork explicitly for streams.
 
+### Android audio outputs
+
+Enable `solor-platform/audio-routing` to use Android system audio routing
+on API 30 or newer. Read the initial output list and subsequent updates
+with `observe_audio_outputs()`. Each device reports its current selection
+state. Call `request_audio_output(&id)` to ask Android to switch and follow
+the updates to confirm the selection or read `failed_output` if it fails.
+
+On Android 12 or newer, Bluetooth routes may require Nearby devices
+authorization. Call `authorize_audio_outputs()` from a user action when
+`bluetooth_permission_required` is true. Solor-managed builds add
+`BLUETOOTH_CONNECT` and `BLUETOOTH_SCAN` through the Cargo feature.
+App-owned Gradle projects declare both permissions in their Manifest.
+
+The Gallery's `media` feature includes an audio output selector on Android.
+
 ## Video
 
 ```sh

@@ -3,6 +3,8 @@
 
 #[cfg(feature = "audio")]
 mod audio;
+#[cfg(feature = "audio-routing")]
+mod audio_outputs;
 mod bridge;
 mod cursor;
 mod documents;
@@ -53,6 +55,10 @@ use window_state::{LifecycleState, PresentationState};
 pub use audio::SystemAudioBackend;
 #[cfg(feature = "video")]
 pub use audio::SystemVideoBackend;
+#[cfg(feature = "audio-routing")]
+pub use audio_outputs::{
+    AudioOutputUpdates, authorize_audio_outputs, observe_audio_outputs, request_audio_output,
+};
 pub use bridge::{initialize, jni};
 pub use documents::{pick_directory, pick_file_for_edit, pick_files, pick_save_file};
 #[cfg(feature = "sharing")]
@@ -127,6 +133,8 @@ struct WindowLife {
     state: PresentationState,
     lifecycle: LifecycleState,
     resources: resource_state::ResourceState,
+    #[cfg(feature = "audio-routing")]
+    audio_output_listeners: solor::platform::WindowListeners<()>,
     close_guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     wake: Arc<bridge::WakeHost>,
     #[cfg(feature = "sharing")]
@@ -146,6 +154,8 @@ impl WindowLife {
         self.state.clear();
         self.lifecycle.clear();
         self.resources.clear();
+        #[cfg(feature = "audio-routing")]
+        self.audio_output_listeners.clear();
         #[cfg(feature = "sharing")]
         self.shares.close();
         self.urls.close();

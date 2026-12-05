@@ -104,6 +104,47 @@ pub enum ThermalState {
     Critical,
 }
 
+/// The hardware kind of a system audio output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioOutputKind {
+    /// A built-in speaker or earpiece.
+    BuiltIn,
+    /// A wired headset or headphones.
+    Headphones,
+    /// A Bluetooth audio output.
+    Bluetooth,
+    /// A USB audio output.
+    Usb,
+    /// An HDMI audio output.
+    Hdmi,
+    /// Another output exposed by the system.
+    Other,
+}
+
+/// A device that can receive system audio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioOutput {
+    /// Host-provided identifier valid while the route is available.
+    pub id: String,
+    /// The name displayed by the system.
+    pub name: String,
+    /// The kind of hardware receiving audio.
+    pub kind: AudioOutputKind,
+    /// Whether the host currently routes audio to this output.
+    pub selected: bool,
+}
+
+/// The system's current audio output routes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioOutputState {
+    /// Routes currently visible to this application.
+    pub outputs: Vec<AudioOutput>,
+    /// Whether the host needs Bluetooth authorization to expose all routes.
+    pub bluetooth_permission_required: bool,
+    /// The last failed transfer reported by the host, if any.
+    pub failed_output: Option<String>,
+}
+
 /// Host occlusion and avoidance measured from the window edges in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowInsets {

@@ -3,11 +3,15 @@ use anyhow::Result;
 use solor::{Assets, Render, Ui, platform::WindowSubscription};
 use solor_io::{FileHandle, LocationHandle};
 
+mod audio_outputs;
 mod file_export;
 mod logging;
 mod resources;
 mod sharing;
 
+pub use audio_outputs::{
+    AudioOutputUpdates, authorize_audio_outputs, observe_audio_outputs, request_audio_output,
+};
 pub use file_export::{export_file, pick_save_file};
 pub use logging::init_logging;
 pub use resources::{observe_memory_trim, observe_thermal_state, thermal_state};
@@ -36,9 +40,9 @@ pub mod android {
 mod system;
 
 pub use solor::platform::{
-    AppLifecycle, FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback, MemoryTrimLevel,
-    PendingContentSize, Renderer, SurfaceRect, ThermalState, WindowBackground, WindowHandle,
-    WindowOptions, WindowState,
+    AppLifecycle, AudioOutput, AudioOutputKind, AudioOutputState, FileFilter, FilePickerOptions,
+    GpuMemoryPolicy, HapticFeedback, MemoryTrimLevel, PendingContentSize, Renderer, SurfaceRect,
+    ThermalState, WindowBackground, WindowHandle, WindowOptions, WindowState,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};

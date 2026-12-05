@@ -5,6 +5,9 @@ use solor_media::{AudioPlayer, PlaybackState, Url};
 use solor_platform::{FilePickerOptions, pick_file};
 use std::time::Duration;
 
+#[cfg(target_os = "android")]
+mod outputs;
+
 pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElement {
     component(move |cx| {
         let track = cx.signal(SharedString::from("Choose an audio file"));
@@ -132,7 +135,7 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 |player| player.seek(Duration::ZERO),
                 status,
             ));
-        div()
+        let page = div()
             .p(px(22.))
             .items_stretch()
             .gap(px(16.))
@@ -149,17 +152,19 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
             )
             .child(sources)
             .child(controls)
-            .child(volume)
-            .child_when(adjustable_rate, move || {
-                div()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .items_center()
-                    .child(rate_button("Slower", player.clone(), -0.25, status))
-                    .child(text(rate))
-                    .child(rate_button("Faster", player.clone(), 0.25, status))
-            })
+            .child(volume);
+        #[cfg(target_os = "android")]
+        let page = page.child(outputs::panel());
+        page.child_when(adjustable_rate, move || {
+            div()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(8.))
+                .items_center()
+                .child(rate_button("Slower", player.clone(), -0.25, status))
+                .child(text(rate))
+                .child(rate_button("Faster", player.clone(), 0.25, status))
+        })
     })
 }
 
@@ -203,7 +208,7 @@ fn rate_button(
 }
 
 fn button(
-    caption: &'static str,
+    caption: impl Into<SharedString>,
     primary: bool,
     activate: impl Fn(&mut Context<'_>) -> anyhow::Result<()> + Clone + 'static,
 ) -> Div {
@@ -214,7 +219,7 @@ fn button(
             .rounded_md()
             .bg(if primary { CITRON } else { PAPER })
             .text_color(if primary { INK } else { MUTED })
-            .child(label(caption, 14., 20.)),
+            .child(text(caption.into()).text_size(px(14.)).line_height(px(20.))),
         None,
         activate,
     )

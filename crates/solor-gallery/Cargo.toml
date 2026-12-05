@@ -14,7 +14,7 @@ workspace = true
 
 [features]
 background-playback = ["media", "solor-media/background-playback"]
-media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network"]
+media = ["dep:solor-media", "dep:solor-media-backend", "solor-media/audio", "solor-media/system-controls", "solor-media-backend/audio", "solor-media-backend/network", "solor-platform/audio-routing"]
 video = ["dep:solor-media", "dep:solor-media-backend", "solor-media/video", "solor-media/system-controls", "solor-media-backend/video"]
 network = ["solor-media-backend?/network"]
 gpu = ["shader", "solor-platform/gpu"]

@@ -337,6 +337,12 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
     methods.extend(super::ime::methods());
     #[cfg(feature = "audio")]
     methods.extend(super::audio::methods());
+    #[cfg(feature = "audio-routing")]
+    methods.push(method(
+        "audioOutputsChanged",
+        "()V",
+        super::audio_outputs::changed as *mut c_void,
+    ));
     #[cfg(feature = "system-controls")]
     methods.push(super::media_notification::command_method());
     #[cfg(feature = "sharing")]
@@ -405,6 +411,8 @@ extern "system" fn attach(
                         state: Default::default(),
                         lifecycle: super::LifecycleState::new(lifecycle_phase(foreground)),
                         resources: Default::default(),
+                        #[cfg(feature = "audio-routing")]
+                        audio_output_listeners: Default::default(),
                         close_guard: RefCell::default(),
                         #[cfg(feature = "sharing")]
                         shares: Default::default(),

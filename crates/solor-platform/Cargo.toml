@@ -10,6 +10,7 @@ description = "System platform selection and window hosting for Solor"
 workspace = true
 
 [features]
+audio-routing = ["solor-android/audio-routing"]
 gpu = ["solor-linux/gpu", "solor-macos/gpu", "solor-web/gpu"]
 shader = ["solor/shader", "solor-render-cpu/shader", "solor-web/shader"]
 sharing = ["solor-android/sharing"]

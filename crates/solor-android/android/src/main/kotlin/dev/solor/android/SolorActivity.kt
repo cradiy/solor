@@ -55,6 +55,7 @@ internal object Bridge {
     @JvmStatic external fun appForegroundChanged(foreground: Boolean)
     @JvmStatic external fun trimMemory(level: Int)
     @JvmStatic external fun thermalStatusChanged(status: Int)
+    @JvmStatic external fun audioOutputsChanged()
     @JvmStatic external fun reducedMotionChanged(reduced: Boolean)
     @JvmStatic external fun audioState(id: Long, state: Int, position: Long, duration: Long, seekable: Boolean, seekCompleted: Boolean, suspended: Boolean, error: String?)
     @JvmStatic external fun videoFrame(id: Long, width: Int, height: Int, position: Long, live: Boolean, pixels: ByteArray?)
@@ -274,6 +275,7 @@ open class SolorActivity : Activity() {
 
 internal class SolorView(private val activity: SolorActivity) : SurfaceView(activity), SurfaceHolder.Callback {
     private val resourceMonitor = ResourceMonitor(activity.applicationContext)
+    private var audioRoutes: AudioRoutes? = null
     @Suppress("unused") // Called from Rust.
     fun audioPlaybackHost(): AudioPlaybackHost = activity.audioPlaybackHost
 
@@ -377,6 +379,14 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     fun prefersReducedMotion(): Boolean = motionPreferences.reduced
     fun thermalStatus(): Int = resourceMonitor.thermalStatus
+
+    private fun audioRoutes(): AudioRoutes {
+        if (Build.VERSION.SDK_INT < 30) throw UnsupportedOperationException("Audio routing requires Android 11")
+        return audioRoutes ?: AudioRoutes(activity).also { audioRoutes = it }
+    }
+
+    fun audioOutputSnapshot(): AudioOutputSnapshot = audioRoutes().snapshot()
+    fun selectAudioOutput(id: String) = audioRoutes().select(id)
 
     private fun reportReducedMotion(reduced: Boolean) {
         pendingReducedMotion = reduced
@@ -607,6 +617,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     fun dispose() {
         disposed = true
         resourceMonitor.close()
+        audioRoutes?.close()
+        audioRoutes = null
         motionPreferences.pause()
         if (pointerIcon != null) pointerIcon = null
         activity.updateCloseGuardBack(false)

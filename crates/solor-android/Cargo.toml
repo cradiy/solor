@@ -11,6 +11,7 @@ workspace = true
 
 [features]
 audio = ["dep:solor-media-core", "solor-media-core/audio"]
+audio-routing = []
 video = ["audio", "solor-media-core/video"]
 system-controls = ["dep:solor-media-core", "solor-media-core/controls"]
 background-playback = ["system-controls"]
@@ -20,6 +21,7 @@ sharing = []
 system-controls = ["dev.solor.android.MediaNotificationReceiver"]
 
 [package.metadata.solor.android.feature-permissions]
+audio-routing = ["android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN"]
 background-playback = ["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"]
 
 [package.metadata.solor.android.feature-services.background-playback]
