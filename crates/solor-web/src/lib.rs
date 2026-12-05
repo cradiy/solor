@@ -10,6 +10,7 @@ mod font;
 mod gpu;
 mod ime;
 mod input;
+mod lifecycle;
 mod logging;
 mod navigation;
 mod open_url;
@@ -18,6 +19,7 @@ mod text;
 mod window_state;
 
 pub use font::register_web_font;
+pub use lifecycle::{app_lifecycle, observe_app_lifecycle};
 pub use logging::init_web_logging;
 pub use open_url::open_url;
 

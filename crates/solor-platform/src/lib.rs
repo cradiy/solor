@@ -109,14 +109,22 @@ pub fn run_window_with<R: Render>(
 
 /// Reads the application's current foreground or background state on the UI thread.
 ///
-/// Android reports the state of the Solor Activity. Other hosts return an
+/// Android reports Activity visibility and Web reports document visibility.
+/// Keyboard focus is independent. Hosts without lifecycle support return an
 /// unsupported error.
 pub fn app_lifecycle() -> Result<AppLifecycle> {
     #[cfg(target_os = "android")]
     {
         solor_android::app_lifecycle()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        solor_web::app_lifecycle()
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
     }
@@ -125,6 +133,7 @@ pub fn app_lifecycle() -> Result<AppLifecycle> {
 /// Receives subsequent application foreground and background transitions.
 ///
 /// The callback runs on the UI thread, including when drawing has stopped.
+/// Read the initial phase with [`app_lifecycle`].
 /// Keep the subscription for as long as the callback is needed.
 pub fn observe_app_lifecycle(
     listener: impl FnMut(AppLifecycle) + 'static,
@@ -133,7 +142,14 @@ pub fn observe_app_lifecycle(
     {
         solor_android::observe_app_lifecycle(listener)
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        solor_web::observe_app_lifecycle(listener)
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        all(target_arch = "wasm32", target_os = "unknown")
+    )))]
     {
         drop(listener);
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
