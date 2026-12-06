@@ -3,10 +3,10 @@ use super::{Clip, RasterScale};
 use crate::{layout::Origin, text::Paragraph};
 use std::io::{Error, Result};
 /// Grayscale outline coverage and its offset from the glyph baseline.
-pub use swash::scale::image::Image as GlyphMask;
+pub use swash::scale::image::{Content as GlyphContent, Image as GlyphMask};
 use swash::{
     FontRef,
-    scale::{ScaleContext, outline::Outline},
+    scale::{ScaleContext, StrikeWith, outline::Outline},
 };
 use zeno::{Mask, Origin as MaskOrigin, Scratch, Vector};
 
@@ -101,17 +101,27 @@ impl GlyphRasterizer {
                     };
                     let mut rasterize = |mask: &mut GlyphMask| {
                         mask.clear();
-                        if !scaler.scale_outline_into(glyph.id, &mut self.outline) {
-                            return Err(Error::other("glyph outline unavailable"));
+                        if scaler.scale_outline_into(glyph.id, &mut self.outline) {
+                            // Outline coordinates grow upward from the baseline.
+                            let offset = Vector::new(0., -f32::from(y_phase) / Y_PHASES as f32);
+                            mask.placement =
+                                Mask::with_scratch(self.outline.path(), &mut self.scratch)
+                                    .origin(MaskOrigin::BottomLeft)
+                                    .offset(offset)
+                                    .render_offset(offset)
+                                    .inspect(|format, w, h| {
+                                        mask.data.resize(format.buffer_size(w, h), 0)
+                                    })
+                                    .render_into(&mut mask.data, None);
+                            return Ok(());
                         }
-                        // Outline coordinates grow upward from the baseline.
-                        let offset = Vector::new(0., -f32::from(y_phase) / Y_PHASES as f32);
-                        mask.placement = Mask::with_scratch(self.outline.path(), &mut self.scratch)
-                            .origin(MaskOrigin::BottomLeft)
-                            .offset(offset)
-                            .render_offset(offset)
-                            .inspect(|format, w, h| mask.data.resize(format.buffer_size(w, h), 0))
-                            .render_into(&mut mask.data, None);
+                        if scaler.scale_color_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
+                            || scaler.scale_bitmap_into(glyph.id, StrikeWith::BestFit, mask)
+                        {
+                            normalize_bitmap_mask(mask);
+                            return Ok(());
+                        }
+                        mask.clear();
                         Ok(())
                     };
                     visit(key, [glyph_x, baseline_y], &mut rasterize)?;
@@ -119,5 +129,50 @@ impl GlyphRasterizer {
             }
         }
         Ok(())
+    }
+}
+
+fn normalize_bitmap_mask(mask: &mut GlyphMask) {
+    let Some(pixels) = usize::try_from(mask.placement.width).ok().and_then(|w| {
+        usize::try_from(mask.placement.height)
+            .ok()
+            .and_then(|h| w.checked_mul(h))
+    }) else {
+        mask.clear();
+        return;
+    };
+    match mask.content {
+        GlyphContent::Mask => {
+            if mask.data.len() != pixels {
+                mask.clear();
+            }
+        }
+        GlyphContent::Color => {
+            if mask.data.len() != pixels.saturating_mul(4) {
+                mask.clear();
+                return;
+            }
+            for i in 0..pixels {
+                mask.data[i] = mask.data[i * 4 + 3];
+            }
+            mask.data.truncate(pixels);
+            mask.content = GlyphContent::Mask;
+        }
+        GlyphContent::SubpixelMask => {
+            if mask.data.len() != pixels.saturating_mul(3) {
+                mask.clear();
+                return;
+            }
+            for i in 0..pixels {
+                let base = i * 3;
+                mask.data[i] = ((u16::from(mask.data[base])
+                    + u16::from(mask.data[base + 1])
+                    + u16::from(mask.data[base + 2])
+                    + 1)
+                    / 3) as u8;
+            }
+            mask.data.truncate(pixels);
+            mask.content = GlyphContent::Mask;
+        }
     }
 }

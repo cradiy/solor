@@ -308,3 +308,69 @@ fn system_ui_restores_the_host_face_inside_an_application_font() -> Result<()> {
     assert_eq!(restored.faces[0].data(), std::fs::read(fixture())?);
     Ok(())
 }
+
+#[test]
+fn ui_uses_missing_glyph_placeholders_by_default_and_supports_strict_opt_in() -> Result<()> {
+    let mut ui = Ui::with_font(std::fs::read(fixture())?)?;
+    let view = ui.mount(component(|_| text("A🦀B")))?;
+    ui.layout(view, SIZE.at_unit_scale())?;
+    let frame = ui.record_frame(view)?;
+    let [Draw::Text { paragraph, .. }] = frame.draws() else {
+        panic!("expected one paragraph");
+    };
+    let glyphs = &paragraph.lines[0].glyphs;
+    assert_eq!(glyphs.len(), 3);
+    assert_ne!(glyphs[0].id, 0);
+    assert_eq!(glyphs[1].id, 0);
+    assert_ne!(glyphs[2].id, 0);
+    Surface::draw_view(&frame, SIZE, RasterScale::ONE)?;
+
+    let mut strict = Ui::with_font(std::fs::read(fixture())?)?;
+    strict.reject_missing_glyphs();
+    let strict_view = strict.mount(component(|_| text("A🦀B")))?;
+    assert!(strict.layout(strict_view, SIZE.at_unit_scale()).is_err());
+    Ok(())
+}
+
+#[test]
+fn rasterizer_skips_glyphs_without_outline_or_bitmap_instead_of_failing_frame() -> Result<()> {
+    use solor::raster::{Clip, RasterScale, glyphs::GlyphRasterizer};
+
+    let mut ui = Ui::with_font(std::fs::read(fixture())?)?;
+    let view = ui.mount(component(|_| text("A")))?;
+    ui.layout(view, SIZE.at_unit_scale())?;
+    let frame = ui.record_frame(view)?;
+    let [Draw::Text { paragraph, .. }] = frame.draws() else {
+        panic!("expected one paragraph");
+    };
+    let mut missing = paragraph.as_ref().clone();
+    missing.lines[0].glyphs[0].id = u16::MAX;
+
+    let mut rasterizer = GlyphRasterizer::default();
+    let clip = Clip {
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 100,
+    };
+    let mut visited = 0usize;
+    rasterizer.visit(
+        &missing,
+        solor::layout::Origin {
+            x: px(0.0),
+            y: px(0.0),
+        },
+        RasterScale::ONE,
+        clip,
+        |_key, _pos, rasterize| {
+            let mut mask = solor::raster::glyphs::GlyphMask::default();
+            rasterize(&mut mask)?;
+            assert_eq!(mask.placement.width, 0);
+            assert_eq!(mask.placement.height, 0);
+            visited += 1;
+            Ok(())
+        },
+    )?;
+    assert_eq!(visited, 1);
+    Ok(())
+}

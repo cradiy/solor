@@ -294,7 +294,6 @@ pub struct Engine {
 /// Shared ownership of a shaping engine on its UI thread.
 pub type SharedEngine = Rc<RefCell<Engine>>;
 
-#[derive(Default)]
 pub(crate) struct TextSystem {
     engine: std::cell::OnceCell<SharedEngine>,
     collection: std::cell::Cell<Option<Box<Fonts>>>,
@@ -302,6 +301,19 @@ pub(crate) struct TextSystem {
     allow_missing_glyphs: bool,
     isolated_fonts: bool,
     platform: Option<Rc<dyn PlatformText>>,
+}
+
+impl Default for TextSystem {
+    fn default() -> Self {
+        Self {
+            engine: std::cell::OnceCell::new(),
+            collection: std::cell::Cell::new(None),
+            platform_family: None,
+            allow_missing_glyphs: true,
+            isolated_fonts: false,
+            platform: None,
+        }
+    }
 }
 
 impl TextSystem {
@@ -350,6 +362,13 @@ impl TextSystem {
         self.allow_missing_glyphs = true;
         if let Some(engine) = self.engine.get() {
             engine.borrow_mut().allow_missing_glyphs = true;
+        }
+    }
+
+    pub(crate) fn reject_missing_glyphs(&mut self) {
+        self.allow_missing_glyphs = false;
+        if let Some(engine) = self.engine.get() {
+            engine.borrow_mut().allow_missing_glyphs = false;
         }
     }
 }

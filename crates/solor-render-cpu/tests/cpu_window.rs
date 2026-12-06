@@ -303,6 +303,94 @@ fn text_input_scroll_reveals_clipped_lines_in_submitted_frames() -> Result<()> {
 }
 
 #[test]
+fn manual_scroll_after_focus_is_preserved_until_caret_or_text_changes() -> Result<()> {
+    use solor::style::WhiteSpace;
+    use solor::text::{TextInputState, TextSelection};
+
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|cx| {
+            let multiline = cx.signal(TextInputState::new(
+                "first\nsecond\nthird\nfourth\nfifth\nsixth",
+            ));
+            div()
+                .flex_col()
+                .w(px(96.))
+                .h(px(48.))
+                .overflow_y_scroll()
+                .text_input(multiline)
+                .child(
+                    solor::text(multiline)
+                        .white_space(WhiteSpace::PreWrap)
+                        .line_height(px(16.))
+                        .flex_shrink(0.),
+                )
+                .child(div().min_h(px(128.)))
+        }),
+    )?;
+    let extent = Size {
+        width: px(96.),
+        height: px(48.),
+    };
+    let present = |window: &mut CpuWindow| -> Result<()> {
+        window.frame(extent, RasterScale::ONE)?;
+        window.frame_submitted()
+    };
+    let sample = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Touch,
+        position: Origin {
+            x: px(8.),
+            y: px(8.),
+        },
+        modifiers: Default::default(),
+    };
+
+    window.event(WindowEvent::KeyboardFocus(true))?;
+    present(&mut window)?;
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        sample,
+        PointerButton::Primary,
+    )))?;
+    window.event(WindowEvent::Pointer(PointerInput::Up(
+        sample,
+        PointerButton::Primary,
+    )))?;
+    let session = window.text_input_session().unwrap();
+    let edge = Origin {
+        x: px(4.),
+        y: px(44.),
+    };
+    let initial_offset = window.text_input_offset(session, edge).unwrap();
+
+    // Scroll away from the caret immediately after focusing, before the next layout.
+    assert!(window.scroll_text_input(
+        session,
+        ScrollDelta {
+            y: px(64.),
+            ..Default::default()
+        },
+    )?);
+    present(&mut window)?;
+    assert!(window.text_input_scroll_bounds(session).unwrap().above);
+    assert!(window.text_input_offset(session, edge).unwrap() > initial_offset);
+
+    // Moving the caret / editing text on line 1 must still auto-reveal the caret.
+    window.edit_text_input(session, |state| {
+        state.select(TextSelection::caret(0))?;
+        state.commit("!");
+        Ok(true)
+    })?;
+    present(&mut window)?;
+    assert!(!window.text_input_scroll_bounds(session).unwrap().above);
+    assert_eq!(
+        window.text_input_offset(session, edge),
+        Some(initial_offset + 1)
+    );
+    Ok(())
+}
+
+#[test]
 fn horizontal_text_scroll_keeps_the_moving_anchor_across_render_windows() -> Result<()> {
     use solor::style::{TextOverflow, WhiteSpace};
     use solor::text::{CaretMove, MAX_TEXT_BYTES, TextInputState, TextSelection};

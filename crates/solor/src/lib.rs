@@ -1734,9 +1734,17 @@ impl Ui {
     }
 
     /// Uses the font's missing glyph when registered fonts cannot cover a character.
-    /// Hosts with limited font collections can keep laying out user-supplied text.
+    ///
+    /// Enabled by default on `Ui`; call this after [`Ui::reject_missing_glyphs`] to
+    /// restore placeholder fallback.
     pub fn use_missing_glyph_placeholders(&mut self) {
         self.engine.use_missing_glyph_placeholders();
+    }
+
+    /// Rejects layouts when any character lacks coverage in the configured fonts, returning
+    /// `"glyph unavailable"` instead of substituting a placeholder.
+    pub fn reject_missing_glyphs(&mut self) {
+        self.engine.reject_missing_glyphs();
     }
 
     /// Uses host-managed text for system fonts. Paragraphs selecting registered

@@ -579,6 +579,7 @@ impl Ui {
                 )
             {
                 instance.repaints.borrow_mut().invalidate(label);
+                instance.acknowledge_focused_caret_scroll(label, state);
                 moved = true;
             }
         }

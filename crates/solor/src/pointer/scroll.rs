@@ -337,15 +337,15 @@ impl Ui {
         node: NodeId,
         request: ScrollRequest,
     ) -> Result<bool> {
-        let instance = self
-            .instances
-            .get_mut(&view)
-            .ok_or(crate::tree::TreeError::InvalidNode(view.0))?;
+        let (instance, state) = self.instance_and_state(view)?;
         let metrics = instance
             .scroll_metrics(node)
             .context("expected a visible, laid-out scroll container")?;
         let next = request.resolve(metrics);
         let moved = instance.apply_scroll_offset(node, metrics.offset, next)?;
+        if moved {
+            instance.acknowledge_focused_caret_scroll(node, state);
+        }
         if let Some(tracked) = instance.tracked_scroll.get(&node) {
             tracked.handle.0.pending.set(None);
             tracked.handle.publish(
@@ -353,7 +353,7 @@ impl Ui {
                     offset: next,
                     ..metrics
                 }),
-                self.state.get_mut(),
+                state,
             );
         }
         Ok(moved)
@@ -600,34 +600,76 @@ impl Instance {
         })
     }
 
-    pub(crate) fn reveal_focused_caret(&mut self, state: &mut Runtime<()>) -> Result<()> {
-        if self.scene.is_pending() {
-            return Ok(());
-        }
-        let Some(owner) = self.effective_focus() else {
-            self.focused_caret_scroll = None;
-            return Ok(());
-        };
-        let Some(source) = self
+    fn focused_caret_scroll_key(
+        &self,
+        state: &Runtime<()>,
+    ) -> Option<(
+        NodeId,
+        crate::state::Signal<crate::text::TextInputState>,
+        CaretScrollKey,
+    )> {
+        let owner = self.effective_focus()?;
+        let source = self
             .bodies
             .get(&owner)
             .and_then(|b| b.handlers.as_deref())
             .and_then(|h| h.text_input.as_ref())
-            .map(|b| b.state)
-        else {
-            self.focused_caret_scroll = None;
-            return Ok(());
-        };
-        let Ok(input) = state.read(source) else {
-            self.focused_caret_scroll = None;
-            return Ok(());
-        };
+            .map(|b| b.state)?;
+        let input = state.read(source).ok()?;
         let key = CaretScrollKey {
             node: owner,
             text_revision: input.text_revision(),
             label_position: input.label_position(),
             display_selection: input.display_selection(),
             preedit_len: input.preedit().map_or(0, |p| p.text.len()),
+        };
+        Some((owner, source, key))
+    }
+
+    fn scroll_node_affects_focus(&self, scroll_node: NodeId, focus_owner: NodeId) -> bool {
+        if scroll_node == focus_owner {
+            return true;
+        }
+        let mut cursor = focus_owner;
+        while let Ok(Some(parent)) = self.scene.parent(cursor) {
+            if parent == scroll_node {
+                return true;
+            }
+            cursor = parent;
+        }
+        let mut cursor = scroll_node;
+        while let Ok(Some(parent)) = self.scene.parent(cursor) {
+            if parent == focus_owner {
+                return true;
+            }
+            cursor = parent;
+        }
+        false
+    }
+
+    pub(super) fn acknowledge_focused_caret_scroll(
+        &mut self,
+        scroll_node: NodeId,
+        state: &Runtime<()>,
+    ) {
+        if let Some((focus_owner, _, key)) = self.focused_caret_scroll_key(state)
+            && self.scroll_node_affects_focus(scroll_node, focus_owner)
+        {
+            self.focused_caret_scroll = Some(key);
+        }
+    }
+
+    pub(crate) fn reveal_focused_caret(&mut self, state: &mut Runtime<()>) -> Result<()> {
+        if self.scene.is_pending() {
+            return Ok(());
+        }
+        let Some((owner, source, key)) = self.focused_caret_scroll_key(state) else {
+            self.focused_caret_scroll = None;
+            return Ok(());
+        };
+        let Ok(input) = state.read(source) else {
+            self.focused_caret_scroll = None;
+            return Ok(());
         };
         if self.focused_caret_scroll == Some(key) {
             return Ok(());
@@ -774,7 +816,9 @@ impl Instance {
                 })
             });
         let (next, remaining) = viewport.wheel.advance(start, limit, delta, vertical_input);
-        self.apply_scroll_offset(owner, previous, next)?;
+        if self.apply_scroll_offset(owner, previous, next)? {
+            self.acknowledge_focused_caret_scroll(owner, state);
+        }
         if let Some(tracked) = self.tracked_scroll.get(&owner) {
             tracked.handle.publish(self.scroll_metrics(owner), state);
         }
