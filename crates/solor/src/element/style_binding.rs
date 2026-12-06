@@ -14,6 +14,7 @@ pub(super) struct PreparedStyle {
     pub visible: bool,
     pub opacity: f32,
     pub backdrop_blur: Pixels,
+    pub transform: Option<Box<TransformSpec>>,
 }
 
 pub(super) fn prepare<E: Element>(
@@ -133,6 +134,7 @@ pub(super) fn prepare<E: Element>(
         outline: outline::MountedOutline::resolve(&style, units)?,
         opacity: opacity(&style)?,
         backdrop_blur: backdrop_blur(&style, units)?,
+        transform: transform_spec(&style)?,
         background: MountedBackground::resolve(&style, units)?,
         style,
         text,
@@ -236,6 +238,50 @@ fn opacity(style: &Style) -> Result<f32> {
         .and_then(|a| a.opacity)
         .unwrap_or(1.0);
     normalized_opacity(value)
+}
+
+pub(super) fn transform_spec(style: &Style) -> Result<Option<Box<TransformSpec>>> {
+    let Some(appearance) = style.appearance.as_deref() else {
+        return Ok(None);
+    };
+    let Some(ops) = appearance.transform.as_ref().filter(|ops| !ops.is_empty()) else {
+        return Ok(None);
+    };
+    for &op in ops.iter() {
+        match op {
+            crate::style::Transform::Translate(lx, ly) => {
+                for len in [lx, ly] {
+                    if let crate::Length::Percent(p) = len {
+                        anyhow::ensure!(
+                            p.is_finite(),
+                            "transform translate percentage must be finite"
+                        );
+                    }
+                }
+            }
+            crate::style::Transform::Scale(sx, sy) => {
+                anyhow::ensure!(
+                    sx.is_finite() && sy.is_finite(),
+                    "transform scale must be finite"
+                );
+            }
+            crate::style::Transform::RotateDegrees(deg) => {
+                anyhow::ensure!(deg.is_finite(), "transform rotation must be finite");
+            }
+        }
+    }
+    let origin_x = appearance.transform_origin_x.unwrap_or(crate::Length::Auto);
+    let origin_y = appearance.transform_origin_y.unwrap_or(crate::Length::Auto);
+    for len in [origin_x, origin_y] {
+        if let crate::Length::Percent(p) = len {
+            anyhow::ensure!(p.is_finite(), "transform origin percentage must be finite");
+        }
+    }
+    Ok(Some(Box::new(TransformSpec {
+        ops: ops.clone(),
+        origin_x,
+        origin_y,
+    })))
 }
 
 struct VisibilityObserver {
@@ -371,6 +417,7 @@ impl crate::Instance {
     fn update_style<E: Element>(&mut self, id: NodeId, style: Style, layout: bool) -> Result<()> {
         let opacity = opacity(&style)?;
         let blur = backdrop_blur(&style, self.units)?;
+        let next_transform = transform_spec(&style)?;
         let scroll_axes =
             crate::pointer::ScrollAxes::from_layout(style.layout.as_deref(), self.units)?;
         let mut item = item_style(&style, scroll_axes.gutter, self.units)?;
@@ -546,7 +593,9 @@ impl crate::Instance {
         }
         node.scroll_axes = scroll_axes;
         let was_group = node.is_group();
+        let transform_changed = node.transform != next_transform;
         node.gradient_map = gradient_map(&style);
+        node.transform = next_transform;
         let radii = self.transitions.radii.retarget(
             id,
             node.corner_radii,
@@ -559,7 +608,7 @@ impl crate::Instance {
             opacity,
             timing(crate::TransitionProperty::Opacity),
         );
-        if was_group != node.is_group() {
+        if was_group != node.is_group() || transform_changed {
             self.pointer.invalidate_geometry();
         }
         node.z_index = z_index;

@@ -12,7 +12,7 @@ use crate::{
     clip::NodeClips,
     element::{FramePaint, MountedNode},
     layout::{Origin, Size},
-    pointer::PointerFrame,
+    pointer::{GroupEvent, PointerFrame},
     state::Runtime,
     text::Paragraph,
 };
@@ -149,28 +149,52 @@ impl ViewFrame {
     }
 }
 
+struct OpenGroup {
+    start: usize,
+    owner: crate::NodeId,
+    clip: Option<Arc<ContentClip>>,
+    transform: Option<crate::Transform2D>,
+}
+
 /// Wraps completed subtrees after their individual commands have been cached.
 struct PaintGroups<'a> {
-    events: &'a [(usize, Option<crate::NodeId>)],
-    stack: Vec<(usize, crate::NodeId)>,
+    events: &'a [(usize, GroupEvent)],
+    stack: Vec<OpenGroup>,
     peak: usize,
 }
 
 impl PaintGroups<'_> {
     fn advance(&mut self, index: usize, instance: &Instance, draws: &mut Vec<Draw>) {
-        while let Some((&(at, owner), rest)) = self.events.split_first() {
-            if at > index {
+        while let Some(((at, event), rest)) = self.events.split_first() {
+            if *at > index {
                 break;
             }
             self.events = rest;
-            if let Some(owner) = owner {
-                self.stack.push((draws.len(), owner));
-            } else {
-                let (start, owner) = self.stack.pop().expect("paired subtree boundaries");
-                // Closing a group moves its children out of the recording buffer.
-                self.peak = self.peak.max(draws.len());
-                let node = &instance.bodies[&owner];
-                wrap_group(draws, start, node.alpha(), node.gradient_map.as_ref());
+            match event {
+                GroupEvent::Open {
+                    node,
+                    clip,
+                    transform,
+                } => self.stack.push(OpenGroup {
+                    start: draws.len(),
+                    owner: *node,
+                    clip: clip.clone(),
+                    transform: *transform,
+                }),
+                GroupEvent::Close => {
+                    let group = self.stack.pop().expect("paired subtree boundaries");
+                    // Closing a group moves its children out of the recording buffer.
+                    self.peak = self.peak.max(draws.len());
+                    let node = &instance.bodies[&group.owner];
+                    wrap_group(
+                        draws,
+                        group.start,
+                        node.alpha(),
+                        node.gradient_map.as_ref(),
+                        group.clip,
+                        group.transform,
+                    );
+                }
             }
         }
     }
@@ -181,19 +205,25 @@ pub(super) fn wrap_group(
     start: usize,
     alpha: u8,
     gradient_map: Option<&crate::GradientMap>,
+    clip: Option<Arc<ContentClip>>,
+    transform: Option<crate::Transform2D>,
 ) {
-    if alpha == 0 {
+    if alpha == 0 || transform.is_some_and(|t| !t.is_invertible()) {
         draws.truncate(start);
-    } else if (alpha < 255 || gradient_map.is_some()) && start < draws.len() {
+    } else if (alpha < 255 || gradient_map.is_some() || transform.is_some()) && start < draws.len()
+    {
         let children = draws.split_off(start);
         draws.push(Draw::Group {
-            alpha,
+            clip,
+            transform,
             gradient_map: gradient_map.cloned(),
+            alpha,
             draws: children,
         });
     }
 }
 
+/// Shifts each element's local primitive origin to view coordinates (clips are already view-space).
 fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         let origin = match draw {
@@ -214,6 +244,45 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
         *origin = offset
             .checked_add(*origin)
             .context("paint origin outside layout range")?;
+    }
+    Ok(())
+}
+
+/// Shifts already-recorded view-space primitives, clips, and nested group transforms for offscreen rendering.
+pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
+    for draw in draws {
+        match draw {
+            Draw::Group {
+                clip,
+                transform,
+                draws,
+                ..
+            } => {
+                if let Some(c) = clip {
+                    *c = Arc::new(c.translate(offset)?);
+                }
+                if let Some(t) = transform {
+                    *t = t.translate_origin(offset);
+                }
+                shift_draws(draws, offset)?;
+            }
+            Draw::WavyUnderline { clip, origin, .. }
+            | Draw::BackdropBlur { clip, origin, .. }
+            | Draw::Shadow { clip, origin, .. }
+            | Draw::Border { clip, origin, .. }
+            | Draw::Fill { clip, origin, .. }
+            | Draw::Polygon { clip, origin, .. }
+            | Draw::Polyline { clip, origin, .. }
+            | Draw::Svg { clip, origin, .. }
+            | Draw::Text { clip, origin, .. } => {
+                if let Some(c) = clip {
+                    *c = Arc::new(c.translate(offset)?);
+                }
+                *origin = offset
+                    .checked_add(*origin)
+                    .context("paint origin outside layout range")?;
+            }
+        }
     }
     Ok(())
 }
@@ -368,7 +437,10 @@ impl Ui {
             let alpha = node.alpha();
             if previous != alpha {
                 instance.repaints.borrow_mut().dirty.insert(id);
-                if node.gradient_map.is_none() && (previous == 255 || alpha == 255) {
+                if node.gradient_map.is_none()
+                    && node.transform.is_none()
+                    && (previous == 255 || alpha == 255)
+                {
                     instance.pointer.invalidate_geometry();
                 }
             }

@@ -105,6 +105,8 @@ pub mod style;
 mod styled_body;
 /// Shared font shaping and retained text measurement.
 pub mod text;
+mod transform;
+pub use transform::Transform2D;
 pub mod tree;
 mod uniform_list;
 pub use uniform_list::{
@@ -2344,7 +2346,14 @@ impl Ui {
         let mut state = self.state.try_borrow_mut()?;
         let start = commands.len();
         body.paint(instance, &state, None, commands)?;
-        frame::wrap_group(commands, start, body.alpha(), body.gradient_map.as_ref());
+        frame::wrap_group(
+            commands,
+            start,
+            body.alpha(),
+            body.gradient_map.as_ref(),
+            None,
+            None,
+        );
         instance.observe_paint(node, &mut state)?;
         let mut repaints = instance.repaints.borrow_mut();
         repaints.commands.remove(&node);

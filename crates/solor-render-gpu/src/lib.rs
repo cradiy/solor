@@ -15,7 +15,9 @@ use anyhow::{Context as _, Result, ensure};
 use images::{FrameImages, Images, TextureSource};
 use solor::{
     ColorSpace, Draw, EffectShader, Fill, GradientKind, Rgba, ViewFrame,
-    raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer},
+    layout::{Origin, Size},
+    px,
+    raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws},
 };
 use std::ops::Range;
 use wgpu::{BufferUsages, ShaderStages, TextureFormat};
@@ -322,18 +324,87 @@ impl Renderer {
         for (index, cmd) in draws.iter().enumerate() {
             let clip_id = clips.index(cmd.content_clip(), scale, &mut frame.stops);
             if let Draw::Group {
+                clip,
+                transform,
                 alpha,
                 gradient_map,
                 draws,
             } = cmd
             {
+                if transform.is_some_and(|t| !t.is_invertible()) {
+                    continue;
+                }
+                let vw = size.width as f32 / scale.0 as f32;
+                let vh = size.height as f32 / scale.0 as f32;
+                let clip_rect = clip_to_logical(clip.as_deref(), vw, vh);
+                if clip_rect[0] >= clip_rect[2] || clip_rect[1] >= clip_rect[3] {
+                    continue;
+                }
+                let (shift, dest_rect, shifted_buf) = if let Some(m) = transform {
+                    let Some((local_origin, local_size)) = logical_draw_bounds(draws, scale) else {
+                        continue;
+                    };
+                    let (dst_origin, dst_size) = m.map_rect(local_origin, local_size);
+                    let d0x = (dst_origin.x.get() - 1.0).max(clip_rect[0]);
+                    let d0y = (dst_origin.y.get() - 1.0).max(clip_rect[1]);
+                    let d1x = (dst_origin.x.get() + dst_size.width.get() + 1.0).min(clip_rect[2]);
+                    let d1y = (dst_origin.y.get() + dst_size.height.get() + 1.0).min(clip_rect[3]);
+                    if d0x >= d1x || d0y >= d1y {
+                        continue;
+                    }
+                    let min_x = local_origin.x.get();
+                    let min_y = local_origin.y.get();
+                    let max_x = min_x + local_size.width.get();
+                    let max_y = min_y + local_size.height.get();
+                    let sx = if min_x < 1.0 {
+                        1.0 - min_x
+                    } else if max_x > vw - 1.0 {
+                        (vw - 1.0 - max_x).max(-min_x)
+                    } else {
+                        0.0
+                    };
+                    let sy = if min_y < 1.0 {
+                        1.0 - min_y
+                    } else if max_y > vh - 1.0 {
+                        (vh - 1.0 - max_y).max(-min_y)
+                    } else {
+                        0.0
+                    };
+                    let shift = Origin {
+                        x: px(sx),
+                        y: px(sy),
+                    };
+                    let shifted = if sx != 0.0 || sy != 0.0 {
+                        let mut copy = draws.clone();
+                        if shift_draws(&mut copy, shift).is_err() {
+                            continue;
+                        }
+                        Some(copy)
+                    } else {
+                        None
+                    };
+                    (shift, [d0x, d0y, d1x - d0x, d1y - d0y], shifted)
+                } else {
+                    (
+                        Origin::default(),
+                        [
+                            clip_rect[0],
+                            clip_rect[1],
+                            clip_rect[2] - clip_rect[0],
+                            clip_rect[3] - clip_rect[1],
+                        ],
+                        None,
+                    )
+                };
+
                 let parent_passes = frame.passes.len();
                 let first = frame.quads.len();
                 frame.passes.push(layers::Pass::new(
                     depth + 1,
                     wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 ));
-                self.record_draws(draws, size, scale, depth + 1, frame);
+                let child_draws = shifted_buf.as_deref().unwrap_or(draws);
+                self.record_draws(child_draws, size, scale, depth + 1, frame);
                 if frame.quads.len() == first {
                     frame.passes.truncate(parent_passes);
                     continue;
@@ -341,6 +412,11 @@ impl Renderer {
                 let index = frame.quads.len() as u32;
                 frame.quads.push(layers::composite_quad(
                     size,
+                    scale,
+                    dest_rect,
+                    clip_rect,
+                    *transform,
+                    shift,
                     *alpha,
                     gradient_map.as_ref(),
                     &mut frame.stops,
@@ -349,7 +425,7 @@ impl Renderer {
                 batch(
                     &mut parent.batches,
                     Material::Composite,
-                    0,
+                    clip_id,
                     index..index + 1,
                 );
                 frame.passes.push(parent);
@@ -793,9 +869,16 @@ impl Renderer {
             for p in &mut frame_data.passes {
                 p.depth += 1;
             }
+            let vw = size.width as f32 / scale.0 as f32;
+            let vh = size.height as f32 / scale.0 as f32;
             let index = frame_data.quads.len() as u32;
             frame_data.quads.push(layers::composite_quad(
                 size,
+                scale,
+                [0., 0., vw, vh],
+                [0., 0., vw, vh],
+                None,
+                Origin::default(),
                 255,
                 None,
                 &mut frame_data.stops,
@@ -928,6 +1011,7 @@ impl Renderer {
                                 self.format,
                                 concat!(
                                     include_str!("vertex.wgsl"),
+                                    include_str!("coverage.wgsl"),
                                     "\n",
                                     include_str!("gradient.wgsl"),
                                     "\n",
@@ -1040,6 +1124,145 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
         Ok(())
+    }
+}
+
+fn clip_to_logical(clip: Option<&solor::ContentClip>, vw: f32, vh: f32) -> [f32; 4] {
+    let mut bounds = [0., 0., vw, vh];
+    if let Some(c) = clip {
+        if let Some(x) = &c.x {
+            bounds[0] = bounds[0].max(x.start.get());
+            bounds[2] = bounds[2].min(x.end.get());
+        }
+        if let Some(y) = &c.y {
+            bounds[1] = bounds[1].max(y.start.get());
+            bounds[3] = bounds[3].min(y.end.get());
+        }
+    }
+    bounds
+}
+
+fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Size)> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut include = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        if x1 > x0 && y1 > y0 {
+            min_x = min_x.min(x0);
+            min_y = min_y.min(y0);
+            max_x = max_x.max(x1);
+            max_y = max_y.max(y1);
+        }
+    };
+    for draw in draws {
+        match draw {
+            Draw::Group {
+                clip,
+                transform,
+                draws,
+                ..
+            } => {
+                if transform.is_some_and(|t| !t.is_invertible()) {
+                    continue;
+                }
+                let Some((o, s)) = logical_draw_bounds(draws, scale) else {
+                    continue;
+                };
+                let (o, s) = match transform {
+                    Some(t) => t.map_rect(o, s),
+                    None => (o, s),
+                };
+                let mut x0 = o.x.get();
+                let mut y0 = o.y.get();
+                let mut x1 = x0 + s.width.get();
+                let mut y1 = y0 + s.height.get();
+                if let Some(c) = clip {
+                    if let Some(x) = &c.x {
+                        x0 = x0.max(x.start.get());
+                        x1 = x1.min(x.end.get());
+                    }
+                    if let Some(y) = &c.y {
+                        y0 = y0.max(y.start.get());
+                        y1 = y1.min(y.end.get());
+                    }
+                }
+                include(x0, y0, x1, y1);
+            }
+            Draw::Fill { origin, size, .. }
+            | Draw::Border { origin, size, .. }
+            | Draw::BackdropBlur { origin, size, .. }
+            | Draw::WavyUnderline { origin, size, .. }
+            | Draw::Svg { origin, size, .. }
+            | Draw::Text { origin, size, .. } => {
+                let x0 = origin.x.get();
+                let y0 = origin.y.get();
+                include(x0, y0, x0 + size.width.get(), y0 + size.height.get());
+            }
+            Draw::Shadow {
+                origin,
+                size,
+                corner_radii,
+                shadow,
+                ..
+            } => {
+                let b = solor::raster::BoxShadowGeometry::new(
+                    *origin,
+                    *size,
+                    *corner_radii,
+                    *shadow,
+                    scale,
+                )
+                .bounds();
+                let s = scale.0 as f32;
+                include(
+                    b.left as f32 / s,
+                    b.top as f32 / s,
+                    b.right as f32 / s,
+                    b.bottom as f32 / s,
+                );
+            }
+            Draw::Polygon {
+                origin, contours, ..
+            } => {
+                for contour in contours.iter() {
+                    for p in contour.iter() {
+                        let x = origin.x.get() + p.x.get();
+                        let y = origin.y.get() + p.y.get();
+                        include(x, y, x + 1.0, y + 1.0);
+                    }
+                }
+            }
+            Draw::Polyline {
+                origin,
+                contours,
+                width,
+                ..
+            } => {
+                let pad = width.get().max(0.0) * 0.5;
+                for contour in contours.iter() {
+                    for p in contour.iter() {
+                        let x = origin.x.get() + p.x.get();
+                        let y = origin.y.get() + p.y.get();
+                        include(x - pad, y - pad, x + pad, y + pad);
+                    }
+                }
+            }
+        }
+    }
+    if min_x < max_x && min_y < max_y {
+        Some((
+            Origin {
+                x: px(min_x),
+                y: px(min_y),
+            },
+            Size {
+                width: px(max_x - min_x),
+                height: px(max_y - min_y),
+            },
+        ))
+    } else {
+        None
     }
 }
 

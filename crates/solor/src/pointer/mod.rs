@@ -14,6 +14,7 @@ use crate::{
     layout::{Origin, Size},
     platform::SurfaceRect,
 };
+pub(crate) use frame::GroupEvent;
 pub use frame::PointerFrame;
 pub(crate) use routing::PointerRouter;
 
@@ -170,6 +171,8 @@ pub struct PointerEvent {
     /// Changed button on press or release.
     pub button: Option<PointerButton>,
     bounds: SurfaceRect,
+    local_bounds: SurfaceRect,
+    inv_transform: Option<crate::Transform2D>,
     padding: crate::styled_body::ContentInsets,
 }
 
@@ -178,14 +181,17 @@ impl PointerEvent {
     pub fn pointer_id(&self) -> PointerId {
         self.sample.id
     }
-    /// Returns the position relative to the recipient's border-box origin.
+    /// Returns the position relative to the recipient's pre-transform border-box origin.
     pub fn local_position(&self) -> Origin {
+        let pos = self.inv_transform.map_or(self.sample.position, |inv| {
+            inv.map_point(self.sample.position)
+        });
         Origin {
-            x: self.sample.position.x - self.bounds.origin.x,
-            y: self.sample.position.y - self.bounds.origin.y,
+            x: pos.x - self.local_bounds.origin.x,
+            y: pos.y - self.local_bounds.origin.y,
         }
     }
-    /// Returns the recipient's border box in view coordinates from the accepted frame.
+    /// Returns the recipient's enclosing border box in view coordinates from the accepted frame.
     pub fn bounds(&self) -> SurfaceRect {
         self.bounds
     }
@@ -200,7 +206,7 @@ impl PointerEvent {
     }
     /// Content dimensions used for drawing in the accepted frame, excluding padding.
     pub fn content_size(&self) -> Size {
-        self.padding.content_size(self.bounds.size)
+        self.padding.content_size(self.local_bounds.size)
     }
     /// Whether the changed button represents the primary action.
     pub fn is_primary_action(&self) -> bool {

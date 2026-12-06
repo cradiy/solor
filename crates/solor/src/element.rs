@@ -247,11 +247,15 @@ pub enum FillRule {
 pub enum Draw {
     /// Composites the enclosed commands as a single layer over the destination.
     Group {
+        /// Ancestor clip applied after compositing this group into its parent space.
+        clip: Option<Arc<ContentClip>>,
+        /// Optional 2D affine transform applied when compositing this group into its parent space.
+        transform: Option<crate::Transform2D>,
         /// Optional luminance mapping applied before group opacity.
         gradient_map: Option<crate::GradientMap>,
         /// Group opacity, with 255 representing full coverage.
         alpha: u8,
-        /// Commands in paint order, in the same coordinates as the enclosing frame.
+        /// Commands in paint order, in the group's pre-transform coordinate space.
         draws: Vec<Draw>,
     },
     /// Draws one sinusoidal underline across a shaped line.
@@ -377,7 +381,7 @@ impl Draw {
     /// Effective overflow clip for this primitive. Group children carry their own clips.
     pub fn content_clip(&self) -> Option<&ContentClip> {
         match self {
-            Self::Group { .. } => None,
+            Self::Group { clip, .. } => clip.as_deref(),
             Self::WavyUnderline { clip, .. }
             | Self::BackdropBlur { clip, .. }
             | Self::Shadow { clip, .. }
@@ -550,7 +554,7 @@ impl<'paint> PaintContext<'paint> {
     ) -> Result<R> {
         let start = self.commands.len();
         let value = self.scoped(self.origin, self.clip.clone(), draw)?;
-        crate::frame::wrap_group(self.commands, start, alpha, map);
+        crate::frame::wrap_group(self.commands, start, alpha, map, None, None);
         Ok(value)
     }
 
@@ -1042,6 +1046,13 @@ impl FramePaint {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TransformSpec {
+    pub ops: Rc<[crate::style::Transform]>,
+    pub origin_x: crate::Length,
+    pub origin_y: crate::Length,
+}
+
 pub(super) struct MountedNode {
     pub(super) id: NodeId,
     pub(super) offset: usize,
@@ -1074,6 +1085,7 @@ pub(super) struct MountedNode {
     pub(crate) handlers: Option<Box<Handlers>>,
     pub(super) opacity: f32,
     pub(super) gradient_map: Option<crate::GradientMap>,
+    pub(super) transform: Option<Box<TransformSpec>>,
     pub(super) z_index: i32,
     pub(crate) cursor: Option<crate::style::Cursor>,
     pub(crate) hit_testable: bool,
@@ -1205,7 +1217,25 @@ impl MountedNode {
     }
 
     pub(super) fn is_group(&self) -> bool {
-        self.alpha() < 255 || self.gradient_map.is_some()
+        self.alpha() < 255 || self.gradient_map.is_some() || self.transform.is_some()
+    }
+
+    pub(crate) fn resolve_transform(
+        &self,
+        area: crate::platform::SurfaceRect,
+        units: UnitResolver,
+    ) -> Result<Option<crate::Transform2D>> {
+        let Some(spec) = self.transform.as_deref() else {
+            return Ok(None);
+        };
+        crate::Transform2D::from_style(
+            &spec.ops,
+            spec.origin_x,
+            spec.origin_y,
+            area.origin,
+            area.size,
+            units,
+        )
     }
 
     pub(crate) fn can_focus(&self) -> bool {
@@ -1291,6 +1321,7 @@ impl MountedNode {
             handlers,
             opacity: mounted.opacity,
             gradient_map: style_binding::gradient_map(&style),
+            transform: mounted.transform,
             z_index: style
                 .appearance
                 .as_deref()
@@ -1368,6 +1399,7 @@ impl MountedNode {
             handlers: None,
             opacity: 1.0,
             gradient_map: None,
+            transform: None,
             z_index,
             overflow_clip: OverflowClip::default(),
             scroll_axes: crate::pointer::ScrollAxes::default(),

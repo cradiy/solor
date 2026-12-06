@@ -8,7 +8,7 @@ use super::{
 };
 use crate::clip::{NodeClips, OverflowClip};
 use crate::{
-    Instance, NodeId, Result, Ui, ViewId,
+    ContentClip, Instance, NodeId, Result, Transform2D, Ui, ViewId,
     element::{FramePaint, MountedNode},
     layout::{Origin, Size},
     platform::{SurfaceRect, TextInputScrollBounds},
@@ -60,6 +60,24 @@ struct Entry {
     recipients: Recipients<Option<crate::tree::NodeKey>>,
     paints: bool,
     clips: usize,
+    transform: usize,
+}
+
+struct TransformNode {
+    parent: usize,
+    clip: usize,
+    world: Transform2D,
+    inv_world: Option<Transform2D>,
+}
+
+#[derive(Clone)]
+pub(crate) enum GroupEvent {
+    Open {
+        node: NodeId,
+        clip: Option<Arc<ContentClip>>,
+        transform: Option<Transform2D>,
+    },
+    Close,
 }
 
 /// Immutable input geometry prepared alongside a view's pending presentation.
@@ -129,8 +147,9 @@ pub(super) struct HitGeometry {
     frame_listeners: Vec<NodeId>,
     entries: Vec<Entry>,
     hit_ranges: Vec<Range<usize>>,
-    group_events: Vec<(usize, Option<NodeId>)>,
+    group_events: Vec<(usize, GroupEvent)>,
     clips: Vec<NodeClips>,
+    transforms: Vec<TransformNode>,
     interactive: HashMap<NodeId, InteractiveBox>,
     row_targets: Vec<PlacedRowTargets>,
     // Entry indices sorted by node identity, independent of paint order.
@@ -263,7 +282,7 @@ impl PointerFrame {
 
     // Group boundaries use indices in paint_order, including when the group owner
     // has no commands of its own. Siblings are traversed in stacking order.
-    pub(crate) fn group_events(&self) -> &[(usize, Option<NodeId>)] {
+    pub(crate) fn group_events(&self) -> &[(usize, GroupEvent)] {
         &self.geometry.group_events
     }
 
@@ -286,17 +305,61 @@ impl PointerFrame {
             .is_some_and(|(_, padding)| padding.is_some())
     }
 
+    fn map_view_point(&self, transform_idx: usize, view_point: Origin) -> Option<Origin> {
+        if transform_idx == 0 {
+            Some(view_point)
+        } else {
+            self.geometry.transforms[transform_idx]
+                .inv_world
+                .map(|inv| inv.map_point(view_point))
+        }
+    }
+
+    fn entry_clips_contain(&self, entry: &Entry, view_point: Origin, local_point: Origin) -> bool {
+        if !self.geometry.clips[entry.clips].contains(local_point) {
+            return false;
+        }
+        let mut cur = entry.transform;
+        while cur != 0 {
+            let node = &self.geometry.transforms[cur];
+            let Some(parent_point) = self.map_view_point(node.parent, view_point) else {
+                return false;
+            };
+            if !self.geometry.clips[node.clip].contains(parent_point) {
+                return false;
+            }
+            cur = node.parent;
+        }
+        true
+    }
+
+    fn entry_contains(&self, entry: &Entry, view_point: Origin) -> bool {
+        let Some(local_point) = self.map_view_point(entry.transform, view_point) else {
+            return false;
+        };
+        entry.area.contains(local_point) && self.entry_clips_contain(entry, view_point, local_point)
+    }
+
+    fn entry_view_bounds(&self, entry: &Entry) -> SurfaceRect {
+        if entry.transform == 0 {
+            entry.area
+        } else {
+            let (origin, size) = self.geometry.transforms[entry.transform]
+                .world
+                .map_rect(entry.area.origin, entry.area.size);
+            SurfaceRect { origin, size }
+        }
+    }
+
     pub(super) fn hit(&self, p: Origin) -> Option<(NodeId, Recipients)> {
-        if !self.geometry.entries.first()?.area.contains(p) {
+        if !self.entry_contains(self.geometry.entries.first()?, p) {
             return None;
         }
         let hit = self.geometry.hit_ranges.iter().rev().find_map(|range| {
             self.geometry.entries[range.clone()]
                 .iter()
                 .rev()
-                .find(|entry| {
-                    entry.area.contains(p) && self.geometry.clips[entry.clips].contains(p)
-                })
+                .find(|entry| self.entry_contains(entry, p))
         })?;
         Some((
             hit.node,
@@ -320,27 +383,30 @@ impl PointerFrame {
         {
             return exact;
         }
-        if !self.geometry.entries.first()?.area.contains(p) {
+        if !self.entry_contains(self.geometry.entries.first()?, p) {
             return exact;
         }
         let mut best: Option<(&Entry, f64)> = None;
         for slop in self.geometry.touch_slop.iter().rev() {
-            if !slop.expanded.contains(p) {
+            let entry = &self.geometry.entries[slop.entry];
+            let Some(p_local) = self.map_view_point(entry.transform, p) else {
+                continue;
+            };
+            if !slop.expanded.contains(p_local) {
                 continue;
             }
-            let entry = &self.geometry.entries[slop.entry];
-            if !self.geometry.clips[entry.clips].contains(p) {
+            if !self.entry_clips_contain(entry, p, p_local) {
                 continue;
             }
             let dx = f64::from(
-                (entry.area.origin.x - p.x)
+                (entry.area.origin.x - p_local.x)
                     .max(px(0.0))
-                    .max(p.x - (entry.area.origin.x + entry.area.size.width)),
+                    .max(p_local.x - (entry.area.origin.x + entry.area.size.width)),
             );
             let dy = f64::from(
-                (entry.area.origin.y - p.y)
+                (entry.area.origin.y - p_local.y)
                     .max(px(0.0))
-                    .max(p.y - (entry.area.origin.y + entry.area.size.height)),
+                    .max(p_local.y - (entry.area.origin.y + entry.area.size.height)),
             );
             let dist_sq = dx * dx + dy * dy;
             if best.is_none_or(|(_, best_dist)| dist_sq < best_dist) {
@@ -488,14 +554,17 @@ impl PointerFrame {
 
     pub(crate) fn bounds(&self, node: NodeId) -> Option<SurfaceRect> {
         let geometry = &self.geometry;
-        if let Some((bounds, _)) = self.target_geometry(node) {
+        if let Some(target) = geometry.interactive.get(&node) {
+            return Some(self.entry_view_bounds(&geometry.entries[target.entry]));
+        }
+        if let Some((bounds, _)) = geometry.row_targets.iter().find_map(|rows| rows.get(node)) {
             return Some(bounds);
         }
         let index = geometry
             .focus_only
             .binary_search_by_key(&node.sort_key(), |&i| geometry.entries[i].node.sort_key())
             .ok()?;
-        Some(geometry.entries[geometry.focus_only[index]].area)
+        Some(self.entry_view_bounds(&geometry.entries[geometry.focus_only[index]]))
     }
 
     fn target_geometry(&self, node: NodeId) -> Option<(SurfaceRect, Option<ContentInsets>)> {
@@ -517,11 +586,31 @@ impl PointerFrame {
         sample: PointerSample,
         button: Option<PointerButton>,
     ) -> Option<PointerEvent> {
-        let (bounds, padding) = self.target_geometry(node)?;
+        if let Some(target) = self.geometry.interactive.get(&node) {
+            let entry = &self.geometry.entries[target.entry];
+            let inv_transform = (entry.transform != 0)
+                .then(|| self.geometry.transforms[entry.transform].inv_world)
+                .flatten();
+            return Some(PointerEvent {
+                sample,
+                button,
+                bounds: self.entry_view_bounds(entry),
+                local_bounds: entry.area,
+                inv_transform,
+                padding: target.padding,
+            });
+        }
+        let (bounds, padding) = self
+            .geometry
+            .row_targets
+            .iter()
+            .find_map(|rows| rows.get(node))?;
         Some(PointerEvent {
             sample,
             button,
             bounds,
+            local_bounds: bounds,
+            inv_transform: None,
             padding: padding?,
         })
     }
@@ -601,6 +690,12 @@ impl HitGeometry {
             entries: Vec::with_capacity(instance.visible_nodes - indexed),
             hit_ranges: Vec::new(),
             clips: vec![NodeClips::default()],
+            transforms: vec![TransformNode {
+                parent: 0,
+                clip: 0,
+                world: Transform2D::IDENTITY,
+                inv_world: Some(Transform2D::IDENTITY),
+            }],
             interactive: HashMap::new(),
             row_targets: Vec::new(),
             focus_only: Vec::new(),
@@ -615,12 +710,21 @@ impl HitGeometry {
             return Ok(frame);
         }
         let mut pending = vec![root];
-        let mut branches = vec![(0, Origin::default(), Recipients::default(), 0, false)];
+        let mut branches = vec![(
+            0,
+            Origin::default(),
+            Recipients::default(),
+            0,
+            0_usize,
+            false,
+        )];
         let mut paint_index = 0;
-        while let Some(&(start, offset, inherited, inherited_clip, group)) = branches.last() {
+        while let Some(&(start, offset, inherited, inherited_clip, transform_idx, group)) =
+            branches.last()
+        {
             if pending.len() == start {
                 if group {
-                    frame.group_events.push((paint_index, None));
+                    frame.group_events.push((paint_index, GroupEvent::Close));
                 }
                 branches.pop();
                 continue;
@@ -648,9 +752,11 @@ impl HitGeometry {
                 origin,
                 size: geometry.metrics.size,
             };
+            let local_transform = body.resolve_transform(area, instance.units)?;
             // A fixed label is a leaf. Omit it only when neither its border hit box
             // nor its padded text command can intersect the inherited clip.
-            if body.frame_paint == FramePaint::FixedLabel
+            if local_transform.is_none()
+                && body.frame_paint == FramePaint::FixedLabel
                 && let Some(clip) = &frame.clips[inherited_clip].content
                 && !clip.intersects(origin, area.size)
             {
@@ -770,11 +876,33 @@ impl HitGeometry {
                 }
                 recipients.scroll = Some(key);
             }
+            let (node_transform_idx, local_inherited_clip, group_clip) =
+                if let Some(m) = local_transform {
+                    let world = frame.transforms[transform_idx].world.concat(m);
+                    let inv_world = world.inverse();
+                    let next_idx = frame.transforms.len();
+                    frame.transforms.push(TransformNode {
+                        parent: transform_idx,
+                        clip: inherited_clip,
+                        world,
+                        inv_world,
+                    });
+                    (next_idx, 0, frame.clips[inherited_clip].content.clone())
+                } else {
+                    (transform_idx, inherited_clip, None)
+                };
             let (clips, child_clip) =
-                frame.resolve_clips(inherited_clip, body, area, children.len() > 0)?;
+                frame.resolve_clips(local_inherited_clip, body, area, children.len() > 0)?;
             let group = body.is_group();
             if group {
-                frame.group_events.push((paint_index, Some(id)));
+                frame.group_events.push((
+                    paint_index,
+                    GroupEvent::Open {
+                        node: id,
+                        clip: group_clip,
+                        transform: local_transform,
+                    },
+                ));
             }
             let intersects_clip = frame.clips[clips]
                 .inherited
@@ -830,6 +958,7 @@ impl HitGeometry {
             frame.entries.push(Entry {
                 recipients,
                 clips,
+                transform: node_transform_idx,
                 node: id,
                 area,
                 paints,
@@ -866,9 +995,16 @@ impl HitGeometry {
                     siblings.sort_by_key(|child| child.z_index);
                 }
                 siblings.reverse();
-                branches.push((start, child_origin, recipients, child_clip, group));
+                branches.push((
+                    start,
+                    child_origin,
+                    recipients,
+                    child_clip,
+                    node_transform_idx,
+                    group,
+                ));
             } else if group {
-                frame.group_events.push((paint_index, None));
+                frame.group_events.push((paint_index, GroupEvent::Close));
             }
         }
         if row_indices.indexed() > indexed {

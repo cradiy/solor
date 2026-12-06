@@ -7,9 +7,10 @@ use crate::glyph_masks::GlyphMasks;
 use crate::pixels::{Clip, DeviceSize, RasterScale, Surface, TextRaster, blend, blend_solid_span};
 use crate::rounded_clip::{CornerMask, SavedEdges, corner_insets};
 use solor::{
-    Draw, Fill, Pixels, ViewFrame,
+    Draw, Fill, Pixels, Transform2D, ViewFrame,
     layout::{Origin, Size},
-    raster::{BoxShadowGeometry, Damage, OpaqueLinearGradient},
+    px,
+    raster::{BoxShadowGeometry, Damage, OpaqueLinearGradient, shift_draws},
     style::Corners,
 };
 
@@ -240,12 +241,15 @@ impl Surface {
         let result = (|| -> Result<()> {
             match draw {
                 Draw::Group {
+                    transform,
                     alpha,
                     gradient_map,
                     draws,
+                    ..
                 } => {
                     self.composite_group(
                         draws,
+                        *transform,
                         *alpha,
                         gradient_map.as_ref(),
                         scale,
@@ -416,15 +420,28 @@ impl Surface {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn composite_group(
         &mut self,
         draws: &[Draw],
+        transform: Option<Transform2D>,
         alpha: u8,
         gradient_map: Option<&solor::GradientMap>,
         scale: RasterScale,
         bounds: Clip,
         replay: &mut Replay<'_>,
     ) -> Result<()> {
+        if let Some(transform) = transform {
+            return self.composite_transformed_group(
+                draws,
+                transform,
+                alpha,
+                gradient_map,
+                scale,
+                bounds,
+                replay,
+            );
+        }
         // Save the backdrop for the damaged pixels, then use their original device
         // coordinates to draw into transparent black. Limit temporary storage on
         // large surfaces by compositing one horizontal band at a time.
@@ -475,6 +492,94 @@ impl Surface {
                     *pixel = background;
                     crate::pixels::blend_premultiplied(pixel, layer);
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn composite_transformed_group(
+        &mut self,
+        draws: &[Draw],
+        transform: Transform2D,
+        alpha: u8,
+        gradient_map: Option<&solor::GradientMap>,
+        scale: RasterScale,
+        bounds: Clip,
+        replay: &mut Replay<'_>,
+    ) -> Result<()> {
+        let Some(inv) = transform.inverse() else {
+            return Ok(());
+        };
+        let source_bounds = draw_bounds(draws, scale);
+        if source_bounds.empty() {
+            return Ok(());
+        }
+        let inv_bounds = transform_clip_bounds(bounds, inv, scale);
+        let needed = Clip {
+            left: inv_bounds.left.saturating_sub(1).max(source_bounds.left),
+            top: inv_bounds.top.saturating_sub(1).max(source_bounds.top),
+            right: inv_bounds.right.saturating_add(1).min(source_bounds.right),
+            bottom: inv_bounds
+                .bottom
+                .saturating_add(1)
+                .min(source_bounds.bottom),
+        };
+        if needed.empty() {
+            return Ok(());
+        }
+        let ox = needed.left - 1;
+        let oy = needed.top - 1;
+        let ow = needed.right - needed.left + 2;
+        let oh = needed.bottom - needed.top + 2;
+        if ow <= 0 || oh <= 0 {
+            return Ok(());
+        }
+        let offscreen_size = DeviceSize {
+            width: ow.min(i64::from(u32::MAX)) as u32,
+            height: oh.min(i64::from(u32::MAX)) as u32,
+        };
+        let shift_x = -(ox as f64 / scale.0) as f32;
+        let shift_y = -(oy as f64 / scale.0) as f32;
+        let mut shifted = draws.to_vec();
+        shift_draws(
+            &mut shifted,
+            Origin {
+                x: px(shift_x),
+                y: px(shift_y),
+            },
+        )
+        .map_err(Error::other)?;
+        let mut offscreen = Self::cleared(offscreen_size, scale, 0)?;
+        offscreen.replay_commands(&shifted, scale, Clip::canvas(offscreen_size), replay);
+
+        let dx_dev = f64::from(shift_x) * scale.0;
+        let dy_dev = f64::from(shift_y) * scale.0;
+        let dst_w = (bounds.right - bounds.left) as usize;
+        let stride = self.size.width as usize * 4;
+        let mut row_buf = vec![[0_u8; 4]; dst_w];
+        let mut sampler = gradient_map.map(|map| (map.palette().ramp_sampler(), map.strength()));
+        for y in bounds.top..bounds.bottom {
+            let dly = (y as f64 + 0.5) / scale.0;
+            for (col, x) in (bounds.left..bounds.right).enumerate() {
+                let dlx = (x as f64 + 0.5) / scale.0;
+                let (slx, sly) = inv.map_xy(dlx, dly);
+                let fx = slx * scale.0 + dx_dev - 0.5;
+                let fy = sly * scale.0 + dy_dev - 0.5;
+                row_buf[col] = sample_bilinear_premultiplied(&offscreen.rgba, ow, oh, fx, fy);
+            }
+            if let Some((sample, strength)) = &mut sampler {
+                map_colors(&mut row_buf, sample, *strength)?;
+            }
+            let start = y as usize * stride + bounds.left as usize * 4;
+            let dst_pixels = self.rgba[start..start + dst_w * 4].as_chunks_mut::<4>().0;
+            for (dst_pixel, &src_pixel) in dst_pixels.iter_mut().zip(&row_buf) {
+                if src_pixel[3] == 0 {
+                    continue;
+                }
+                let layer =
+                    src_pixel.map(|v| ((u16::from(v) * u16::from(alpha) + 127) / 255) as u8);
+                crate::pixels::blend_premultiplied(dst_pixel, layer);
             }
         }
         Ok(())
@@ -666,7 +771,21 @@ fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
 
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
-        Draw::Group { draws, .. } => Ok(draw_bounds(draws, scale)),
+        Draw::Group {
+            draws, transform, ..
+        } => {
+            let local = draw_bounds(draws, scale);
+            Ok(match transform {
+                Some(t) if !t.is_invertible() => Clip {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                Some(t) => transform_clip_bounds(local, *t, scale),
+                None => local,
+            })
+        }
         Draw::Polygon {
             origin, contours, ..
         } => crate::path::PathBounds::new(*origin, contours, scale)?.clip(0.0),
@@ -786,17 +905,23 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
     match (a, b) {
         (
             Draw::Group {
+                clip,
+                transform,
                 alpha,
                 gradient_map,
                 draws,
             },
             Draw::Group {
+                clip: other_clip,
+                transform: other_transform,
                 alpha: other,
                 gradient_map: other_map,
                 draws: children,
             },
         ) => {
-            alpha == other
+            clip == other_clip
+                && transform == other_transform
+                && alpha == other
                 && gradient_map == other_map
                 && draws.len() == children.len()
                 && draws.iter().zip(children).all(|(a, b)| same_draw(a, b))
@@ -897,16 +1022,23 @@ fn include_changes(
         if let Some((a, b)) = before.zip(after) {
             if let (
                 Draw::Group {
+                    clip,
+                    transform,
                     alpha,
                     gradient_map,
                     draws,
                 },
                 Draw::Group {
+                    clip: other_clip,
+                    transform: other_transform,
                     alpha: other,
                     gradient_map: other_map,
                     draws: children,
                 },
             ) = (a, b)
+                && clip == other_clip
+                && transform.is_none()
+                && other_transform.is_none()
                 && alpha == other
                 && gradient_map == other_map
             {
@@ -955,6 +1087,73 @@ fn include_changes(
         }
     }
     Ok(changed)
+}
+
+fn transform_clip_bounds(bounds: Clip, transform: Transform2D, scale: RasterScale) -> Clip {
+    if bounds.empty() {
+        return Clip {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+    }
+    let s = scale.0;
+    let corners = [
+        (bounds.left as f64 / s, bounds.top as f64 / s),
+        (bounds.right as f64 / s, bounds.top as f64 / s),
+        (bounds.right as f64 / s, bounds.bottom as f64 / s),
+        (bounds.left as f64 / s, bounds.bottom as f64 / s),
+    ];
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (x, y) in corners {
+        let (tx, ty) = transform.map_xy(x, y);
+        min_x = min_x.min(tx * s);
+        max_x = max_x.max(tx * s);
+        min_y = min_y.min(ty * s);
+        max_y = max_y.max(ty * s);
+    }
+    Clip {
+        left: (min_x.floor() as i64).saturating_sub(1),
+        top: (min_y.floor() as i64).saturating_sub(1),
+        right: (max_x.ceil() as i64).saturating_add(1),
+        bottom: (max_y.ceil() as i64).saturating_add(1),
+    }
+}
+
+fn sample_bilinear_premultiplied(rgba: &[u8], w: i64, h: i64, fx: f64, fy: f64) -> [u8; 4] {
+    if fx <= -1.0 || fy <= -1.0 || fx >= w as f64 || fy >= h as f64 {
+        return [0, 0, 0, 0];
+    }
+    let x0 = fx.floor() as i64;
+    let y0 = fy.floor() as i64;
+    let wx = fx - x0 as f64;
+    let wy = fy - y0 as f64;
+    let texel = |tx: i64, ty: i64| -> [u8; 4] {
+        if tx < 0 || ty < 0 || tx >= w || ty >= h {
+            return [0, 0, 0, 0];
+        }
+        let idx = ((ty * w + tx) as usize) * 4;
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+    };
+    let p00 = texel(x0, y0);
+    let p10 = texel(x0 + 1, y0);
+    let p01 = texel(x0, y0 + 1);
+    let p11 = texel(x0 + 1, y0 + 1);
+    let w00 = (1.0 - wx) * (1.0 - wy);
+    let w10 = wx * (1.0 - wy);
+    let w01 = (1.0 - wx) * wy;
+    let w11 = wx * wy;
+    std::array::from_fn(|c| {
+        let sum = f64::from(p00[c]) * w00
+            + f64::from(p10[c]) * w10
+            + f64::from(p01[c]) * w01
+            + f64::from(p11[c]) * w11;
+        sum.round().clamp(0.0, 255.0) as u8
+    })
 }
 
 fn rectangle_coverage(x: f64, width: f64, row_height: f64) -> u8 {

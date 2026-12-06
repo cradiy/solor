@@ -44,6 +44,24 @@ impl RoundedClips {
     pub fn iter(&self) -> impl Iterator<Item = &RoundedClip> {
         std::iter::successors(Some(self), |node| node.parent.as_deref()).map(|node| &node.shape)
     }
+
+    fn translate(&self, offset: Origin) -> Result<Arc<Self>> {
+        let origin = offset
+            .checked_add(self.shape.origin)
+            .context("rounded clip origin outside layout range")?;
+        let parent = self
+            .parent
+            .as_ref()
+            .map(|parent| parent.translate(offset))
+            .transpose()?;
+        Ok(Arc::new(Self {
+            shape: RoundedClip {
+                origin,
+                ..self.shape
+            },
+            parent,
+        }))
+    }
 }
 
 impl RoundedClip {
@@ -92,6 +110,35 @@ impl ContentClip {
         }
         overlaps(self.x.as_ref(), origin.x, size.width)
             && overlaps(self.y.as_ref(), origin.y, size.height)
+    }
+
+    /// Returns a copy of this clip shifted by `offset` in logical pixels.
+    pub fn translate(&self, offset: Origin) -> Result<Self> {
+        let shift_axis =
+            |axis: &Option<Range<Pixels>>, delta: Pixels| -> Result<Option<Range<Pixels>>> {
+                axis.as_ref()
+                    .map(|r| {
+                        let start = r
+                            .start
+                            .checked_add(delta)
+                            .context("clip start outside layout range")?;
+                        let end = r
+                            .end
+                            .checked_add(delta)
+                            .context("clip end outside layout range")?;
+                        Ok(start..end)
+                    })
+                    .transpose()
+            };
+        Ok(Self {
+            x: shift_axis(&self.x, offset.x)?,
+            y: shift_axis(&self.y, offset.y)?,
+            rounded: self
+                .rounded
+                .as_ref()
+                .map(|rounded| rounded.translate(offset))
+                .transpose()?,
+        })
     }
 }
 
