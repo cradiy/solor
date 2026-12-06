@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 use async_task::{Runnable, Task};
 use slotmap::{DefaultKey, SlotMap};
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     future::Future,
     rc::{Rc, Weak},
     sync::{
@@ -156,24 +156,95 @@ impl Ready {
 
 type LiveTasks = RefCell<SlotMap<DefaultKey, Waker>>;
 
+struct Entry {
+    owner: Weak<RefCell<SlotMap<DefaultKey, Task<()>>>>,
+    slot: DefaultKey,
+    polled: bool,
+    cancelled: bool,
+}
+
+/// Handle to a foreground task started by [`Context::spawn`].
+///
+/// Dropping the handle leaves the task bound to the component or element scope
+/// that spawned it, cancelling the task when that owner unmounts. Call
+/// [`Self::detach`] when a task started from an event handler must outlive the
+/// element that triggered it, or [`Self::cancel`] to abort it early.
+pub struct TaskHandle {
+    entry: Rc<RefCell<Entry>>,
+    app: Weak<RefCell<SlotMap<DefaultKey, Task<()>>>>,
+}
+
+impl TaskHandle {
+    /// Moves the task into the UI's application scope so it continues running
+    /// after its spawning element or view unmounts, until completion or UI close.
+    pub fn detach(self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let mut entry = self.entry.borrow_mut();
+        let Some(owner) = entry.owner.upgrade() else {
+            return;
+        };
+        if Rc::ptr_eq(&owner, &app) {
+            return;
+        }
+        if let Some(task) = owner.borrow_mut().remove(entry.slot) {
+            entry.slot = app.borrow_mut().insert(task);
+            entry.owner = Rc::downgrade(&app);
+        }
+    }
+
+    /// Cancels the task immediately if it has not already finished.
+    pub fn cancel(self) {
+        let task = {
+            let mut entry = self.entry.borrow_mut();
+            entry.cancelled = true;
+            entry
+                .owner
+                .upgrade()
+                .and_then(|owner| owner.borrow_mut().remove(entry.slot))
+        };
+        drop(task);
+    }
+}
+
 // The future owns this entry from creation through completion or cancellation,
 // including cancellation before its first poll.
 struct Registration {
     live: Weak<LiveTasks>,
     id: DefaultKey,
-    owner: Weak<RefCell<SlotMap<DefaultKey, Task<()>>>>,
-    slot: DefaultKey,
+    entry: Rc<RefCell<Entry>>,
+    shutting_down: Weak<Cell<bool>>,
+}
+
+impl Registration {
+    fn mark_polled(&self) {
+        self.entry.borrow_mut().polled = true;
+    }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
+        let is_shutting_down = self.shutting_down.upgrade().is_none_or(|flag| flag.get());
         if let Some(live) = self.live.upgrade() {
             live.borrow_mut().remove(self.id);
         }
-        if let Some(owner) = self.owner.upgrade()
-            && let Some(handle) = owner.borrow_mut().remove(self.slot)
+        let (owner, slot, unpolled_unmount) = {
+            let entry = self.entry.borrow();
+            let owner = entry.owner.upgrade();
+            let unpolled_unmount =
+                !entry.polled && !entry.cancelled && !is_shutting_down && owner.is_none();
+            (owner, entry.slot, unpolled_unmount)
+        };
+        if let Some(owner) = owner
+            && let Some(handle) = owner.borrow_mut().remove(slot)
         {
             handle.detach();
+        }
+        if unpolled_unmount {
+            log::warn!(
+                "foreground task cancelled before its first poll when its owning element unmounted; call `.detach()` if it should outlive the element"
+            );
         }
     }
 }
@@ -181,6 +252,7 @@ impl Drop for Registration {
 struct Driver {
     state: Rc<ActiveState>,
     live: Rc<LiveTasks>,
+    shutting_down: Rc<Cell<bool>>,
     ready: Arc<Ready>,
     receiver: mpsc::Receiver<Runnable>,
     error: Rc<RefCell<Option<anyhow::Error>>>,
@@ -192,6 +264,7 @@ impl Driver {
         Self {
             state: Default::default(),
             live: Default::default(),
+            shutting_down: Rc::new(Cell::new(false)),
             ready: Arc::new(Ready {
                 sender,
                 pending: AtomicBool::new(false),
@@ -205,16 +278,25 @@ impl Driver {
     fn spawn<F: Future<Output = Result<()>> + 'static>(
         &self,
         handles: &Handles,
+        app: &Handles,
         start: impl FnOnce(AsyncContext) -> F + 'static,
-    ) {
+    ) -> TaskHandle {
         let mut live = self.live.borrow_mut();
         let id = live.insert(Waker::noop().clone());
+        let mut handle_entry = None;
         handles.borrow_mut().insert_with_key(|slot| {
+            let entry = Rc::new(RefCell::new(Entry {
+                owner: Rc::downgrade(handles),
+                slot,
+                polled: false,
+                cancelled: false,
+            }));
+            handle_entry = Some(entry.clone());
             let registration = Registration {
                 live: Rc::downgrade(&self.live),
                 id,
-                owner: Rc::downgrade(handles),
-                slot,
+                entry,
+                shutting_down: Rc::downgrade(&self.shutting_down),
             };
             let errors = self.error.clone();
             let cx = AsyncContext {
@@ -224,6 +306,7 @@ impl Driver {
             let (runnable, handle) = async_task::spawn_local(
                 async move {
                     let _registration = registration;
+                    _registration.mark_polled();
                     if let Err(error) = start(cx).await {
                         let mut first = errors.borrow_mut();
                         if first.is_some() {
@@ -245,11 +328,16 @@ impl Driver {
             runnable.schedule();
             handle
         });
+        TaskHandle {
+            entry: handle_entry.expect("spawned task entry"),
+            app: Rc::downgrade(app),
+        }
     }
 }
 
 impl Drop for Driver {
     fn drop(&mut self) {
+        self.shutting_down.set(true);
         self.ready.host.lock().expect("task waker lock").take();
         // A remote wake may already own the scheduled runnable and be about
         // to send it. Keep receiving until every local future has been dropped
@@ -272,18 +360,23 @@ pub(super) struct Tasks {
 }
 
 impl Context<'_> {
-    /// Starts a future on the UI thread. A component or event task is cancelled
-    /// when its element unmounts. Application tasks live until the UI closes.
-    /// Awaiting releases the UI thread. Each poll must finish promptly.
+    /// Starts a future on the UI thread and returns its [`TaskHandle`].
+    ///
+    /// By default, a component or event task is cancelled when its owning element
+    /// unmounts, while application tasks live until the UI closes. Call
+    /// [`TaskHandle::detach`] when work triggered by an unmounting element (such
+    /// as a modal confirm button or menu item) must outlive it, or
+    /// [`TaskHandle::cancel`] to abort it early. Awaiting releases the UI thread;
+    /// each poll must finish promptly.
     pub fn spawn<F: Future<Output = Result<()>> + 'static>(
         &mut self,
         start: impl FnOnce(AsyncContext) -> F + 'static,
-    ) {
+    ) -> TaskHandle {
         let scope = self
             .owned
             .as_deref()
             .map_or(&self.tasks.app, |owner| &owner.tasks);
-        self.tasks.spawn_in(scope, start);
+        self.tasks.spawn_in(scope, start)
     }
 }
 
@@ -292,12 +385,13 @@ impl Tasks {
         &self,
         scope: &TaskScope,
         start: impl FnOnce(AsyncContext) -> F + 'static,
-    ) {
+    ) -> TaskHandle {
         let driver = self
             .driver
             .get_or_init(|| Box::new(Driver::new(self.host.clone())));
+        let app = self.app.0.get_or_init(Default::default);
         let handles = scope.0.get_or_init(Default::default);
-        driver.spawn(handles, start);
+        driver.spawn(handles, app, start)
     }
 }
 

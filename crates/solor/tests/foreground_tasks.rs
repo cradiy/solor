@@ -1,5 +1,15 @@
 //! Foreground task wake, cancellation, and dispatch fairness.
-use solor::{Ui, component, div};
+use solor::{
+    Styled, Ui, component, div,
+    layout::{Origin, Size},
+    pointer::{
+        PointerButton::Primary,
+        PointerId,
+        PointerInput::{Down, Up},
+        PointerKind, PointerSample,
+    },
+    px,
+};
 use std::{
     cell::Cell,
     future::poll_fn,
@@ -176,5 +186,165 @@ fn spawning_after_idle_wakes_the_host_until_the_backlog_is_drained() -> anyhow::
         wakes.recv_timeout(Duration::from_secs(2))?;
         ui.poll_tasks(&waker)?;
     }
+    Ok(())
+}
+
+#[test]
+fn detached_task_survives_element_and_view_unmount_and_cancels_on_ui_drop() -> anyhow::Result<()> {
+    let mut ui = Ui::new();
+    let show_modal = ui.context().signal(true);
+    let detached_completed = ui.context().signal(false);
+    let scoped_ran = Rc::new(Cell::new(false));
+    let scoped_seen = scoped_ran.clone();
+
+    let view = ui.mount(component(move |_| {
+        let scoped_seen = scoped_seen.clone();
+        div()
+            .w(px(100.0))
+            .h(px(100.0))
+            .child_when(show_modal, move || {
+                let scoped_seen = scoped_seen.clone();
+                div().w(px(80.0)).h(px(40.0)).on_click(move |cx| {
+                    cx.set(show_modal, false)?;
+                    let scoped_flag = scoped_seen.clone();
+                    cx.spawn(async move |_| {
+                        scoped_flag.set(true);
+                        Ok(())
+                    });
+                    cx.spawn(async move |cx| cx.set(detached_completed, true))
+                        .detach();
+                    Ok(())
+                })
+            })
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(100.0),
+            height: px(100.0),
+        },
+    )?;
+    let frame = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(frame)?;
+
+    let sample = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin {
+            x: px(10.0),
+            y: px(10.0),
+        },
+        modifiers: Default::default(),
+    };
+    ui.dispatch_pointer(view, Down(sample, Primary))?;
+    ui.dispatch_pointer(view, Up(sample, Primary))?;
+
+    // Unmount the modal button before polling ready tasks.
+    ui.flush()?;
+    ui.poll_tasks(Waker::noop())?;
+    assert!(!scoped_ran.get());
+    assert!(*ui.context().read(detached_completed)?);
+
+    // A detached task started from a mounted component also survives unmounting
+    // the entire view, and still drops cleanly when the Ui is dropped.
+    let (send, receive) = mpsc::channel::<Waker>();
+    let held = Rc::new(());
+    let weak = Rc::downgrade(&held);
+    let after_unmount = ui.context().signal(false);
+    let second = ui.mount(component(move |cx| {
+        cx.spawn(async move |cx| {
+            let mut first = true;
+            poll_fn(|poll| {
+                if std::mem::take(&mut first) {
+                    send.send(poll.waker().clone()).unwrap();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+            cx.set(after_unmount, true)?;
+            poll_fn(|_| Poll::<()>::Pending).await;
+            drop(held);
+            Ok(())
+        })
+        .detach();
+        div()
+    }))?;
+    ui.poll_tasks(Waker::noop())?;
+    let waker = receive.recv()?;
+    ui.unmount(second)?;
+    waker.wake();
+    ui.poll_tasks(Waker::noop())?;
+    assert!(*ui.context().read(after_unmount)?);
+    assert!(weak.upgrade().is_some());
+
+    drop(ui);
+    assert!(weak.upgrade().is_none());
+    Ok(())
+}
+
+#[test]
+fn task_handle_cancel_stops_unpolled_and_pending_tasks() -> anyhow::Result<()> {
+    let mut ui = Ui::new();
+    let polled_unpolled = Rc::new(Cell::new(false));
+    let unpolled_seen = polled_unpolled.clone();
+    let held_unpolled = Rc::new(());
+    let weak_unpolled = Rc::downgrade(&held_unpolled);
+
+    let pending_held = Rc::new(());
+    let weak_pending = Rc::downgrade(&pending_held);
+    let (send, receive) = mpsc::channel::<Waker>();
+    let pending_handle = Rc::new(std::cell::RefCell::new(None));
+    let pending_slot = pending_handle.clone();
+
+    let _view = ui.mount(component(move |cx| {
+        let unpolled_seen = unpolled_seen.clone();
+        let held_unpolled = held_unpolled.clone();
+        cx.spawn(async move |_| {
+            unpolled_seen.set(true);
+            drop(held_unpolled);
+            Ok(())
+        })
+        .cancel();
+
+        let pending_held = pending_held.clone();
+        let send = send.clone();
+        let handle = cx.spawn(async move |_| {
+            poll_fn(|poll| {
+                send.send(poll.waker().clone()).unwrap();
+                Poll::<()>::Pending
+            })
+            .await;
+            drop(pending_held);
+            Ok(())
+        });
+        *pending_slot.borrow_mut() = Some(handle);
+        div()
+    }))?;
+
+    ui.poll_tasks(Waker::noop())?;
+    assert!(!polled_unpolled.get());
+    assert!(weak_unpolled.upgrade().is_none());
+    let _late = receive.recv()?;
+    assert!(weak_pending.upgrade().is_some());
+
+    let handle = pending_handle.borrow_mut().take().unwrap();
+    handle.cancel();
+    ui.poll_tasks(Waker::noop())?;
+    assert!(weak_pending.upgrade().is_none());
+    Ok(())
+}
+
+#[test]
+fn detaching_an_application_task_is_a_noop() -> anyhow::Result<()> {
+    let mut ui = Ui::new();
+    let value = ui.context().signal(0);
+    ui.context()
+        .spawn(async move |cx| cx.set(value, 7))
+        .detach();
+    ui.poll_tasks(Waker::noop())?;
+    assert_eq!(*ui.context().read(value)?, 7);
     Ok(())
 }

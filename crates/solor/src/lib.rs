@@ -52,7 +52,7 @@ pub mod __private {
 
 mod tasks;
 pub use solor_io::sleep;
-pub use tasks::AsyncContext;
+pub use tasks::{AsyncContext, TaskHandle};
 use tasks::{TaskScope, Tasks};
 #[cfg(feature = "url")]
 pub use url::Url;
