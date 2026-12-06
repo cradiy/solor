@@ -13,6 +13,7 @@ pub mod segmented;
 pub mod select;
 mod shared;
 pub mod slider;
+pub mod split_pane;
 pub mod switch;
 pub mod tab_strip;
 pub mod tabs;
@@ -36,6 +37,7 @@ pub use segmented::{Segment, Segmented, SegmentedPart};
 pub use select::{Select, SelectOption, SelectPart};
 pub use shared::{IntoSelectionValue, SelectionValue};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
+pub use split_pane::{SplitAxis, SplitPane, SplitPanePart, SplitSizing};
 pub use switch::{Switch, SwitchContent, SwitchPart};
 pub use tab_strip::{
     TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,

@@ -12,11 +12,12 @@ pub use components::{
     Popover, PopoverPart, PopoverTrigger, Progress, ProgressPart, ProgressShape, ProgressValue,
     RadioGroup, RadioOption, RadioPart, RadioSelection, ResizeLimits, ScrollArea, ScrollAreaAxis,
     ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, Segment, Segmented, SegmentedPart, Select,
-    SelectOption, SelectPart, SelectionValue, Slider, SliderPart, SliderRange, Switch,
-    SwitchContent, SwitchPart, Tab, TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem,
-    TabStrip, TabStripClosePolicy, TabStripHandle, TabStripPart, TabStripRenderState, Tabs,
-    TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar, TitleAlignment,
-    TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
+    SelectOption, SelectPart, SelectionValue, Slider, SliderPart, SliderRange, SplitAxis,
+    SplitPane, SplitPanePart, SplitSizing, Switch, SwitchContent, SwitchPart, Tab,
+    TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,
+    TabStripHandle, TabStripPart, TabStripRenderState, Tabs, TabsPart, TextArea, TextAreaResize,
+    TextInput, TextInputMode, ThemedScrollbar, TitleAlignment, TitleBar, TitleBarPart,
+    TitleBarPlatform, TitleBarWindowControls,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -40,11 +41,12 @@ pub mod prelude {
         ProgressShape, ProgressValue, RadioGroup, RadioOption, RadioPart, RadioSelection,
         ResizeLimits, ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode,
         ScrollbarVisibility, Segment, Segmented, SegmentedPart, Select, SelectOption, SelectPart,
-        SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab,
-        TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip,
-        TabStripClosePolicy, TabStripHandle, TabStripPart, TabStripRenderState, Tabs, TabsPart,
-        TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar, TitleAlignment,
-        TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
+        SelectionValue, Slider, SliderPart, SliderRange, SplitAxis, SplitPane, SplitPanePart,
+        SplitSizing, Switch, SwitchContent, SwitchPart, Tab, TabDetachOutcome, TabDetachRequest,
+        TabExternalHover, TabItem, TabStrip, TabStripClosePolicy, TabStripHandle, TabStripPart,
+        TabStripRenderState, Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
+        ThemedScrollbar, TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform,
+        TitleBarWindowControls,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,

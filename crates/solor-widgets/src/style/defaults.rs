@@ -13,7 +13,7 @@ use crate::style::{
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
-/// `"popover"`, `"scroll_area"`, `"title_bar"`, and `"tab_strip"`.
+/// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, and `"split_pane"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -179,6 +179,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("scroll_area", scroll_area_recipe());
     styles.insert("title_bar", title_bar_recipe());
     styles.insert("tab_strip", tab_strip_recipe());
+    styles.insert("split_pane", split_pane_recipe());
     styles
 }
 
@@ -1404,4 +1405,65 @@ fn tab_strip_recipe() -> Recipe {
 
 fn h_pill_tab(s: StylePatch) -> StylePatch {
     s.h(px(28.0)).rounded(px(8.0))
+}
+
+fn split_pane_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .bg(transparent)
+        .part(PartName("first".into()), |s| s.bg(transparent))
+        .part(PartName("second".into()), |s| s.bg(transparent))
+        .part(PartName("handle".into()), |s| {
+            s.w(px(1.0))
+                .bg(color("edge"))
+                .hover(|h| h.w(px(3.0)).bg(color("primary")))
+                .pressed(|p| p.w(px(3.0)).bg(color("primary")))
+                .focus_visible(|f| {
+                    f.w(px(3.0))
+                        .bg(color("focus"))
+                        .focus_ring_color(color("focus"))
+                })
+                .disabled_style(|d| d.opacity(0.45))
+        })
+        .part(PartName("handle_grip".into()), |s| {
+            s.w(px(4.0))
+                .h(px(28.0))
+                .rounded(px(2.0))
+                .bg(color("edge_strong"))
+                .hover(|h| h.bg(color("primary")))
+                .pressed(|p| p.bg(color("primary")))
+        });
+
+    let ghost_variant = StylePatch::default().part(PartName("handle".into()), |s| {
+        s.bg(transparent)
+            .hover(|h| h.w(px(3.0)).bg(color("primary")))
+            .pressed(|p| p.w(px(3.0)).bg(color("primary")))
+    });
+
+    let grip_variant = StylePatch::default().part(PartName("handle".into()), |s| {
+        s.w(px(6.0))
+            .bg(color("canvas"))
+            .hover(|h| h.w(px(6.0)).bg(color("fill_hover")))
+            .pressed(|p| p.w(px(6.0)).bg(color("fill_pressed")))
+    });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("ghost".into(), ghost_variant),
+        ("grip".into(), grip_variant),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "first".into(),
+            "second".into(),
+            "handle".into(),
+            "handle_grip".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
 }
