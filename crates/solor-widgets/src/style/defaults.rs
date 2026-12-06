@@ -13,7 +13,8 @@ use crate::style::{
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
-/// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, and `"split_pane"`.
+/// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
+/// `"disclosure"`, and `"accordion"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -180,6 +181,8 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("title_bar", title_bar_recipe());
     styles.insert("tab_strip", tab_strip_recipe());
     styles.insert("split_pane", split_pane_recipe());
+    styles.insert("disclosure", disclosure_recipe());
+    styles.insert("accordion", accordion_recipe());
     styles
 }
 
@@ -1461,6 +1464,210 @@ fn split_pane_recipe() -> Recipe {
             "second".into(),
             "handle".into(),
             "handle_grip".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn disclosure_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let card_shadow: Rc<[BoxShadow]> =
+        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 20)).blur(px(3.0))]);
+
+    let base = StylePatch::default()
+        .rounded(length("radius_control"))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .gap(px(0.0))
+        .part(PartName("trigger".into()), |s| {
+            s.h(px(40.0))
+                .px(px(12.0))
+                .gap(px(8.0))
+                .rounded(length("radius_control"))
+                .bg(transparent)
+                .text_color(color("foreground"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .hover(|h| h.bg(color("fill_hover")))
+                .pressed(|p| p.bg(color("fill_pressed")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.opacity(0.45))
+        })
+        .part(PartName("chevron".into()), |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.text_color(color("foreground")))
+                .selected_style(|sel| sel.text_color(color("foreground")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .text_color(color("foreground_secondary"))
+        })
+        .part(PartName("title".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+        })
+        .part(PartName("content".into()), |s| {
+            s.p(px(12.0))
+                .bg(transparent)
+                .border_color(color("divider"))
+                .text_color(color("foreground_secondary"))
+                .text_size(length("font_body"))
+        });
+
+    let ghost_variant = StylePatch::default()
+        .bg(transparent)
+        .border(px(0.0))
+        .border_color(transparent)
+        .rounded(length("radius_control"))
+        .part(PartName("content".into()), |s| s.border_color(transparent));
+
+    let card_variant = StylePatch::default()
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_color(color("edge"))
+        .shadow(card_shadow);
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("ghost".into(), ghost_variant),
+        ("card".into(), card_variant),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "trigger".into(),
+            "chevron".into(),
+            "icon".into(),
+            "title".into(),
+            "content".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn accordion_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let card_shadow: Rc<[BoxShadow]> =
+        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 20)).blur(px(3.0))]);
+
+    let base = StylePatch::default()
+        .bg(transparent)
+        .gap(px(0.0))
+        .rounded(px(0.0))
+        .border(px(0.0))
+        .border_color(transparent)
+        .part(PartName("item".into()), |s| {
+            s.bg(transparent)
+                .border(px(0.0))
+                .border_color(color("divider"))
+                .rounded(px(0.0))
+        })
+        .part(PartName("trigger".into()), |s| {
+            s.h(px(44.0))
+                .px(px(16.0))
+                .gap(px(10.0))
+                .rounded(px(0.0))
+                .bg(transparent)
+                .text_color(color("foreground"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .hover(|h| h.bg(color("fill_hover")))
+                .pressed(|p| p.bg(color("fill_pressed")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.opacity(0.45))
+        })
+        .part(PartName("chevron".into()), |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.text_color(color("foreground")))
+                .selected_style(|sel| sel.text_color(color("foreground")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .text_color(color("foreground_secondary"))
+        })
+        .part(PartName("title".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+        })
+        .part(PartName("content".into()), |s| {
+            s.px(px(16.0))
+                .py(px(12.0))
+                .bg(transparent)
+                .text_color(color("foreground_secondary"))
+                .text_size(length("font_body"))
+        });
+
+    let bordered_variant = StylePatch::default()
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .rounded(length("radius_control"))
+        .gap(px(0.0));
+
+    let card_variant = StylePatch::default()
+        .bg(transparent)
+        .border(px(0.0))
+        .gap(px(8.0))
+        .part(PartName("item".into()), move |s| {
+            s.bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge"))
+                .rounded(length("radius_control"))
+                .shadow(card_shadow)
+        })
+        .part(PartName("trigger".into()), |s| {
+            s.rounded(length("radius_control"))
+        });
+
+    let ghost_variant = StylePatch::default()
+        .bg(transparent)
+        .border(px(0.0))
+        .gap(px(2.0))
+        .part(PartName("item".into()), |s| {
+            s.bg(transparent)
+                .border(px(0.0))
+                .border_color(transparent)
+                .rounded(length("radius_control"))
+        })
+        .part(PartName("trigger".into()), |s| {
+            s.rounded(length("radius_control"))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("bordered".into(), bordered_variant),
+        ("card".into(), card_variant),
+        ("ghost".into(), ghost_variant),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "item".into(),
+            "trigger".into(),
+            "chevron".into(),
+            "icon".into(),
+            "title".into(),
+            "content".into(),
         ]),
         base,
         variants,

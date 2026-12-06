@@ -6,18 +6,19 @@ pub mod style;
 pub mod theme;
 
 pub use components::{
-    AlertDialog, Button, ButtonPart, Checkbox, CheckboxPart, ContextMenu, Dialog, DialogPart,
-    DropdownMenu, InputPart, InputSlot, InputValidation, IntoCheckedProperty, IntoProgressValue,
-    IntoRadioSelection, IntoSelectionValue, InvalidSliderRange, MenuItem, MenuPart, MenuTrigger,
-    Popover, PopoverPart, PopoverTrigger, Progress, ProgressPart, ProgressShape, ProgressValue,
-    RadioGroup, RadioOption, RadioPart, RadioSelection, ResizeLimits, ScrollArea, ScrollAreaAxis,
-    ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, Segment, Segmented, SegmentedPart, Select,
-    SelectOption, SelectPart, SelectionValue, Slider, SliderPart, SliderRange, SplitAxis,
-    SplitPane, SplitPanePart, SplitSizing, Switch, SwitchContent, SwitchPart, Tab,
-    TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,
-    TabStripHandle, TabStripPart, TabStripRenderState, Tabs, TabsPart, TextArea, TextAreaResize,
-    TextInput, TextInputMode, ThemedScrollbar, TitleAlignment, TitleBar, TitleBarPart,
-    TitleBarPlatform, TitleBarWindowControls,
+    Accordion, AccordionItem, AccordionMode, AccordionPart, AlertDialog, Button, ButtonPart,
+    Checkbox, CheckboxPart, ChevronPlacement, ContextMenu, Dialog, DialogPart, Disclosure,
+    DisclosurePart, DropdownMenu, InputPart, InputSlot, InputValidation, IntoCheckedProperty,
+    IntoProgressValue, IntoRadioSelection, IntoSelectionValue, InvalidSliderRange, MenuItem,
+    MenuPart, MenuTrigger, Popover, PopoverPart, PopoverTrigger, Progress, ProgressPart,
+    ProgressShape, ProgressValue, RadioGroup, RadioOption, RadioPart, RadioSelection, ResizeLimits,
+    ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, Segment,
+    Segmented, SegmentedPart, Select, SelectOption, SelectPart, SelectionValue, Slider, SliderPart,
+    SliderRange, SplitAxis, SplitPane, SplitPanePart, SplitSizing, Switch, SwitchContent,
+    SwitchPart, Tab, TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip,
+    TabStripClosePolicy, TabStripHandle, TabStripPart, TabStripRenderState, Tabs, TabsPart,
+    TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar, TitleAlignment, TitleBar,
+    TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -34,8 +35,9 @@ pub use theme::{
 /// Convenient imports for building themed and customizable widgets.
 pub mod prelude {
     pub use crate::components::{
-        AlertDialog, Button, ButtonPart, Checkbox, CheckboxPart, ContextMenu, Dialog, DialogPart,
-        DropdownMenu, InputPart, InputSlot, InputValidation, IntoCheckedProperty,
+        Accordion, AccordionItem, AccordionMode, AccordionPart, AlertDialog, Button, ButtonPart,
+        Checkbox, CheckboxPart, ChevronPlacement, ContextMenu, Dialog, DialogPart, Disclosure,
+        DisclosurePart, DropdownMenu, InputPart, InputSlot, InputValidation, IntoCheckedProperty,
         IntoProgressValue, IntoRadioSelection, IntoSelectionValue, InvalidSliderRange, MenuItem,
         MenuPart, MenuTrigger, Popover, PopoverPart, PopoverTrigger, Progress, ProgressPart,
         ProgressShape, ProgressValue, RadioGroup, RadioOption, RadioPart, RadioSelection,
