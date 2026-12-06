@@ -507,3 +507,126 @@ fn dismiss_stack_lifo_escape_outside_pointer_and_modal_isolation() -> Result<()>
 
     Ok(())
 }
+
+#[test]
+fn point_anchored_overlay_positions_flips_clamps_and_tracks_signal_updates() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let point = ui.context().signal(Origin {
+        x: px(320.0),
+        y: px(250.0),
+    });
+    let clicks = ui.context().signal(0);
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(400.0)).h(px(300.0)).overlay(
+            Overlay::new(open, move || {
+                div()
+                    .w(px(140.0))
+                    .h(px(60.0))
+                    .on_click(move |cx| cx.update(clicks, |n| *n += 1))
+            })
+            .at_point(
+                point,
+                AnchorOptions::new()
+                    .placement(OverlayPlacement::Below)
+                    .alignment(OverlayAlignment::Start)
+                    .gap(px(0.0))
+                    .viewport_padding(px(8.0))
+                    .flip(true)
+                    .clamp(true),
+            ),
+        )
+    }))?;
+
+    // At (320, 250) inside 400x300 with 140x60 popup and 8px padding:
+    // Below (250..310 > 292) flips to Above -> y = 250 - 60 = 190.
+    // Right (320..460 > 392) clamps -> x = 392 - 140 = 252.
+    accept(&mut ui, view, 400.0, 300.0)?;
+    let hit_initial = pointer_sample(1, 260.0, 200.0);
+    ui.dispatch_pointer(view, Down(hit_initial, Primary))?;
+    ui.dispatch_pointer(view, Up(hit_initial, Primary))?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+
+    // Move point while open to (40, 50) -> fits below at (40, 50)..(180, 110).
+    ui.context().set(
+        point,
+        Origin {
+            x: px(40.0),
+            y: px(50.0),
+        },
+    )?;
+    accept(&mut ui, view, 400.0, 300.0)?;
+
+    let hit_moved = pointer_sample(1, 60.0, 70.0);
+    ui.dispatch_pointer(view, Down(hit_moved, Primary))?;
+    ui.dispatch_pointer(view, Up(hit_moved, Primary))?;
+    assert_eq!(*ui.context().read(clicks)?, 2);
+
+    Ok(())
+}
+
+#[test]
+fn non_modal_overlay_auto_focus_transfers_and_restores_focus() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(false);
+    let panel_keys = ui.context().signal(0);
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(300.0)).h(px(200.0)).child(
+            div()
+                .w(px(100.0))
+                .h(px(30.0))
+                .focusable()
+                .label("Trigger")
+                .role(Role::Button)
+                .on_click(move |cx| cx.set(open, true))
+                .overlay(
+                    Overlay::new(open, move || {
+                        div()
+                            .w(px(140.0))
+                            .h(px(60.0))
+                            .focusable()
+                            .auto_focus()
+                            .role(Role::Menu)
+                            .on_key_down(move |event, cx| {
+                                if event.key == Key::Named(NamedKey::ArrowDown) {
+                                    cx.update(panel_keys, |n| *n += 1)?;
+                                    cx.prevent_default();
+                                }
+                                Ok(())
+                            })
+                    })
+                    .restore_focus(true)
+                    .on_dismiss(move |cx| cx.set(open, false)),
+                ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 300.0, 200.0)?;
+    let root = ui.root(view)?;
+    let trigger = ui.children(view, root)?.next().unwrap();
+
+    // Focus trigger and click it to open non-modal overlay.
+    ui.focus(view, trigger)?;
+    assert_eq!(ui.focused(view)?, Some(trigger));
+    let click_trigger = pointer_sample(1, 20.0, 15.0);
+    ui.dispatch_pointer(view, Down(click_trigger, Primary))?;
+    ui.dispatch_pointer(view, Up(click_trigger, Primary))?;
+    accept(&mut ui, view, 300.0, 200.0)?;
+
+    // Focus automatically transferred to the .auto_focus() panel inside the non-modal overlay.
+    let focused_inside = ui.focused(view)?;
+    assert!(focused_inside.is_some());
+    assert_ne!(focused_inside, Some(trigger));
+
+    // Key press reaches the panel, and Escape dismisses + restores focus back to trigger.
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::ArrowDown)))?);
+    assert_eq!(*ui.context().read(panel_keys)?, 1);
+
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Escape)))?);
+    accept(&mut ui, view, 300.0, 200.0)?;
+    assert_eq!(ui.focused(view)?, Some(trigger));
+
+    Ok(())
+}

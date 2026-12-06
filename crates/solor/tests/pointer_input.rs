@@ -1747,3 +1747,74 @@ fn a_press_after_recording_keeps_capture_and_focus_on_the_scrolled_out_row() -> 
     assert_eq!(moved.take().expect("visible row").0, 5);
     Ok(())
 }
+
+#[test]
+fn context_menu_routes_secondary_press_across_clickable_children_and_nested_handlers() -> Result<()>
+{
+    let mut ui = Ui::new();
+    let outer_count = ui.context().signal(0usize);
+    let inner_count = ui.context().signal(0usize);
+    let child_clicks = ui.context().signal(0usize);
+    let last_pos = ui.context().signal((0.0f32, 0.0f32));
+    let inner_disabled = ui.context().signal(false);
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .w(px(200.0))
+            .h(px(40.0))
+            .on_context_menu(move |event, cx| {
+                cx.set(
+                    last_pos,
+                    (event.sample.position.x.get(), event.sample.position.y.get()),
+                )?;
+                cx.update(outer_count, |n| *n += 1)
+            })
+            .child(
+                div()
+                    .w(px(100.0))
+                    .h(px(40.0))
+                    .on_click(move |cx| cx.update(child_clicks, |n| *n += 1)),
+            )
+            .child(
+                div()
+                    .w(px(100.0))
+                    .h(px(40.0))
+                    .disabled(inner_disabled)
+                    .on_context_menu(move |_, cx| cx.update(inner_count, |n| *n += 1)),
+            )
+    }))?;
+
+    accept(&mut ui, view, 200.0)?;
+
+    // Secondary click over a clickable child fires the outer on_context_menu without triggering primary click.
+    let over_clickable = sample(1, 20.0, 15.0);
+    ui.dispatch_pointer(view, Down(over_clickable, Secondary))?;
+    ui.dispatch_pointer(view, Up(over_clickable, Secondary))?;
+    assert_eq!(*ui.context().read(outer_count)?, 1);
+    assert_eq!(*ui.context().read(child_clicks)?, 0);
+    assert_eq!(*ui.context().read(last_pos)?, (20.0, 15.0));
+
+    // Primary click over the clickable child still fires its own on_click normally.
+    ui.dispatch_pointer(view, Down(over_clickable, Primary))?;
+    ui.dispatch_pointer(view, Up(over_clickable, Primary))?;
+    assert_eq!(*ui.context().read(child_clicks)?, 1);
+    assert_eq!(*ui.context().read(outer_count)?, 1);
+
+    // Secondary click on nested on_context_menu overrides the outer handler.
+    let over_inner = sample(1, 120.0, 15.0);
+    ui.dispatch_pointer(view, Down(over_inner, Secondary))?;
+    ui.dispatch_pointer(view, Up(over_inner, Secondary))?;
+    assert_eq!(*ui.context().read(inner_count)?, 1);
+    assert_eq!(*ui.context().read(outer_count)?, 1);
+
+    // When inner handler is disabled, secondary click bubbles to outer (not disabled) or is skipped cleanly.
+    ui.context().set(inner_disabled, true)?;
+    accept(&mut ui, view, 200.0)?;
+    ui.dispatch_pointer(view, Down(over_inner, Secondary))?;
+    ui.dispatch_pointer(view, Up(over_inner, Secondary))?;
+    assert_eq!(*ui.context().read(inner_count)?, 1);
+    assert_eq!(*ui.context().read(outer_count)?, 2);
+
+    Ok(())
+}

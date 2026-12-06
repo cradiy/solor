@@ -419,6 +419,7 @@ impl IntoElement for ProvideContext {
 type Path = Vec<usize>;
 type Updates = BTreeMap<Path, bool>;
 type Pending = Rc<RefCell<HashMap<NodeId, Updates>>>;
+type OverlayPointUpdates = Rc<RefCell<HashMap<NodeId, BTreeMap<Path, layout::Origin>>>>;
 
 struct Branch {
     target: NodeId,
@@ -430,6 +431,7 @@ struct OverlayRegistration {
     declarer: NodeId,
     make: Factory,
     position: OverlayPosition,
+    point: Option<style::Property<layout::Origin>>,
     modal: bool,
     restore_focus: bool,
     dismiss_on_escape: bool,
@@ -603,6 +605,7 @@ struct Attachment<'a> {
     state: &'a mut Runtime<()>,
     pending: &'a Pending,
     overlay_pending: &'a Pending,
+    overlay_point_updates: &'a OverlayPointUpdates,
     styles: &'a StyleUpdates,
     content_updates: &'a ContentUpdates,
     visibility: &'a VisibilityUpdates,
@@ -635,11 +638,12 @@ impl Instance {
     }
 
     pub(crate) fn refresh_anchored_overlays_if_needed(&mut self) -> Result<()> {
-        if !self
-            .active_overlays
-            .iter()
-            .any(|ov| matches!(ov.position, OverlayPosition::Anchor(_, _)))
-        {
+        if !self.active_overlays.iter().any(|ov| {
+            matches!(
+                ov.position,
+                OverlayPosition::Anchor(_, _) | OverlayPosition::Point(_, _)
+            )
+        }) {
             return Ok(());
         }
         let Some(viewport) = self
@@ -684,11 +688,12 @@ impl Instance {
     }
 
     fn sync_anchored_overlays(&mut self, viewport: layout::Size) -> Result<usize> {
-        if !self
-            .active_overlays
-            .iter()
-            .any(|ov| matches!(ov.position, OverlayPosition::Anchor(_, _)))
-        {
+        if !self.active_overlays.iter().any(|ov| {
+            matches!(
+                ov.position,
+                OverlayPosition::Anchor(_, _) | OverlayPosition::Point(_, _)
+            )
+        }) {
             return Ok(0);
         }
         let mut total_changed = 0;
@@ -698,14 +703,24 @@ impl Instance {
                 .scene
                 .body::<overlay::ViewportHost>(self.scene.root())?;
             for (idx, ov) in self.active_overlays.iter().enumerate() {
-                let OverlayPosition::Anchor(handle, options) = ov.position else {
-                    continue;
-                };
-                let Some(&anchor_id) = self.anchor_targets.get(&handle) else {
-                    continue;
-                };
-                let Some(anchor_rect) = self.anchor_viewport_rect(anchor_id) else {
-                    continue;
+                let (anchor_rect, options) = match ov.position {
+                    OverlayPosition::Anchor(handle, options) => {
+                        let Some(&anchor_id) = self.anchor_targets.get(&handle) else {
+                            continue;
+                        };
+                        let Some(anchor_rect) = self.anchor_viewport_rect(anchor_id) else {
+                            continue;
+                        };
+                        (anchor_rect, options)
+                    }
+                    OverlayPosition::Point(origin, options) => (
+                        platform::SurfaceRect {
+                            origin,
+                            size: layout::Size::default(),
+                        },
+                        options,
+                    ),
+                    OverlayPosition::Viewport | OverlayPosition::Centered => continue,
                 };
                 let overlay_size = self
                     .scene
@@ -1364,6 +1379,26 @@ impl Instance {
                         cx.state.remove_subtree(target)?;
                         return Err(error);
                     }
+                    if let Some(point_prop) = &overlay.point
+                        && point_prop.is_signal()
+                    {
+                        let point_updates = cx.overlay_point_updates.clone();
+                        let point_key = position.clone();
+                        if let Err(error) =
+                            point_prop
+                                .clone()
+                                .observe_value(cx.state, target, move |origin| {
+                                    point_updates
+                                        .borrow_mut()
+                                        .entry(scope)
+                                        .or_default()
+                                        .insert(point_key.clone(), origin);
+                                })
+                        {
+                            cx.state.remove_subtree(target)?;
+                            return Err(error);
+                        }
+                    }
                     self.overlay_registrations.insert(
                         position.clone(),
                         OverlayRegistration {
@@ -1371,6 +1406,7 @@ impl Instance {
                             declarer: parent,
                             make: overlay.make,
                             position: overlay.position,
+                            point: overlay.point,
                             modal: overlay.modal,
                             restore_focus,
                             dismiss_on_escape: overlay.dismiss_on_escape,
@@ -1606,7 +1642,12 @@ impl Instance {
             return Ok(());
         };
         let declarer = reg.declarer;
-        let position = reg.position;
+        let position = match (reg.position, &reg.point) {
+            (OverlayPosition::Point(_, options), Some(point_prop)) => {
+                OverlayPosition::Point(point_prop.read(cx.state)?, options)
+            }
+            (position, _) => position,
+        };
         let modal = reg.modal;
         let restore_focus = reg.restore_focus;
         let dismiss_on_escape = reg.dismiss_on_escape;
@@ -1643,13 +1684,22 @@ impl Instance {
         let content_path = vec![usize::MAX, overlay_id, 0];
         self.nodes.insert(slot_path.clone(), slot_node);
 
+        let prev_auto_focus = self.pending_auto_focus.take();
         if let Err(error) = self.insert(slot_node, 0, &content_path, element, cx) {
+            self.pending_auto_focus = prev_auto_focus;
             self.remove(&slot_path, cx)?;
             self.scene
                 .edit_layout::<overlay::ViewportHost>(host_root, |host| {
                     host.placements.pop();
                 })?;
             return Err(error);
+        }
+        if let Some(target) = self.pending_auto_focus.take() {
+            if self.bodies.get(&target).is_some_and(MountedNode::can_focus) {
+                self.set_focus(Some(target), false, cx.state, cx.engine, cx.tasks);
+            }
+        } else {
+            self.pending_auto_focus = prev_auto_focus;
         }
         let content_node = self.nodes[&content_path];
         self.active_overlays.push(MountedOverlay {
@@ -1696,6 +1746,7 @@ pub struct Ui {
     instances: HashMap<ViewId, Instance>,
     pending: Pending,
     overlay_pending: Pending,
+    overlay_point_updates: OverlayPointUpdates,
     styles: StyleUpdates,
     content_updates: ContentUpdates,
     visibility: VisibilityUpdates,
@@ -1839,6 +1890,7 @@ impl Ui {
             state: self.state.get_mut(),
             pending: &self.pending,
             overlay_pending: &self.overlay_pending,
+            overlay_point_updates: &self.overlay_point_updates,
             styles: &self.styles,
             content_updates: &self.content_updates,
             visibility: &self.visibility,
@@ -1907,6 +1959,7 @@ impl Ui {
         self.state.borrow().pending_count() != 0
             || !self.pending.borrow().is_empty()
             || !self.overlay_pending.borrow().is_empty()
+            || !self.overlay_point_updates.borrow().is_empty()
             || !self.styles.borrow().is_empty()
             || !self.content_updates.borrow().is_empty()
             || !self.visibility.borrow().is_empty()
@@ -1923,7 +1976,8 @@ impl Ui {
             self.state.get_mut().flush();
             let batch = std::mem::take(&mut *self.pending.borrow_mut());
             let overlay_batch = std::mem::take(&mut *self.overlay_pending.borrow_mut());
-            if batch.is_empty() && overlay_batch.is_empty() {
+            let overlay_points = std::mem::take(&mut *self.overlay_point_updates.borrow_mut());
+            if batch.is_empty() && overlay_batch.is_empty() && overlay_points.is_empty() {
                 let mut failure = None;
                 self.styles.borrow_mut().retain(|&(view, id), update| {
                     if let Some(instance) = self.instances.get_mut(&view)
@@ -2003,6 +2057,7 @@ impl Ui {
                     state: self.state.get_mut(),
                     pending: &self.pending,
                     overlay_pending: &self.overlay_pending,
+                    overlay_point_updates: &self.overlay_point_updates,
                     styles: &self.styles,
                     content_updates: &self.content_updates,
                     visibility: &self.visibility,
@@ -2037,6 +2092,7 @@ impl Ui {
                     state: self.state.get_mut(),
                     pending: &self.pending,
                     overlay_pending: &self.overlay_pending,
+                    overlay_point_updates: &self.overlay_point_updates,
                     styles: &self.styles,
                     content_updates: &self.content_updates,
                     visibility: &self.visibility,
@@ -2056,6 +2112,27 @@ impl Ui {
                             .insert(path, open);
                         failure.get_or_insert(error);
                     }
+                }
+            }
+            for (scope, updates) in overlay_points {
+                let instance = self
+                    .instances
+                    .get_mut(&ViewId(scope))
+                    .expect("queued scope is live");
+                let mut refreshed = false;
+                for (path, origin) in updates {
+                    if let Some(ov) = instance
+                        .active_overlays
+                        .iter_mut()
+                        .find(|ov| ov.path == path)
+                        && let OverlayPosition::Point(_, options) = ov.position
+                    {
+                        ov.position = OverlayPosition::Point(origin, options);
+                        refreshed = true;
+                    }
+                }
+                if refreshed {
+                    instance.refresh_anchored_overlays_if_needed()?;
                 }
             }
             if let Some(error) = failure {
@@ -2218,6 +2295,7 @@ impl Ui {
                 state: self.state.get_mut(),
                 pending: &self.pending,
                 overlay_pending: &self.overlay_pending,
+                overlay_point_updates: &self.overlay_point_updates,
                 styles: &self.styles,
                 content_updates: &self.content_updates,
                 visibility: &self.visibility,
@@ -2280,6 +2358,7 @@ impl Ui {
         self.state.get_mut().remove_subtree(scope.0)?;
         self.pending.borrow_mut().remove(&scope.0);
         self.overlay_pending.borrow_mut().remove(&scope.0);
+        self.overlay_point_updates.borrow_mut().remove(&scope.0);
         self.visibility.borrow_mut().remove(&scope);
         self.disabled_updates.borrow_mut().remove(&scope);
         self.inert_updates.borrow_mut().remove(&scope);

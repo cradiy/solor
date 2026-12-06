@@ -21,6 +21,7 @@ use crate::{
 pub(super) struct Recipients<T = Option<NodeId>> {
     pub focus: T,
     pub pointer: T,
+    pub context_menu: T,
     pub scroll: T,
     pub file_drop: T,
     pub file_handle_drop: T,
@@ -33,6 +34,7 @@ impl<T> Recipients<T> {
         Recipients {
             focus: map(self.focus),
             pointer: map(self.pointer),
+            context_menu: map(self.context_menu),
             scroll: map(self.scroll),
             file_drop: map(self.file_drop),
             file_handle_drop: map(self.file_handle_drop),
@@ -694,6 +696,9 @@ impl HitGeometry {
                     recipients.hover = Some(key);
                 }
                 if !body.disabled {
+                    if handlers.context_menu.is_some() {
+                        recipients.context_menu = Some(key);
+                    }
                     if handlers.file_drop.is_some() || handlers.file_handle_drop.is_some() {
                         recipients.file_drop = Some(key);
                     }

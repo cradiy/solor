@@ -154,6 +154,8 @@ pub enum OverlayPosition {
     Centered,
     /// Positions the overlay relative to an element tracked with `AnchorHandle`.
     Anchor(AnchorHandle, AnchorOptions),
+    /// Positions the overlay relative to a viewport-space point.
+    Point(Origin, AnchorOptions),
 }
 
 /// Declares a viewport-level portal whose open state is driven by a reactive boolean property.
@@ -161,6 +163,7 @@ pub struct Overlay {
     pub(crate) open: Property<bool>,
     pub(crate) make: Box<dyn Fn() -> AnyElement>,
     pub(crate) position: OverlayPosition,
+    pub(crate) point: Option<Property<Origin>>,
     pub(crate) modal: bool,
     pub(crate) restore_focus: Option<bool>,
     pub(crate) dismiss_on_escape: bool,
@@ -179,6 +182,7 @@ impl Overlay {
             open: open.into(),
             make: Box::new(move || content().into_element()),
             position: OverlayPosition::Viewport,
+            point: None,
             modal: false,
             restore_focus: None,
             dismiss_on_escape: true,
@@ -191,12 +195,22 @@ impl Overlay {
     /// Sets how the overlay is positioned in the viewport.
     pub fn position(mut self, position: OverlayPosition) -> Self {
         self.position = position;
+        self.point = None;
         self
     }
 
     /// Positions the overlay relative to an anchored element handle.
     pub fn anchored(mut self, handle: AnchorHandle, options: AnchorOptions) -> Self {
         self.position = OverlayPosition::Anchor(handle, options);
+        self.point = None;
+        self
+    }
+
+    /// Positions the overlay relative to a viewport-space point (such as a pointer click position).
+    /// Supports reactive `Signal<Origin>` updates with automatic viewport flip and clamp.
+    pub fn at_point(mut self, point: impl Into<Property<Origin>>, options: AnchorOptions) -> Self {
+        self.position = OverlayPosition::Point(Origin::default(), options);
+        self.point = Some(point.into());
         self
     }
 
@@ -258,7 +272,7 @@ impl From<OverlayPosition> for OverlaySlotLayout {
         match position {
             OverlayPosition::Viewport => Self::Viewport,
             OverlayPosition::Centered => Self::Centered,
-            OverlayPosition::Anchor(_, _) => Self::Anchored {
+            OverlayPosition::Anchor(_, _) | OverlayPosition::Point(_, _) => Self::Anchored {
                 origin: Origin::default(),
                 max_width: px(0.0),
                 max_height: px(0.0),

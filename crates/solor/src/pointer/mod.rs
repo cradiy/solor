@@ -281,6 +281,7 @@ pub(crate) struct Handlers {
     pub(crate) tooltip: Option<Box<Tooltip>>,
     control: Option<crate::WindowControl>,
     pub(crate) down: Option<DownHandler>,
+    pub(crate) context_menu: Option<PositionHandler>,
     moved: Option<PositionHandler>,
     scroll: Option<ScrollHandler>,
     file_drop: Option<FileDropHandler>,
@@ -391,6 +392,9 @@ impl<E: crate::Element> crate::Node<E> {
         on_scroll => scroll (&ScrollEvent, &mut ScrollContext<'_>);
         /// Handles a button press on this element. The callback can capture the pointer.
         on_pointer_down => down (&PointerEvent, &mut PointerDownContext<'_>);
+        /// Handles a secondary (context menu) button press on this element or its descendants.
+        /// The nearest listening ancestor receives the event without interfering with primary clicks.
+        on_context_menu => context_menu (&PointerEvent, &mut Context<'_>);
         /// Handles pointer motion over this element or during its capture.
         on_pointer_move => moved (&PointerEvent, &mut Context<'_>);
         /// Handles a tracked button release at the current target or capture owner.

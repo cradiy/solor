@@ -115,6 +115,7 @@ exact!(
     f32,
     f64,
     i32,
+    crate::layout::Origin,
     FlexDirection,
     FlexWrap,
     Align,

@@ -270,6 +270,22 @@ impl Delivery<'_> {
                 return Ok(None);
             }
         }
+        if button == PointerButton::Secondary
+            && capture.is_none()
+            && let Some(menu_owner) = self
+                .instance
+                .hit_recipient_for_kind(sample.position, sample.kind, |r| r.context_menu)
+                .filter(|id| {
+                    self.instance.is_pointer_active(*id) && !self.instance.blocked_by_modal(*id)
+                })
+        {
+            let event = self.event(menu_owner, sample, Some(button))?;
+            if let Some((handlers, mut cx)) = self.handlers(menu_owner)
+                && let Some(context_menu) = &handlers.context_menu
+            {
+                context_menu(&event, &mut cx)?;
+            }
+        }
         let target = match capture {
             Some(owner) => Some(owner),
             None => self.press_target(sample, button)?,
