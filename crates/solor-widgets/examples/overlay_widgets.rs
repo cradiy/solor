@@ -9,7 +9,7 @@ use solor::{
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     AlertDialog, BuiltinIcon, Button, Checkbox, ControlSize, Dialog, Popover, ResolveContext,
-    TextInput, ThemeRuntime, ThemeStore, Token, default_theme, provide_theme,
+    ScrollArea, TextInput, ThemeRuntime, ThemeStore, Token, default_theme, provide_theme,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -285,49 +285,50 @@ fn main() -> Result<()> {
 
         provide_theme(
             runtime,
-            div()
-                .w_full()
-                .h_full()
-                .overflow_y_scroll()
-                .p(px(28.0))
-                .gap(px(20.0))
-                .flex()
-                .flex_col()
-                .items_stretch()
-                .bg(Property::from_signal(canvas_bg, |&c| Background::from(c)))
-                .text_color(Property::from_signal(fg_col, |&c| c))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(16.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    text("Dialog & Popover Studio")
-                                        .text_size(px(22.0))
-                                        .font_weight(600),
-                                )
-                                .child(
-                                    text(
-                                        "Modal Dialog, AlertDialog, and anchored Popover controls.",
+            ScrollArea::new(
+                div()
+                    .p(px(28.0))
+                    .gap(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .items_stretch()
+                    .text_color(Property::from_signal(fg_col, |&c| c))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        text("Dialog & Popover Studio")
+                                            .text_size(px(22.0))
+                                            .font_weight(600),
                                     )
-                                    .text_size(px(13.5))
-                                    .text_color(Property::from_signal(muted_col, |&c| c)),
-                                ),
-                        )
-                        .child(theme_btn),
-                )
-                .child(dialogs_card)
-                .child(popovers_card)
-                .child(edit_dialog)
-                .child(wide_dialog)
-                .child(alert_dialog),
+                                    .child(
+                                        text(
+                                            "Modal Dialog, AlertDialog, and anchored Popover controls.",
+                                        )
+                                        .text_size(px(13.5))
+                                        .text_color(Property::from_signal(muted_col, |&c| c)),
+                                    ),
+                            )
+                            .child(theme_btn),
+                    )
+                    .child(dialogs_card)
+                    .child(popovers_card)
+                    .child(edit_dialog)
+                    .child(wide_dialog)
+                    .child(alert_dialog),
+            )
+            .w_full()
+            .h_full()
+            .container_style(move |s| s.bg(Property::from_signal(canvas_bg, |&c| Background::from(c)))),
         )
     });
 

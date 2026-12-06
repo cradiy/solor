@@ -669,7 +669,7 @@ impl HitGeometry {
             } else {
                 inherited
             };
-            let hit_enabled = body.hit_testable && !body.inert;
+            let hit_enabled = body.is_hit_enabled();
             if hit_enabled && body.focusable {
                 recipients.focus = (!body.disabled).then_some(key);
             }

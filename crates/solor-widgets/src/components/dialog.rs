@@ -4,15 +4,15 @@ use std::{rc::Rc, time::Duration};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Overlay, OverlayPosition,
-    ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, SharedString, Signal, Styled,
-    Transition, TransitionProperty, component, div, percent, px, rgb,
+    ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString,
+    Signal, Styled, Transition, TransitionProperty, component, div, percent, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property},
     text,
 };
 
 use super::{
-    Button,
+    Button, ThemedScrollbar,
     shared::{
         build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
         resolve_material_mode, resolved_color, resolved_px, resolved_shadows,
@@ -926,33 +926,51 @@ impl Render for Dialog {
                     }
 
                     if let Some(body_factory) = body {
-                        surface =
-                            surface.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_stretch()
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .overflow_y_scroll()
-                                    .pt(Property::from_signal(dialog_visual, |v| {
-                                        AbsoluteLength::from(v.body_padding_top)
-                                    }))
-                                    .pb(Property::from_signal(dialog_visual, |v| {
-                                        AbsoluteLength::from(v.body_padding_bottom)
-                                    }))
-                                    .pl(Property::from_signal(dialog_visual, |v| {
-                                        AbsoluteLength::from(px(v.surface_padding_left.get()
-                                            + v.body_padding_left.get()))
-                                    }))
-                                    .pr(Property::from_signal(dialog_visual, |v| {
-                                        AbsoluteLength::from(px(v.surface_padding_right.get()
-                                            + v.body_padding_right.get()))
-                                    }))
-                                    .gap(Property::from_signal(dialog_visual, |v| v.body_gap))
-                                    .text_color(Property::from_signal(dialog_visual, |v| v.body_fg))
-                                    .child(body_factory()),
+                        let body_scroll = ScrollHandle::new();
+                        let body_viewport = div()
+                            .flex()
+                            .flex_col()
+                            .items_stretch()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .track_scroll(&body_scroll)
+                            .pt(Property::from_signal(dialog_visual, |v| {
+                                AbsoluteLength::from(v.body_padding_top)
+                            }))
+                            .pb(Property::from_signal(dialog_visual, |v| {
+                                AbsoluteLength::from(v.body_padding_bottom)
+                            }))
+                            .pl(Property::from_signal(dialog_visual, |v| {
+                                AbsoluteLength::from(px(
+                                    v.surface_padding_left.get() + v.body_padding_left.get()
+                                ))
+                            }))
+                            .pr(Property::from_signal(dialog_visual, |v| {
+                                AbsoluteLength::from(px(
+                                    v.surface_padding_right.get() + v.body_padding_right.get()
+                                ))
+                            }))
+                            .gap(Property::from_signal(dialog_visual, |v| v.body_gap))
+                            .text_color(Property::from_signal(dialog_visual, |v| v.body_fg))
+                            .child(body_factory());
+
+                        let body_container = div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .items_stretch()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .child(body_viewport)
+                            .child(
+                                ThemedScrollbar::vertical(&body_scroll)
+                                    .variant("thin")
+                                    .theme(style_cx.runtime)
+                                    .overlay_vertical(px(4.0), px(4.0), px(2.0)),
                             );
+
+                        surface = surface.child(body_container);
                     }
 
                     if let Some(footer_factory) = footer {

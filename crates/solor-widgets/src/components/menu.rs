@@ -19,7 +19,7 @@ use solor::{
 };
 
 use super::{
-    Button,
+    Button, ThemedScrollbar,
     shared::{
         build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
         resolve_material_mode, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
@@ -1048,19 +1048,13 @@ fn render_menu_panel(
     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
     let chevron_right = resolved_icons.resolve(BuiltinIcon::ChevronRight);
 
-    let mut panel = div()
+    let panel_shell = div()
         .min_w(Property::from_signal(panel_visual, |v| v.min_width))
         .max_h(max_height)
-        .overflow_y_scroll()
-        .track_scroll(&scroll_handle)
+        .relative()
         .flex()
         .flex_col()
         .items_stretch()
-        .pt(Property::from_signal(panel_visual, |v| v.padding_top))
-        .pb(Property::from_signal(panel_visual, |v| v.padding_bottom))
-        .pl(Property::from_signal(panel_visual, |v| v.padding_left))
-        .pr(Property::from_signal(panel_visual, |v| v.padding_right))
-        .gap(Property::from_signal(panel_visual, |v| v.gap))
         .rounded(Property::from_signal(panel_visual, |v| v.radius))
         .border(Property::from_signal(panel_visual, |v| v.border_width))
         .border_style(Property::from_signal(panel_visual, |v| v.border_style))
@@ -1079,6 +1073,20 @@ fn render_menu_panel(
         .label(panel_label)
         .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
         .on_blur(move |cx| cx.set(focus_visible, false));
+
+    let mut panel = div()
+        .flex_1()
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .track_scroll(&scroll_handle)
+        .flex()
+        .flex_col()
+        .items_stretch()
+        .pt(Property::from_signal(panel_visual, |v| v.padding_top))
+        .pb(Property::from_signal(panel_visual, |v| v.padding_bottom))
+        .pl(Property::from_signal(panel_visual, |v| v.padding_left))
+        .pr(Property::from_signal(panel_visual, |v| v.padding_right))
+        .gap(Property::from_signal(panel_visual, |v| v.gap));
 
     for (idx, item) in items.iter().enumerate() {
         match &item.kind {
@@ -1386,105 +1394,113 @@ fn render_menu_panel(
         }
     }
 
-    panel = panel.on_key_down({
-        let items = Rc::clone(&items);
-        let close_self = Rc::clone(&close_self);
-        let close_all = Rc::clone(&close_all);
-        let activate_index = Rc::clone(&activate_index);
-        let typeahead = Rc::clone(&typeahead);
-        move |event, cx| {
-            match &event.key {
-                Key::Named(NamedKey::Escape) => {
-                    if is_submenu {
+    let panel_shell = panel_shell
+        .child(panel)
+        .child(
+            ThemedScrollbar::vertical(&scroll_handle)
+                .variant("thin")
+                .theme(style_cx.runtime)
+                .overlay_vertical(px(4.0), px(4.0), px(2.0)),
+        )
+        .on_key_down({
+            let items = Rc::clone(&items);
+            let close_self = Rc::clone(&close_self);
+            let close_all = Rc::clone(&close_all);
+            let activate_index = Rc::clone(&activate_index);
+            let typeahead = Rc::clone(&typeahead);
+            move |event, cx| {
+                match &event.key {
+                    Key::Named(NamedKey::Escape) => {
+                        if is_submenu {
+                            close_self(cx)?;
+                        } else {
+                            close_all(cx)?;
+                        }
+                        cx.prevent_default();
+                    }
+                    Key::Named(NamedKey::ArrowLeft) if is_submenu => {
                         close_self(cx)?;
-                    } else {
+                        cx.prevent_default();
+                    }
+                    Key::Named(NamedKey::ArrowRight) => {
+                        if let Some(idx) = *cx.read(highlighted)?
+                            && let Some(item) = items.get(idx)
+                            && matches!(item.kind, MenuItemKind::Submenu { .. })
+                            && !item.disabled.read_in(cx)?
+                        {
+                            cx.set(open_submenu, Some(idx))?;
+                            cx.prevent_default();
+                        }
+                    }
+                    Key::Named(NamedKey::Tab) => {
                         close_all(cx)?;
                     }
-                    cx.prevent_default();
-                }
-                Key::Named(NamedKey::ArrowLeft) if is_submenu => {
-                    close_self(cx)?;
-                    cx.prevent_default();
-                }
-                Key::Named(NamedKey::ArrowRight) => {
-                    if let Some(idx) = *cx.read(highlighted)?
-                        && let Some(item) = items.get(idx)
-                        && matches!(item.kind, MenuItemKind::Submenu { .. })
-                        && !item.disabled.read_in(cx)?
-                    {
-                        cx.set(open_submenu, Some(idx))?;
+                    Key::Named(NamedKey::ArrowDown) => {
+                        let cur = *cx.read(highlighted)?;
+                        if let Some(next) = step_enabled(&items, cur, 1, cx)? {
+                            cx.set(highlighted, Some(next))?;
+                            cx.set(open_submenu, None)?;
+                            reveal_index(next, cx)?;
+                        }
                         cx.prevent_default();
                     }
-                }
-                Key::Named(NamedKey::Tab) => {
-                    close_all(cx)?;
-                }
-                Key::Named(NamedKey::ArrowDown) => {
-                    let cur = *cx.read(highlighted)?;
-                    if let Some(next) = step_enabled(&items, cur, 1, cx)? {
-                        cx.set(highlighted, Some(next))?;
-                        cx.set(open_submenu, None)?;
-                        reveal_index(next, cx)?;
-                    }
-                    cx.prevent_default();
-                }
-                Key::Named(NamedKey::ArrowUp) => {
-                    let cur = *cx.read(highlighted)?;
-                    if let Some(next) = step_enabled(&items, cur, -1, cx)? {
-                        cx.set(highlighted, Some(next))?;
-                        cx.set(open_submenu, None)?;
-                        reveal_index(next, cx)?;
-                    }
-                    cx.prevent_default();
-                }
-                Key::Named(NamedKey::Home) => {
-                    if let Some(first) = find_enabled(&items, 0, true, cx)? {
-                        cx.set(highlighted, Some(first))?;
-                        cx.set(open_submenu, None)?;
-                        reveal_index(first, cx)?;
-                    }
-                    cx.prevent_default();
-                }
-                Key::Named(NamedKey::End) => {
-                    if !items.is_empty()
-                        && let Some(last) = find_enabled(&items, items.len() - 1, false, cx)?
-                    {
-                        cx.set(highlighted, Some(last))?;
-                        cx.set(open_submenu, None)?;
-                        reveal_index(last, cx)?;
-                    }
-                    cx.prevent_default();
-                }
-                Key::Named(NamedKey::Enter) | Key::Character(' ') => {
-                    if let Some(idx) = *cx.read(highlighted)? {
-                        activate_index(idx, cx)?;
+                    Key::Named(NamedKey::ArrowUp) => {
+                        let cur = *cx.read(highlighted)?;
+                        if let Some(next) = step_enabled(&items, cur, -1, cx)? {
+                            cx.set(highlighted, Some(next))?;
+                            cx.set(open_submenu, None)?;
+                            reveal_index(next, cx)?;
+                        }
                         cx.prevent_default();
                     }
-                }
-                &Key::Character(ch)
-                    if !event.modifiers.control
-                        && !event.modifiers.alt
-                        && !event.modifiers.meta =>
-                {
-                    if let Some(found) = typeahead.borrow_mut().push_and_find(
-                        ch,
-                        &items,
-                        *cx.read(highlighted)?,
-                        cx,
-                    )? {
-                        cx.set(highlighted, Some(found))?;
-                        cx.set(open_submenu, None)?;
-                        reveal_index(found, cx)?;
+                    Key::Named(NamedKey::Home) => {
+                        if let Some(first) = find_enabled(&items, 0, true, cx)? {
+                            cx.set(highlighted, Some(first))?;
+                            cx.set(open_submenu, None)?;
+                            reveal_index(first, cx)?;
+                        }
+                        cx.prevent_default();
                     }
-                    cx.prevent_default();
+                    Key::Named(NamedKey::End) => {
+                        if !items.is_empty()
+                            && let Some(last) = find_enabled(&items, items.len() - 1, false, cx)?
+                        {
+                            cx.set(highlighted, Some(last))?;
+                            cx.set(open_submenu, None)?;
+                            reveal_index(last, cx)?;
+                        }
+                        cx.prevent_default();
+                    }
+                    Key::Named(NamedKey::Enter) | Key::Character(' ') => {
+                        if let Some(idx) = *cx.read(highlighted)? {
+                            activate_index(idx, cx)?;
+                            cx.prevent_default();
+                        }
+                    }
+                    &Key::Character(ch)
+                        if !event.modifiers.control
+                            && !event.modifiers.alt
+                            && !event.modifiers.meta =>
+                    {
+                        if let Some(found) = typeahead.borrow_mut().push_and_find(
+                            ch,
+                            &items,
+                            *cx.read(highlighted)?,
+                            cx,
+                        )? {
+                            cx.set(highlighted, Some(found))?;
+                            cx.set(open_submenu, None)?;
+                            reveal_index(found, cx)?;
+                        }
+                        cx.prevent_default();
+                    }
+                    _ => {}
                 }
-                _ => {}
+                Ok(())
             }
-            Ok(())
-        }
-    });
+        });
 
-    panel.into_element()
+    panel_shell.into_element()
 }
 
 fn setup_open_state(

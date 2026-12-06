@@ -952,3 +952,99 @@ fn revealing_a_content_rectangle_moves_each_axis_only_as_far_as_needed() -> Resu
     assert_eq!(offset(), origin(0.0, 220.0));
     Ok(())
 }
+
+#[test]
+fn overlay_scrollbar_passes_pointer_through_when_fit_and_supports_reveal_when() -> Result<()> {
+    use solor::{Pixels, Pressable, ScrollHandle};
+
+    let mut ui = Ui::new();
+    let handle = ScrollHandle::new();
+    let content_height = ui.context().signal(px(60.0));
+    let revealed = ui.context().signal(false);
+    let clicks = ui.context().signal(0usize);
+
+    let tracked = handle.clone();
+    let bar_handle = handle.clone();
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(120.0))
+            .h(px(120.0))
+            .relative()
+            .child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .overflow_y_auto()
+                    .track_scroll(&tracked)
+                    .child(
+                        div()
+                            .w_full()
+                            .h(content_height)
+                            .bg(rgb(0xfefefe))
+                            .pressable(Pressable::new(move |cx| {
+                                cx.update_in_place(clicks, |n| *n += 1)
+                            })),
+                    ),
+            )
+            .child(
+                scrollbar(&bar_handle)
+                    .absolute()
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .right(px(0.0))
+                    .auto_hide(true)
+                    .reveal_when(revealed),
+            )
+    }))?;
+
+    let thumb_draws = |ui: &Ui| -> Result<Vec<(Pixels, Pixels)>> {
+        Ok(ui
+            .record_frame(view)?
+            .draws()
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Fill {
+                    origin, size, fill, ..
+                } if *fill == rgb(0x999999).into() || *fill == rgb(0x808080).into() => {
+                    Some((origin.x, size.width))
+                }
+                _ => None,
+            })
+            .collect())
+    };
+
+    // Content fits -> clicking over the scrollbar track reaches the underlying pressable child,
+    // and no thumb is drawn even when revealed is true.
+    ui.context().set(revealed, true)?;
+    submit(&mut ui, view, 120.0)?;
+    assert!(thumb_draws(&ui)?.is_empty());
+
+    let right_edge = point(115.0, 20.0);
+    ui.dispatch_pointer(view, PointerInput::Move(right_edge))?;
+    ui.dispatch_pointer(view, PointerInput::Down(right_edge, PointerButton::Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(right_edge, PointerButton::Primary))?;
+    submit(&mut ui, view, 120.0)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+
+    // Content overflows -> resting hidden when revealed == false, resting slim thumb when revealed == true.
+    ui.context().set(content_height, px(300.0))?;
+    ui.context().set(revealed, false)?;
+    ui.dispatch_pointer(view, PointerInput::Move(point(20.0, 20.0)))?;
+    submit(&mut ui, view, 120.0)?;
+    assert!(thumb_draws(&ui)?.is_empty());
+
+    ui.context().set(revealed, true)?;
+    submit(&mut ui, view, 120.0)?;
+    assert_eq!(thumb_draws(&ui)?, vec![(px(115.0), px(3.0))]);
+
+    // Clicking below the thumb pages the scroll container instead of clicking the child.
+    let page_click = point(114.0, 100.0);
+    ui.dispatch_pointer(view, PointerInput::Move(page_click))?;
+    ui.dispatch_pointer(view, PointerInput::Down(page_click, PointerButton::Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(page_click, PointerButton::Primary))?;
+    submit(&mut ui, view, 120.0)?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    assert_eq!(handle.metrics().unwrap().offset.y, px(120.0));
+
+    Ok(())
+}

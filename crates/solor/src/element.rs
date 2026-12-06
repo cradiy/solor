@@ -1071,6 +1071,16 @@ pub(super) struct MountedNode {
 }
 
 impl MountedNode {
+    pub(crate) fn is_hit_enabled(&self) -> bool {
+        self.hit_testable
+            && !self.inert
+            && self
+                .handlers
+                .as_deref()
+                .and_then(|h| h.hit_predicate.as_deref())
+                .is_none_or(|pred| pred())
+    }
+
     pub(super) fn set_border_widths(&mut self, widths: crate::Edges) {
         if let Some(border) = &mut self.border
             && border.widths != widths
@@ -2097,6 +2107,13 @@ impl<E: Element> Node<E> {
     /// A focusable group container uses its own Tab index inside the group.
     pub fn tab_group(mut self, index: impl Into<crate::style::Property<i32>>) -> Self {
         self.handlers.get_or_insert_with(Default::default).tab_group = Some(index.into());
+        self
+    }
+
+    pub(crate) fn hit_when(mut self, predicate: impl Fn() -> bool + 'static) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .hit_predicate = Some(Box::new(predicate));
         self
     }
 

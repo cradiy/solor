@@ -8,6 +8,7 @@ pub mod menu;
 pub mod popover;
 pub mod progress;
 pub mod radio;
+pub mod scroll_area;
 pub mod segmented;
 pub mod select;
 mod shared;
@@ -26,6 +27,9 @@ pub use menu::{ContextMenu, DropdownMenu, MenuItem, MenuPart, MenuTrigger};
 pub use popover::{Popover, PopoverPart, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
+pub use scroll_area::{
+    ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
+};
 pub use segmented::{Segment, Segmented, SegmentedPart};
 pub use select::{Select, SelectOption, SelectPart};
 pub use shared::{IntoSelectionValue, SelectionValue};

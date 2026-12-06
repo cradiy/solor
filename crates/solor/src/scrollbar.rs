@@ -1,7 +1,7 @@
 //! A retained scrollbar for scrollable viewports.
 use crate::{
     Context, Div, Fill, IntoElement, ListScrollHandle, PaintContext, Pixels, Render, ScrollAxis,
-    ScrollHandle, ScrollPosition, StyleRefinement, Styled, div,
+    ScrollHandle, ScrollPosition, Signal, StyleRefinement, Styled, div,
     layout::{Origin, Size},
     pointer::{PointerEvent, ScrollDelta},
     px, rgb, rgba,
@@ -111,6 +111,7 @@ pub struct Scrollbar {
     track: Div,
     thumb: ScrollbarThumbStyle,
     auto_hide: bool,
+    reveal: Option<Signal<bool>>,
     hover_track: Fill,
     painter: Option<Painter>,
 }
@@ -157,6 +158,7 @@ impl Scrollbar {
             track,
             thumb: ScrollbarThumbStyle::default(),
             auto_hide: false,
+            reveal: None,
             painter: None,
             hover_track: rgba(0x80808026).into(),
         }
@@ -166,6 +168,13 @@ impl Scrollbar {
     /// Defaults to false. The pointer target keeps its full size in either mode.
     pub fn auto_hide(mut self, enabled: bool) -> Self {
         self.auto_hide = enabled;
+        self
+    }
+
+    /// Keeps an auto-hidden scrollbar visible while `visible` is true (for example,
+    /// while the pointer hovers the enclosing scroll container).
+    pub fn reveal_when(mut self, visible: Signal<bool>) -> Self {
+        self.reveal = Some(visible);
         self
     }
 
@@ -232,6 +241,8 @@ impl Render for Scrollbar {
         let minimum = self.thumb.min_length;
         let press = self.source.clone();
         let wheel = self.source.clone();
+        let hit_source = self.source.clone();
+        let reveal = self.reveal;
         let seek = move |event: &PointerEvent, fraction: f64| -> anyhow::Result<()> {
             if let Some(thumb) = self
                 .source
@@ -247,7 +258,9 @@ impl Render for Scrollbar {
             Ok(())
         };
         let release = seek.clone();
+
         self.track
+            .hit_when(move || hit_source.position().is_some_and(|p| p.max_offset_px > 0.0))
             .paint(move |cx| {
                 anyhow::ensure!(
                     minimum.is_extent()
@@ -255,18 +268,22 @@ impl Render for Scrollbar {
                         && self.thumb.idle_width.is_extent(),
                     "invalid scrollbar thumb dimensions"
                 );
-                let dragging = cx.read(drag)?.is_some();
-                let hovered = *cx.read(hover)?;
-                let active = dragging || hovered;
-                if self.auto_hide && !active {
-                    return Ok(());
-                }
                 let Some(position) = *cx.read(*position)? else {
                     return Ok(());
                 };
                 let Some(thumb) = Thumb::resolve(position, axis.extent(cx.size), minimum) else {
                     return Ok(());
                 };
+                let dragging = cx.read(drag)?.is_some();
+                let hovered = *cx.read(hover)?;
+                let revealed = match reveal {
+                    Some(sig) => *cx.read(sig)?,
+                    None => false,
+                };
+                let active = dragging || hovered;
+                if self.auto_hide && !active && !revealed {
+                    return Ok(());
+                }
                 let thumb_start = px(thumb.start as f32);
                 let thumb_length = px(thumb.length as f32);
                 if let Some(paint) = &self.painter {

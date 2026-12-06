@@ -583,12 +583,19 @@ fn dialog_body_scrollport_preserves_focus_ring_clearance_and_clamps_tall_content
         3,
         "dialog should have header, body, and footer"
     );
-    let body_node = children[1];
+    let body_container = children[1];
+    let body_container_geom = ui
+        .geometry(view, body_container)
+        .expect("laid-out dialog body container geometry");
+    let body_node = ui
+        .children(view, body_container)?
+        .next()
+        .expect("dialog body viewport child");
     let body_geom = ui
         .geometry(view, body_node)
         .expect("laid-out dialog body geometry");
-    let body_left = dialog_rect.origin.x + body_geom.origin.x;
-    let body_top = dialog_rect.origin.y + body_geom.origin.y;
+    let body_left = dialog_rect.origin.x + body_container_geom.origin.x + body_geom.origin.x;
+    let body_top = dialog_rect.origin.y + body_container_geom.origin.y + body_geom.origin.y;
     let body_right = body_left + body_geom.metrics.size.width;
     let body_bottom = body_top + body_geom.metrics.size.height;
 
@@ -658,8 +665,12 @@ fn dialog_body_scrollport_preserves_focus_ring_clearance_and_clamps_tall_content
 
     let tall_children: Vec<NodeId> = tall_ui.children(tall_view, tall_dialog_node)?.collect();
     assert_eq!(tall_children.len(), 3);
+    let tall_body_viewport = tall_ui
+        .children(tall_view, tall_children[1])?
+        .next()
+        .expect("scrollable dialog body viewport");
     let tall_body_geom = tall_ui
-        .geometry(tall_view, tall_children[1])
+        .geometry(tall_view, tall_body_viewport)
         .expect("laid-out scrollable dialog body geometry");
     assert!(tall_body_geom.metrics.size.height > px(0.0));
     assert!(tall_body_geom.content.height > tall_body_geom.metrics.size.height);

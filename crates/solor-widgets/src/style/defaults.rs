@@ -12,7 +12,8 @@ use crate::style::{
 
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
-/// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`, and `"popover"`.
+/// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
+/// `"popover"`, and `"scroll_area"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -175,6 +176,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("menu", menu_recipe());
     styles.insert("dialog", dialog_recipe());
     styles.insert("popover", popover_recipe());
+    styles.insert("scroll_area", scroll_area_recipe());
     styles
 }
 
@@ -1127,6 +1129,79 @@ fn popover_recipe() -> Recipe {
             "description".into(),
             "body".into(),
             "close_button".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn scroll_area_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .part(PartName("viewport".into()), |s| {
+            s.min_w(px(0.0)).min_h(px(0.0))
+        })
+        .part(PartName("track".into()), |s| {
+            s.w(px(10.0))
+                .p(px(2.0))
+                .rounded(px(5.0))
+                .bg(transparent)
+                .hover(|h| h.bg(color("fill_hover").opacity(0.55)))
+        })
+        .part(PartName("thumb".into()), |s| {
+            s.w(px(4.0))
+                .min_h(px(24.0))
+                .rounded(px(4.0))
+                .bg(color("foreground_muted").opacity(0.42))
+                .hover(|h| h.w(px(6.0)).bg(color("foreground_muted").opacity(0.72)))
+                .pressed(|p| p.w(px(6.0)).bg(color("primary").opacity(0.85)))
+        })
+        .part(PartName("corner".into()), |s| s.bg(transparent));
+
+    let thin = StylePatch::default()
+        .part(PartName("track".into()), |s| {
+            s.w(px(8.0)).p(px(1.5)).rounded(px(4.0))
+        })
+        .part(PartName("thumb".into()), |s| {
+            s.w(px(3.0))
+                .min_h(px(20.0))
+                .rounded(px(3.0))
+                .hover(|h| h.w(px(5.0)))
+                .pressed(|p| p.w(px(5.0)))
+        });
+
+    let classic = StylePatch::default()
+        .part(PartName("track".into()), |s| {
+            s.w(px(12.0))
+                .p(px(2.0))
+                .rounded(px(6.0))
+                .bg(color("fill_hover").opacity(0.45))
+                .hover(|h| h.bg(color("fill_hover").opacity(0.85)))
+        })
+        .part(PartName("thumb".into()), |s| {
+            s.w(px(6.0))
+                .min_h(px(28.0))
+                .hover(|h| h.w(px(8.0)))
+                .pressed(|p| p.w(px(8.0)))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("thin".into(), thin),
+        ("classic".into(), classic),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "viewport".into(),
+            "track".into(),
+            "thumb".into(),
+            "corner".into(),
         ]),
         base,
         variants,

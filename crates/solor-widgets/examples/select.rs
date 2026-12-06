@@ -7,8 +7,8 @@ use solor::{
 };
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, ResolveContext, Select, SelectOption, ThemeRuntime,
-    ThemeStore, Token, WidgetStyled, default_theme, provide_theme,
+    BuiltinIcon, Button, ControlSize, ResolveContext, ScrollArea, Select, SelectOption,
+    ThemeRuntime, ThemeStore, Token, WidgetStyled, default_theme, provide_theme,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -141,15 +141,11 @@ fn main() -> Result<()> {
                 .collect();
 
             let page = div()
-                .w_full()
-                .h_full()
-                .overflow_y_scroll()
                 .p(px(28.0))
                 .gap(px(20.0))
                 .flex()
                 .flex_col()
                 .items_stretch()
-                .bg(Property::from_signal(canvas_bg, |&c| Background::from(c)))
                 .text_color(Property::from_signal(fg_col, |&c| c))
                 .child(
                     div()
@@ -271,7 +267,15 @@ fn main() -> Result<()> {
                     ),
                 );
 
-            provide_theme(runtime, page)
+            provide_theme(
+                runtime,
+                ScrollArea::new(page)
+                    .w_full()
+                    .h_full()
+                    .container_style(move |s| {
+                        s.bg(Property::from_signal(canvas_bg, |&c| Background::from(c)))
+                    }),
+            )
         }),
     )
 }

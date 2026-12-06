@@ -8,7 +8,7 @@ use solor::{
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     BuiltinIcon, Button, ContextMenu, ControlSize, DropdownMenu, MenuItem, ResolveContext,
-    ThemeRuntime, ThemeStore, Token, default_theme, provide_theme,
+    ScrollArea, ThemeRuntime, ThemeStore, Token, default_theme, provide_theme,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -320,49 +320,50 @@ fn main() -> Result<()> {
 
         provide_theme(
             runtime,
-            div()
-                .w_full()
-                .h_full()
-                .overflow_y_scroll()
-                .p(px(28.0))
-                .gap(px(20.0))
-                .flex()
-                .flex_col()
-                .items_stretch()
-                .bg(Property::from_signal(canvas_bg, |&c| Background::from(c)))
-                .text_color(Property::from_signal(fg_col, |&c| c))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(16.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(text("Menu Studio").text_size(px(22.0)).font_weight(600))
-                                .child(
-                                    text("DropdownMenu, ContextMenu, submenus, check/radio items, and keyboard navigation.")
-                                        .text_size(px(13.5))
-                                        .text_color(Property::from_signal(muted_col, |&c| c)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(theme_btn)
-                                .child(compact_btn)
-                                .child(disable_btn),
-                        ),
-                )
-                .child(dropdown_card)
-                .child(context_card),
+            ScrollArea::new(
+                div()
+                    .p(px(28.0))
+                    .gap(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .items_stretch()
+                    .text_color(Property::from_signal(fg_col, |&c| c))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(text("Menu Studio").text_size(px(22.0)).font_weight(600))
+                                    .child(
+                                        text("DropdownMenu, ContextMenu, submenus, check/radio items, and keyboard navigation.")
+                                            .text_size(px(13.5))
+                                            .text_color(Property::from_signal(muted_col, |&c| c)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(theme_btn)
+                                    .child(compact_btn)
+                                    .child(disable_btn),
+                            ),
+                    )
+                    .child(dropdown_card)
+                    .child(context_card),
+            )
+            .w_full()
+            .h_full()
+            .container_style(move |s| s.bg(Property::from_signal(canvas_bg, |&c| Background::from(c)))),
         )
     });
 

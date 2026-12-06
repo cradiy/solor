@@ -19,10 +19,13 @@ use solor::{
     text,
 };
 
-use super::shared::{
-    IntoSelectionValue, SelectionValue, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolved_color, resolved_opacity, resolved_px,
-    resolved_shadows, validate_component_style,
+use super::{
+    ThemedScrollbar,
+    shared::{
+        IntoSelectionValue, SelectionValue, build_resolve_context, build_state_selector,
+        focus_ring, read_dynamic_style, resolve_material_mode, resolved_color, resolved_opacity,
+        resolved_px, resolved_shadows, validate_component_style,
+    },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
@@ -1318,10 +1321,27 @@ impl Render for Select {
                     let pv = cx.read(popup_visual).expect("popup visual").clone();
                     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
 
-                    let mut list = div()
+                    let popup_shell = div()
                         .w_full()
                         .min_w(px(140.0))
                         .max_h(max_popup_height)
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .items_stretch()
+                        .rounded(Property::from_signal(popup_visual, |v| v.radius))
+                        .bg(Property::from_signal(popup_visual, |v| {
+                            Background::Fixed(v.bg.clone())
+                        }))
+                        .border(Property::from_signal(popup_visual, |v| v.border_width))
+                        .border_style(Property::from_signal(popup_visual, |v| v.border_style))
+                        .border_color(Property::from_signal(popup_visual, |v| v.border_color))
+                        .shadow(pv.shadows.clone());
+
+                    let mut list = div()
+                        .w_full()
+                        .flex_1()
+                        .min_h(px(0.0))
                         .overflow_y_scroll()
                         .track_scroll(&scroll_handle)
                         .flex()
@@ -1332,14 +1352,6 @@ impl Render for Select {
                         .pb(Property::from_signal(popup_visual, |v| v.padding_bottom))
                         .pl(Property::from_signal(popup_visual, |v| v.padding_left))
                         .gap(Property::from_signal(popup_visual, |v| v.gap))
-                        .rounded(Property::from_signal(popup_visual, |v| v.radius))
-                        .bg(Property::from_signal(popup_visual, |v| {
-                            Background::Fixed(v.bg.clone())
-                        }))
-                        .border(Property::from_signal(popup_visual, |v| v.border_width))
-                        .border_style(Property::from_signal(popup_visual, |v| v.border_style))
-                        .border_color(Property::from_signal(popup_visual, |v| v.border_color))
-                        .shadow(pv.shadows.clone())
                         .role(Role::ListBox)
                         .track_semantics(listbox_sem)
                         .labelled_by(trigger_sem);
@@ -1363,7 +1375,7 @@ impl Render for Select {
                                         })),
                                 ),
                         );
-                        return list;
+                        return popup_shell.child(list);
                     }
 
                     for (idx, opt) in options.iter().enumerate() {
@@ -1507,7 +1519,12 @@ impl Render for Select {
 
                         list = list.child(row);
                     }
-                    list
+                    popup_shell.child(list).child(
+                        ThemedScrollbar::vertical(&scroll_handle)
+                            .variant("thin")
+                            .theme(cfg.runtime)
+                            .overlay_vertical(px(4.0), px(4.0), px(2.0)),
+                    )
                 })
             }
         })

@@ -5,7 +5,7 @@ use anyhow::Result;
 use solor::{
     AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Context, Fill, FocusHandle,
     IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels,
-    Pressable, ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition,
+    Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, Transition,
     TransitionProperty, component, div,
     keyboard::{Key, NamedKey},
     px, rgb,
@@ -15,7 +15,7 @@ use solor::{
 };
 
 use super::{
-    Button,
+    Button, ThemedScrollbar,
     shared::{
         build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
         resolve_material_mode, resolved_color, resolved_px, resolved_shadows,
@@ -773,16 +773,13 @@ impl Render for Popover {
                         Duration::ZERO
                     };
 
-                    let mut panel = div()
+                    let scroll_handle = ScrollHandle::new();
+
+                    let panel = div()
                         .min_w(Property::from_signal(visual, |v| v.min_width))
                         .max_w(max_width)
                         .max_h(max_height)
-                        .overflow_y_scroll()
-                        .pt(Property::from_signal(visual, |v| v.padding_top))
-                        .pb(Property::from_signal(visual, |v| v.padding_bottom))
-                        .pl(Property::from_signal(visual, |v| v.padding_left))
-                        .pr(Property::from_signal(visual, |v| v.padding_right))
-                        .gap(Property::from_signal(visual, |v| v.gap))
+                        .relative()
                         .rounded(Property::from_signal(visual, |v| v.radius))
                         .border(Property::from_signal(visual, |v| v.border_width))
                         .border_style(Property::from_signal(visual, |v| v.border_style))
@@ -804,6 +801,20 @@ impl Render for Popover {
                         .label(panel_label)
                         .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))
                         .on_blur(move |cx| cx.set(focus_visible, false));
+
+                    let mut viewport = div()
+                        .flex()
+                        .flex_col()
+                        .items_stretch()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll_handle)
+                        .pt(Property::from_signal(visual, |v| v.padding_top))
+                        .pb(Property::from_signal(visual, |v| v.padding_bottom))
+                        .pl(Property::from_signal(visual, |v| v.padding_left))
+                        .pr(Property::from_signal(visual, |v| v.padding_right))
+                        .gap(Property::from_signal(visual, |v| v.gap));
 
                     let has_header = title.is_some() || description.is_some() || show_close_button;
                     if has_header {
@@ -917,10 +928,10 @@ impl Render for Popover {
                             );
                         }
 
-                        panel = panel.child(header_row);
+                        viewport = viewport.child(header_row);
                     }
 
-                    panel = panel.child(
+                    viewport = viewport.child(
                         div()
                             .flex()
                             .flex_col()
@@ -930,7 +941,12 @@ impl Render for Popover {
                             .child(content_factory(trigger_handle)),
                     );
 
-                    panel
+                    panel.child(viewport).child(
+                        ThemedScrollbar::vertical(&scroll_handle)
+                            .variant("thin")
+                            .theme(style_cx.runtime)
+                            .overlay_vertical(px(4.0), px(4.0), px(2.0)),
+                    )
                 })
             }
         })
