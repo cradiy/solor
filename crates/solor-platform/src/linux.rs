@@ -151,4 +151,21 @@ impl Host {
     }
 }
 
+pub(super) fn start_system_drag<R: Render>(
+    app: &Windows,
+    source: &WindowHandle,
+    options: solor::platform::SystemDragOptions,
+    icon: Option<(Ui, R)>,
+    on_end: impl FnOnce(solor::platform::SystemDragEnd) + 'static,
+) -> Result<solor::platform::SystemDragSession> {
+    let icon_handler = match icon {
+        Some((mut ui, root)) => {
+            ui.set_system_font_provider(solor_linux::system_ui_font);
+            Some(mount(ui, root, WindowBackground::Transparent)?)
+        }
+        None => None,
+    };
+    app.start_system_drag(source, options, icon_handler, on_end)
+}
+
 pub(super) use solor_linux::{open_url, select_directories, select_files, select_save_path};

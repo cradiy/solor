@@ -53,11 +53,13 @@ mod system;
 
 pub use solor::platform::{
     AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu,
-    AppMenuToggle, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme, FileFilter,
-    FilePickerOptions, GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel,
-    PendingContentSize, PickerOptions, Renderer, ResizeEdge, ScreenOrientation, SurfaceRect,
-    SystemBarAppearance, SystemBarStyle, ThermalState, WindowBackground, WindowContentSize,
-    WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState, WindowSubscription,
+    AppMenuToggle, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme,
+    DragSourceWindowPolicy, FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback,
+    InsetHandling, MemoryTrimLevel, PendingContentSize, PickerOptions, Renderer, ResizeEdge,
+    ScreenOrientation, SurfaceRect, SystemBarAppearance, SystemBarStyle, SystemDragEnd,
+    SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
+    ThermalState, WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets,
+    WindowOptions, WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
@@ -358,6 +360,25 @@ impl Application {
         rects: Option<&[SurfaceRect]>,
     ) -> Result<()> {
         self.windows.set_popup_input_region(popup, rects)
+    }
+
+    /// Starts an in-process native cross-window drag session from `source` while its primary
+    /// pointer button is pressed.
+    #[cfg(target_os = "linux")]
+    pub fn start_system_drag<R: Render>(
+        &self,
+        source: &WindowHandle,
+        options: SystemDragOptions,
+        icon: Option<(Ui, R)>,
+        on_end: impl FnOnce(SystemDragEnd) + 'static,
+    ) -> Result<SystemDragSession> {
+        system::start_system_drag(
+            &self.windows,
+            source,
+            options,
+            icon.map(|(ui, root)| (configured_ui(ui, &self.assets), root)),
+            on_end,
+        )
     }
 
     /// Opens a Wayland layer surface alongside the application's other windows.

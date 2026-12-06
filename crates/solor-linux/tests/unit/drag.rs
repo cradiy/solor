@@ -1,0 +1,186 @@
+use super::*;
+use solor::platform::SystemDragResponse;
+use std::rc::Rc;
+
+#[test]
+fn internal_drag_mime_round_trips_and_rejects_foreign_offers() {
+    let id = SystemDragId::new(42);
+    let mime = internal_drag_mime(9182, id);
+    assert_eq!(parse_internal_drag_mime(&mime), Some((9182, id)));
+
+    assert_eq!(parse_internal_drag_mime("text/uri-list"), None);
+    assert_eq!(
+        parse_internal_drag_mime("application/x-solor-drag;pid=abc;id=1"),
+        None
+    );
+    assert_eq!(
+        parse_internal_drag_mime("application/x-solor-drag;pid=12"),
+        None
+    );
+}
+
+#[test]
+fn hotspot_attach_delta_computes_initial_and_incremental_offsets() {
+    assert_eq!(hotspot_attach_delta(None, (24, 12)), (-24, -12));
+    assert_eq!(hotspot_attach_delta(Some((24, 12)), (24, 12)), (0, 0));
+    assert_eq!(hotspot_attach_delta(Some((24, 12)), (40, 20)), (-16, -8));
+    assert_eq!(hotspot_attach_delta(Some((40, 20)), (10, 5)), (30, 15));
+}
+
+#[test]
+fn resolve_drag_end_distinguishes_dropped_unaccepted_and_cancelled() {
+    let target = WindowHandle::new(std::rc::Weak::<WindowLife>::new());
+    let pos = Origin {
+        x: px(120.0),
+        y: px(24.0),
+    };
+
+    assert_eq!(
+        resolve_drag_end(
+            SourceEndEvent::DndFinished,
+            Some((target.clone(), pos)),
+            true,
+            true,
+            false
+        ),
+        SystemDragEnd::Dropped {
+            target: target.clone(),
+            position: pos,
+        }
+    );
+
+    assert_eq!(
+        resolve_drag_end(SourceEndEvent::Cancelled, None, false, false, false),
+        SystemDragEnd::Unaccepted
+    );
+
+    assert_eq!(
+        resolve_drag_end(SourceEndEvent::Cancelled, None, false, true, false),
+        SystemDragEnd::Cancelled
+    );
+
+    assert_eq!(
+        resolve_drag_end(
+            SourceEndEvent::DndFinished,
+            Some((target, pos)),
+            true,
+            true,
+            true
+        ),
+        SystemDragEnd::Cancelled
+    );
+}
+
+#[test]
+fn system_drag_session_validates_inputs_and_clears_after_completion() {
+    let revisit = Rc::new(Cell::new(false));
+    let id = SystemDragId::new(7);
+    let session = WaylandDragSession::new(id, SystemDragOptions::default(), revisit.clone());
+    let handle = session.handle();
+
+    assert!(handle.is_active());
+    assert_eq!(handle.id(), id);
+
+    // Non-positive or non-finite inputs fail with InvalidInput without marking revisit.
+    assert!(
+        handle
+            .update_icon(
+                Size {
+                    width: px(0.0),
+                    height: px(40.0),
+                },
+                Origin::default()
+            )
+            .is_err()
+    );
+    assert!(
+        handle
+            .update_icon(
+                Size {
+                    width: px(100.0),
+                    height: px(40.0),
+                },
+                Origin {
+                    x: px(f32::NAN),
+                    y: px(0.0),
+                }
+            )
+            .is_err()
+    );
+
+    // Valid update and visibility toggle set revisit and dirty flags.
+    handle
+        .update_icon(
+            Size {
+                width: px(220.0),
+                height: px(44.0),
+            },
+            Origin {
+                x: px(16.0),
+                y: px(12.0),
+            },
+        )
+        .unwrap();
+    assert!(revisit.replace(false));
+
+    handle.set_icon_visible(false).unwrap();
+    assert!(revisit.replace(false));
+
+    handle.cancel();
+    assert!(revisit.replace(false));
+
+    session.deactivate();
+    assert!(!handle.is_active());
+    assert!(handle.set_icon_visible(true).is_err());
+    assert!(
+        handle
+            .update_icon(
+                Size {
+                    width: px(100.0),
+                    height: px(40.0),
+                },
+                Origin::default()
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn window_drag_handler_subscription_clears_matching_token_only() {
+    let revisit = Rc::new(Cell::new(false));
+    let life = WindowLife::new(None, None, revisit, Weak::new(), None);
+    let sub1 = life.set_system_drag_handler(Box::new(|_| SystemDragResponse::accept()));
+    let _sub2 = life.set_system_drag_handler(Box::new(|_| SystemDragResponse::reject()));
+
+    // Dropping the superseded subscription must NOT unregister the newer handler (`sub2`).
+    drop(sub1);
+
+    let source = life.handle();
+    let res = life.dispatch_system_drag(SystemDragEvent::Enter {
+        id: SystemDragId::new(1),
+        source: source.clone(),
+        position: Origin::default(),
+    });
+    assert!(!res.accept);
+
+    // Replacing again with accept and dropping the active subscription resets to reject.
+    let sub3 = life.set_system_drag_handler(Box::new(|_| SystemDragResponse::accept()));
+    assert!(
+        life.dispatch_system_drag(SystemDragEvent::Enter {
+            id: SystemDragId::new(2),
+            source: source.clone(),
+            position: Origin::default(),
+        })
+        .accept
+    );
+    drop(sub3);
+    assert!(
+        !life
+            .dispatch_system_drag(SystemDragEvent::Enter {
+                id: SystemDragId::new(3),
+                source,
+                position: Origin::default(),
+            })
+            .accept
+    );
+}

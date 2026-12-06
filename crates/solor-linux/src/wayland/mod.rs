@@ -11,6 +11,7 @@ pub use channel::ApplicationSender;
 mod clipboard;
 mod cursor;
 mod decorations;
+mod drag;
 mod floating;
 #[cfg(feature = "gpu")]
 mod gpu;
@@ -77,44 +78,44 @@ struct Window {
     control: Option<crate::surface_control::Binding>,
     preedit_owner: Option<(u32, u64)>,
     registration: Option<parent::Registration>,
-    role: Role,
+    pub(super) role: Role,
     floating: Option<floating::FloatingPanel>,
     pending_state: Option<solor::platform::WindowState>,
     presentation: Option<wp_presentation::WpPresentation>,
     frame_clock: presentation::FrameClock,
     viewport: Option<wp_viewport::WpViewport>,
     entered_outputs: smallvec::SmallVec<[u32; 2]>,
-    scale_120: u32,
+    pub(super) scale_120: u32,
     buffer_size: Option<DeviceSize>,
-    surface: wl_surface::WlSurface,
+    pub(super) surface: wl_surface::WlSurface,
     shm: wl_shm::WlShm,
     background: WindowBackground,
-    pixel_order: PixelOrder,
+    pub(super) pixel_order: PixelOrder,
     slots: [Option<Buffer>; 2],
     next_slot: usize,
     view: WindowView,
     accessibility: accessibility::AccessibilityBridge,
     fractional: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     full_damage: bool,
-    failure: Option<anyhow::Error>,
+    pub(super) failure: Option<anyhow::Error>,
     trace: bool,
     size: Size,
     pending_size: Option<Size>,
-    mapping: Mapping,
-    input_region: input_region::SurfaceInputRegion,
+    pub(super) mapping: Mapping,
+    pub(super) input_region: input_region::SurfaceInputRegion,
     blur: Option<Box<background_effect::SurfaceBlur>>,
     dirty: bool,
     #[cfg(feature = "gpu")]
     acquire_retry: Option<Instant>,
     waiting: Option<wl_callback::WlCallback>,
-    life: std::rc::Rc<WindowLife>,
+    pub(super) life: std::rc::Rc<WindowLife>,
     commits: usize,
     audit: Option<DamageAudit>,
     start: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mapping {
+pub(super) enum Mapping {
     Hidden,
     AwaitingConfigure,
     Ready,
@@ -225,7 +226,7 @@ impl Platform for Wayland {
 }
 
 impl Window {
-    fn apply_input_region(
+    pub(super) fn apply_input_region(
         &mut self,
         compositor: &wl_compositor::WlCompositor,
         qh: &QueueHandle<Desktop>,
@@ -648,7 +649,7 @@ impl Window {
     }
 }
 
-fn set_surface_size(
+pub(super) fn set_surface_size(
     viewport: Option<&wp_viewport::WpViewport>,
     surface: &wl_surface::WlSurface,
     size: Size,
@@ -750,17 +751,25 @@ impl Dispatch<wl_buffer::WlBuffer, (ObjectId, usize)> for Desktop {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(state) = desktop.windows.get_mut(id) else {
-            return;
-        };
-        if let wl_buffer::Event::Release = event
-            && let Some(slot) = &mut state.slots[*index]
-        {
-            if state.buffer_size.is_some_and(|size| size != slot.size) {
-                state.slots[*index] = None;
-            } else {
-                slot.busy = false;
+        if let Some(state) = desktop.windows.get_mut(id) {
+            if let wl_buffer::Event::Release = event
+                && let Some(slot) = &mut state.slots[*index]
+            {
+                if state.buffer_size.is_some_and(|size| size != slot.size) {
+                    state.slots[*index] = None;
+                } else {
+                    slot.busy = false;
+                }
             }
+            return;
+        }
+        if let wl_buffer::Event::Release = event
+            && let Some(active) = &mut desktop.native_drag
+            && let Some(icon) = &mut active.icon
+            && icon.surface.id() == *id
+            && let Some(slot) = &mut icon.slots[*index]
+        {
+            slot.busy = false;
         }
     }
 }

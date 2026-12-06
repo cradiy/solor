@@ -1,11 +1,16 @@
 //! Window lifecycle and input shared by platform implementations.
 mod app_menu;
+mod drag;
 mod file_picker;
 mod listeners;
 mod mounted;
 mod navigation;
 pub use app_menu::{
     AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu, AppMenuToggle,
+};
+pub use drag::{
+    DragSourceWindowPolicy, PlatformDragSession, SystemDragEnd, SystemDragEvent, SystemDragId,
+    SystemDragOptions, SystemDragResponse, SystemDragSession,
 };
 pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
 #[doc(hidden)]
@@ -409,6 +414,13 @@ pub trait PlatformWindow: std::any::Any {
     fn observe_app_menu_actions(&self, _listener: Box<dyn FnMut(String)>) -> WindowSubscription {
         WindowSubscription::default()
     }
+    /// Registers a UI-thread handler for in-process native cross-window drag events targeting this window.
+    fn set_system_drag_handler(
+        &self,
+        _handler: Box<dyn FnMut(SystemDragEvent) -> SystemDragResponse>,
+    ) -> WindowSubscription {
+        WindowSubscription::default()
+    }
     /// Sets the predicate for user-initiated top-level close requests.
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>);
     /// Marks the window closed and schedules native teardown before the event loop sleeps.
@@ -677,6 +689,19 @@ impl WindowHandle {
             .upgrade()
             .filter(|window| window.is_open())
             .map(|window| window.observe_app_menu_actions(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Registers a UI-thread handler for in-process native cross-window drag events targeting this window.
+    /// Dropping the returned [`WindowSubscription`] unregisters the handler.
+    pub fn set_system_drag_handler(
+        &self,
+        handler: impl FnMut(SystemDragEvent) -> SystemDragResponse + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.set_system_drag_handler(Box::new(handler)))
             .unwrap_or_default()
     }
 

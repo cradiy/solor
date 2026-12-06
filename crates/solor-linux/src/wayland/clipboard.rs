@@ -37,10 +37,15 @@ struct OfferFormats {
     text: Mutex<Option<(usize, String)>>,
     files: AtomicBool,
     copy: AtomicBool,
+    internal_drag: Mutex<Option<String>>,
 }
 
 impl OfferFormats {
     fn offer(&self, mime: String) {
+        if mime.starts_with(super::drag::INTERNAL_DRAG_MIME_PREFIX) {
+            *self.internal_drag.lock().expect("clipboard offer lock") = Some(mime);
+            return;
+        }
         if mime == file_drop::MIME {
             self.files.store(true, Ordering::Relaxed);
             return;
@@ -94,7 +99,7 @@ impl Drop for Source {
     }
 }
 
-struct Offer(WlDataOffer);
+pub(super) struct Offer(pub(super) WlDataOffer);
 impl Drop for Offer {
     fn drop(&mut self) {
         self.0.destroy();
@@ -156,6 +161,15 @@ impl Clipboard {
     }
     pub(super) fn window(self: &Rc<Self>, id: ObjectId) -> Rc<dyn PlatformClipboard> {
         Rc::new(WindowClipboard(Rc::downgrade(self), id))
+    }
+    pub(super) fn seat_device(&self, name: u32) -> Option<WlDataDevice> {
+        self.seats
+            .borrow()
+            .get(&name)
+            .map(|seat| seat.device.clone())
+    }
+    pub(super) fn create_drag_source(&self, data: super::drag::DragSourceData) -> WlDataSource {
+        self.manager.create_data_source(&self.queue, data)
     }
 }
 
@@ -252,7 +266,7 @@ impl Dispatch<WlDataDevice, u32> for Desktop {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(hub) = &state.clipboard else {
+        let Some(hub) = state.clipboard.clone() else {
             return;
         };
         match event {
@@ -271,28 +285,57 @@ impl Dispatch<WlDataDevice, u32> for Desktop {
             } => {
                 let offer = id.map(Offer);
                 state.file_drags.remove(name);
+                state.handle_native_drag_leave(*name);
                 if hub.seats.borrow().contains_key(name)
-                    && let Some(drag) = offer.and_then(|offer| {
-                        let surface = surface.id();
-                        let window = state.windows.get(&surface);
-                        Drag::enter(offer, serial, surface, x, y, window)
-                    })
+                    && let Some(offer) = offer
                 {
-                    state.file_drags.insert(*name, drag);
+                    let internal_mime = offer.0.data::<OfferFormats>().and_then(|formats| {
+                        formats
+                            .internal_drag
+                            .lock()
+                            .expect("clipboard offer lock")
+                            .clone()
+                    });
+                    if let Some(drag_id) =
+                        state.matches_active_native_drag(internal_mime.as_deref())
+                        && let Some(mime) = internal_mime
+                    {
+                        state.handle_native_drag_enter(super::drag::NativeDragEnter {
+                            seat: *name,
+                            offer,
+                            serial,
+                            surface: surface.id(),
+                            x,
+                            y,
+                            mime,
+                            drag_id,
+                        });
+                        return;
+                    }
+                    let surface = surface.id();
+                    let window = state.windows.get(&surface);
+                    if let Some(drag) = Drag::enter(offer, serial, surface, x, y, window) {
+                        state.file_drags.insert(*name, drag);
+                    }
                 }
             }
             wl_data_device::Event::Motion { x, y, .. } => {
-                if let Some(drag) = state.file_drags.get_mut(name) {
+                if state.incoming_native_drag.contains_key(name) {
+                    state.handle_native_drag_motion(*name, x, y);
+                } else if let Some(drag) = state.file_drags.get_mut(name) {
                     drag.motion(x, y, state.windows.get(&drag.surface));
                 }
             }
             wl_data_device::Event::Leave => {
+                state.handle_native_drag_leave(*name);
                 state.file_drags.remove(name);
             }
             wl_data_device::Event::Drop => {
-                if let Some(drag) = state.file_drags.remove(name) {
+                if state.incoming_native_drag.contains_key(name) {
+                    state.handle_native_drag_drop(*name);
+                } else if let Some(drag) = state.file_drags.remove(name) {
                     let window = state.windows.get(&drag.surface);
-                    match drag.receive(window, hub) {
+                    match drag.receive(window, &hub) {
                         Ok(Some(pending)) => state.file_drops.push(pending),
                         Ok(None) => {}
                         Err(error) => log::warn!("file drop transfer failed: {error}"),

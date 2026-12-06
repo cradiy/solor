@@ -16,8 +16,9 @@ use anyhow::Context as _;
 use rustix::event::PollFlags;
 use solor::{
     platform::{
-        AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, WindowBackground,
-        WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
+        AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, SystemDragEnd,
+        SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
+        WindowBackground, WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
         WindowSubscription,
     },
     raster::Rgba8,
@@ -51,6 +52,9 @@ pub(super) struct Desktop {
     pub(super) file_drags: HashMap<u32, super::clipboard::Drag>,
     pub(super) file_drop_hover: smallvec::SmallVec<[(ObjectId, solor::NodeId); 1]>,
     pub(super) file_drops: Vec<super::clipboard::PendingDrop>,
+    pub(super) native_drag: Option<super::drag::ActiveNativeDrag>,
+    pub(super) incoming_native_drag: HashMap<u32, super::drag::IncomingNativeDrag>,
+    pub(super) compositor_handle: Option<wl_compositor::WlCompositor>,
     pub(super) clipboard: Option<Rc<super::clipboard::Clipboard>>,
     pub(super) text_inputs: Option<super::text_input::Manager>,
     pub(super) activation: Option<Rc<Activation>>,
@@ -132,6 +136,53 @@ impl WaylandApplication {
 
     pub(super) fn factory(&self) -> anyhow::Result<Rc<WindowFactory>> {
         self.0.upgrade().context("application has exited")
+    }
+
+    /// Starts an in-process Wayland native cross-window drag session from `source`.
+    ///
+    /// Must be invoked while a primary pointer press is active on `source`.
+    pub fn start_system_drag(
+        &self,
+        source: &WindowHandle,
+        options: SystemDragOptions,
+        icon: Option<Box<dyn WindowHandler<Rgba8>>>,
+        on_end: impl FnOnce(SystemDragEnd) + 'static,
+    ) -> anyhow::Result<SystemDragSession> {
+        anyhow::ensure!(source.is_open(), "drag source window is closed");
+        if let Some(size) = options.icon_size {
+            anyhow::ensure!(
+                size.width.get().is_finite()
+                    && size.height.get().is_finite()
+                    && size.width.get() > 0.0
+                    && size.height.get() > 0.0,
+                "invalid drag icon size"
+            );
+        }
+        anyhow::ensure!(
+            options.icon_hotspot.x.get().is_finite() && options.icon_hotspot.y.get().is_finite(),
+            "invalid drag icon hotspot"
+        );
+
+        let factory = self.factory()?;
+        anyhow::ensure!(
+            factory.pending_drag.borrow().is_none(),
+            "a system drag is already queued"
+        );
+        let raw_id = factory.next_drag_id.get();
+        factory.next_drag_id.set(raw_id + 1);
+        let id = SystemDragId::new(raw_id);
+        let session = super::drag::WaylandDragSession::new(id, options, factory.revisit.clone());
+        let handle = session.handle();
+        *factory.pending_drag.borrow_mut() = Some(super::drag::PendingSystemDrag {
+            id,
+            source: source.clone(),
+            options,
+            icon,
+            session,
+            on_end: Box::new(on_end),
+        });
+        factory.revisit.set(true);
+        Ok(handle)
     }
 
     /// Opens a layer surface on this event loop.
@@ -287,6 +338,8 @@ enum BlurRequests {
     Shared(Control),
 }
 
+type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragResponse>>;
+
 pub(super) struct WindowLife {
     toplevel: std::cell::OnceCell<XdgToplevel>,
     #[cfg(feature = "gpu")]
@@ -308,6 +361,8 @@ pub(super) struct WindowLife {
     app_menu_presentation: Cell<AppMenuPresentation>,
     app_menu_presentation_listeners: WindowListeners<AppMenuPresentation>,
     app_menu_action_listeners: WindowListeners<String>,
+    system_drag_handler: Rc<RefCell<Option<(u64, DragEventHandler)>>>,
+    next_drag_handler_token: Cell<u64>,
     modal_parent: Weak<Self>,
     modal_children: RefCell<Vec<Weak<Self>>>,
     cancel_pointer: Cell<bool>,
@@ -315,7 +370,7 @@ pub(super) struct WindowLife {
 }
 
 impl WindowLife {
-    fn new(
+    pub(super) fn new(
         activation: Option<ActivationTarget>,
         activation_source: Option<(Rc<Activation>, ObjectId)>,
         revisit: Rc<Cell<bool>>,
@@ -346,6 +401,8 @@ impl WindowLife {
             app_menu_presentation: Default::default(),
             app_menu_presentation_listeners: Default::default(),
             app_menu_action_listeners: Default::default(),
+            system_drag_handler: Default::default(),
+            next_drag_handler_token: Cell::new(1),
             revisit,
             modal_parent,
             modal_children: RefCell::default(),
@@ -391,9 +448,24 @@ impl WindowLife {
         true
     }
 
-    fn handle(self: &Rc<Self>) -> WindowHandle {
+    pub(super) fn handle(self: &Rc<Self>) -> WindowHandle {
         let target = Rc::downgrade(self);
         WindowHandle::new(target)
+    }
+
+    pub(super) fn dispatch_system_drag(&self, event: SystemDragEvent) -> SystemDragResponse {
+        let handler = self
+            .system_drag_handler
+            .borrow()
+            .as_ref()
+            .map(|(_, cb)| cb.clone());
+        match handler {
+            Some(cb) => {
+                self.revisit.set(true);
+                (cb.borrow_mut())(event)
+            }
+            None => SystemDragResponse::reject(),
+        }
     }
 
     fn attach_modal(self: &Rc<Self>, parent: &Self) {
@@ -581,6 +653,25 @@ impl PlatformWindow for WindowLife {
         self.app_menu_action_listeners.observe(listener)
     }
 
+    fn set_system_drag_handler(
+        &self,
+        handler: Box<dyn FnMut(SystemDragEvent) -> SystemDragResponse>,
+    ) -> WindowSubscription {
+        if !self.is_open() {
+            return WindowSubscription::default();
+        }
+        let token = self.next_drag_handler_token.get();
+        self.next_drag_handler_token.set(token + 1);
+        *self.system_drag_handler.borrow_mut() = Some((token, Rc::new(RefCell::new(handler))));
+        let slot = self.system_drag_handler.clone();
+        WindowSubscription::new(move || {
+            let mut guard = slot.borrow_mut();
+            if guard.as_ref().is_some_and(|(t, _)| *t == token) {
+                *guard = None;
+            }
+        })
+    }
+
     fn activate(&self) {
         self.with_activation_target(ActivationTarget::request);
     }
@@ -593,6 +684,7 @@ impl PlatformWindow for WindowLife {
             self.color_scheme_listeners.clear();
             self.app_menu_presentation_listeners.clear();
             self.app_menu_action_listeners.clear();
+            *self.system_drag_handler.borrow_mut() = None;
             if let Some(target) = &self.activation {
                 target.cancel();
             }
@@ -642,8 +734,8 @@ pub(super) struct WindowFactory {
     pending: RefCell<Vec<Window>>,
     pub(super) revisit: Rc<Cell<bool>>,
     pub(super) globals: Option<GlobalList>,
-    compositor: wl_compositor::WlCompositor,
-    shm: wl_shm::WlShm,
+    pub(super) compositor: wl_compositor::WlCompositor,
+    pub(super) shm: wl_shm::WlShm,
     pub(super) viewporter: Option<wp_viewporter::WpViewporter>,
     scale_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     presentation: Option<wp_presentation::WpPresentation>,
@@ -651,6 +743,8 @@ pub(super) struct WindowFactory {
     trace_submissions: bool,
     pub(in crate::wayland) connect_accessibility: bool,
     preferences: Cell<super::settings::Preferences>,
+    next_drag_id: Cell<u64>,
+    pending_drag: RefCell<Option<super::drag::PendingSystemDrag>>,
 }
 
 impl Wayland {
@@ -730,7 +824,7 @@ impl Wayland {
 }
 
 impl EventLoop {
-    fn new(host: &Wayland, connection: Connection, guest: bool) -> anyhow::Result<Self> {
+    pub(super) fn new(host: &Wayland, connection: Connection, guest: bool) -> anyhow::Result<Self> {
         let (globals, queue) = registry_queue_init::<Desktop>(&connection)?;
         let qh = queue.handle();
         let viewporter = globals.bind(&qh, 1..=1, ()).ok();
@@ -782,6 +876,8 @@ impl EventLoop {
                 desktop.add_seat(globals.registry(), global.name, global.version, &qh);
             }
         }
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=4, ())?;
+        desktop.compositor_handle = Some(compositor.clone());
         let windows = WindowFactory {
             error_handler: Default::default(),
             locks: desktop.locks.clone(),
@@ -796,7 +892,7 @@ impl EventLoop {
                 .ok()
                 .filter(|id| !id.is_empty()),
             activation: desktop.activation.clone(),
-            compositor: globals.bind(&qh, 4..=4, ())?,
+            compositor,
             shm: globals.bind(&qh, 1..=1, ())?,
             viewporter,
             scale_manager,
@@ -809,6 +905,8 @@ impl EventLoop {
             pending: RefCell::default(),
             revisit: Rc::default(),
             preferences: Cell::default(),
+            next_drag_id: Cell::new(1),
+            pending_drag: RefCell::default(),
         };
         let settings = super::settings::Monitor::start(windows.wake.clone())
             .map_err(|error| log::debug!("start desktop settings observer: {error:#}"))
@@ -1135,6 +1233,9 @@ impl EventLoop {
                 }
             }
             self.desktop.deliver_file_drops();
+            if let Some(pending) = self.windows.pending_drag.take() {
+                self.desktop.begin_native_drag(pending, &self.windows, &qh);
+            }
             let registrar_changed = self.desktop.app_menus.take_registrar_changed();
             let app_menu_globals_dirty = self.desktop.app_menus.take_globals_dirty();
             for (window_key, action_id) in self.desktop.app_menus.take_actions() {
@@ -1290,10 +1391,17 @@ impl EventLoop {
                 }
             }
             for id in closed {
+                self.desktop.cleanup_incoming_drag_for_window(&id);
                 if let Some(mut window) = self.desktop.windows.remove(&id) {
                     pointer::cancel_focus(&mut self.desktop.seats, &id, &mut window);
                     window.destroy();
                 }
+            }
+            if let Some(icon_deadline) =
+                self.desktop
+                    .sync_native_drag(&waker, &self.windows.compositor, &qh)?
+            {
+                deadline = Some(deadline.map_or(icon_deadline, |d: Instant| d.min(icon_deadline)));
             }
             if let Some(activation) = &self.desktop.activation {
                 activation.apply(&self.desktop);
@@ -1305,11 +1413,15 @@ impl EventLoop {
                 || self.windows.revisit.get()
                 || !self.windows.pending.borrow().is_empty()
                 || !self.windows.inboxes.borrow().is_empty()
+                || self.windows.pending_drag.borrow().is_some()
             {
                 continue;
             }
             let write_interest = flush_interest(&self.queue)?;
-            if self.desktop.windows.is_empty() && inboxes.is_empty() && !self.windows.locks.active()
+            if self.desktop.windows.is_empty()
+                && inboxes.is_empty()
+                && !self.windows.locks.active()
+                && self.desktop.native_drag.is_none()
             {
                 return first_window_error.map_or(Ok(()), Err);
             }

@@ -115,6 +115,21 @@ impl Drop for Seat {
 }
 
 impl Seat {
+    pub(super) fn name(&self) -> u32 {
+        self.name
+    }
+
+    pub(super) fn has_focus(&self, surface: &ObjectId) -> bool {
+        self.focus.as_ref() == Some(surface)
+    }
+
+    pub(super) fn primary_press_serial(&self) -> Option<u32> {
+        self.button_presses
+            .iter()
+            .rev()
+            .find_map(|&(button, serial)| (button == PointerButton::Primary).then_some(serial))
+    }
+
     fn modifiers(&self) -> Modifiers {
         self.keyboard
             .as_ref()
@@ -316,6 +331,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Desktop {
                         touch.cancel_all(state.windows.values_mut());
                     }
                     state.file_drags.remove(&name);
+                    state.cleanup_incoming_drag_for_seat(name);
                     if let Some(c) = &state.clipboard {
                         c.remove_seat(name);
                     }
