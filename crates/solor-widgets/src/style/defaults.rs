@@ -9,12 +9,14 @@ use solor::{Rgba, px, style::BoxShadow};
 use crate::style::{ComponentStyles, PartName, Recipe, State, StylePatch, Token, WidgetStyled};
 
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
-/// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, and `"radio"`.
+/// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
+/// `"slider"`, and `"progress"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
-/// `"text"`, `"link"`, and `"destructive"` variants; form controls provide `"invalid"`
-/// validation variants and customizable sub-parts.
+/// `"text"`, `"link"`, and `"destructive"` variants; `"progress"` provides
+/// `"success"`, `"warning"`, and `"error"` variants; form controls provide
+/// `"invalid"` validation variants and customizable sub-parts.
 pub fn default_styles() -> ComponentStyles {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
@@ -163,6 +165,8 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("checkbox", checkbox_recipe());
     styles.insert("switch", switch_recipe());
     styles.insert("radio", radio_recipe());
+    styles.insert("slider", slider_recipe());
+    styles.insert("progress", progress_recipe());
     styles
 }
 
@@ -448,6 +452,95 @@ fn radio_recipe() -> Recipe {
         ]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid_indicator_variant())]),
+        materials: HashMap::new(),
+    }
+}
+
+fn slider_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let thumb_shadow: Rc<[BoxShadow]> =
+        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 42)).blur(px(3.0))]);
+
+    let base = StylePatch::default()
+        .w(px(280.0))
+        .h(px(36.0))
+        .focus_visible(|f| f.focus_ring_color(color("focus")))
+        .disabled_style(|d| d.opacity(0.55))
+        .part(PartName("track".into()), |s| {
+            s.h(px(6.0))
+                .rounded(px(999.0))
+                .bg(color("edge"))
+                .disabled_style(|d| d.bg(color("surface_disabled")))
+        })
+        .part(PartName("fill".into()), |s| {
+            s.bg(color("primary"))
+                .disabled_style(|d| d.bg(color("fill_disabled")))
+        })
+        .part(PartName("thumb".into()), |s| {
+            s.w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(999.0))
+                .bg(color("surface_contrast"))
+                .border(px(2.0))
+                .border_solid()
+                .border_color(color("primary"))
+                .shadow(thumb_shadow)
+                .hover(|h| h.border_color(color("primary_hover")))
+                .pressed(|p| p.border_color(color("primary_pressed")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| {
+                    d.bg(color("surface_disabled"))
+                        .border_color(color("fill_disabled"))
+                })
+        });
+
+    let invalid = StylePatch::default()
+        .focus_visible(|f| f.focus_ring_color(color("error").opacity(0.35)))
+        .part(PartName("fill".into()), |s| s.bg(color("error")))
+        .part(PartName("thumb".into()), |s| {
+            s.border_color(color("error"))
+                .hover(|h| h.border_color(color("error_hover")))
+                .focus_visible(|f| f.focus_ring_color(color("error").opacity(0.35)))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["track".into(), "fill".into(), "thumb".into()]),
+        base,
+        variants: BTreeMap::from([("invalid".into(), invalid)]),
+        materials: HashMap::new(),
+    }
+}
+
+fn progress_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+
+    let base = StylePatch::default()
+        .gap(px(10.0))
+        .text_color(color("foreground"))
+        .text_size(px(12.5))
+        .font_weight(500)
+        .part(PartName("track".into()), |s| {
+            s.h(px(6.0)).rounded(px(999.0)).bg(color("fill_hover"))
+        })
+        .part(PartName("fill".into()), |s| s.bg(color("primary")))
+        .part(PartName("label".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .text_size(px(12.5))
+                .font_weight(500)
+        });
+
+    let mut variants = BTreeMap::new();
+    for name in ["success", "warning", "error"] {
+        variants.insert(
+            name.into(),
+            StylePatch::default().part(PartName("fill".into()), |s| s.bg(color(name))),
+        );
+    }
+
+    Recipe {
+        parts: BTreeSet::from(["track".into(), "fill".into(), "label".into()]),
+        base,
+        variants,
         materials: HashMap::new(),
     }
 }

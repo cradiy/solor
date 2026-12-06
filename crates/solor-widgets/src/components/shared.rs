@@ -168,3 +168,20 @@ pub(crate) fn read_dynamic_style(
         None => None,
     })
 }
+
+pub(crate) fn circle_points(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    steps: usize,
+) -> Vec<solor::layout::Origin> {
+    (0..steps)
+        .map(|i| {
+            let angle = (i as f32 / steps as f32) * std::f32::consts::TAU;
+            solor::layout::Origin {
+                x: solor::px(cx + radius * angle.cos()),
+                y: solor::px(cy + radius * angle.sin()),
+            }
+        })
+        .collect()
+}

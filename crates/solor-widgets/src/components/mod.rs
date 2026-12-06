@@ -3,8 +3,10 @@
 pub mod button;
 pub mod checkbox;
 pub mod input;
+pub mod progress;
 pub mod radio;
 mod shared;
+pub mod slider;
 pub mod switch;
 
 pub use button::{Button, ButtonPart};
@@ -13,5 +15,7 @@ pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
+pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
+pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use switch::{Switch, SwitchContent, SwitchPart};
