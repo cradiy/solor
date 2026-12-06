@@ -156,7 +156,7 @@ pub(super) fn listen(
 
 impl State {
     pub(super) fn sync_ime(&mut self) -> BrowserResult<Option<FocusRequest>> {
-        let session = if self.keyboard_focused {
+        let session = if self.keyboard_focused && self.mounted.text_input_ime_enabled() {
             self.mounted.text_input_session()
         } else {
             None

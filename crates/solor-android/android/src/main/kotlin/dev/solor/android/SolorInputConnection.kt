@@ -41,6 +41,7 @@ internal class AndroidImeEditor(
             4 -> InputType.TYPE_CLASS_NUMBER or
                 (if (decimal) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0) or
                 (if (signed) InputType.TYPE_NUMBER_FLAG_SIGNED else 0)
+            5 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             else -> InputType.TYPE_CLASS_TEXT or (if (multiline) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0)
         }
 

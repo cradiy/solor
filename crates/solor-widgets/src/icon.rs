@@ -1,0 +1,354 @@
+//! Unified configurable icon system for `solor-widgets`.
+//!
+//! Widgets resolve built-in glyphs through [`WidgetIcons`] (which can be provided
+//! application- or subtree-wide with [`provide_icons`] and overridden per widget
+//! instance), falling back to Solor's built-in crisp vector [`BuiltinIcon`] glyphs.
+use std::{
+    borrow::Cow,
+    fmt,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use anyhow::Result;
+use solor::{
+    AnyElement, Context, IntoElement, Length, PaintContext, Rgba, SharedString, Signal, Styled,
+    SvgAsset, SvgSource, component, div, layout::Origin, provide_context, px, style::Property, svg,
+};
+
+/// Built-in crisp geometric vector icons used as default fallbacks across widgets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinIcon {
+    /// Magnifying glass glyph for search fields.
+    Search,
+    /// Cross (`×`) glyph for clearing field contents.
+    Clear,
+    /// Open eye glyph indicating plaintext visibility / click to show.
+    Eye,
+    /// Slashed eye glyph indicating masked text / click to hide.
+    EyeOff,
+    /// Bottom-right diagonal drag grip for resizable multiline fields.
+    ResizeGrip,
+}
+
+/// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
+#[derive(Clone)]
+pub struct IconContext {
+    /// Reactive icon box width and height.
+    pub size: Property<Length>,
+    /// Reactive foreground color resolved from the active theme and widget state.
+    pub color: Signal<Rgba>,
+}
+
+impl fmt::Debug for IconContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IconContext")
+            .field("color", &self.color)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Builder closure for [`IconSource::Custom`].
+pub type CustomIconBuilder = Rc<dyn Fn(&IconContext, &mut Context<'_>) -> AnyElement>;
+
+/// Configurable icon source accepted by buttons, inputs, and [`WidgetIcons`].
+#[derive(Clone)]
+pub enum IconSource {
+    /// One of the library's built-in geometric vector glyphs.
+    Builtin(BuiltinIcon),
+    /// Monochrome vector SVG tinted reactively to the widget's icon color.
+    Svg(SvgSource),
+    /// Multi-color vector SVG preserving its embedded colors.
+    ColorSvg(SvgSource),
+    /// Arbitrary custom element builder receiving reactive [`IconContext`].
+    Custom(CustomIconBuilder),
+}
+
+impl fmt::Debug for IconSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Builtin(icon) => f.debug_tuple("Builtin").field(icon).finish(),
+            Self::Svg(_) => f.write_str("Svg(..)"),
+            Self::ColorSvg(_) => f.write_str("ColorSvg(..)"),
+            Self::Custom(_) => f.write_str("Custom(..)"),
+        }
+    }
+}
+
+impl IconSource {
+    /// Selects a built-in geometric glyph.
+    pub fn builtin(icon: BuiltinIcon) -> Self {
+        Self::Builtin(icon)
+    }
+
+    /// Selects a monochrome SVG asset tinted to the widget's icon foreground color.
+    pub fn svg(source: impl Into<SvgSource>) -> Self {
+        Self::Svg(source.into())
+    }
+
+    /// Selects a full-color SVG asset preserving its document colors.
+    pub fn color_svg(source: impl Into<SvgSource>) -> Self {
+        Self::ColorSvg(source.into())
+    }
+
+    /// Selects a custom element builder rendered with reactive size and color.
+    pub fn custom<E: IntoElement>(
+        builder: impl Fn(&IconContext, &mut Context<'_>) -> E + 'static,
+    ) -> Self {
+        Self::Custom(Rc::new(move |icon_cx, cx| {
+            builder(icon_cx, cx).into_element()
+        }))
+    }
+
+    /// Renders this icon into an [`AnyElement`] bound to `icon_cx`.
+    pub fn render(&self, icon_cx: &IconContext, cx: &mut Context<'_>) -> AnyElement {
+        match self {
+            Self::Builtin(glyph) => {
+                let glyph = *glyph;
+                let color_sig = icon_cx.color;
+                let fallback = cx
+                    .read(color_sig)
+                    .copied()
+                    .unwrap_or(Rgba::new(0, 0, 0, 255));
+                div()
+                    .w(icon_cx.size.clone())
+                    .h(icon_cx.size.clone())
+                    .flex_shrink(0.0)
+                    .paint(move |paint_cx| {
+                        let color = paint_cx.read(color_sig).copied().unwrap_or(fallback);
+                        paint_builtin_icon(paint_cx, glyph, color)
+                    })
+                    .into_element()
+            }
+            Self::Svg(source) => svg(source.clone())
+                .flex_shrink(0.0)
+                .w(icon_cx.size.clone())
+                .h(icon_cx.size.clone())
+                .text_color(Property::from_signal(icon_cx.color, |c| *c))
+                .into_element(),
+            Self::ColorSvg(source) => svg(source.clone())
+                .preserve_colors()
+                .flex_shrink(0.0)
+                .w(icon_cx.size.clone())
+                .h(icon_cx.size.clone())
+                .into_element(),
+            Self::Custom(builder) => builder(icon_cx, cx),
+        }
+    }
+}
+
+impl From<BuiltinIcon> for IconSource {
+    fn from(value: BuiltinIcon) -> Self {
+        Self::Builtin(value)
+    }
+}
+
+impl From<SvgSource> for IconSource {
+    fn from(value: SvgSource) -> Self {
+        Self::Svg(value)
+    }
+}
+
+macro_rules! impl_icon_from_svg {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl From<$ty> for IconSource {
+                fn from(value: $ty) -> Self {
+                    Self::Svg(value.into())
+                }
+            }
+        )+
+    };
+}
+
+impl_icon_from_svg!(
+    SvgAsset,
+    Signal<SvgAsset>,
+    &str,
+    String,
+    SharedString,
+    PathBuf,
+    &Path,
+    Vec<u8>,
+    Cow<'static, [u8]>,
+    &[u8],
+);
+
+impl<const N: usize> From<&'static [u8; N]> for IconSource {
+    fn from(value: &'static [u8; N]) -> Self {
+        Self::Svg(value.into())
+    }
+}
+
+/// Configurable icon pack for built-in widget icon slots.
+///
+/// Unspecified slots (`None`) fall back to the corresponding [`BuiltinIcon`] glyph.
+/// Nested [`provide_icons`] scopes and per-widget overrides merge field-by-field.
+#[derive(Clone, Default, Debug)]
+pub struct WidgetIcons {
+    /// Icon rendered by [`super::TextInput::search_icon`].
+    pub search: Option<IconSource>,
+    /// Icon rendered inside clear action buttons on inputs and text areas.
+    pub clear: Option<IconSource>,
+    /// Icon rendered when password text is masked (click to show).
+    pub password_show: Option<IconSource>,
+    /// Icon rendered when password text is revealed (click to hide).
+    pub password_hide: Option<IconSource>,
+    /// Icon rendered inside the bottom-right [`super::TextArea`] resize handle.
+    pub resize_handle: Option<IconSource>,
+}
+
+impl WidgetIcons {
+    /// Overrides the search glyph.
+    pub fn search(mut self, icon: impl Into<IconSource>) -> Self {
+        self.search = Some(icon.into());
+        self
+    }
+
+    /// Overrides the clear button glyph.
+    pub fn clear(mut self, icon: impl Into<IconSource>) -> Self {
+        self.clear = Some(icon.into());
+        self
+    }
+
+    /// Overrides the reveal-password ("show") glyph.
+    pub fn password_show(mut self, icon: impl Into<IconSource>) -> Self {
+        self.password_show = Some(icon.into());
+        self
+    }
+
+    /// Overrides the mask-password ("hide") glyph.
+    pub fn password_hide(mut self, icon: impl Into<IconSource>) -> Self {
+        self.password_hide = Some(icon.into());
+        self
+    }
+
+    /// Overrides the resizable text area grip glyph.
+    pub fn resize_handle(mut self, icon: impl Into<IconSource>) -> Self {
+        self.resize_handle = Some(icon.into());
+        self
+    }
+
+    /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
+    pub fn merge(&self, overrides: &Self) -> Self {
+        Self {
+            search: overrides.search.clone().or_else(|| self.search.clone()),
+            clear: overrides.clear.clone().or_else(|| self.clear.clone()),
+            password_show: overrides
+                .password_show
+                .clone()
+                .or_else(|| self.password_show.clone()),
+            password_hide: overrides
+                .password_hide
+                .clone()
+                .or_else(|| self.password_hide.clone()),
+            resize_handle: overrides
+                .resize_handle
+                .clone()
+                .or_else(|| self.resize_handle.clone()),
+        }
+    }
+
+    /// Resolves `slot` to its configured [`IconSource`], or [`IconSource::Builtin`] by default.
+    pub fn resolve(&self, slot: BuiltinIcon) -> IconSource {
+        let configured = match slot {
+            BuiltinIcon::Search => &self.search,
+            BuiltinIcon::Clear => &self.clear,
+            BuiltinIcon::Eye => &self.password_show,
+            BuiltinIcon::EyeOff => &self.password_hide,
+            BuiltinIcon::ResizeGrip => &self.resize_handle,
+        };
+        configured
+            .clone()
+            .unwrap_or_else(|| IconSource::Builtin(slot))
+    }
+}
+
+/// Provides [`WidgetIcons`] overrides for a widget subtree, merging with any outer [`provide_icons`].
+pub fn provide_icons(icons: WidgetIcons, child: impl IntoElement + 'static) -> impl IntoElement {
+    component(move |cx| {
+        let merged = cx
+            .use_context::<WidgetIcons>()
+            .map_or_else(|| icons.clone(), |parent| parent.merge(&icons));
+        provide_context(merged, child)
+    })
+}
+
+/// Resolves effective [`WidgetIcons`] by layering `overrides` onto the nearest ancestor [`provide_icons`].
+pub fn resolve_icons(cx: &Context<'_>, overrides: &WidgetIcons) -> WidgetIcons {
+    cx.use_context::<WidgetIcons>()
+        .map_or_else(|| overrides.clone(), |parent| parent.merge(overrides))
+}
+
+pub(crate) fn paint_builtin_icon(
+    cx: &mut PaintContext<'_>,
+    icon: BuiltinIcon,
+    color: Rgba,
+) -> Result<()> {
+    let w = cx.size.width.get();
+    let h = cx.size.height.get();
+    let s = w.min(h);
+    if s <= 0.0 {
+        return Ok(());
+    }
+    let ox = (w - s) * 0.5;
+    let oy = (h - s) * 0.5;
+    let pt = |u: f32, v: f32| Origin {
+        x: px(ox + u * s),
+        y: px(oy + v * s),
+    };
+    let stroke = px((s * 0.11).max(1.25));
+
+    match icon {
+        BuiltinIcon::Search => {
+            let circle = circle_points(ox + 0.43 * s, oy + 0.43 * s, 0.25 * s, 14);
+            cx.stroke_polygon(circle, stroke, color)?;
+            cx.stroke_polyline([pt(0.61, 0.61), pt(0.84, 0.84)], stroke, color)?;
+        }
+        BuiltinIcon::Clear => {
+            cx.stroke_polyline([pt(0.28, 0.28), pt(0.72, 0.72)], stroke, color)?;
+            cx.stroke_polyline([pt(0.72, 0.28), pt(0.28, 0.72)], stroke, color)?;
+        }
+        BuiltinIcon::Eye | BuiltinIcon::EyeOff => {
+            let upper = [
+                pt(0.14, 0.50),
+                pt(0.28, 0.34),
+                pt(0.50, 0.28),
+                pt(0.72, 0.34),
+                pt(0.86, 0.50),
+            ];
+            let lower = [
+                pt(0.14, 0.50),
+                pt(0.28, 0.66),
+                pt(0.50, 0.72),
+                pt(0.72, 0.66),
+                pt(0.86, 0.50),
+            ];
+            let pupil = circle_points(ox + 0.50 * s, oy + 0.50 * s, 0.11 * s, 12);
+            cx.stroke_polyline(upper, stroke, color)?;
+            cx.stroke_polyline(lower, stroke, color)?;
+            cx.stroke_polygon(pupil, stroke, color)?;
+            if icon == BuiltinIcon::EyeOff {
+                cx.stroke_polyline([pt(0.20, 0.80), pt(0.80, 0.20)], stroke, color)?;
+            }
+        }
+        BuiltinIcon::ResizeGrip => {
+            let grip_stroke = px(1.35);
+            cx.stroke_polyline([pt(0.24, 0.88), pt(0.88, 0.24)], grip_stroke, color)?;
+            cx.stroke_polyline([pt(0.58, 0.88), pt(0.88, 0.58)], grip_stroke, color)?;
+        }
+    }
+    Ok(())
+}
+
+fn circle_points(cx: f32, cy: f32, radius: f32, steps: usize) -> Vec<Origin> {
+    (0..steps)
+        .map(|i| {
+            let angle = (i as f32 / steps as f32) * std::f32::consts::TAU;
+            Origin {
+                x: px(cx + radius * angle.cos()),
+                y: px(cy + radius * angle.sin()),
+            }
+        })
+        .collect()
+}

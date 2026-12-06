@@ -4,7 +4,7 @@ mod hover;
 mod routing;
 mod scroll;
 mod scroll_rows;
-pub(crate) use scroll::{ScrollAxes, TrackedScroll};
+pub(crate) use scroll::{CaretScrollKey, ScrollAxes, TrackedScroll};
 pub use scroll::{ScrollHandle, ScrollMetrics};
 mod tooltip;
 pub use tooltip::{Tooltip, TooltipAlignment, TooltipPlacement, TooltipStyle};
@@ -56,6 +56,53 @@ pub struct Modifiers {
     pub alt: bool,
     /// Super or Command is held.
     pub meta: bool,
+}
+
+impl Modifiers {
+    /// Returns whether the host's primary editing shortcut modifier (`Cmd` on Apple hosts,
+    /// `Ctrl` elsewhere) is held.
+    pub fn secondary(self) -> bool {
+        if crate::keyboard::uses_command_modifier() {
+            self.meta
+        } else {
+            self.control
+        }
+    }
+
+    /// Returns [`Modifiers`] with only the host's primary editing shortcut modifier set.
+    pub fn secondary_key() -> Self {
+        let command = crate::keyboard::uses_command_modifier();
+        Self {
+            meta: command,
+            control: !command,
+            ..Default::default()
+        }
+    }
+
+    /// Returns whether an editing shortcut (`A/C/X/V/Z/Y/Enter/Home/End`) uses the host's
+    /// secondary modifier exclusively (without the opposite Control/Meta key or Alt).
+    pub fn is_secondary_shortcut(self) -> bool {
+        if crate::keyboard::uses_command_modifier() {
+            self.meta && !self.control && !self.alt
+        } else {
+            self.control && !self.meta && !self.alt
+        }
+    }
+
+    /// Returns whether word-level navigation/deletion (`Option` on Apple hosts, `Ctrl` elsewhere)
+    /// is active without conflicting modifiers.
+    pub fn is_word_modifier(self) -> bool {
+        if crate::keyboard::uses_command_modifier() {
+            self.alt && !self.meta && !self.control
+        } else {
+            self.control && !self.meta && !self.alt
+        }
+    }
+
+    /// Returns whether Apple-style line/document jump (`Cmd` + Arrow/Backspace/Delete) is active.
+    pub fn is_line_modifier(self) -> bool {
+        crate::keyboard::uses_command_modifier() && self.meta && !self.control && !self.alt
+    }
 }
 
 /// A pointer sample in view-local logical pixels.

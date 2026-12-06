@@ -314,6 +314,7 @@ impl WebView {
             .owner_document()
             .and_then(|document| document.default_view().map(|window| (document, window)))
             .ok_or_else(|| JsError::new("canvas has no browser window"))?;
+        solor::keyboard::set_uses_command_modifier(input::is_apple_browser(&window));
         let presenter = match renderer {
             Renderer::Cpu => {
                 let cpu = CanvasRenderer::cpu(canvas.clone(), background)?;

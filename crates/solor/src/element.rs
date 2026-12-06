@@ -125,11 +125,10 @@ impl Element for Text {
         })?;
         self.set_paragraph_style(style.text.attributes.as_deref(), style.text.letter_spacing);
         if let Some(input) = &mut self.input {
-            input.selection_color = style
-                .text
-                .attributes
-                .as_ref()
-                .and_then(|a| a.selection_color);
+            let attrs = style.text.attributes.as_ref();
+            input.selection_color = attrs.and_then(|a| a.selection_color);
+            input.caret_color = attrs.and_then(|a| a.caret_color);
+            input.caret_width = style.text.caret_width;
         }
         self.set_decorations(&style.text)?;
         Ok(())
@@ -1586,12 +1585,17 @@ impl AnyElement {
         Self(Box::new(move |target, cx, resources| {
             let (units, _) = resources;
             let mut node = make(cx, resources)?;
-            if let Some(input) = node.handlers.as_deref().and_then(|h| h.text_input) {
-                cx.read(input.state)?;
+            if let Some(input_state) = node
+                .handlers
+                .as_deref()
+                .and_then(|h| h.text_input.as_ref())
+                .map(|input| input.state)
+            {
+                cx.read(input_state)?;
                 node.watches.push(Box::new(move |cx, target, id, _, _| {
                     let updates = Rc::clone(cx.semantic_updates);
                     let view = ViewId(cx.scope);
-                    cx.state.observe(input.state.id(), target, move || {
+                    cx.state.observe(input_state.id(), target, move || {
                         updates.borrow_mut().insert((view, id));
                     })?;
                     Ok(())
@@ -1997,26 +2001,58 @@ impl<E: Element> Node<E> {
         state: crate::Signal<crate::text::TextInputState>,
         purpose: crate::text::TextInputPurpose,
     ) -> Self {
-        self.bind_text_input(state, purpose, false)
+        self.bind_text_input(
+            state,
+            purpose,
+            crate::text::TextInputMode::SingleLine,
+            crate::style::Property::from(true),
+        )
     }
 
     /// Binds a multiline editor and allows Enter to insert a line break.
     pub fn multiline_text_input(self, state: crate::Signal<crate::text::TextInputState>) -> Self {
-        self.bind_text_input(state, crate::text::TextInputPurpose::Text, true)
+        self.bind_text_input(
+            state,
+            crate::text::TextInputPurpose::Text,
+            crate::text::TextInputMode::Multiline,
+            crate::style::Property::from(true),
+        )
+    }
+
+    /// Binds a password editor with IME composition disabled and surrounding text withheld.
+    pub fn password_text_input(self, state: crate::Signal<crate::text::TextInputState>) -> Self {
+        self.bind_text_input(
+            state,
+            crate::text::TextInputPurpose::Text,
+            crate::text::TextInputMode::Password,
+            crate::style::Property::from(false),
+        )
+    }
+
+    /// Controls whether an attached text input on this element accepts IME composition.
+    pub fn text_input_ime(mut self, enabled: impl Into<crate::style::Property<bool>>) -> Self {
+        if let Some(handlers) = self.handlers.as_mut()
+            && let Some(binding) = handlers.text_input.as_mut()
+        {
+            binding.ime_enabled = enabled.into();
+        }
+        self
     }
 
     fn bind_text_input(
         mut self,
         state: crate::Signal<crate::text::TextInputState>,
         purpose: crate::text::TextInputPurpose,
-        multiline: bool,
+        mode: crate::text::TextInputMode,
+        ime_enabled: crate::style::Property<bool>,
     ) -> Self {
         self.handlers
             .get_or_insert_with(Default::default)
             .text_input = Some(crate::text::TextInputBinding {
             state,
             purpose,
-            multiline,
+            mode,
+            ime_enabled,
         });
         self.focusable()
     }

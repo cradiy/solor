@@ -83,6 +83,23 @@ impl Context<'_> {
             .request = Some(handle);
         Ok(())
     }
+
+    /// Moves the caret vertically by `delta_lines` visual lines in the shaped text field,
+    /// returning the preserved horizontal coordinate if a target visual line existed.
+    pub fn move_caret_vertical(
+        &mut self,
+        source: crate::Signal<crate::text::TextInputState>,
+        delta_lines: isize,
+        extend: bool,
+        preferred_x: Option<f32>,
+    ) -> Result<Option<f32>> {
+        let Some((node, frame)) = self.focus.as_ref().and_then(|focus| focus.target) else {
+            return Ok(None);
+        };
+        self.state.update_in_place(source, |input| {
+            frame.move_text_input_vertical(node, source, input, delta_lines, extend, preferred_x)
+        })?
+    }
 }
 
 impl Instance {

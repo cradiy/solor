@@ -6,12 +6,15 @@ use std::{
 
 use solor::{Rgba, px, style::BoxShadow};
 
-use crate::style::{ComponentStyles, Recipe, StylePatch, Token, WidgetStyled};
+use crate::style::{ComponentStyles, PartName, Recipe, StylePatch, Token, WidgetStyled};
 
-/// Builds the default [`ComponentStyles`] registry containing the neutral `"button"` recipe.
+/// Builds the default [`ComponentStyles`] registry containing neutral recipes for
+/// `"button"`, `"input"`, and `"textarea"`.
 ///
-/// The default `"button"` recipe uses [`crate::style::MaterialMode::Plain`] and provides
+/// The `"button"` recipe uses [`crate::style::MaterialMode::Plain`] and provides
 /// `"secondary"`, `"primary"`, `"dashed"`, `"text"`, `"link"`, and `"destructive"` variants.
+/// The `"input"` and `"textarea"` recipes provide neutral [`crate::style::MaterialMode::Plain`]
+/// defaults, `"invalid"` validation variants, and customizable sub-parts.
 pub fn default_styles() -> ComponentStyles {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
@@ -155,5 +158,98 @@ pub fn default_styles() -> ComponentStyles {
 
     let mut styles = ComponentStyles::new();
     styles.insert("button", button);
+    styles.insert("input", input_recipe(false));
+    styles.insert("textarea", input_recipe(true));
     styles
+}
+
+fn input_recipe(multiline: bool) -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+
+    let base = StylePatch::default()
+        .text_size(length("font_body"))
+        .font_weight(400)
+        .rounded(length("radius_control"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .text_color(color("foreground"))
+        .bg(color("surface"))
+        .gap(length("spacing_compact"))
+        .hover(|s| s.border_color(color("edge_strong")))
+        .focus_visible(|s| {
+            s.border_color(color("primary"))
+                .focus_ring_color(color("focus"))
+        })
+        .disabled_style(|s| {
+            s.bg(color("surface_disabled"))
+                .text_color(color("foreground_disabled"))
+                .border_color(color("edge_subtle"))
+                .opacity(0.65)
+        })
+        .part(PartName("placeholder".into()), |s| {
+            s.text_color(color("placeholder"))
+        })
+        .part(PartName("caret".into()), |s| {
+            s.text_color(color("primary")).w(px(1.5))
+        })
+        .part(PartName("selection".into()), |s| s.bg(color("selection")))
+        .part(PartName("action_button".into()), |s| {
+            s.text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+        });
+
+    let base = if multiline {
+        base.w(px(320.0))
+            .min_w(px(120.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .part(PartName("resize_handle".into()), |s| {
+                s.text_color(color("foreground_muted").opacity(0.75))
+                    .hover(|h| h.text_color(color("primary")))
+            })
+            .part(PartName("scrollbar".into()), |s| {
+                s.text_color(color("foreground_muted").opacity(0.45))
+                    .hover(|h| {
+                        h.text_color(color("foreground_muted").opacity(0.75))
+                            .bg(color("fill_hover").opacity(0.5))
+                    })
+                    .pressed(|p| p.text_color(color("primary").opacity(0.85)))
+            })
+    } else {
+        base.w(px(240.0))
+            .min_w(px(120.0))
+            .h(length("control_height"))
+            .px(px(12.0))
+    };
+
+    let variants = BTreeMap::from([(
+        "invalid".into(),
+        StylePatch::default()
+            .border_color(color("error"))
+            .hover(|s| s.border_color(color("error_hover")))
+            .focus_visible(|s| {
+                s.border_color(color("error"))
+                    .focus_ring_color(color("error").opacity(0.35))
+            }),
+    )]);
+
+    let mut parts = BTreeSet::from([
+        "placeholder".into(),
+        "caret".into(),
+        "selection".into(),
+        "action_button".into(),
+    ]);
+    if multiline {
+        parts.insert("resize_handle".into());
+        parts.insert("scrollbar".into());
+    }
+
+    Recipe {
+        parts,
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
 }

@@ -36,7 +36,7 @@ impl KeyBinding {
 pub(crate) struct BoundAction {
     pub(super) value: Box<dyn Any>,
     context: Option<SharedString>,
-    sequence: u64,
+    pub(super) sequence: u64,
 }
 
 impl Instance {

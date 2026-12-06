@@ -101,11 +101,11 @@ impl Clipboard {
 impl crate::Ui {
     /// Returns the clipboard for this UI.
     pub fn clipboard(&self) -> Clipboard {
-        self.clipboard.clone()
+        self.tasks.clipboard.clone()
     }
 
     /// Connects the clipboard handle to its window-system implementation.
     pub fn set_clipboard(&mut self, clipboard: Rc<dyn PlatformClipboard>) {
-        self.clipboard.0.borrow_mut().platform = Some(clipboard);
+        self.tasks.clipboard.0.borrow_mut().platform = Some(clipboard);
     }
 }

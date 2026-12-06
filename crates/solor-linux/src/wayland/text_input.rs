@@ -1,7 +1,9 @@
 use super::{Desktop, Mapping, Window};
 use solor::{
     platform::{PlatformWindow, WindowEvent},
-    text::{Preedit, SurroundingText, TextInputEvent, TextInputPurpose, TextSelection},
+    text::{
+        Preedit, SurroundingText, TextInputEvent, TextInputMode, TextInputPurpose, TextSelection,
+    },
 };
 use std::collections::HashMap;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, backend::ObjectId, delegate_noop};
@@ -13,6 +15,26 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
 delegate_noop!(Desktop: ignore Manager);
 
 const MAX_SURROUNDING_BYTES: usize = 4000;
+
+fn content_type(mode: TextInputMode, purpose: TextInputPurpose) -> (ContentHint, ContentPurpose) {
+    let base_purpose = match purpose {
+        TextInputPurpose::Text => ContentPurpose::Normal,
+        TextInputPurpose::Email => ContentPurpose::Email,
+        TextInputPurpose::Url => ContentPurpose::Url,
+        TextInputPurpose::Phone => ContentPurpose::Phone,
+        TextInputPurpose::Number {
+            decimal: false,
+            signed: false,
+        } => ContentPurpose::Digits,
+        TextInputPurpose::Number { .. } => ContentPurpose::Number,
+    };
+    match mode {
+        TextInputMode::Multiline => (ContentHint::Multiline, base_purpose),
+        // This runs only when IME is enabled (e.g., revealed password or explicit password_ime),
+        // so avoid Password/HiddenText hints that instruct fcitx5/IBus to suppress composition.
+        TextInputMode::SingleLine | TextInputMode::Password => (ContentHint::None, base_purpose),
+    }
+}
 
 #[derive(Default)]
 struct Batch {
@@ -95,7 +117,11 @@ impl SeatInput {
     }
 
     fn target(window: &Window) -> Option<u64> {
-        if window.mapping == Mapping::Mapped && window.life.is_open() && !window.life.blocked() {
+        if window.mapping == Mapping::Mapped
+            && window.life.is_open()
+            && !window.life.blocked()
+            && window.view.text_input_ime_enabled()
+        {
             window.view.text_input_session()
         } else {
             None
@@ -159,8 +185,8 @@ impl SeatInput {
                 (((b.origin.y + b.size.height).get().ceil() as i32).saturating_sub(y)).max(1),
             ]
         });
+        let input_mode = window.view.text_input_mode();
         let input_purpose = window.view.text_input_purpose();
-        let multiline = window.view.text_input_multiline();
         let snapshot = Self::context(window);
         let context_changed = snapshot != self.surrounding;
         let position_changed = rectangle.is_some() && rectangle != self.rectangle;
@@ -180,22 +206,7 @@ impl SeatInput {
         };
         if enable || reset {
             self.device.enable();
-            let purpose = match input_purpose {
-                TextInputPurpose::Text => ContentPurpose::Normal,
-                TextInputPurpose::Email => ContentPurpose::Email,
-                TextInputPurpose::Url => ContentPurpose::Url,
-                TextInputPurpose::Phone => ContentPurpose::Phone,
-                TextInputPurpose::Number {
-                    decimal: false,
-                    signed: false,
-                } => ContentPurpose::Digits,
-                TextInputPurpose::Number { .. } => ContentPurpose::Number,
-            };
-            let hint = if multiline {
-                ContentHint::Multiline
-            } else {
-                ContentHint::None
-            };
+            let (hint, purpose) = content_type(input_mode, input_purpose);
             self.device.set_content_type(hint, purpose);
         }
         if enable || reset || context_changed {
@@ -236,6 +247,9 @@ impl SeatInput {
     }
 
     fn context(window: &mut Window) -> Option<SurroundingText<'_>> {
+        if window.view.text_input_mode() == TextInputMode::Password {
+            return None;
+        }
         window
             .view
             .surrounding_text(MAX_SURROUNDING_BYTES)

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use solor::{
-    Draw, Fill, FocusHandle, NodeId, Styled, Ui, ViewId, component, div,
+    Draw, Fill, FocusHandle, IntoElement, NodeId, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Size,
     pointer::{
@@ -16,9 +16,9 @@ use solor::{
     semantics::{Role, SemanticAction},
 };
 use solor_widgets::{
-    BorderMotion, Button, ButtonPart, ControlSize, MaterialMode, ModeValues, StyleGradient,
-    StylePatch, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope, ThemeStore, WidgetStyled,
-    default_styles, default_theme, provide_scope, provide_theme,
+    BorderMotion, BuiltinIcon, Button, ButtonPart, ControlSize, IconSource, MaterialMode,
+    ModeValues, StyleGradient, StylePatch, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope,
+    ThemeStore, WidgetStyled, default_styles, default_theme, provide_scope, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -470,5 +470,57 @@ fn buttons_in_horizontal_row_do_not_shrink_or_wrap_labels() -> Result<()> {
     assert_eq!(g1.metrics.size.height, px(28.0));
     assert_eq!(g2.metrics.size.height, px(28.0));
 
+    Ok(())
+}
+
+const TEST_BUTTON_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#;
+
+#[test]
+fn button_supports_builtin_custom_and_suffix_icons() -> Result<()> {
+    let mut ui = Ui::new();
+    let suffix_color = rgb(0x10b981);
+    let custom_suffix = IconSource::custom(move |icon_cx, _| {
+        let size = icon_cx.size.clone();
+        div()
+            .w(size.clone())
+            .h(size)
+            .paint(move |paint_cx| {
+                paint_cx.fill_rounded_rect(
+                    solor::layout::Origin::default(),
+                    paint_cx.size,
+                    px(2.0),
+                    suffix_color,
+                )
+            })
+            .into_element()
+    });
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = ThemeRuntime::default_in(cx);
+        provide_theme(
+            runtime,
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .child(Button::new("Built-in").icon(BuiltinIcon::Search))
+                .child(
+                    Button::new("Prefix + Suffix")
+                        .prefix_icon(TEST_BUTTON_SVG)
+                        .suffix_icon(custom_suffix.clone()),
+                ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 400.0, 120.0)?;
+    let frame = ui.record_frame(view)?;
+    let has_svg = frame.draws().iter().any(|d| matches!(d, Draw::Svg { .. }));
+    let has_suffix_sentinel = frame
+        .draws()
+        .iter()
+        .any(|d| matches!(d, Draw::Fill { fill, .. } if *fill == Fill::Solid(suffix_color)));
+    assert!(has_svg);
+    assert!(has_suffix_sentinel);
     Ok(())
 }

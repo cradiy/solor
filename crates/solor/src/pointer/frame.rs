@@ -99,18 +99,19 @@ struct TextHit {
 impl TextHit {
     fn offset(&self, input: &crate::text::TextInputState, point: Origin) -> Option<usize> {
         let start = self.start?;
+        let visible = input.display_segments()[0];
         if input.preedit().is_some()
-            || input.text().get(start..start + self.paragraph.text.len())
+            || visible.get(start..start + self.paragraph.text.len())
                 != Some(self.paragraph.text.as_str())
         {
             return None;
         }
-        self.paragraph
-            .closest_caret(Origin {
+        let display_byte = start
+            + self.paragraph.closest_caret(Origin {
                 x: point.x - self.origin.x,
                 y: point.y - self.origin.y,
-            })
-            .map(|byte| start + byte)
+            })?;
+        input.display_offset_to_text_offset(display_byte)
     }
 }
 
@@ -147,16 +148,16 @@ impl PointerFrame {
     ) -> Option<crate::text::FrameCaret> {
         let field = self.geometry.fields.get(&instance.effective_focus()?)?;
         let label = instance.scene.body::<StyledBody<Text>>(field.label).ok()?;
-        let color = label
-            .content
-            .input
-            .as_ref()?
+        let input_label = label.content.input.as_ref()?;
+        let color = input_label
             .selection_color
             .unwrap_or(crate::rgba(0x3684eb60));
         Some(crate::text::FrameCaret::new(
             field.label,
             state.read(field.source).ok()?,
             color,
+            input_label.caret_color,
+            input_label.caret_width,
         ))
     }
 
@@ -188,6 +189,70 @@ impl PointerFrame {
         point: Origin,
     ) -> Option<usize> {
         self.text_hits.as_ref()?.get(&owner)?.offset(input, point)
+    }
+
+    pub(crate) fn move_text_input_vertical(
+        &self,
+        focused: NodeId,
+        source: crate::Signal<crate::text::TextInputState>,
+        input: &mut crate::text::TextInputState,
+        delta_lines: isize,
+        extend: bool,
+        preferred_x: Option<f32>,
+    ) -> Result<Option<f32>> {
+        if input.preedit().is_some() {
+            return Ok(None);
+        }
+        let Some((owner, _)) = self
+            .geometry
+            .fields
+            .get(&focused)
+            .filter(|field| field.source == source)
+            .map(|field| (focused, field))
+            .or_else(|| {
+                self.geometry
+                    .fields
+                    .iter()
+                    .find(|(_, field)| field.source == source)
+                    .map(|(&owner, field)| (owner, field))
+            })
+        else {
+            return Ok(None);
+        };
+        let Some(hit) = self.text_hits.as_ref().and_then(|hits| hits.get(&owner)) else {
+            return Ok(None);
+        };
+        let Some(start) = hit.start else {
+            return Ok(None);
+        };
+        let visible = input.display_segments()[0];
+        if visible.get(start..start + hit.paragraph.text.len()) != Some(hit.paragraph.text.as_str())
+        {
+            return Ok(None);
+        }
+        let display_head = input.text_offset_to_display_offset(input.selection().head);
+        let Some(local_head) = display_head.checked_sub(start) else {
+            return Ok(None);
+        };
+        let Some((local_target, kept_x)) =
+            hit.paragraph
+                .vertical_caret(local_head, delta_lines, preferred_x)
+        else {
+            return Ok(None);
+        };
+        let Some(next_head) = input.display_offset_to_text_offset(start + local_target) else {
+            return Ok(None);
+        };
+        let selection = if extend {
+            crate::text::TextSelection {
+                anchor: input.selection().anchor,
+                head: next_head,
+            }
+        } else {
+            crate::text::TextSelection::caret(next_head)
+        };
+        input.select(selection)?;
+        Ok(Some(kept_x))
     }
 
     pub(crate) fn frame_listeners(&self) -> &[NodeId] {
@@ -650,7 +715,7 @@ impl HitGeometry {
                 && let Some(input) = instance.bodies[&owner]
                     .handlers
                     .as_deref()
-                    .and_then(|h| h.text_input)
+                    .and_then(|h| h.text_input.as_ref())
                 && let Ok(body) = instance.scene.body::<StyledBody<Text>>(id)
                 && body
                     .content

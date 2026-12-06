@@ -2,7 +2,7 @@
 use anyhow::Result;
 use solor::{
     Ui, component, div,
-    keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers},
+    keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, with_command_modifier},
 };
 
 #[derive(PartialEq)]
@@ -202,5 +202,56 @@ fn one_handler_resolves_the_same_shortcut_across_nested_and_sibling_regions() ->
         assert!(ui.dispatch_key(view, &home)?);
         assert_eq!(*ui.context().read(selected)?, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn secondary_modifier_adapts_at_runtime_and_ignores_opposite_modifier() -> Result<()> {
+    let mut ui = Ui::new();
+    let count = ui.context().signal(0u8);
+    let view = ui.mount(component(|_| {
+        div()
+            .focusable()
+            .on_action(move |_: &Save, cx| cx.update_in_place(count, |n| *n += 1))
+    }))?;
+    // Bind BEFORE runtime host modifier changes (e.g. solor-web mounting later).
+    let shortcut = Key::Z.with(Modifier::Secondary);
+    ui.bind_keys([KeyBinding::new(shortcut.clone(), Save)]);
+    ui.focus_next(view)?;
+
+    let ctrl_z = KeyEvent {
+        key: 'Z'.into(),
+        modifiers: Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        state: KeyState::Down,
+        repeat: false,
+    };
+    let meta_z = KeyEvent {
+        key: 'Z'.into(),
+        modifiers: Modifiers {
+            meta: true,
+            ..Default::default()
+        },
+        state: KeyState::Down,
+        repeat: false,
+    };
+
+    with_command_modifier(false, || -> Result<()> {
+        assert_eq!(shortcut.to_string(), "Ctrl+Z");
+        assert!(!ui.dispatch_key(view, &meta_z)?);
+        assert!(ui.dispatch_key(view, &ctrl_z)?);
+        assert_eq!(*ui.context().read(count)?, 1);
+        Ok(())
+    })?;
+
+    with_command_modifier(true, || -> Result<()> {
+        assert_eq!(shortcut.to_string(), "Cmd+Z");
+        assert!(!ui.dispatch_key(view, &ctrl_z)?);
+        assert!(ui.dispatch_key(view, &meta_z)?);
+        assert_eq!(*ui.context().read(count)?, 2);
+        Ok(())
+    })?;
     Ok(())
 }

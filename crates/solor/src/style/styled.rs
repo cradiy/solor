@@ -50,6 +50,12 @@ macro_rules! affects_layout {
     (attributes_mut.selection_color) => {
         false
     };
+    (attributes_mut.caret_color) => {
+        false
+    };
+    (attributes_mut.caret_width) => {
+        false
+    };
     (attributes_mut.text_background) => {
         false
     };
@@ -293,6 +299,7 @@ pub trait Styled: Sized {
     property_setters! { attributes_mut;
         font_features => font_features: Rc<[FontFeature]>, font_family => font_family: FontFamily, font_fallbacks => font_fallbacks: Rc<[FontFamily]>,
         selection_color => selection_color: crate::Rgba,
+        caret_color => caret_color: crate::Rgba, caret_width => caret_width: AbsoluteLength,
         letter_spacing => letter_spacing: AbsoluteLength, text_bg => text_background: crate::Ink,
         underline_color => underline_color: crate::Ink, strikethrough_color => strikethrough_color: crate::Ink,
         underline_thickness => underline_thickness: AbsoluteLength, strikethrough_thickness => strikethrough_thickness: AbsoluteLength

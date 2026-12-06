@@ -503,6 +503,15 @@ fn advance(offset: Origin, limit: Size, delta: ScrollDelta) -> (Origin, ScrollDe
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CaretScrollKey {
+    node: NodeId,
+    text_revision: std::num::NonZeroU64,
+    label_position: crate::text::InputLabelPosition,
+    display_selection: Option<crate::text::TextSelection>,
+    preedit_len: usize,
+}
+
 impl Instance {
     pub(crate) fn has_scrollable_ancestor(&self, mut node: NodeId) -> bool {
         while let Ok(Some(parent)) = self.scene.parent(node) {
@@ -589,6 +598,123 @@ impl Instance {
             max_offset: body.scroll_axes.limit(geometry),
             viewport: body.scroll_axes.viewport(geometry.metrics.size),
         })
+    }
+
+    pub(crate) fn reveal_focused_caret(&mut self, state: &mut Runtime<()>) -> Result<()> {
+        if self.scene.is_pending() {
+            return Ok(());
+        }
+        let Some(owner) = self.effective_focus() else {
+            self.focused_caret_scroll = None;
+            return Ok(());
+        };
+        let Some(source) = self
+            .bodies
+            .get(&owner)
+            .and_then(|b| b.handlers.as_deref())
+            .and_then(|h| h.text_input.as_ref())
+            .map(|b| b.state)
+        else {
+            self.focused_caret_scroll = None;
+            return Ok(());
+        };
+        let Ok(input) = state.read(source) else {
+            self.focused_caret_scroll = None;
+            return Ok(());
+        };
+        let key = CaretScrollKey {
+            node: owner,
+            text_revision: input.text_revision(),
+            label_position: input.label_position(),
+            display_selection: input.display_selection(),
+            preedit_len: input.preedit().map_or(0, |p| p.text.len()),
+        };
+        if self.focused_caret_scroll == Some(key) {
+            return Ok(());
+        }
+        let label_position = input.label_position();
+        let head = input
+            .display_selection()
+            .map_or(label_position.reveal, |s| s.head);
+        let Some(offset) = head.checked_sub(label_position.start) else {
+            self.focused_caret_scroll = Some(key);
+            return Ok(());
+        };
+
+        let mut stack = vec![owner];
+        let mut target_label = None;
+        while let Some(id) = stack.pop() {
+            if let Ok(body) = self.scene.body::<crate::StyledBody<crate::text::Text>>(id)
+                && body
+                    .content
+                    .input
+                    .as_ref()
+                    .is_some_and(|i| i.source == source)
+            {
+                target_label = Some(id);
+                break;
+            }
+            for child in self.scene.children(id)? {
+                stack.push(child);
+            }
+        }
+        let Some(label) = target_label else {
+            return Ok(());
+        };
+        let Some(label_geom) = self.scene.geometry(label) else {
+            return Ok(());
+        };
+        let (content_origin, caret_x, line_top, line_height) = {
+            let body = self
+                .scene
+                .body::<crate::StyledBody<crate::text::Text>>(label)?;
+            let content_size = body.content_size(label_geom.metrics.size);
+            let content_origin = body.origin();
+            let paragraph = body
+                .content
+                .resolve(crate::layout::Query::Exact(content_size.width))?;
+            let Some((caret_x, line)) = paragraph.caret_position(offset) else {
+                self.focused_caret_scroll = Some(key);
+                return Ok(());
+            };
+            let h_scroll = body
+                .content
+                .scroll_for_caret(&paragraph, content_size.width, label_position)
+                .map_or(px(0.0), |s| s.offset);
+            (
+                content_origin,
+                px(caret_x) - h_scroll,
+                px(line.top),
+                px(line.height).max(px(1.0)),
+            )
+        };
+        let mut rel_origin = Origin {
+            x: content_origin.x + caret_x,
+            y: content_origin.y + line_top,
+        };
+        let target_size = Size {
+            width: px(2.0),
+            height: line_height,
+        };
+        let mut current = label;
+        while let Some(parent) = self.scene.parent(current)? {
+            let Some(current_geom) = self.scene.geometry(current) else {
+                break;
+            };
+            rel_origin.x += current_geom.origin.x;
+            rel_origin.y += current_geom.origin.y;
+            if let Some(metrics) = self.scroll_metrics(parent)
+                && metrics.max_offset != Size::default()
+            {
+                let next = ScrollRequest::reveal(rel_origin, target_size).resolve(metrics);
+                self.apply_scroll_offset(parent, metrics.offset, next)?;
+                rel_origin.x = rel_origin.x - next.x;
+                rel_origin.y = rel_origin.y - next.y;
+            }
+            current = parent;
+        }
+        self.focused_caret_scroll = Some(key);
+        Ok(())
     }
 
     pub(crate) fn update_tracked_scroll(&mut self, state: &mut Runtime<()>) -> Result<()> {

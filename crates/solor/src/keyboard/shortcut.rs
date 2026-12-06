@@ -1,6 +1,60 @@
 use super::{KeyEvent, Modifiers, NamedKey};
 use crate::SharedString;
-use std::fmt;
+use std::{
+    cell::Cell,
+    fmt,
+    sync::atomic::{AtomicU8, Ordering},
+};
+
+const MODE_UNSET: u8 = 0;
+const MODE_CONTROL: u8 = 1;
+const MODE_COMMAND: u8 = 2;
+
+static COMMAND_MODIFIER_OVERRIDE: AtomicU8 = AtomicU8::new(MODE_UNSET);
+
+thread_local! {
+    static THREAD_COMMAND_OVERRIDE: Cell<u8> = const { Cell::new(MODE_UNSET) };
+}
+
+/// Returns whether the host platform uses Command (`meta`) rather than Control for primary editing shortcuts.
+///
+/// Defaults to `true` on native `macos` targets and `false` elsewhere unless overridden at runtime
+/// by a platform adapter (such as `solor-web` inspecting the browser host OS).
+pub fn uses_command_modifier() -> bool {
+    let thread = THREAD_COMMAND_OVERRIDE.with(Cell::get);
+    let mode = if thread != MODE_UNSET {
+        thread
+    } else {
+        COMMAND_MODIFIER_OVERRIDE.load(Ordering::Relaxed)
+    };
+    match mode {
+        MODE_COMMAND => true,
+        MODE_CONTROL => false,
+        _ => cfg!(target_os = "macos"),
+    }
+}
+
+/// Configures the process-wide host editing modifier policy (`true` = Command/Meta, `false` = Control).
+pub fn set_uses_command_modifier(enabled: bool) {
+    COMMAND_MODIFIER_OVERRIDE.store(
+        if enabled { MODE_COMMAND } else { MODE_CONTROL },
+        Ordering::Relaxed,
+    );
+}
+
+/// Runs `f` with the current thread's editing modifier policy temporarily set to `enabled`.
+pub fn with_command_modifier<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(u8);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            THREAD_COMMAND_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let next = if enabled { MODE_COMMAND } else { MODE_CONTROL };
+    let previous = THREAD_COMMAND_OVERRIDE.with(|cell| cell.replace(next));
+    let _guard = Guard(previous);
+    f()
+}
 
 /// A logical key resolved by the active keyboard layout.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +141,8 @@ pub enum Modifier {
     Shift,
     /// Command, Super or the Windows key.
     Meta,
+    /// Host primary editing shortcut modifier (`Cmd`/`Meta` on Apple hosts, `Ctrl` elsewhere).
+    Secondary,
 }
 
 /// A logical key and the exact set of modifiers required to match it.
@@ -94,15 +150,22 @@ pub enum Modifier {
 pub struct Shortcut {
     key: Key,
     modifiers: Modifiers,
+    secondary: bool,
 }
 
 impl fmt::Display for Shortcut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let modifiers = self.resolved_modifiers();
+        let meta_label = if uses_command_modifier() {
+            "Cmd+"
+        } else {
+            "Meta+"
+        };
         for (active, prefix) in [
-            (self.modifiers.control, "Ctrl+"),
-            (self.modifiers.alt, "Alt+"),
-            (self.modifiers.shift, "Shift+"),
-            (self.modifiers.meta, "Meta+"),
+            (modifiers.control, "Ctrl+"),
+            (modifiers.alt, "Alt+"),
+            (modifiers.shift, "Shift+"),
+            (modifiers.meta, meta_label),
         ] {
             if active {
                 f.write_str(prefix)?;
@@ -122,6 +185,7 @@ impl From<Key> for Shortcut {
         Self {
             key: key.shortcut_key(),
             modifiers: Modifiers::default(),
+            secondary: false,
         }
     }
 }
@@ -134,14 +198,49 @@ impl Shortcut {
             Modifier::Alt => self.modifiers.alt = true,
             Modifier::Shift => self.modifiers.shift = true,
             Modifier::Meta => self.modifiers.meta = true,
+            Modifier::Secondary => self.secondary = true,
         }
         self
+    }
+
+    /// Returns physical modifiers with [`Modifier::Secondary`] resolved against [`uses_command_modifier`].
+    pub fn resolved_modifiers(&self) -> Modifiers {
+        let mut modifiers = self.modifiers;
+        if self.secondary {
+            if uses_command_modifier() {
+                modifiers.meta = true;
+            } else {
+                modifiers.control = true;
+            }
+        }
+        modifiers
     }
 
     pub(super) fn from_event(event: &KeyEvent) -> Self {
         Self {
             key: event.key.shortcut_key(),
             modifiers: event.modifiers,
+            secondary: false,
         }
+    }
+
+    pub(super) fn from_event_secondary(event: &KeyEvent) -> Option<Self> {
+        let mut modifiers = event.modifiers;
+        if uses_command_modifier() {
+            if !modifiers.meta {
+                return None;
+            }
+            modifiers.meta = false;
+        } else {
+            if !modifiers.control {
+                return None;
+            }
+            modifiers.control = false;
+        }
+        Some(Self {
+            key: event.key.shortcut_key(),
+            modifiers,
+            secondary: true,
+        })
     }
 }

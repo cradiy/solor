@@ -2,6 +2,18 @@ use super::{Preedit, TextInputState};
 use crate::{Context, Instance, Signal, Ui, ViewId, pointer::Handlers, state::Runtime};
 use anyhow::Result;
 
+/// Entry semantics exposed to platform input methods.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TextInputMode {
+    /// A single line, with an action key instead of a line break.
+    #[default]
+    SingleLine,
+    /// Multiple lines, allowing line breaks on Enter.
+    Multiline,
+    /// A secret password field that withholds surrounding text and defaults IME off.
+    Password,
+}
+
 /// A keyboard layout hint for the platform's input method.
 ///
 /// Solor accepts the same edits for every purpose. The system keyboard decides
@@ -50,11 +62,12 @@ pub(crate) struct TextInputActionHandler {
     pub(crate) callback: TextInputActionCallback,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct TextInputBinding {
     pub(crate) state: Signal<TextInputState>,
     pub(crate) purpose: TextInputPurpose,
-    pub(crate) multiline: bool,
+    pub(crate) mode: TextInputMode,
+    pub(crate) ime_enabled: crate::style::Property<bool>,
 }
 
 /// Text edits delivered by the host to a view's focused input.
@@ -80,12 +93,12 @@ impl Instance {
             .get(&self.effective_focus()?)?
             .handlers
             .as_deref()?;
-        handlers.text_input?;
+        handlers.text_input.as_ref()?;
         Some(handlers)
     }
 
-    pub(crate) fn text_input_binding(&self) -> Option<TextInputBinding> {
-        self.focused_text_input_handlers()?.text_input
+    pub(crate) fn text_input_binding(&self) -> Option<&TextInputBinding> {
+        self.focused_text_input_handlers()?.text_input.as_ref()
     }
 
     pub(crate) fn text_input_action(&self) -> Option<TextInputAction> {
@@ -150,7 +163,24 @@ impl Ui {
         Ok(self
             .instance(view)?
             .text_input_binding()
-            .is_some_and(|input| input.multiline))
+            .is_some_and(|input| input.mode == TextInputMode::Multiline))
+    }
+
+    /// Returns the focused editor's entry mode, if the view has a focused text field.
+    pub fn text_input_mode(&self, view: ViewId) -> Result<Option<TextInputMode>> {
+        Ok(self
+            .instance(view)?
+            .text_input_binding()
+            .map(|input| input.mode))
+    }
+
+    /// Returns whether the focused editor currently allows input-method composition.
+    pub fn text_input_ime_enabled(&self, view: ViewId) -> Result<bool> {
+        let Some(binding) = self.instance(view)?.text_input_binding() else {
+            return Ok(false);
+        };
+        let state = self.state.try_borrow()?;
+        binding.ime_enabled.read(&state)
     }
 
     /// Returns the software keyboard action of the matching focus session.
@@ -174,15 +204,24 @@ impl Ui {
     /// Applies an edit to the focused input. Returns false when the view has no input target.
     pub fn dispatch_text_input(&mut self, view: ViewId, event: TextInputEvent) -> Result<bool> {
         let (instance, state) = self.instance_and_state(view)?;
-        let Some(input) = instance.text_input_signal() else {
+        let Some(binding) = instance.text_input_binding() else {
             return Ok(false);
         };
+        let input = binding.state;
+        let mode = binding.mode;
+        let ime_enabled = binding.ime_enabled.read(state)?;
         match event {
             TextInputEvent::DeleteSurrounding { before, after } => {
+                if mode == TextInputMode::Password || !ime_enabled {
+                    return Ok(false);
+                }
                 state.update_in_place(input, |s| s.delete_surrounding(before, after))??
             }
             TextInputEvent::Commit(text) => state.update_in_place(input, |s| s.commit(&text))?,
             TextInputEvent::Preedit(preedit) => {
+                if !preedit.text.is_empty() && !ime_enabled {
+                    return Ok(false);
+                }
                 if let Some(selection) = preedit.selection {
                     selection.validate(&preedit.text)?;
                 }

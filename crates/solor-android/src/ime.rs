@@ -13,7 +13,7 @@ use solor::{
     layout::{Origin, Size},
     platform::WindowHandler,
     pointer::ScrollDelta,
-    text::{TextInputAction, TextInputPurpose, TextInputState},
+    text::{TextInputAction, TextInputMode, TextInputPurpose, TextInputState},
 };
 use std::{ffi::c_void, num::NonZeroU64, ptr};
 
@@ -139,19 +139,25 @@ extern "system" fn editor_info(
             let action = ui
                 .text_input_action(token as u64)
                 .map_or(0, editor_action_code);
-            let (purpose, decimal, signed) = match ui.text_input_purpose() {
-                TextInputPurpose::Text => (0, false, false),
-                TextInputPurpose::Email => (1, false, false),
-                TextInputPurpose::Url => (2, false, false),
-                TextInputPurpose::Phone => (3, false, false),
-                TextInputPurpose::Number { decimal, signed } => (4, decimal, signed),
+            let mode = ui.text_input_mode();
+            let (purpose, decimal, signed) = if mode == TextInputMode::Password {
+                (5, false, false)
+            } else {
+                match ui.text_input_purpose() {
+                    TextInputPurpose::Text => (0, false, false),
+                    TextInputPurpose::Email => (1, false, false),
+                    TextInputPurpose::Url => (2, false, false),
+                    TextInputPurpose::Phone => (3, false, false),
+                    TextInputPurpose::Number { decimal, signed } => (4, decimal, signed),
+                }
             };
-            let multiline = ui.text_input_multiline();
+            let multiline = mode == TextInputMode::Multiline;
             let Some(state) = ui.text_input_state(token as u64)? else {
                 return Ok(JObject::null());
             };
+            let allow_text = include_text != JNI_FALSE && mode != TextInputMode::Password;
             let ([anchor, head], surrounding) =
-                ime_edit::Editor::new(state).initial_context(include_text != JNI_FALSE);
+                ime_edit::Editor::new(state).initial_context(allow_text);
             let (text, offset) = if let Some((text, offset)) = surrounding {
                 (
                     JObject::from(env.new_string(text)?),

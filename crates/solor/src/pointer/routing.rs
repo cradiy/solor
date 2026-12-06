@@ -641,7 +641,7 @@ impl Ui {
             let Some((handlers, mut cx)) = delivery.handlers(focus) else {
                 return Ok(false);
             };
-            let Some(input) = handlers.text_input else {
+            let Some(input) = handlers.text_input.as_ref() else {
                 return Ok(false);
             };
             let Some(handler) = handlers

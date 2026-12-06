@@ -4,16 +4,16 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
-    ReadContext, Render, Rgba, SharedString, Signal, Styled, SvgSource, Transition,
-    TransitionProperty, div,
+    ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
     layout::Size,
     percent, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, BoxShadow, Cursor, Property, Transform},
-    svg, text,
+    text,
 };
 
 use crate::{
+    icon::{IconContext, IconSource},
     style::{
         BorderMotion, ComputedStyle, MaterialMode, Part, Resolved, ResolvedGradient, State,
         StateSelector, StylePatch, WidgetStyled,
@@ -493,7 +493,8 @@ pub struct Button {
     theme: Option<ThemeRuntime>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
-    icon: Option<SvgSource>,
+    icon: Option<IconSource>,
+    suffix_icon: Option<IconSource>,
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
 }
@@ -518,6 +519,7 @@ impl Button {
             style: StylePatch::default(),
             dynamic_style: None,
             icon: None,
+            suffix_icon: None,
             leading: None,
             trailing: None,
         }
@@ -630,9 +632,20 @@ impl Button {
         Ok(())
     }
 
-    /// Places a monochrome vector icon styled by [`ButtonPart::Icon`].
-    pub fn icon(mut self, source: impl Into<SvgSource>) -> Self {
-        self.icon = Some(source.into());
+    /// Places a configurable icon before the label, styled by [`ButtonPart::Icon`].
+    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// Places a configurable prefix icon before the label (alias for [`Self::icon`]).
+    pub fn prefix_icon(self, icon: impl Into<IconSource>) -> Self {
+        self.icon(icon)
+    }
+
+    /// Places a configurable suffix icon after the label, styled by [`ButtonPart::Icon`].
+    pub fn suffix_icon(mut self, icon: impl Into<IconSource>) -> Self {
+        self.suffix_icon = Some(icon.into());
         self
     }
 
@@ -746,6 +759,16 @@ impl Render for Button {
 
         let a11y_label = self.accessible_label.unwrap_or_else(|| self.label.clone());
 
+        let icon_cx = (self.icon.is_some() || self.suffix_icon.is_some()).then(|| {
+            let icon_fg = cx
+                .derived(move |r| Ok(r.read(visual)?.icon_fg))
+                .expect("button icon_fg");
+            IconContext {
+                size: Property::from_signal(visual, |v| v.icon_size),
+                color: icon_fg,
+            }
+        });
+
         let mut content = div()
             .flex()
             .flex_row()
@@ -758,13 +781,8 @@ impl Render for Button {
             content = content.child(leading);
         }
 
-        if let Some(source) = self.icon {
-            let icon_node = svg(source)
-                .flex_shrink(0.0)
-                .w(Property::from_signal(visual, |v| v.icon_size))
-                .h(Property::from_signal(visual, |v| v.icon_size))
-                .text_color(Property::from_signal(visual, |v| v.icon_fg));
-            content = content.child(icon_node);
+        if let (Some(icon), Some(icon_cx)) = (self.icon, icon_cx.as_ref()) {
+            content = content.child(icon.render(icon_cx, cx));
         }
 
         let label_text = text(self.label)
@@ -773,6 +791,10 @@ impl Render for Button {
             .text_size(Property::from_signal(visual, |v| v.label_font_size))
             .font_weight(Property::from_signal(visual, |v| v.label_font_weight));
         content = content.child(label_text);
+
+        if let (Some(suffix), Some(icon_cx)) = (self.suffix_icon, icon_cx.as_ref()) {
+            content = content.child(suffix.render(icon_cx, cx));
+        }
 
         if let Some(trailing) = self.trailing {
             content = content.child(trailing);

@@ -238,6 +238,19 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
             .expect("mounted window view")
     }
 
+    fn text_input_mode(&self) -> crate::text::TextInputMode {
+        self.ui
+            .text_input_mode(self.view)
+            .expect("mounted window view")
+            .unwrap_or_default()
+    }
+
+    fn text_input_ime_enabled(&self) -> bool {
+        self.ui
+            .text_input_ime_enabled(self.view)
+            .expect("mounted window view")
+    }
+
     fn poll_tasks(&mut self, waker: &std::task::Waker) -> Result<()> {
         self.ui.poll_tasks(waker)
     }
@@ -248,6 +261,11 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
     }
 
     fn surrounding_text(&mut self, max_bytes: usize) -> Option<crate::text::SurroundingText<'_>> {
+        if self.text_input_mode() == crate::text::TextInputMode::Password
+            || !self.text_input_ime_enabled()
+        {
+            return None;
+        }
         self.ui
             .focused_text_input(self.view)
             .expect("mounted window view")?

@@ -1,0 +1,1119 @@
+//! Integration tests for [`TextInput`] and [`TextArea`], password masking, undo/redo, clipboard, and drag resizing.
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use anyhow::Result;
+use solor::{
+    Draw, Fill, IntoElement, NodeId, Styled, Ui, ViewId,
+    clipboard::{ClipboardRead, PlatformClipboard},
+    component, div,
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, with_command_modifier},
+    layout::{Origin, Size},
+    pointer::{PointerButton::Primary, PointerId, PointerInput, PointerKind, PointerSample},
+    px, rgb, rgba,
+    semantics::{Role, SemanticAction},
+    text::{Preedit, TextInputEvent, TextInputMode, TextInputState, TextSelection},
+};
+use solor_widgets::{
+    ControlSize, IconSource, InputPart, TextArea, TextAreaResize, TextInput, ThemeRuntime,
+    ThemeScope, ThemeStore, WidgetIcons, WidgetStyled, default_theme, provide_icons, provide_theme,
+};
+
+const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
+
+#[derive(Default)]
+struct FakeClipboard(RefCell<String>);
+
+impl PlatformClipboard for FakeClipboard {
+    fn write_text(&self, text: String) -> Result<()> {
+        *self.0.borrow_mut() = text;
+        Ok(())
+    }
+
+    fn read_text(&self, _: Option<usize>) -> Result<ClipboardRead> {
+        let value = self.0.borrow().clone();
+        Ok(Box::pin(std::future::ready(Ok(Some(value)))))
+    }
+}
+
+fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(width),
+            height: px(height),
+        },
+    )?;
+    let frame = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(frame)
+}
+
+fn key_down(key: Key) -> KeyEvent {
+    KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key,
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn shortcut(ch: char, shift: bool) -> KeyEvent {
+    let mut modifiers = Modifiers::secondary_key();
+    modifiers.shift = shift;
+    KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key: Key::Character(ch),
+        modifiers,
+    }
+}
+
+fn pointer_sample(x: f32, y: f32) -> PointerSample {
+    PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    }
+}
+
+fn setup_runtime(cx: &mut solor::Context<'_>) -> ThemeRuntime {
+    let store = ThemeStore::new(default_theme(), "light").expect("theme");
+    ThemeRuntime::new(cx, store, "neutral").expect("runtime")
+}
+
+fn find_nodes(ui: &Ui, view: ViewId, role: Role) -> Result<Vec<(NodeId, String)>> {
+    let tree = ui.semantic_tree(view)?;
+    let mut out = Vec::new();
+    let mut stack = vec![ui.root(view)?];
+    while let Some(node) = stack.pop() {
+        if let Some(sem) = tree.get(node)
+            && sem.role == role
+        {
+            out.push((node, sem.label.as_deref().unwrap_or("").to_owned()));
+        }
+        let children: Vec<NodeId> = ui.children(view, node)?.collect();
+        stack.extend(children.into_iter().rev());
+    }
+    Ok(out)
+}
+
+#[test]
+fn text_input_typing_max_length_submit_and_clear_button() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let state = ui.context().signal(TextInputState::new(""));
+    let changes = ui.context().signal(Vec::<String>::new());
+    let submitted = ui.context().signal(Vec::<String>::new());
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().p(px(16.0)).child(
+                TextInput::new(state)
+                    .w(px(260.0))
+                    .max_length(5)
+                    .clearable(true)
+                    .placeholder("Type here")
+                    .transition_duration(Duration::ZERO)
+                    .on_change(move |val, cx| {
+                        let next = val.to_owned();
+                        cx.update_in_place(changes, |log| log.push(next))
+                    })
+                    .on_submit(move |val, cx| {
+                        let next = val.to_owned();
+                        cx.update_in_place(submitted, |log| log.push(next))
+                    }),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 120.0)?;
+    let input_node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 400.0, 120.0)?;
+
+    for ch in "hello world".chars() {
+        ui.dispatch_key(view, &key_down(Key::Character(ch)))?;
+    }
+    assert_eq!(ui.context().read(state)?.text(), "hello");
+    assert_eq!(
+        ui.context().read(changes)?.last().map(String::as_str),
+        Some("hello")
+    );
+
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Enter)))?;
+    assert_eq!(ui.context().read(submitted)?.as_slice(), ["hello"]);
+
+    accept(&mut ui, view, 400.0, 120.0)?;
+    let buttons = find_nodes(&ui, view, Role::Button)?;
+    let (clear_node, _) = buttons
+        .into_iter()
+        .find(|(_, label)| label == "Clear input")
+        .expect("clear button should mount when non-empty");
+    assert!(ui.dispatch_semantic_action(view, clear_node, SemanticAction::Click)?);
+    assert_eq!(ui.context().read(state)?.text(), "");
+    assert_eq!(
+        ui.context().read(changes)?.last().map(String::as_str),
+        Some("")
+    );
+    Ok(())
+}
+
+#[test]
+fn text_input_undo_redo_and_clipboard_strip_newlines_on_paste() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let clipboard = Rc::new(FakeClipboard(RefCell::new(" pasted\nline ".into())));
+    ui.set_clipboard(clipboard.clone());
+    let state = ui.context().signal(TextInputState::new(""));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .child(TextInput::new(state).transition_duration(Duration::ZERO)),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 120.0)?;
+    let input_node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 400.0, 120.0)?;
+
+    for ch in "abc".chars() {
+        ui.dispatch_key(view, &key_down(Key::Character(ch)))?;
+    }
+    assert_eq!(ui.context().read(state)?.text(), "abc");
+
+    // Coalesced insert undoes back to "" in one step, then redoes to "abc".
+    ui.dispatch_key(view, &shortcut('z', false))?;
+    assert_eq!(ui.context().read(state)?.text(), "");
+    ui.dispatch_key(view, &shortcut('z', true))?;
+    assert_eq!(ui.context().read(state)?.text(), "abc");
+
+    // Select all and copy.
+    ui.dispatch_key(view, &shortcut('a', false))?;
+    ui.dispatch_key(view, &shortcut('c', false))?;
+    assert_eq!(clipboard.0.borrow().as_str(), "abc");
+
+    // Cut moves selection to clipboard and empties input; undo restores it.
+    ui.dispatch_key(view, &shortcut('x', false))?;
+    assert_eq!(ui.context().read(state)?.text(), "");
+    assert_eq!(clipboard.0.borrow().as_str(), "abc");
+    ui.dispatch_key(view, &shortcut('z', false))?;
+    assert_eq!(ui.context().read(state)?.text(), "abc");
+
+    // Paste multiline clipboard content strips '\n'/'\r' in single-line TextInput.
+    *clipboard.0.borrow_mut() = "line1\r\nline2".into();
+    ui.dispatch_key(view, &shortcut('a', false))?;
+    ui.dispatch_key(view, &shortcut('v', false))?;
+    assert_eq!(ui.context().read(state)?.text(), "line1line2");
+    Ok(())
+}
+
+#[test]
+fn password_input_masks_text_blocks_copy_while_masked_and_keeps_toggle_accessible() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let clipboard = Rc::new(FakeClipboard(RefCell::new("initial".into())));
+    ui.set_clipboard(clipboard.clone());
+    let state = ui.context().signal(TextInputState::new("secret"));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().p(px(16.0)).child(
+                TextInput::password(state)
+                    .w(px(260.0))
+                    .accessible_label("Account password")
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 120.0)?;
+    let input_node = find_nodes(&ui, view, Role::PasswordInput)?[0].0;
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 400.0, 120.0)?;
+
+    let frame = ui.record_frame(view)?;
+    let visible_text = frame.draws().iter().find_map(|draw| match draw {
+        Draw::Text { paragraph, .. } => Some(paragraph.text.clone()),
+        _ => None,
+    });
+    assert_eq!(visible_text.as_deref(), Some("••••••"));
+
+    // Select all and attempt copy/cut while masked -> clipboard must stay untouched!
+    ui.dispatch_key(view, &shortcut('a', false))?;
+    ui.dispatch_key(view, &shortcut('c', false))?;
+    ui.dispatch_key(view, &shortcut('x', false))?;
+    assert_eq!(clipboard.0.borrow().as_str(), "initial");
+    assert_eq!(ui.context().read(state)?.text(), "secret");
+
+    // Toggle button must be a sibling of PasswordInput with an unredacted semantic label.
+    let buttons = find_nodes(&ui, view, Role::Button)?;
+    let (toggle_node, _) = buttons
+        .into_iter()
+        .find(|(_, label)| label == "Show password")
+        .expect("password toggle button label must not be redacted");
+
+    assert!(ui.dispatch_semantic_action(view, toggle_node, SemanticAction::Click)?);
+    accept(&mut ui, view, 400.0, 120.0)?;
+
+    let frame = ui.record_frame(view)?;
+    let revealed_text = frame.draws().iter().find_map(|draw| match draw {
+        Draw::Text { paragraph, .. } => Some(paragraph.text.clone()),
+        _ => None,
+    });
+    assert_eq!(revealed_text.as_deref(), Some("secret"));
+    assert!(
+        find_nodes(&ui, view, Role::Button)?
+            .iter()
+            .any(|(_, label)| label == "Hide password")
+    );
+
+    // Once unmasked, copy works cleanly.
+    ui.dispatch_key(view, &shortcut('a', false))?;
+    ui.dispatch_key(view, &shortcut('c', false))?;
+    assert_eq!(clipboard.0.borrow().as_str(), "secret");
+    Ok(())
+}
+
+#[test]
+fn disabled_and_read_only_block_edits_while_read_only_allows_copy() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let clipboard = Rc::new(FakeClipboard(RefCell::new("clip".into())));
+    ui.set_clipboard(clipboard.clone());
+    let ro_state = ui.context().signal(TextInputState::new("fixed"));
+    let dis_state = ui.context().signal(TextInputState::new("locked"));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .gap(px(12.0))
+                .child(
+                    TextInput::new(ro_state)
+                        .read_only(true)
+                        .clearable(true)
+                        .transition_duration(Duration::ZERO),
+                )
+                .child(
+                    TextInput::new(dis_state)
+                        .disabled(true)
+                        .clearable(true)
+                        .transition_duration(Duration::ZERO),
+                ),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 180.0)?;
+
+    // Read-only does not show clear button, blocks edits/paste/cut, but allows copy.
+    assert!(
+        !find_nodes(&ui, view, Role::Button)?
+            .iter()
+            .any(|(_, label)| label == "Clear input")
+    );
+    let inputs = find_nodes(&ui, view, Role::TextInput)?;
+    let ro_node = inputs[0].0;
+    let dis_node = inputs[1].0;
+    ui.focus(view, ro_node)?;
+    accept(&mut ui, view, 400.0, 180.0)?;
+    ui.dispatch_key(view, &key_down(Key::Character('z')))?;
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Backspace)))?;
+    ui.dispatch_key(view, &shortcut('v', false))?;
+    assert_eq!(ui.context().read(ro_state)?.text(), "fixed");
+
+    ui.dispatch_key(view, &shortcut('a', false))?;
+    ui.dispatch_key(view, &shortcut('c', false))?;
+    assert_eq!(clipboard.0.borrow().as_str(), "fixed");
+    ui.dispatch_key(view, &shortcut('x', false))?;
+    assert_eq!(ui.context().read(ro_state)?.text(), "fixed");
+
+    // Disabled ignores focus/typing.
+    let _ = ui.focus(view, dis_node);
+    accept(&mut ui, view, 400.0, 180.0)?;
+    ui.dispatch_key(view, &key_down(Key::Character('q')))?;
+    assert_eq!(ui.context().read(dis_state)?.text(), "locked");
+    Ok(())
+}
+
+#[test]
+fn textarea_multiline_enter_ctrl_enter_submit_and_vertical_navigation() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let state = ui.context().signal(TextInputState::new("123456\nab"));
+    let submitted = ui.context().signal(Vec::<String>::new());
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().p(px(16.0)).child(
+                TextArea::new(state)
+                    .w(px(280.0))
+                    .rows(4)
+                    .transition_duration(Duration::ZERO)
+                    .on_submit(move |val, cx| {
+                        let next = val.to_owned();
+                        cx.update_in_place(submitted, |log| log.push(next))
+                    }),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 220.0)?;
+    let textarea_node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+    ui.focus(view, textarea_node)?;
+    accept(&mut ui, view, 400.0, 220.0)?;
+
+    // Caret starts at end of "ab"; pressing Enter inserts ONE newline and typing "123456".
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Enter)))?;
+    for ch in "123456".chars() {
+        ui.dispatch_key(view, &key_down(Key::Character(ch)))?;
+    }
+    assert_eq!(ui.context().read(state)?.text(), "123456\nab\n123456");
+    accept(&mut ui, view, 400.0, 220.0)?;
+
+    // ArrowUp moves from end of bottom line ("123456") -> end of middle "ab" -> end of top "123456".
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::ArrowUp)))?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection::caret(9)
+    );
+    accept(&mut ui, view, 400.0, 220.0)?;
+
+    ui.dispatch_key(view, &key_down(Key::Named(NamedKey::ArrowUp)))?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection::caret(6)
+    );
+
+    // Secondary+Enter submits instead of inserting a newline.
+    let mut submit_enter = key_down(Key::Named(NamedKey::Enter));
+    submit_enter.modifiers = solor::keyboard::Modifiers::secondary_key();
+    ui.dispatch_key(view, &submit_enter)?;
+    assert_eq!(
+        ui.context().read(submitted)?.as_slice(),
+        ["123456\nab\n123456"]
+    );
+    assert_eq!(ui.context().read(state)?.text(), "123456\nab\n123456");
+    Ok(())
+}
+
+#[test]
+fn textarea_drag_resize_handle_clamps_axes_and_hides_when_disabled() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let state = ui.context().signal(TextInputState::new("Resizable notes"));
+
+    // Case 1: Both axes enabled with explicit limits 160x80 .. 340x200, starting at 240x? (rows=4).
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().child(
+                TextArea::new(state)
+                    .w(px(240.0))
+                    .rows(4)
+                    .resize(TextAreaResize::Both)
+                    .resize_limits(
+                        Size {
+                            width: px(160.0),
+                            height: px(80.0),
+                        },
+                        Size {
+                            width: px(340.0),
+                            height: px(200.0),
+                        },
+                    )
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 500.0, 300.0)?;
+
+    let before_frame = ui.record_frame(view)?;
+    let before_size = before_frame
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Fill { size, .. } if size.width > px(200.0) => Some(*size),
+            _ => None,
+        })
+        .expect("textarea background draw");
+
+    // Bottom-right handle sits inside (before_size.width - 2.. -18, before_size.height - 2.. -18).
+    let hx = before_size.width.get() - 8.0;
+    let hy = before_size.height.get() - 8.0;
+    ui.dispatch_pointer(view, PointerInput::Down(pointer_sample(hx, hy), Primary))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(pointer_sample(hx + 60.0, hy + 40.0)),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(pointer_sample(hx + 60.0, hy + 40.0), Primary),
+    )?;
+    accept(&mut ui, view, 500.0, 300.0)?;
+
+    let grown_size = ui
+        .record_frame(view)?
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Fill { size, .. } if size.width > px(200.0) => Some(*size),
+            _ => None,
+        })
+        .expect("textarea background after grow");
+    assert!((grown_size.width.get() - (before_size.width.get() + 60.0)).abs() < 1.0);
+    assert!((grown_size.height.get() - (before_size.height.get() + 40.0)).abs() < 1.0);
+
+    // Drag way past max and below min to verify clamping!
+    let hx2 = grown_size.width.get() - 8.0;
+    let hy2 = grown_size.height.get() - 8.0;
+    ui.dispatch_pointer(view, PointerInput::Down(pointer_sample(hx2, hy2), Primary))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(pointer_sample(hx2 + 500.0, hy2 + 500.0)),
+    )?;
+    accept(&mut ui, view, 600.0, 400.0)?;
+    let max_clamped = ui
+        .record_frame(view)?
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Fill { size, .. } if size.width > px(200.0) => Some(*size),
+            _ => None,
+        })
+        .expect("max clamped box");
+    assert!((max_clamped.width.get() - 340.0).abs() < 1.0);
+    assert!((max_clamped.height.get() - 200.0).abs() < 1.0);
+
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(pointer_sample(hx2 - 500.0, hy2 - 500.0)),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(pointer_sample(hx2 - 500.0, hy2 - 500.0), Primary),
+    )?;
+    accept(&mut ui, view, 600.0, 400.0)?;
+    let min_clamped = ui
+        .record_frame(view)?
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Fill { size, .. } if size.width > px(100.0) => Some(*size),
+            _ => None,
+        })
+        .expect("min clamped box");
+    assert!((min_clamped.width.get() - 160.0).abs() < 1.0);
+    assert!((min_clamped.height.get() - 80.0).abs() < 1.0);
+
+    // Case 2: TextAreaResize::Disabled omits resize handle completely.
+    let disabled_resize = ui.context().signal(TextInputState::new("fixed"));
+    let fixed_view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().child(
+                TextArea::new(disabled_resize)
+                    .w(px(220.0))
+                    .h(px(100.0))
+                    .resize(TextAreaResize::Disabled)
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+    accept(&mut ui, fixed_view, 400.0, 200.0)?;
+    ui.dispatch_pointer(
+        fixed_view,
+        PointerInput::Down(pointer_sample(212.0, 92.0), Primary),
+    )?;
+    ui.dispatch_pointer(fixed_view, PointerInput::Move(pointer_sample(280.0, 150.0)))?;
+    ui.dispatch_pointer(
+        fixed_view,
+        PointerInput::Up(pointer_sample(280.0, 150.0), Primary),
+    )?;
+    accept(&mut ui, fixed_view, 400.0, 200.0)?;
+    let fixed_size = ui
+        .record_frame(fixed_view)?
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Fill { size, .. } if size.width > px(100.0) => Some(*size),
+            _ => None,
+        })
+        .expect("fixed box");
+    assert!((fixed_size.width.get() - 220.0).abs() < 1.0);
+    assert!((fixed_size.height.get() - 100.0).abs() < 1.0);
+    Ok(())
+}
+
+#[test]
+fn input_variants_parts_size_and_theme_scope_resolve_colors_and_metrics() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let invalid_state = ui.context().signal(TextInputState::new("bad"));
+    let scoped_state = ui.context().signal(TextInputState::new("styled"));
+
+    let custom_caret = rgb(0xd97706);
+    let scope_border = rgb(0x059669);
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .gap(px(12.0))
+                .child(
+                    TextInput::new(invalid_state)
+                        .invalid(true)
+                        .size(ControlSize::Lg)
+                        .transition_duration(Duration::ZERO),
+                )
+                .child(
+                    TextInput::new(scoped_state)
+                        .scope(ThemeScope::new().color("edge", scope_border))
+                        .part(InputPart::Caret, |s| s.text_color(custom_caret).w(px(3.0)))
+                        .part(InputPart::Selection, |s| s.bg(rgba(0xf59e0b44)))
+                        .transition_duration(Duration::ZERO),
+                ),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 200.0)?;
+    let scoped_node = find_nodes(&ui, view, Role::TextInput)?[1].0;
+    ui.focus(view, scoped_node)?;
+    accept(&mut ui, view, 400.0, 200.0)?;
+
+    let frame = ui.record_frame(view)?;
+    let has_error_border = frame.draws().iter().any(|d| match d {
+        Draw::Border { paint, .. } => paint.fills.top == Some(Fill::Solid(rgb(0xb91c1c))),
+        _ => false,
+    });
+    assert!(has_error_border, "invalid input should render error border");
+
+    let has_scoped_caret = frame.draws().iter().any(|d| match d {
+        Draw::Fill { fill, size, .. } => {
+            *fill == Fill::Solid(custom_caret) && (size.width.get() - 3.0).abs() < 0.05
+        }
+        _ => false,
+    });
+    assert!(
+        has_scoped_caret,
+        "focused input should honor InputPart::Caret color and width"
+    );
+    Ok(())
+}
+
+#[test]
+fn password_and_read_only_inputs_control_ime_enablement() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let pw_state = ui.context().signal(TextInputState::new("pw"));
+    let opt_in_state = ui.context().signal(TextInputState::new("pw2"));
+    let area_ro = ui.context().signal(true);
+    let area_state = ui.context().signal(TextInputState::new("notes"));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .gap(px(12.0))
+                .child(TextInput::password(pw_state).transition_duration(Duration::ZERO))
+                .child(
+                    TextInput::password(opt_in_state)
+                        .password_ime(true)
+                        .transition_duration(Duration::ZERO),
+                )
+                .child(
+                    TextArea::new(area_state)
+                        .read_only(area_ro)
+                        .transition_duration(Duration::ZERO),
+                ),
+        )
+    }))?;
+    accept(&mut ui, view, 400.0, 260.0)?;
+
+    // Standard password field disables IME while masked, enables when revealed,
+    // and cancels active preedit when re-masked.
+    let pw_nodes = find_nodes(&ui, view, Role::PasswordInput)?;
+    let default_pw = pw_nodes[0].0;
+    let opt_in_pw = pw_nodes[1].0;
+    ui.focus(view, default_pw)?;
+    accept(&mut ui, view, 400.0, 260.0)?;
+    assert_eq!(ui.text_input_mode(view)?, Some(TextInputMode::Password));
+    assert!(!ui.text_input_ime_enabled(view)?);
+    assert!(!ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "pin".into(),
+            selection: None,
+        }),
+    )?);
+
+    let toggle_node = find_nodes(&ui, view, Role::Button)?
+        .into_iter()
+        .find(|(_, label)| label == "Show password")
+        .expect("toggle button")
+        .0;
+    assert!(ui.dispatch_semantic_action(view, toggle_node, SemanticAction::Click)?);
+    accept(&mut ui, view, 400.0, 260.0)?;
+    assert!(ui.text_input_ime_enabled(view)?);
+    assert!(ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "pin".into(),
+            selection: None,
+        }),
+    )?);
+    assert!(ui.context().read(pw_state)?.preedit().is_some());
+
+    let hide_node = find_nodes(&ui, view, Role::Button)?
+        .into_iter()
+        .find(|(_, label)| label == "Hide password")
+        .expect("hide toggle")
+        .0;
+    assert!(ui.dispatch_semantic_action(view, hide_node, SemanticAction::Click)?);
+    accept(&mut ui, view, 400.0, 260.0)?;
+    assert!(!ui.text_input_ime_enabled(view)?);
+    assert!(ui.context().read(pw_state)?.preedit().is_none());
+
+    // Opt-in `.password_ime(true)` allows IME even while masked.
+    ui.focus(view, opt_in_pw)?;
+    accept(&mut ui, view, 400.0, 260.0)?;
+    assert!(ui.text_input_ime_enabled(view)?);
+
+    // Read-only TextArea disables IME until read_only clears.
+    let area_node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+    ui.focus(view, area_node)?;
+    accept(&mut ui, view, 400.0, 260.0)?;
+    assert!(!ui.text_input_ime_enabled(view)?);
+    ui.context().set(area_ro, false)?;
+    accept(&mut ui, view, 400.0, 260.0)?;
+    assert!(ui.text_input_ime_enabled(view)?);
+    Ok(())
+}
+
+const TEST_ICON_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>"#;
+
+#[test]
+fn configurable_icons_provider_overrides_and_prefix_suffix_actions() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let outer_clear_color = rgb(0xe11d48);
+    let inner_search_color = rgb(0x0d9488);
+    let instance_eye_color = rgb(0xd97706);
+    let instance_hide_color = rgb(0x7c3aed);
+    let grip_color = rgb(0x2563eb);
+    let prefix_color = rgb(0x059669);
+    let suffix_color = rgb(0x9333ea);
+
+    let sentinel = |c| {
+        IconSource::custom(move |icon_cx, _| {
+            let size = icon_cx.size.clone();
+            div()
+                .w(size.clone())
+                .h(size)
+                .paint(move |paint_cx| {
+                    paint_cx.fill_rounded_rect(Origin::default(), paint_cx.size, px(2.0), c)
+                })
+                .into_element()
+        })
+    };
+
+    let prefix_clicks = ui.context().signal(0usize);
+    let suffix_clicks = ui.context().signal(0usize);
+    let area_suffix_clicks = ui.context().signal(0usize);
+    let disabled = ui.context().signal(false);
+
+    let search_state = ui.context().signal(TextInputState::new("query"));
+    let pw_state = ui.context().signal(TextInputState::new("secret"));
+    let area_state = ui.context().signal(TextInputState::new("notes"));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        let outer_icons = WidgetIcons::default()
+            .clear(sentinel(outer_clear_color))
+            .search(TEST_ICON_SVG)
+            .resize_handle(sentinel(grip_color));
+        let inner_icons = WidgetIcons::default().search(sentinel(inner_search_color));
+
+        provide_theme(
+            runtime,
+            provide_icons(
+                outer_icons,
+                div()
+                    .p(px(16.0))
+                    .gap(px(12.0))
+                    .child(provide_icons(
+                        inner_icons,
+                        TextInput::new(search_state)
+                            .search_icon()
+                            .clearable(true)
+                            .disabled(disabled)
+                            .prefix_action(sentinel(prefix_color), "Prefix action", move |cx| {
+                                cx.update_in_place(prefix_clicks, |n| *n += 1)?;
+                                Ok(())
+                            })
+                            .suffix_action(sentinel(suffix_color), "Suffix action", move |cx| {
+                                cx.update_in_place(suffix_clicks, |n| *n += 1)?;
+                                Ok(())
+                            })
+                            .transition_duration(Duration::ZERO),
+                    ))
+                    .child(
+                        TextInput::password(pw_state)
+                            .password_icons(
+                                sentinel(instance_eye_color),
+                                sentinel(instance_hide_color),
+                            )
+                            .transition_duration(Duration::ZERO),
+                    )
+                    .child(
+                        TextArea::new(area_state)
+                            .rows(3)
+                            .prefix_icon(TEST_ICON_SVG)
+                            .suffix_action(TEST_ICON_SVG, "Area suffix action", move |cx| {
+                                cx.update_in_place(area_suffix_clicks, |n| *n += 1)?;
+                                Ok(())
+                            })
+                            .transition_duration(Duration::ZERO),
+                    ),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 320.0)?;
+    let frame = ui.record_frame(view)?;
+    let fills: Vec<Fill> = frame
+        .draws()
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Fill { fill, .. } => Some(fill.clone()),
+            _ => None,
+        })
+        .collect();
+    let svg_count = frame
+        .draws()
+        .iter()
+        .filter(|d| matches!(d, Draw::Svg { .. }))
+        .count();
+
+    // Inner provider wins over outer provider for Search; outer provider supplies Clear & ResizeGrip;
+    // instance overrides win for Password Show; TextArea prefix & suffix render SVGs.
+    assert!(fills.contains(&Fill::Solid(inner_search_color)));
+    assert!(fills.contains(&Fill::Solid(outer_clear_color)));
+    assert!(fills.contains(&Fill::Solid(instance_eye_color)));
+    assert!(fills.contains(&Fill::Solid(grip_color)));
+    assert!(fills.contains(&Fill::Solid(prefix_color)));
+    assert!(fills.contains(&Fill::Solid(suffix_color)));
+    assert!(!fills.contains(&Fill::Solid(instance_hide_color)));
+    assert!(svg_count >= 2);
+
+    // Toggling password visibility switches from instance_eye_color to instance_hide_color.
+    let toggle_btn = find_nodes(&ui, view, Role::Button)?
+        .into_iter()
+        .find(|(_, label)| label == "Show password")
+        .expect("show password button")
+        .0;
+    assert!(ui.dispatch_semantic_action(view, toggle_btn, SemanticAction::Click)?);
+    accept(&mut ui, view, 420.0, 320.0)?;
+    let revealed_fills: Vec<Fill> = ui
+        .record_frame(view)?
+        .draws()
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Fill { fill, .. } => Some(fill.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(revealed_fills.contains(&Fill::Solid(instance_hide_color)));
+    assert!(!revealed_fills.contains(&Fill::Solid(instance_eye_color)));
+
+    // Prefix & suffix action buttons fire callbacks on both TextInput and TextArea.
+    let buttons = find_nodes(&ui, view, Role::Button)?;
+    let prefix_btn = buttons
+        .iter()
+        .find(|(_, l)| l == "Prefix action")
+        .expect("prefix action button")
+        .0;
+    let suffix_btn = buttons
+        .iter()
+        .find(|(_, l)| l == "Suffix action")
+        .expect("suffix action button")
+        .0;
+    let area_suffix_btn = buttons
+        .iter()
+        .find(|(_, l)| l == "Area suffix action")
+        .expect("area suffix action button")
+        .0;
+
+    assert!(ui.dispatch_semantic_action(view, prefix_btn, SemanticAction::Click)?);
+    assert!(ui.dispatch_semantic_action(view, suffix_btn, SemanticAction::Click)?);
+    assert!(ui.dispatch_semantic_action(view, area_suffix_btn, SemanticAction::Click)?);
+    assert_eq!(*ui.context().read(prefix_clicks)?, 1);
+    assert_eq!(*ui.context().read(suffix_clicks)?, 1);
+    assert_eq!(*ui.context().read(area_suffix_clicks)?, 1);
+
+    // Disabled input suppresses prefix/suffix action clicks.
+    ui.context().set(disabled, true)?;
+    accept(&mut ui, view, 420.0, 320.0)?;
+    let prefix_btn = find_nodes(&ui, view, Role::Button)?
+        .into_iter()
+        .find(|(_, l)| l == "Prefix action")
+        .expect("disabled prefix action")
+        .0;
+    assert!(!ui.dispatch_semantic_action(view, prefix_btn, SemanticAction::Click)?);
+    assert_eq!(*ui.context().read(prefix_clicks)?, 1);
+    Ok(())
+}
+
+#[test]
+fn textarea_visible_scrollbar_and_auto_scroll_on_enter() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let sb_color = rgb(0x0ea5e9);
+    let caret_color = rgb(0xf97316);
+    let state = ui.context().signal(TextInputState::new("line 1"));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().p(px(12.0)).child(
+                TextArea::new(state)
+                    .rows(3)
+                    .w(px(260.0))
+                    .part(InputPart::Scrollbar, |s| s.text_color(sb_color))
+                    .part(InputPart::Caret, |s| s.text_color(caret_color).w(px(3.0)))
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 300.0, 200.0)?;
+
+    // Single line fits inside 3 rows: scrollbar thumb should not paint.
+    let initial_sb_thumbs = ui
+        .record_frame(view)?
+        .draws()
+        .iter()
+        .filter(|d| matches!(d, Draw::Fill { fill, .. } if *fill == Fill::Solid(sb_color)))
+        .count();
+    assert_eq!(initial_sb_thumbs, 0);
+
+    // Focus TextArea and press Enter 5 times so content overflows 3 rows.
+    let area_node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+    ui.focus(view, area_node)?;
+    for _ in 0..5 {
+        ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Enter)))?;
+    }
+    accept(&mut ui, view, 300.0, 200.0)?;
+
+    let frame = ui.record_frame(view)?;
+    let sb_thumbs = frame
+        .draws()
+        .iter()
+        .filter(|d| matches!(d, Draw::Fill { fill, .. } if *fill == Fill::Solid(sb_color)))
+        .count();
+    assert_eq!(
+        sb_thumbs, 1,
+        "overflowing TextArea must render a visible scrollbar thumb"
+    );
+
+    // Caret draw rect must stay inside the visible TextArea viewport bounds after Enter on last line.
+    let (caret_origin, caret_size) = frame
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Fill {
+                origin, size, fill, ..
+            } if *fill == Fill::Solid(caret_color) => Some((*origin, *size)),
+            _ => None,
+        })
+        .expect("visible caret draw after Enter");
+    let frame_outer = ui
+        .geometry(view, ui.children(view, ui.root(view)?)?.next().unwrap())
+        .expect("textarea frame geometry");
+    assert!(caret_origin.y >= px(12.0));
+    assert!(
+        caret_origin.y + caret_size.height <= px(12.0) + frame_outer.metrics.size.height,
+        "caret ({caret_origin:?}, {caret_size:?}) exceeded TextArea height ({:?})",
+        frame_outer.metrics.size.height
+    );
+    Ok(())
+}
+
+#[test]
+fn shortcuts_follow_runtime_secondary_modifier_and_handle_uppercase_and_apple_keys() -> Result<()> {
+    let key_with_mods = |key: Key, modifiers: Modifiers| KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key,
+        modifiers,
+    };
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    let cmd = Modifiers {
+        meta: true,
+        ..Default::default()
+    };
+    let option = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let ctrl_shift = Modifiers {
+        control: true,
+        shift: true,
+        ..Default::default()
+    };
+    let cmd_shift = Modifiers {
+        meta: true,
+        shift: true,
+        ..Default::default()
+    };
+
+    // Part 1: Control host (Linux / Windows / non-Apple browser).
+    with_command_modifier(false, || -> Result<()> {
+        let mut ui = Ui::with_font(FONT.to_vec())?;
+        let state = ui.context().signal(TextInputState::new("hello "));
+        let view = ui.mount(component(move |cx| {
+            let runtime = setup_runtime(cx);
+            provide_theme(
+                runtime,
+                div()
+                    .p(px(12.0))
+                    .child(TextInput::new(state).transition_duration(Duration::ZERO)),
+            )
+        }))?;
+        accept(&mut ui, view, 320.0, 120.0)?;
+        let node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+        ui.focus(view, node)?;
+
+        // Type "world", Undo with Ctrl+z, Redo with uppercase Ctrl+Shift+Z!
+        for ch in ['w', 'o', 'r', 'l', 'd'] {
+            ui.dispatch_key(view, &key_down(Key::Character(ch)))?;
+        }
+        assert_eq!(ui.context().read(state)?.text(), "hello world");
+
+        ui.dispatch_key(view, &key_with_mods(Key::Character('z'), ctrl))?;
+        assert_eq!(ui.context().read(state)?.text(), "hello ");
+
+        // Uppercase 'Z' with Shift must still trigger Redo!
+        ui.dispatch_key(view, &key_with_mods(Key::Character('Z'), ctrl_shift))?;
+        assert_eq!(ui.context().read(state)?.text(), "hello world");
+
+        // Meta+A (wrong modifier on Control host) must NOT select all; CapsLock Ctrl+'A' MUST.
+        ui.dispatch_key(view, &key_with_mods(Key::Character('A'), cmd))?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection::caret(11)
+        );
+
+        ui.dispatch_key(view, &key_with_mods(Key::Character('A'), ctrl))?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection {
+                anchor: 0,
+                head: 11
+            }
+        );
+
+        // Ctrl+Left moves by word; Ctrl+Backspace deletes previous word.
+        ui.dispatch_key(
+            view,
+            &key_with_mods(Key::Named(NamedKey::End), Modifiers::default()),
+        )?;
+        ui.dispatch_key(view, &key_with_mods(Key::Named(NamedKey::ArrowLeft), ctrl))?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection::caret(6)
+        );
+        ui.dispatch_key(view, &key_with_mods(Key::Named(NamedKey::Backspace), ctrl))?;
+        assert_eq!(ui.context().read(state)?.text(), "world");
+        Ok(())
+    })?;
+
+    // Part 2: Apple host (macOS native OR macOS WASM browser detected at runtime).
+    with_command_modifier(true, || -> Result<()> {
+        let mut ui = Ui::with_font(FONT.to_vec())?;
+        let state = ui
+            .context()
+            .signal(TextInputState::new("alpha beta\ngamma delta"));
+        let view = ui.mount(component(move |cx| {
+            let runtime = setup_runtime(cx);
+            provide_theme(
+                runtime,
+                div().p(px(12.0)).child(
+                    TextArea::new(state)
+                        .rows(3)
+                        .transition_duration(Duration::ZERO),
+                ),
+            )
+        }))?;
+        accept(&mut ui, view, 320.0, 160.0)?;
+        let node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+        ui.focus(view, node)?;
+
+        // Ctrl+'A' on an Apple host must NOT select all; Cmd+'A' MUST.
+        ui.context()
+            .update_in_place(state, |s| s.select(TextSelection::caret(5)))??;
+        ui.dispatch_key(view, &key_with_mods(Key::Character('a'), ctrl))?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection::caret(5)
+        );
+
+        ui.dispatch_key(view, &key_with_mods(Key::Character('A'), cmd))?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection {
+                anchor: 0,
+                head: 22
+            }
+        );
+
+        // Cmd+ArrowUp / Cmd+ArrowDown jump to start/end of document.
+        ui.dispatch_key(view, &key_with_mods(Key::Named(NamedKey::ArrowUp), cmd))?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection::caret(0)
+        );
+        ui.dispatch_key(view, &key_with_mods(Key::Named(NamedKey::ArrowDown), cmd))?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection::caret(22)
+        );
+
+        // Cmd+ArrowLeft jumps to line start (11); Option+ArrowRight jumps by word ("gamma" -> 16).
+        ui.dispatch_key(view, &key_with_mods(Key::Named(NamedKey::ArrowLeft), cmd))?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection::caret(11)
+        );
+        ui.dispatch_key(
+            view,
+            &key_with_mods(Key::Named(NamedKey::ArrowRight), option),
+        )?;
+        assert_eq!(
+            ui.context().read(state)?.selection(),
+            TextSelection::caret(16)
+        );
+
+        // Cmd+Delete deletes to end of line (" delta"); Cmd+Backspace deletes to line start ("gamma").
+        ui.dispatch_key(view, &key_with_mods(Key::Named(NamedKey::Delete), cmd))?;
+        assert_eq!(ui.context().read(state)?.text(), "alpha beta\ngamma");
+        ui.dispatch_key(view, &key_with_mods(Key::Named(NamedKey::Backspace), cmd))?;
+        assert_eq!(ui.context().read(state)?.text(), "alpha beta\n");
+
+        // Cmd+Z undoes, uppercase Cmd+Shift+Z redoes!
+        ui.dispatch_key(view, &key_with_mods(Key::Character('z'), cmd))?;
+        assert_eq!(ui.context().read(state)?.text(), "alpha beta\ngamma");
+        ui.dispatch_key(view, &key_with_mods(Key::Character('Z'), cmd_shift))?;
+        assert_eq!(ui.context().read(state)?.text(), "alpha beta\n");
+        Ok(())
+    })?;
+
+    Ok(())
+}

@@ -11,13 +11,13 @@ mod platform;
 mod surrounding;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
-use edit::InputLabelPosition;
+pub(crate) use edit::InputLabelPosition;
 pub use edit::{CaretMove, Preedit, TextInputState, TextSelection};
 use family::FamilyPreferences;
 pub use family::{FontFamily, GenericFontFamily};
 use fonts::sans_query;
 pub use fonts::{FontFace, Fonts};
-pub use input::{TextInputAction, TextInputEvent, TextInputPurpose};
+pub use input::{TextInputAction, TextInputEvent, TextInputMode, TextInputPurpose};
 pub(crate) use input::{TextInputActionHandler, TextInputBinding};
 pub use platform::{
     PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest, TextMaskSink,
@@ -774,6 +774,8 @@ pub struct Text {
 pub(crate) struct InputLabel {
     pub(crate) source: crate::Signal<TextInputState>,
     pub(crate) selection_color: Option<crate::Rgba>,
+    pub(crate) caret_color: Option<crate::Rgba>,
+    pub(crate) caret_width: Option<Pixels>,
     scroll: std::cell::Cell<Pixels>,
     scrolled_position: std::cell::Cell<Option<(InputLabelPosition, Pixels)>>,
 }
@@ -791,6 +793,8 @@ impl Text {
         self.input = Some(Box::new(InputLabel {
             source,
             selection_color: None,
+            caret_color: None,
+            caret_width: None,
             scroll: Default::default(),
             scrolled_position: Default::default(),
         }));

@@ -265,6 +265,7 @@ impl Drop for Driver {
 
 #[derive(Default)]
 pub(super) struct Tasks {
+    pub(super) clipboard: crate::clipboard::Clipboard,
     driver: OnceCell<Box<Driver>>,
     app: TaskScope,
     host: Option<Waker>,

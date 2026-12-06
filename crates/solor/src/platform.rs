@@ -1007,6 +1007,20 @@ pub trait WindowHandler<T: Presentation> {
         false
     }
 
+    /// Returns the focused editor's entry mode (`SingleLine`, `Multiline`, or `Password`).
+    fn text_input_mode(&self) -> crate::text::TextInputMode {
+        if self.text_input_multiline() {
+            crate::text::TextInputMode::Multiline
+        } else {
+            crate::text::TextInputMode::SingleLine
+        }
+    }
+
+    /// Returns whether the focused editor currently allows IME composition.
+    fn text_input_ime_enabled(&self) -> bool {
+        self.text_input_session().is_some()
+    }
+
     /// Returns the focused insertion point in logical window coordinates.
     fn caret_bounds(&self) -> Option<crate::text::CaretBounds> {
         None

@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 use super::super::application::fixture::Host;
 use solor::{
     Ui, ViewId, component, div,
+    keyboard::{Key, KeyEvent, KeyState, Modifiers},
     layout::{Origin, Size},
     platform::{EventResponse, WindowHandler},
     px,
@@ -78,6 +79,15 @@ impl WindowHandler<Rgba8> for Field {
     fn text_input_session(&self) -> Option<u64> {
         self.ui.text_input_session(self.view).unwrap()
     }
+    fn text_input_mode(&self) -> solor::text::TextInputMode {
+        self.ui
+            .text_input_mode(self.view)
+            .unwrap()
+            .unwrap_or_default()
+    }
+    fn text_input_ime_enabled(&self) -> bool {
+        self.ui.text_input_ime_enabled(self.view).unwrap()
+    }
     fn caret_bounds(&self) -> Option<CaretBounds> {
         Some(CaretBounds {
             origin: Origin {
@@ -97,8 +107,14 @@ impl WindowHandler<Rgba8> for Field {
             .surrounding_text(max)
     }
     fn event(&mut self, event: WindowEvent) -> anyhow::Result<EventResponse> {
-        if let WindowEvent::TextInput(edit) = event {
-            self.ui.dispatch_text_input(self.view, edit)?;
+        match event {
+            WindowEvent::Key(key) => {
+                self.ui.dispatch_key(self.view, &key)?;
+            }
+            WindowEvent::TextInput(edit) => {
+                self.ui.dispatch_text_input(self.view, edit)?;
+            }
+            _ => {}
         }
         Ok(Default::default())
     }
@@ -221,5 +237,91 @@ fn late_replacement_after_edit_preserves_text_until_valid_replacement() -> anyho
     editor.replace(current, "!");
     assert_eq!(editor.text(), "cat!");
     assert_eq!(editor.serial(), current.wrapping_add(1));
+    Ok(())
+}
+
+#[test]
+fn password_field_disables_wayland_ime_and_withholds_surrounding_text_when_enabled()
+-> anyhow::Result<()> {
+    let mut host = Host::new()?;
+    let mut ui = Ui::new();
+    let secret = ui.context().signal(TextInputState::new("secret"));
+    let ime_allowed = ui.context().signal(false);
+    let view = ui.mount(component(move |_| {
+        div()
+            .password_text_input(secret)
+            .text_input_ime(ime_allowed)
+            .on_key_down(move |event, cx| {
+                if let Key::Character(ch) = event.key {
+                    cx.set(ime_allowed, ch == '1')?;
+                }
+                Ok(())
+            })
+    }))?;
+    ui.focus(view, ui.root(view)?)?;
+    let expected_session = ui.text_input_session(view)?;
+    assert!(expected_session.is_some());
+
+    let id = host.open(Field {
+        ui,
+        view,
+        caret_x: Rc::new(Cell::new(4.)),
+    })?;
+    let window = host.desktop().windows.get_mut(&id).unwrap();
+    window.mapping = Mapping::Mapped;
+    let surface = window.surface.clone();
+    let device = host.desktop().seats[0]
+        .text_input
+        .as_ref()
+        .unwrap()
+        .device
+        .clone();
+    host.deliver(&device, Event::Enter { surface });
+
+    // Masked password defaults IME off: SeatInput must NOT activate a Wayland text-input session.
+    assert_eq!(
+        host.desktop().seats[0].text_input.as_ref().unwrap().session,
+        None
+    );
+
+    let set_ime = |enabled| {
+        WindowEvent::Key(KeyEvent {
+            key: Key::Character(if enabled { '1' } else { '0' }),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        })
+    };
+
+    // Even if IME is toggled on for a password field, surrounding text must still be withheld.
+    host.desktop()
+        .windows
+        .get_mut(&id)
+        .unwrap()
+        .event(set_ime(true));
+    host.desktop().sync_text_inputs();
+    let input = host.desktop().seats[0].text_input.as_ref().unwrap();
+    assert_eq!(input.session, expected_session);
+    assert!(input.surrounding.is_none());
+
+    // Turning IME back off disables the active Wayland text-input session immediately.
+    host.desktop()
+        .windows
+        .get_mut(&id)
+        .unwrap()
+        .event(set_ime(false));
+    host.desktop().sync_text_inputs();
+    assert_eq!(
+        host.desktop().seats[0].text_input.as_ref().unwrap().session,
+        None
+    );
+    assert_eq!(
+        content_type(TextInputMode::Password, TextInputPurpose::Text),
+        (ContentHint::None, ContentPurpose::Normal)
+    );
+    assert_eq!(
+        content_type(TextInputMode::Multiline, TextInputPurpose::Text),
+        (ContentHint::Multiline, ContentPurpose::Normal)
+    );
     Ok(())
 }

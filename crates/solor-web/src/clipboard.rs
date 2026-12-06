@@ -87,8 +87,7 @@ fn clipboard_error(operation: &str, value: JsValue) -> io::Error {
 pub(super) fn is_shortcut(event: &KeyEvent) -> bool {
     let modifiers = event.modifiers;
     event.state == KeyState::Down
-        && (modifiers.control ^ modifiers.meta)
-        && !modifiers.alt
+        && modifiers.is_secondary_shortcut()
         && match event.key {
             Key::Character('c' | 'C' | 'x' | 'X') => !modifiers.shift,
             Key::Character('v' | 'V') => true,

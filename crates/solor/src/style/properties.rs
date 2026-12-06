@@ -208,6 +208,10 @@ properties! {
         text_background: crate::Ink,
         /// Background color of selected text in a focused input.
         selection_color: crate::Rgba,
+        /// Color of the text insertion caret in a focused input.
+        caret_color: crate::Rgba,
+        /// Width of the text insertion caret in a focused input.
+        caret_width: AbsoluteLength,
         /// Stroke beneath each visible text line.
         underline: UnderlineStyle,
         /// Draw a line through the text.

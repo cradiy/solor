@@ -17,6 +17,10 @@ pub enum CaretMove {
     PreviousWord,
     /// End of the nearest Unicode word to the right of the caret.
     NextWord,
+    /// Start of the current line (after the preceding line feed, or start of buffer).
+    LineStart,
+    /// End of the current line (before the next line feed, or end of buffer).
+    LineEnd,
     /// Beginning of the buffer.
     Start,
     /// End of the buffer.
@@ -73,7 +77,12 @@ pub struct TextInputState {
     preedit: Option<Preedit>,
     display_selection: Option<TextSelection>,
     reveal_anchor: bool,
+    masked: bool,
+    mask_char: char,
+    masked_text: String,
 }
+
+const DEFAULT_MASK_CHAR: char = '•';
 
 impl Default for TextInputState {
     fn default() -> Self {
@@ -145,6 +154,13 @@ impl TextInputState {
         match movement {
             CaretMove::Start => 0,
             CaretMove::End => self.text.len(),
+            CaretMove::LineStart => self.text[..head].rfind('\n').map_or(0, |i| i + 1),
+            CaretMove::LineEnd => {
+                let end = self.text[head..]
+                    .find('\n')
+                    .map_or(self.text.len(), |i| head + i);
+                self.text[..end].strip_suffix('\r').map_or(end, |s| s.len())
+            }
             CaretMove::Previous => self.previous_boundary(head),
             CaretMove::Next => self.next_boundary(head),
             CaretMove::PreviousWord => {
@@ -260,7 +276,118 @@ impl TextInputState {
             preedit: None,
             display_selection: None,
             reveal_anchor: false,
+            masked: false,
+            mask_char: DEFAULT_MASK_CHAR,
+            masked_text: String::new(),
         }
+    }
+
+    /// Enables or disables display-layer masking (e.g., for password fields).
+    /// Underlying committed text and selection offsets remain intact.
+    /// Returns `true` if the masking state changed.
+    pub fn set_masked(&mut self, masked: bool) -> bool {
+        if self.masked == masked {
+            return false;
+        }
+        self.masked = masked;
+        self.rebuild_masked_text();
+        true
+    }
+
+    /// Reports whether display-layer password masking is enabled.
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    /// Sets the replacement character shown per grapheme cluster when masked.
+    /// Passing `None` restores the default bullet `'•'`. Returns `true` if changed.
+    pub fn set_mask_char(&mut self, ch: Option<char>) -> bool {
+        let next = ch.unwrap_or(DEFAULT_MASK_CHAR);
+        if self.mask_char == next {
+            return false;
+        }
+        self.mask_char = next;
+        self.rebuild_masked_text();
+        true
+    }
+
+    /// Returns the character used to mask graphemes when `is_masked()` is `true`.
+    pub fn mask_char(&self) -> char {
+        self.mask_char
+    }
+
+    fn rebuild_masked_text(&mut self) {
+        self.masked_text.clear();
+        if !self.masked || self.text.is_empty() {
+            return;
+        }
+        self.masked_text.reserve(self.text.len());
+        for grapheme in self.text.graphemes(true) {
+            if grapheme == "\n" || grapheme == "\r\n" {
+                self.masked_text.push_str(grapheme);
+            } else {
+                self.masked_text.push(self.mask_char);
+            }
+        }
+    }
+
+    pub(crate) fn text_offset_to_display_offset(&self, offset: usize) -> usize {
+        if !self.masked {
+            return offset;
+        }
+        let mask_len = self.mask_char.len_utf8();
+        let mut text_pos = 0;
+        let mut display_pos = 0;
+        for grapheme in self.text.graphemes(true) {
+            if text_pos >= offset {
+                break;
+            }
+            text_pos += grapheme.len();
+            if grapheme == "\n" || grapheme == "\r\n" {
+                display_pos += grapheme.len();
+            } else {
+                display_pos += mask_len;
+            }
+        }
+        display_pos
+    }
+
+    pub(crate) fn display_offset_to_text_offset(&self, display_offset: usize) -> Option<usize> {
+        if self.preedit.is_some() {
+            return None;
+        }
+        if !self.masked {
+            return self
+                .text
+                .is_char_boundary(display_offset)
+                .then_some(display_offset);
+        }
+        if !self.masked_text.is_char_boundary(display_offset) {
+            return None;
+        }
+        let mask_len = self.mask_char.len_utf8();
+        let mut text_pos = 0;
+        let mut display_pos = 0;
+        for grapheme in self.text.graphemes(true) {
+            if display_pos == display_offset {
+                return Some(text_pos);
+            }
+            let step = if grapheme == "\n" || grapheme == "\r\n" {
+                grapheme.len()
+            } else {
+                mask_len
+            };
+            if display_offset < display_pos + step {
+                return Some(if display_offset - display_pos <= step / 2 {
+                    text_pos
+                } else {
+                    text_pos + grapheme.len()
+                });
+            }
+            text_pos += grapheme.len();
+            display_pos += step;
+        }
+        (display_pos == display_offset).then_some(text_pos)
     }
 
     /// Returns the committed value throughout composition.
@@ -319,20 +446,32 @@ impl TextInputState {
     pub fn display_selection(&self) -> Option<TextSelection> {
         match &self.preedit {
             Some(preedit) => self.display_selection.or_else(|| {
-                let start = self.selection.range().start;
+                let start = self.text_offset_to_display_offset(self.selection.range().start);
                 preedit.selection.map(|selection| TextSelection {
                     anchor: start + selection.anchor,
                     head: start + selection.head,
                 })
             }),
-            None => Some(self.selection),
+            None => Some(TextSelection {
+                anchor: self.text_offset_to_display_offset(self.selection.anchor),
+                head: self.text_offset_to_display_offset(self.selection.head),
+            }),
         }
     }
 
     /// Sets the visible selection without changing the replacement range of a composition.
     pub fn set_display_selection(&mut self, selection: TextSelection) -> Result<()> {
         if self.preedit.is_none() {
-            return self.select(selection);
+            if !self.masked {
+                return self.select(selection);
+            }
+            let anchor = self
+                .display_offset_to_text_offset(selection.anchor)
+                .ok_or_else(|| anyhow::anyhow!("invalid display selection"))?;
+            let head = self
+                .display_offset_to_text_offset(selection.head)
+                .ok_or_else(|| anyhow::anyhow!("invalid display selection"))?;
+            return self.select(TextSelection { anchor, head });
         }
         let segments = self.display_segments();
         let valid = |mut offset: usize| {
@@ -383,9 +522,34 @@ impl TextInputState {
     pub fn finish_preedit(&mut self) -> Result<()> {
         let selection = self.display_selection();
         if let Some(preedit) = self.preedit.take() {
+            let range_start = self.selection.range().start;
+            let display_preedit_start = self.text_offset_to_display_offset(range_start);
+            let preedit_len = preedit.text.len();
             self.commit(&preedit.text);
             if let Some(selection) = selection {
-                self.select(selection)?;
+                let mapped = if !self.masked {
+                    selection
+                } else {
+                    let map_offset = |offset: usize| -> usize {
+                        if offset <= display_preedit_start {
+                            self.display_offset_to_text_offset(offset).unwrap_or(0)
+                        } else if offset <= display_preedit_start + preedit_len {
+                            let local = (offset - display_preedit_start).min(preedit_len);
+                            range_start + preedit.text.floor_char_boundary(local)
+                        } else {
+                            let display_tail_start =
+                                self.text_offset_to_display_offset(range_start + preedit_len);
+                            let delta = offset - (display_preedit_start + preedit_len);
+                            self.display_offset_to_text_offset(display_tail_start + delta)
+                                .unwrap_or(self.text.len())
+                        }
+                    };
+                    TextSelection {
+                        anchor: map_offset(selection.anchor),
+                        head: map_offset(selection.head),
+                    }
+                };
+                self.select(mapped)?;
             }
         }
         Ok(())
@@ -398,6 +562,7 @@ impl TextInputState {
         if self.text[range.clone()] != *text {
             self.text.replace_range(range, text);
             self.text_revision = next_text_revision();
+            self.rebuild_masked_text();
         }
         self.selection = TextSelection::caret(start + text.len());
         self.cancel_preedit();
@@ -420,6 +585,7 @@ impl TextInputState {
             self.text.replace_range(selected.end..end, "");
             self.text.replace_range(start..selected.start, "");
             self.text_revision = next_text_revision();
+            self.rebuild_masked_text();
         }
         self.selection.anchor -= before;
         self.selection.head -= before;
@@ -430,16 +596,19 @@ impl TextInputState {
     /// Borrows the visible prefix, preedit and suffix. Outside composition the first
     /// slice contains the whole committed value.
     pub fn display_segments(&self) -> [&str; 3] {
+        let visible = if self.masked {
+            &self.masked_text
+        } else {
+            &self.text
+        };
         match &self.preedit {
             Some(preedit) => {
                 let range = self.selection.range();
-                [
-                    &self.text[..range.start],
-                    &preedit.text,
-                    &self.text[range.end..],
-                ]
+                let start = self.text_offset_to_display_offset(range.start);
+                let end = self.text_offset_to_display_offset(range.end);
+                [&visible[..start], &preedit.text, &visible[end..]]
             }
-            None => [&self.text, "", ""],
+            None => [visible, "", ""],
         }
     }
 }

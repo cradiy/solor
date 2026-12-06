@@ -1420,9 +1420,15 @@ impl Instance {
         } else {
             (content_origin, content_size, None)
         };
+        let caret_width = styled_text
+            .content
+            .input
+            .as_ref()
+            .and_then(|input| input.caret_width)
+            .unwrap_or(crate::px(1.));
         let bounds_at = |byte| {
             paragraph.caret_position(byte).and_then(|(x, line)| {
-                CaretBounds::clipped(x, line, draw_origin, draw_size, clip.as_ref())
+                CaretBounds::clipped(x, line, draw_origin, draw_size, clip.as_ref(), caret_width)
             })
         };
         let head_bounds = head.and_then(bounds_at);
@@ -1457,11 +1463,11 @@ impl Instance {
         let role = sem.and_then(|s| s.role).unwrap_or_else(|| {
             if id == self.content_root {
                 Role::Window
-            } else if let Some(input) = handlers.and_then(|h| h.text_input) {
-                if input.multiline {
-                    Role::TextArea
-                } else {
-                    Role::TextInput
+            } else if let Some(input) = handlers.and_then(|h| h.text_input.as_ref()) {
+                match input.mode {
+                    crate::text::TextInputMode::SingleLine => Role::TextInput,
+                    crate::text::TextInputMode::Multiline => Role::TextArea,
+                    crate::text::TextInputMode::Password => Role::PasswordInput,
                 }
             } else if text_body.is_some() {
                 Role::Label
@@ -1517,7 +1523,7 @@ impl Instance {
         };
         if !redacted
             && value.is_none()
-            && let Some(input) = handlers.and_then(|h| h.text_input)
+            && let Some(input) = handlers.and_then(|h| h.text_input.as_ref())
         {
             value = Some(SharedString::from(
                 state.read(input.state)?.text().to_owned(),
@@ -1525,7 +1531,7 @@ impl Instance {
         }
 
         let (text_selection, text_selection_bounds) = if !redacted
-            && let Some(input) = handlers.and_then(|h| h.text_input)
+            && let Some(input) = handlers.and_then(|h| h.text_input.as_ref())
         {
             let selection = Some(state.read(input.state)?.selection());
             let sel_bounds = if let Some(node_bounds) = bounds {
@@ -2392,9 +2398,13 @@ impl Ui {
                             .transpose()?
                             .unwrap_or(false);
                         if !read_only
-                            && let Some(input) = node.handlers.as_deref().and_then(|h| h.text_input)
+                            && let Some(input_state) = node
+                                .handlers
+                                .as_deref()
+                                .and_then(|h| h.text_input.as_ref())
+                                .map(|input| input.state)
                         {
-                            state.update_in_place(input.state, |editor| {
+                            state.update_in_place(input_state, |editor| {
                                 editor.cancel_preedit();
                                 editor.select_all();
                                 editor.commit(text.as_str());
@@ -2411,10 +2421,14 @@ impl Ui {
                             .is_some_and(|s| s.role == Some(Role::PasswordInput))
                             || secret_parent;
                         if !redacted
-                            && let Some(input) = node.handlers.as_deref().and_then(|h| h.text_input)
+                            && let Some(input_state) = node
+                                .handlers
+                                .as_deref()
+                                .and_then(|h| h.text_input.as_ref())
+                                .map(|input| input.state)
                         {
-                            selection.validate(state.read(input.state)?.text())?;
-                            state.update_in_place(input.state, |editor| {
+                            selection.validate(state.read(input_state)?.text())?;
+                            state.update_in_place(input_state, |editor| {
                                 editor.select(selection)
                             })??;
                             true

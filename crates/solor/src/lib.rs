@@ -243,6 +243,11 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// Returns the UI's clipboard handle.
+    pub fn clipboard(&self) -> clipboard::Clipboard {
+        self.tasks.clipboard.clone()
+    }
+
     /// Shapes text using this UI's fonts for drawing a retained paragraph.
     pub fn shape_text(
         &self,
@@ -588,6 +593,7 @@ struct Instance {
     lists: BTreeMap<Path, uniform_list::UpdateList>,
     list_handles: HashMap<NodeId, uniform_list::ListScrollHandle>,
     tracked_scroll: HashMap<NodeId, pointer::TrackedScroll>,
+    focused_caret_scroll: Option<pointer::CaretScrollKey>,
 }
 
 struct Attachment<'a> {
@@ -1680,7 +1686,6 @@ pub struct ViewId(NodeId);
 /// Owns the application signals and its mounted component trees.
 #[derive(Default)]
 pub struct Ui {
-    clipboard: clipboard::Clipboard,
     tasks: Tasks,
     assets: assets::Resources,
     keymap: HashMap<keyboard::Shortcut, Vec<keyboard::BoundAction>>,
@@ -1817,6 +1822,7 @@ impl Ui {
             lists: BTreeMap::new(),
             list_handles: HashMap::new(),
             tracked_scroll: HashMap::new(),
+            focused_caret_scroll: None,
         };
         let mut cx = Attachment {
             tasks: &self.tasks,
@@ -2225,6 +2231,7 @@ impl Ui {
             // Newly mounted rows may declare bindings or contain another list.
             self.flush()?;
         };
+        instance.reveal_focused_caret(self.state.get_mut())?;
         if !instance.tracked_scroll.is_empty() {
             instance.update_tracked_scroll(self.state.get_mut())?;
         }

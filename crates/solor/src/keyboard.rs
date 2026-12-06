@@ -14,7 +14,10 @@ mod shortcut;
 pub use binding::KeyBinding;
 pub(crate) use binding::{ActionHandler, BoundAction};
 pub use keyboard_types::{KeyState, NamedKey};
-pub use shortcut::{Key, Modifier, Shortcut};
+pub use shortcut::{
+    Key, Modifier, Shortcut, set_uses_command_modifier, uses_command_modifier,
+    with_command_modifier,
+};
 
 /// A logical key transition as interpreted by the active keyboard layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -491,28 +494,57 @@ impl Ui {
                 }
             }
         }
-        if event.state == KeyState::Down
-            && !self.keymap.is_empty()
-            && let Some(actions) = self.keymap.get(&Shortcut::from_event(event))
-        {
-            let contexts = instance.key_contexts(actions)?;
-            if instance.route_action(
-                &self.tasks,
-                &self.engine,
-                self.state.get_mut(),
-                &mut request,
-                |handlers| {
-                    ActionHandler::find(handlers, actions, &contexts)
-                        .map(|(handler, binding)| (handler, binding.value.as_ref()))
-                },
-            )? {
-                instance.apply_focus_request(
-                    request,
-                    self.state.get_mut(),
-                    &self.engine,
+        if event.state == KeyState::Down && !self.keymap.is_empty() {
+            let exact = self
+                .keymap
+                .get(&Shortcut::from_event(event))
+                .map(Vec::as_slice);
+            let secondary = Shortcut::from_event_secondary(event)
+                .and_then(|s| self.keymap.get(&s))
+                .map(Vec::as_slice);
+            if exact.is_some() || secondary.is_some() {
+                let exact_contexts = exact
+                    .map(|actions| instance.key_contexts(actions))
+                    .transpose()?
+                    .unwrap_or_default();
+                let secondary_contexts = secondary
+                    .map(|actions| instance.key_contexts(actions))
+                    .transpose()?
+                    .unwrap_or_default();
+                if instance.route_action(
                     &self.tasks,
-                );
-                return Ok(KeyDispatch::Consumed);
+                    &self.engine,
+                    self.state.get_mut(),
+                    &mut request,
+                    |handlers| {
+                        let exact_match = exact.and_then(|actions| {
+                            ActionHandler::find(handlers, actions, &exact_contexts)
+                        });
+                        let secondary_match = secondary.and_then(|actions| {
+                            ActionHandler::find(handlers, actions, &secondary_contexts)
+                        });
+                        let best = match (exact_match, secondary_match) {
+                            (Some(a), Some(b)) => {
+                                if b.1.sequence >= a.1.sequence {
+                                    Some(b)
+                                } else {
+                                    Some(a)
+                                }
+                            }
+                            (Some(a), None) | (None, Some(a)) => Some(a),
+                            (None, None) => None,
+                        };
+                        best.map(|(handler, binding)| (handler, binding.value.as_ref()))
+                    },
+                )? {
+                    instance.apply_focus_request(
+                        request,
+                        self.state.get_mut(),
+                        &self.engine,
+                        &self.tasks,
+                    );
+                    return Ok(KeyDispatch::Consumed);
+                }
             }
         }
         if instance.apply_focus_request(request, self.state.get_mut(), &self.engine, &self.tasks) {
@@ -545,13 +577,14 @@ impl Ui {
             && !mods.alt
             && !mods.meta
             && !mods.control
-            && let Some(input) = instance
+            && let Some(input_state) = instance
                 .text_input_binding()
-                .filter(|input| input.multiline)
+                .filter(|input| input.mode == crate::text::TextInputMode::Multiline)
+                .map(|input| input.state)
         {
             let state = self.state.get_mut();
-            if state.read(input.state)?.preedit().is_none() {
-                state.update_in_place(input.state, |editor| editor.commit("\n"))?;
+            if state.read(input_state)?.preedit().is_none() {
+                state.update_in_place(input_state, |editor| editor.commit("\n"))?;
                 return Ok(KeyDispatch::Consumed);
             }
         }

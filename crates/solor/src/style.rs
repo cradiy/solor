@@ -209,6 +209,8 @@ pub struct Typography {
     pub underline_thickness: Option<Pixels>,
     /// Strikethrough thickness in logical pixels, defaulting to the font metric.
     pub strikethrough_thickness: Option<Pixels>,
+    /// Text insertion caret width in logical pixels, defaulting to `1px`.
+    pub caret_width: Option<Pixels>,
     /// Foreground used to record glyphs.
     pub color: Foreground,
 }
@@ -222,6 +224,7 @@ impl Default for Typography {
             letter_spacing: px(0.0),
             underline_thickness: None,
             strikethrough_thickness: None,
+            caret_width: None,
             color: Rgba::new(0, 0, 0, 255).into(),
         }
     }
@@ -443,6 +446,9 @@ impl Style {
             }
             if let Some(width) = attrs.strikethrough_thickness {
                 self.text.strikethrough_thickness = Some(units.absolute(width));
+            }
+            if let Some(width) = attrs.caret_width {
+                self.text.caret_width = Some(units.absolute(width));
             }
         }
         text

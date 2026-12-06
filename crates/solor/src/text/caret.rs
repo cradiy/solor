@@ -1,6 +1,6 @@
 use super::{Line, Paragraph, TextInputState};
 use crate::{
-    Draw, NodeId,
+    Draw, NodeId, Pixels,
     layout::{Origin, Size},
     px,
 };
@@ -52,6 +52,35 @@ impl Cluster {
 }
 
 impl Line {
+    pub(crate) fn closest_caret(&self, text: &str, x: f32) -> usize {
+        let mut nearest = (f32::INFINITY, self.source_start);
+        for Cluster {
+            bytes,
+            leading,
+            trailing,
+        } in self.caret_clusters()
+        {
+            if x > leading.min(trailing)
+                && x < leading.max(trailing)
+                && let Some(slice) = text.get(bytes.clone())
+            {
+                let fraction = (x - leading) / (trailing - leading);
+                let index = (fraction * slice.graphemes(true).count() as f32).round() as usize;
+                return slice
+                    .grapheme_indices(true)
+                    .nth(index)
+                    .map_or(bytes.end, |(i, _)| bytes.start + i);
+            }
+            for (position, byte) in [(leading, bytes.start), (trailing, bytes.end)] {
+                let distance = (x - position).abs();
+                if distance < nearest.0 {
+                    nearest = (distance, byte);
+                }
+            }
+        }
+        nearest.1
+    }
+
     fn caret_clusters(&self) -> impl Iterator<Item = Cluster> {
         self.glyphs
             .chunk_by(|a, b| a.start == b.start && a.end == b.end)
@@ -87,32 +116,7 @@ impl Paragraph {
             let distance = |l: &Line| (l.top - y).max(y - l.top - l.height).max(0.);
             distance(a).total_cmp(&distance(b))
         })?;
-        let x = point.x.get();
-        let mut nearest = (f32::INFINITY, line.source_start);
-        for Cluster {
-            bytes,
-            leading,
-            trailing,
-        } in line.caret_clusters()
-        {
-            if x > leading.min(trailing) && x < leading.max(trailing) {
-                let text = self.text.get(bytes.clone())?;
-                let fraction = (x - leading) / (trailing - leading);
-                let index = (fraction * text.graphemes(true).count() as f32).round() as usize;
-                return Some(
-                    text.grapheme_indices(true)
-                        .nth(index)
-                        .map_or(bytes.end, |(i, _)| bytes.start + i),
-                );
-            }
-            for (position, byte) in [(leading, bytes.start), (trailing, bytes.end)] {
-                let distance = (x - position).abs();
-                if distance < nearest.0 {
-                    nearest = (distance, byte);
-                }
-            }
-        }
-        Some(nearest.1)
+        Some(line.closest_caret(&self.text, point.x.get()))
     }
 
     pub(crate) fn text_run_for_line(
@@ -170,20 +174,37 @@ impl Paragraph {
     }
 
     pub(crate) fn caret_position(&self, offset: usize) -> Option<(f32, &Line)> {
+        self.caret_line_and_x(offset).map(|(_, x, line)| (x, line))
+    }
+
+    pub(crate) fn vertical_caret(
+        &self,
+        offset: usize,
+        delta_lines: isize,
+        preferred_x: Option<f32>,
+    ) -> Option<(usize, f32)> {
+        let (line_index, current_x, _) = self.caret_line_and_x(offset)?;
+        let target_x = preferred_x.unwrap_or(current_x);
+        let target_line = line_index.checked_add_signed(delta_lines)?;
+        let line = self.lines.get(target_line)?;
+        Some((line.closest_caret(&self.text, target_x), target_x))
+    }
+
+    fn caret_line_and_x(&self, offset: usize) -> Option<(usize, f32, &Line)> {
         let mut end = None;
-        for line in &self.lines {
+        for (index, line) in self.lines.iter().enumerate() {
             if offset < line.source_start {
                 break;
             }
             if line.glyphs.is_empty() && offset == line.source_start {
-                return Some((0., line));
+                return Some((index, 0., line));
             }
             for cluster in line.caret_clusters() {
                 if cluster.bytes.contains(&offset) {
-                    return Some((cluster.x_at(&self.text, offset), line));
+                    return Some((index, cluster.x_at(&self.text, offset), line));
                 }
                 if offset == cluster.bytes.end {
-                    end = Some((cluster.trailing, line));
+                    end = Some((index, cluster.trailing, line));
                 }
             }
         }
@@ -198,11 +219,19 @@ pub(crate) struct FrameCaret {
     visible: bool,
     selected: Range<usize>,
     selection_color: crate::Rgba,
+    caret_color: Option<crate::Rgba>,
+    caret_width: Pixels,
     pub(crate) bounds: TextSelectionBounds,
 }
 
 impl FrameCaret {
-    pub(crate) fn new(label: NodeId, input: &TextInputState, selection_color: crate::Rgba) -> Self {
+    pub(crate) fn new(
+        label: NodeId,
+        input: &TextInputState,
+        selection_color: crate::Rgba,
+        caret_color: Option<crate::Rgba>,
+        caret_width: Option<Pixels>,
+    ) -> Self {
         let label_position = input.label_position();
         let selection = input.display_selection();
         let head = selection.map_or(label_position.reveal, |s| s.head);
@@ -212,6 +241,8 @@ impl FrameCaret {
             selected: head.min(anchor).saturating_sub(start)
                 ..head.max(anchor).saturating_sub(start),
             selection_color,
+            caret_color,
+            caret_width: caret_width.unwrap_or(px(1.)).max(px(0.5)),
             label,
             head: head.checked_sub(start),
             anchor: anchor.checked_sub(start),
@@ -301,9 +332,10 @@ impl FrameCaret {
         else {
             return;
         };
+        let width = self.caret_width;
         let bounds_at = |byte| {
             paragraph.caret_position(byte).and_then(|(x, line)| {
-                CaretBounds::clipped(x, line, *origin, *size, clip.as_deref())
+                CaretBounds::clipped(x, line, *origin, *size, clip.as_deref(), width)
             })
         };
         let caret = self.head.and_then(bounds_at);
@@ -317,11 +349,15 @@ impl FrameCaret {
             }),
             head: caret,
         };
+        let caret_fill = self
+            .caret_color
+            .map(Into::into)
+            .unwrap_or_else(|| color.clone().into());
         let marker = caret.filter(|_| self.visible).map(|bounds| Draw::Fill {
             clip: clip.clone(),
             origin: bounds.origin,
             size: bounds.size,
-            fill: color.clone().into(),
+            fill: caret_fill,
             corner_radii: Default::default(),
         });
         if !self.selected.is_empty() && self.selection_color.alpha != 0 {
@@ -339,11 +375,12 @@ impl CaretBounds {
         origin: Origin,
         size: Size,
         clip: Option<&crate::ContentClip>,
+        caret_width: Pixels,
     ) -> Option<Self> {
         if x > size.width.get() {
             return None;
         }
-        let width = px(1.);
+        let width = caret_width.max(px(0.5));
         let mut left = origin.x + px(x).max(px(0.)).min(size.width.saturating_sub(width));
         let mut top = origin.y + px(line.top);
         let mut right = left + width;

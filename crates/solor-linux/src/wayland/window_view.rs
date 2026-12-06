@@ -4,7 +4,7 @@ use solor::{
     pointer::PointerId,
     raster::Rgba8,
     style::Cursor,
-    text::{CaretBounds, SurroundingText, TextInputPurpose},
+    text::{CaretBounds, SurroundingText, TextInputMode, TextInputPurpose},
 };
 use std::{rc::Rc, task::Waker, time::Instant};
 pub(super) enum WindowView {
@@ -82,7 +82,8 @@ impl WindowView {
         fn pointer_cursor([&] self,id:PointerId)->Cursor;
         fn text_input_session([&] self)->Option<u64>;
         fn text_input_purpose([&] self)->TextInputPurpose;
-        fn text_input_multiline([&] self)->bool;
+        fn text_input_mode([&] self)->TextInputMode;
+        fn text_input_ime_enabled([&] self)->bool;
 
         fn caret_bounds([&] self)->Option<CaretBounds>;
         fn next_redraw([&] self)->Option<Instant>;

@@ -249,3 +249,17 @@ fn mouse_sample(
         },
     }
 }
+
+pub(super) fn is_apple_browser(window: &web_sys::Window) -> bool {
+    let navigator = window.navigator();
+    #[allow(deprecated)]
+    let platform = navigator.platform().unwrap_or_default();
+    let host = if platform.is_empty() {
+        navigator.user_agent().unwrap_or_default()
+    } else {
+        platform
+    };
+    ["Mac", "iPhone", "iPad", "iPod"]
+        .iter()
+        .any(|name| host.contains(name))
+}

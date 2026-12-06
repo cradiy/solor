@@ -116,6 +116,7 @@ impl PaintContext<'_> {
 }
 
 /// Vector artwork supplied by a parsed asset, signal, resource name, bytes or file.
+#[derive(Clone)]
 pub enum SvgSource {
     /// Reuse this parsed SVG.
     Asset(SvgAsset),
