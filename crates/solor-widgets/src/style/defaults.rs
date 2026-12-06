@@ -12,7 +12,7 @@ use crate::style::{
 
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
-/// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, and `"select"`.
+/// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, and `"menu"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -172,6 +172,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("segmented", segmented_recipe());
     styles.insert("tabs", tabs_recipe());
     styles.insert("select", select_recipe());
+    styles.insert("menu", menu_recipe());
     styles
 }
 
@@ -811,6 +812,142 @@ fn select_recipe() -> Recipe {
             "check".into(),
             "icon".into(),
             "empty".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn menu_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let popup_shadow: Rc<[BoxShadow]> = Rc::from([
+        BoxShadow::new(px(0.0), px(8.0), Rgba::new(15, 23, 42, 36)).blur(px(20.0)),
+        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 18)).blur(px(6.0)),
+    ]);
+
+    let base = StylePatch::default()
+        .min_w(px(184.0))
+        .p(px(4.0))
+        .gap(px(2.0))
+        .rounded(length("radius_control"))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge_subtle"))
+        .shadow(popup_shadow.clone())
+        .focus_visible(|s| s.focus_ring_color(color("focus")))
+        .part(PartName("popup".into()), |s| {
+            s.min_w(px(184.0))
+                .p(px(4.0))
+                .gap(px(2.0))
+                .rounded(length("radius_control"))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .shadow(popup_shadow.clone())
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("item".into()), |s| {
+            s.min_h(px(30.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .gap(px(8.0))
+                .rounded(px(6.0))
+                .text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .selected_style(|st| st.bg(color("fill_hover")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.55))
+        })
+        .part(PartName("destructive_item".into()), |s| {
+            s.text_color(color("error"))
+                .hover(|h| {
+                    h.bg(color("error").opacity(0.10))
+                        .text_color(color("error"))
+                })
+                .selected_style(|st| {
+                    st.bg(color("error").opacity(0.10))
+                        .text_color(color("error"))
+                })
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.55))
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_size(length("font_body")).font_weight(400)
+        })
+        .part(PartName("shortcut".into()), |s| {
+            s.text_size(px(12.0))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(15.0))
+                .h(px(15.0))
+                .text_color(color("foreground_secondary"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.w(px(14.0))
+                .h(px(14.0))
+                .text_color(color("primary"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("chevron".into()), |s| {
+            s.w(px(13.0))
+                .h(px(13.0))
+                .text_color(color("foreground_muted"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("separator".into()), |s| {
+            s.h(px(1.0))
+                .py(px(4.0))
+                .px(px(6.0))
+                .bg(color("edge_subtle"))
+        })
+        .part(PartName("section".into()), |s| {
+            s.px(px(10.0))
+                .pt(px(6.0))
+                .pb(px(3.0))
+                .text_size(px(11.0))
+                .font_weight(600)
+                .text_color(color("foreground_muted"))
+        });
+
+    let compact = StylePatch::default()
+        .p(px(3.0))
+        .part(PartName("popup".into()), |s| s.p(px(3.0)))
+        .part(PartName("item".into()), |s| {
+            s.min_h(px(26.0))
+                .px(px(8.0))
+                .py(px(3.0))
+                .text_size(px(13.0))
+        })
+        .part(PartName("label".into()), |s| s.text_size(px(13.0)))
+        .part(PartName("section".into()), |s| {
+            s.px(px(8.0)).pt(px(4.0)).pb(px(2.0))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("compact".into(), compact),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "popup".into(),
+            "item".into(),
+            "destructive_item".into(),
+            "label".into(),
+            "shortcut".into(),
+            "icon".into(),
+            "indicator".into(),
+            "chevron".into(),
+            "separator".into(),
+            "section".into(),
         ]),
         base,
         variants,

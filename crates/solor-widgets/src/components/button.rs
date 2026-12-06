@@ -25,6 +25,8 @@ use crate::{
 };
 
 type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
+type KeyDownCallback =
+    Rc<dyn Fn(&solor::keyboard::KeyEvent, &mut solor::keyboard::KeyDownContext<'_>) -> Result<()>>;
 
 /// Sub-part selectors exposed by [`Button`] through [`WidgetStyled::part`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -481,6 +483,8 @@ pub struct Button {
     label: Property<SharedString>,
     accessible_label: Option<Property<SharedString>>,
     on_press: Option<PressCallback>,
+    on_key_down: Option<KeyDownCallback>,
+    expanded: Option<Property<bool>>,
     variant: Option<String>,
     size: Option<ControlSize>,
     disabled: Property<bool>,
@@ -506,6 +510,8 @@ impl Button {
             label: label.into(),
             accessible_label: None,
             on_press: None,
+            on_key_down: None,
+            expanded: None,
             variant: None,
             size: None,
             disabled: false.into(),
@@ -658,6 +664,23 @@ impl Button {
     /// Places custom element content after the label.
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
         self.trailing = Some(element.into_element());
+        self
+    }
+
+    pub(crate) fn expanded(mut self, expanded: impl Into<Property<bool>>) -> Self {
+        self.expanded = Some(expanded.into());
+        self
+    }
+
+    pub(crate) fn on_key_down(
+        mut self,
+        handler: impl Fn(
+            &solor::keyboard::KeyEvent,
+            &mut solor::keyboard::KeyDownContext<'_>,
+        ) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.on_key_down = Some(Rc::new(handler));
         self
     }
 }
@@ -848,7 +871,14 @@ impl Render for Button {
                 height: initial_touch,
             })
             .disabled(disabled_prop.clone())
-            .tab_stop(disabled_prop.map(|d| !d))
+            .tab_stop(disabled_prop.map(|d| !d));
+        if let Some(expanded) = self.expanded {
+            node = node.expanded(expanded);
+        }
+        if let Some(on_key_down) = self.on_key_down {
+            node = node.on_key_down(move |event, cx| on_key_down(event, cx));
+        }
+        let mut node = node
             .pressable(press_behavior)
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))

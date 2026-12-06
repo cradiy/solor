@@ -37,6 +37,8 @@ pub enum BuiltinIcon {
     ChevronDown,
     /// Upward chevron glyph for open dropdown triggers.
     ChevronUp,
+    /// Rightward chevron glyph for submenu triggers.
+    ChevronRight,
 }
 
 /// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
@@ -212,6 +214,8 @@ pub struct WidgetIcons {
     pub chevron_down: Option<IconSource>,
     /// Icon rendered on an open [`super::Select`] trigger.
     pub chevron_up: Option<IconSource>,
+    /// Icon rendered on a submenu row in [`super::DropdownMenu`] and [`super::ContextMenu`].
+    pub chevron_right: Option<IconSource>,
 }
 
 impl WidgetIcons {
@@ -269,6 +273,12 @@ impl WidgetIcons {
         self
     }
 
+    /// Overrides the rightward chevron glyph on submenu rows.
+    pub fn chevron_right(mut self, icon: impl Into<IconSource>) -> Self {
+        self.chevron_right = Some(icon.into());
+        self
+    }
+
     /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
     pub fn merge(&self, overrides: &Self) -> Self {
         Self {
@@ -299,6 +309,10 @@ impl WidgetIcons {
                 .chevron_up
                 .clone()
                 .or_else(|| self.chevron_up.clone()),
+            chevron_right: overrides
+                .chevron_right
+                .clone()
+                .or_else(|| self.chevron_right.clone()),
         }
     }
 
@@ -314,6 +328,7 @@ impl WidgetIcons {
             BuiltinIcon::Minus => &self.indeterminate,
             BuiltinIcon::ChevronDown => &self.chevron_down,
             BuiltinIcon::ChevronUp => &self.chevron_up,
+            BuiltinIcon::ChevronRight => &self.chevron_right,
         };
         configured
             .clone()
@@ -416,6 +431,13 @@ pub(crate) fn paint_builtin_icon(
         BuiltinIcon::ChevronUp => {
             cx.stroke_polyline(
                 [pt(0.24, 0.62), pt(0.50, 0.36), pt(0.76, 0.62)],
+                stroke,
+                color,
+            )?;
+        }
+        BuiltinIcon::ChevronRight => {
+            cx.stroke_polyline(
+                [pt(0.38, 0.24), pt(0.64, 0.50), pt(0.38, 0.76)],
                 stroke,
                 color,
             )?;

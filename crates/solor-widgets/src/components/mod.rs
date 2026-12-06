@@ -3,6 +3,7 @@
 pub mod button;
 pub mod checkbox;
 pub mod input;
+pub mod menu;
 pub mod progress;
 pub mod radio;
 pub mod segmented;
@@ -18,6 +19,7 @@ pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
+pub use menu::{ContextMenu, DropdownMenu, MenuItem, MenuPart, MenuTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
 pub use segmented::{Segment, Segmented, SegmentedPart};
