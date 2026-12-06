@@ -29,6 +29,10 @@ pub enum BuiltinIcon {
     EyeOff,
     /// Bottom-right diagonal drag grip for resizable multiline fields.
     ResizeGrip,
+    /// Checkmark glyph for checked selection controls.
+    Check,
+    /// Horizontal bar glyph for indeterminate / mixed selection controls.
+    Minus,
 }
 
 /// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
@@ -196,6 +200,10 @@ pub struct WidgetIcons {
     pub password_hide: Option<IconSource>,
     /// Icon rendered inside the bottom-right [`super::TextArea`] resize handle.
     pub resize_handle: Option<IconSource>,
+    /// Icon rendered inside a checked [`super::Checkbox`].
+    pub check: Option<IconSource>,
+    /// Icon rendered inside an indeterminate (`Mixed`) [`super::Checkbox`].
+    pub indeterminate: Option<IconSource>,
 }
 
 impl WidgetIcons {
@@ -229,6 +237,18 @@ impl WidgetIcons {
         self
     }
 
+    /// Overrides the checked [`super::Checkbox`] checkmark glyph.
+    pub fn check(mut self, icon: impl Into<IconSource>) -> Self {
+        self.check = Some(icon.into());
+        self
+    }
+
+    /// Overrides the indeterminate [`super::Checkbox`] bar glyph.
+    pub fn indeterminate(mut self, icon: impl Into<IconSource>) -> Self {
+        self.indeterminate = Some(icon.into());
+        self
+    }
+
     /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
     pub fn merge(&self, overrides: &Self) -> Self {
         Self {
@@ -246,6 +266,11 @@ impl WidgetIcons {
                 .resize_handle
                 .clone()
                 .or_else(|| self.resize_handle.clone()),
+            check: overrides.check.clone().or_else(|| self.check.clone()),
+            indeterminate: overrides
+                .indeterminate
+                .clone()
+                .or_else(|| self.indeterminate.clone()),
         }
     }
 
@@ -257,6 +282,8 @@ impl WidgetIcons {
             BuiltinIcon::Eye => &self.password_show,
             BuiltinIcon::EyeOff => &self.password_hide,
             BuiltinIcon::ResizeGrip => &self.resize_handle,
+            BuiltinIcon::Check => &self.check,
+            BuiltinIcon::Minus => &self.indeterminate,
         };
         configured
             .clone()
@@ -336,6 +363,18 @@ pub(crate) fn paint_builtin_icon(
             let grip_stroke = px(1.35);
             cx.stroke_polyline([pt(0.24, 0.88), pt(0.88, 0.24)], grip_stroke, color)?;
             cx.stroke_polyline([pt(0.58, 0.88), pt(0.88, 0.58)], grip_stroke, color)?;
+        }
+        BuiltinIcon::Check => {
+            let check_stroke = px((s * 0.14).max(1.6));
+            cx.stroke_polyline(
+                [pt(0.18, 0.53), pt(0.41, 0.75), pt(0.83, 0.27)],
+                check_stroke,
+                color,
+            )?;
+        }
+        BuiltinIcon::Minus => {
+            let minus_stroke = px((s * 0.14).max(1.6));
+            cx.stroke_polyline([pt(0.20, 0.50), pt(0.80, 0.50)], minus_stroke, color)?;
         }
     }
     Ok(())

@@ -6,10 +6,13 @@ pub mod style;
 pub mod theme;
 
 pub use components::{
-    Button, ButtonPart, InputPart, InputSlot, InputValidation, ResizeLimits, TextArea,
-    TextAreaResize, TextInput, TextInputMode,
+    Button, ButtonPart, Checkbox, CheckboxPart, InputPart, InputSlot, InputValidation,
+    IntoCheckedProperty, IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection,
+    ResizeLimits, Switch, SwitchContent, SwitchPart, TextArea, TextAreaResize, TextInput,
+    TextInputMode,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
+pub use solor::Checked;
 pub use style::{
     BorderMotion, ComponentStyles, Material, MaterialMode, Part, Recipe, State, StateSelector,
     StyleGradient, StylePatch, StyleValue, Token, WidgetStyled, default_styles,
@@ -23,8 +26,10 @@ pub use theme::{
 /// Convenient imports for building themed and customizable widgets.
 pub mod prelude {
     pub use crate::components::{
-        Button, ButtonPart, InputPart, InputSlot, InputValidation, ResizeLimits, TextArea,
-        TextAreaResize, TextInput, TextInputMode,
+        Button, ButtonPart, Checkbox, CheckboxPart, InputPart, InputSlot, InputValidation,
+        IntoCheckedProperty, IntoRadioSelection, RadioGroup, RadioOption, RadioPart,
+        RadioSelection, ResizeLimits, Switch, SwitchContent, SwitchPart, TextArea, TextAreaResize,
+        TextInput, TextInputMode,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,
@@ -37,4 +42,5 @@ pub mod prelude {
         ControlSize, ModeValues, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime,
         ThemeScope, ThemeStore, TokenDefinition, default_theme, provide_scope, provide_theme,
     };
+    pub use solor::Checked;
 }

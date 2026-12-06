@@ -259,6 +259,11 @@ pub trait WidgetStyled: Sized {
         self.state(State::Selected, build)
     }
 
+    /// Adds a [`State::Indeterminate`] conditional override.
+    fn indeterminate_style(self, build: impl FnOnce(StylePatch) -> StylePatch) -> Self {
+        self.state(State::Indeterminate, build)
+    }
+
     /// Refines a named sub-part without leaking properties to the root box.
     fn part(mut self, part: Self::Part, build: impl FnOnce(StylePatch) -> StylePatch) -> Self {
         let target = self

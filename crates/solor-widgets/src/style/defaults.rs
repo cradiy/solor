@@ -6,15 +6,15 @@ use std::{
 
 use solor::{Rgba, px, style::BoxShadow};
 
-use crate::style::{ComponentStyles, PartName, Recipe, StylePatch, Token, WidgetStyled};
+use crate::style::{ComponentStyles, PartName, Recipe, State, StylePatch, Token, WidgetStyled};
 
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
-/// `"button"`, `"input"`, and `"textarea"`.
+/// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, and `"radio"`.
 ///
-/// The `"button"` recipe uses [`crate::style::MaterialMode::Plain`] and provides
-/// `"secondary"`, `"primary"`, `"dashed"`, `"text"`, `"link"`, and `"destructive"` variants.
-/// The `"input"` and `"textarea"` recipes provide neutral [`crate::style::MaterialMode::Plain`]
-/// defaults, `"invalid"` validation variants, and customizable sub-parts.
+/// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
+/// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
+/// `"text"`, `"link"`, and `"destructive"` variants; form controls provide `"invalid"`
+/// validation variants and customizable sub-parts.
 pub fn default_styles() -> ComponentStyles {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
@@ -160,6 +160,9 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("button", button);
     styles.insert("input", input_recipe(false));
     styles.insert("textarea", input_recipe(true));
+    styles.insert("checkbox", checkbox_recipe());
+    styles.insert("switch", switch_recipe());
+    styles.insert("radio", radio_recipe());
     styles
 }
 
@@ -250,6 +253,201 @@ fn input_recipe(multiline: bool) -> Recipe {
         parts,
         base,
         variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn invalid_indicator_variant() -> StylePatch {
+    let color = |name| Token::<Rgba>::new(name);
+    StylePatch::default().part(PartName("indicator".into()), |s| {
+        s.border_color(color("error"))
+            .hover(|h| h.border_color(color("error_hover")))
+            .focus_visible(|f| f.focus_ring_color(color("error").opacity(0.35)))
+    })
+}
+
+fn checkbox_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+
+    let base = StylePatch::default()
+        .gap(length("spacing_compact"))
+        .py(px(2.0))
+        .text_size(length("font_body"))
+        .font_weight(400)
+        .text_color(color("foreground"))
+        .disabled_style(|s| s.text_color(color("foreground_disabled")).opacity(0.6))
+        .part(PartName("indicator".into()), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(5.0))
+                .bg(color("surface"))
+                .border(px(1.5))
+                .border_solid()
+                .border_color(color("edge_strong"))
+                .selected_style(|st| st.bg(color("primary")).border_color(color("primary")))
+                .indeterminate_style(|st| st.bg(color("primary")).border_color(color("primary")))
+                .hover(|h| h.border_color(color("primary_hover")))
+                .state(State::Selected & State::Hovered, |st| {
+                    st.bg(color("primary_hover"))
+                        .border_color(color("primary_hover"))
+                })
+                .state(State::Indeterminate & State::Hovered, |st| {
+                    st.bg(color("primary_hover"))
+                        .border_color(color("primary_hover"))
+                })
+                .pressed(|p| p.border_color(color("primary_pressed")))
+                .state(State::Selected & State::Pressed, |st| {
+                    st.bg(color("primary_pressed"))
+                        .border_color(color("primary_pressed"))
+                })
+                .state(State::Indeterminate & State::Pressed, |st| {
+                    st.bg(color("primary_pressed"))
+                        .border_color(color("primary_pressed"))
+                })
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.bg(color("surface_disabled")).border_color(color("edge")))
+                .state(State::Selected & State::Disabled, |st| {
+                    st.bg(color("fill_disabled"))
+                        .border_color(color("fill_disabled"))
+                })
+                .state(State::Indeterminate & State::Disabled, |st| {
+                    st.bg(color("fill_disabled"))
+                        .border_color(color("fill_disabled"))
+                })
+        })
+        .part(PartName("mark".into()), |s| {
+            s.w(px(12.0))
+                .h(px(12.0))
+                .text_color(color("on_primary"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["indicator".into(), "mark".into(), "label".into()]),
+        base,
+        variants: BTreeMap::from([("invalid".into(), invalid_indicator_variant())]),
+        materials: HashMap::new(),
+    }
+}
+
+fn switch_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let thumb_shadow: Rc<[BoxShadow]> =
+        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 46)).blur(px(3.0))]);
+
+    let base = StylePatch::default()
+        .w(px(44.0))
+        .h(px(24.0))
+        .p(px(2.0))
+        .rounded(px(999.0))
+        .bg(color("edge"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(transparent)
+        .gap(length("spacing_compact"))
+        .text_size(length("font_body"))
+        .font_weight(400)
+        .text_color(color("foreground"))
+        .hover(|h| h.bg(color("edge_strong")))
+        .selected_style(|s| s.bg(color("primary")))
+        .state(State::Selected & State::Hovered, |s| {
+            s.bg(color("primary_hover"))
+        })
+        .state(State::Selected & State::Pressed, |s| {
+            s.bg(color("primary_pressed"))
+        })
+        .focus_visible(|f| f.focus_ring_color(color("focus")))
+        .disabled_style(|d| d.opacity(0.45))
+        .part(PartName("thumb".into()), |s| {
+            s.bg(color("surface_contrast"))
+                .text_color(color("foreground_secondary"))
+                .text_size(px(11.0))
+                .font_weight(600)
+                .shadow(thumb_shadow)
+                .selected_style(|st| st.text_color(color("primary")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(length("font_body"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        });
+
+    let variants = BTreeMap::from([(
+        "invalid".into(),
+        StylePatch::default()
+            .border_color(color("error"))
+            .focus_visible(|f| f.focus_ring_color(color("error").opacity(0.35))),
+    )]);
+
+    Recipe {
+        parts: BTreeSet::from(["thumb".into(), "label".into()]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn radio_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+
+    let base = StylePatch::default()
+        .gap(length("spacing_compact"))
+        .text_size(length("font_body"))
+        .font_weight(400)
+        .text_color(color("foreground"))
+        .part(PartName("item".into()), |s| {
+            s.gap(length("spacing_compact"))
+                .py(px(2.0))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.6))
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(999.0))
+                .bg(color("surface"))
+                .border(px(1.5))
+                .border_solid()
+                .border_color(color("edge_strong"))
+                .selected_style(|st| st.bg(color("primary")).border_color(color("primary")))
+                .hover(|h| h.border_color(color("primary_hover")))
+                .state(State::Selected & State::Hovered, |st| {
+                    st.bg(color("primary_hover"))
+                        .border_color(color("primary_hover"))
+                })
+                .pressed(|p| p.border_color(color("primary_pressed")))
+                .state(State::Selected & State::Pressed, |st| {
+                    st.bg(color("primary_pressed"))
+                        .border_color(color("primary_pressed"))
+                })
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.bg(color("surface_disabled")).border_color(color("edge")))
+                .state(State::Selected & State::Disabled, |st| {
+                    st.bg(color("fill_disabled"))
+                        .border_color(color("fill_disabled"))
+                })
+        })
+        .part(PartName("dot".into()), |s| {
+            s.w(px(7.0))
+                .h(px(7.0))
+                .rounded(px(999.0))
+                .bg(color("on_primary"))
+                .disabled_style(|d| d.bg(color("foreground_disabled")))
+        });
+
+    Recipe {
+        parts: BTreeSet::from([
+            "item".into(),
+            "indicator".into(),
+            "dot".into(),
+            "label".into(),
+        ]),
+        base,
+        variants: BTreeMap::from([("invalid".into(), invalid_indicator_variant())]),
         materials: HashMap::new(),
     }
 }
