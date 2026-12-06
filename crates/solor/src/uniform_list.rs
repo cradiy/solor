@@ -735,9 +735,49 @@ impl<K: Clone + Eq + Hash + 'static> Viewport<K> {
     }
 }
 
+const KEYED_SLOT_BASE: usize = 1 << 30;
+
+pub(crate) fn keyed_children_update<K, E>(
+    items: ListItems<K>,
+    list_offset: usize,
+    build: impl Fn(K) -> E + 'static,
+) -> (crate::element::Watch, UpdateList)
+where
+    K: Clone + Eq + Hash + 'static,
+    E: IntoElement + 'static,
+{
+    let dirty = Rc::new(Cell::new(true));
+    let source = items.signal();
+    let source_dirty = dirty.clone();
+    let watch: crate::element::Watch = Box::new(move |cx, target, _, _, _| {
+        if let Some(source) = source {
+            cx.state
+                .observe(source, target, move || source_dirty.set(true))?;
+        }
+        Ok(())
+    });
+    let mut rows = MountedRows {
+        slots: HashMap::new(),
+        next: KEYED_SLOT_BASE,
+        list_offset: Some(list_offset),
+    };
+    let update = UpdateList {
+        scroll: None,
+        range_listener: None,
+        dirty,
+        reconcile: Box::new(move |instance, _id, path, cx| {
+            let count = items.len(cx.state)?;
+            let keys = items.keys(cx.state, 0..count)?;
+            rows.reconcile(instance, path, cx, &keys, &build)
+        }),
+    };
+    (watch, update)
+}
+
 struct MountedRows<K> {
     slots: HashMap<K, usize>,
     next: usize,
+    list_offset: Option<usize>,
 }
 
 impl<K> Default for MountedRows<K> {
@@ -745,6 +785,7 @@ impl<K> Default for MountedRows<K> {
         Self {
             slots: HashMap::new(),
             next: 0,
+            list_offset: None,
         }
     }
 }
@@ -787,7 +828,9 @@ impl<K: Eq + Hash + Clone> MountedRows<K> {
                 added.push((key, child[depth]));
             }
         }
+        let mut removed = false;
         for (_, slot) in self.slots.extract_if(|key, _| !wanted.contains(key)) {
+            removed = true;
             child[depth] = slot;
             instance.remove(&child, cx)?;
         }
@@ -796,10 +839,33 @@ impl<K: Eq + Hash + Clone> MountedRows<K> {
             .enumerate()
             .map(|(i, k)| (self.slots[k], i))
             .collect();
-        let rank = |id: NodeId| order[&instance.bodies[&id].offset];
-        if !instance.scene.children(parent)?.is_sorted_by_key(rank) {
-            instance.scene.sort_children_by_key(parent, rank)?;
-            instance.tab_order = None;
+        let mut structure_changed = !added.is_empty() || removed;
+        if let Some(anchor_offset) = self.list_offset {
+            let rank = |id: NodeId| -> usize {
+                let offset = instance.bodies[&id].offset;
+                if let Some(&pos) = order.get(&offset) {
+                    KEYED_SLOT_BASE + pos
+                } else if offset < KEYED_SLOT_BASE && offset < anchor_offset {
+                    offset
+                } else {
+                    (2usize << 30) + offset
+                }
+            };
+            if !instance.scene.children(parent)?.is_sorted_by_key(rank) {
+                instance.scene.sort_children_by_key(parent, rank)?;
+                instance.tab_order = None;
+                structure_changed = true;
+            }
+        } else {
+            let rank = |id: NodeId| order[&instance.bodies[&id].offset];
+            if !instance.scene.children(parent)?.is_sorted_by_key(rank) {
+                instance.scene.sort_children_by_key(parent, rank)?;
+                instance.tab_order = None;
+                structure_changed = true;
+            }
+        }
+        if structure_changed {
+            instance.semantic_state.mark_structure_dirty();
         }
         Ok(())
     }

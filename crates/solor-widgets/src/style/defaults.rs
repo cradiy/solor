@@ -13,7 +13,7 @@ use crate::style::{
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
-/// `"popover"`, `"scroll_area"`, and `"title_bar"`.
+/// `"popover"`, `"scroll_area"`, `"title_bar"`, and `"tab_strip"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -178,6 +178,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("popover", popover_recipe());
     styles.insert("scroll_area", scroll_area_recipe());
     styles.insert("title_bar", title_bar_recipe());
+    styles.insert("tab_strip", tab_strip_recipe());
     styles
 }
 
@@ -1289,4 +1290,118 @@ fn title_bar_recipe() -> Recipe {
         variants,
         materials: HashMap::new(),
     }
+}
+
+fn tab_strip_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let preview_shadow: Rc<[BoxShadow]> = Rc::from([
+        BoxShadow::new(px(0.0), px(10.0), Rgba::new(15, 23, 42, 48)).blur(px(22.0)),
+        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 24)).blur(px(6.0)),
+    ]);
+
+    let base = StylePatch::default()
+        .h(px(38.0))
+        .bg(transparent)
+        .gap(px(4.0))
+        .px(px(4.0))
+        .part(PartName("track".into()), |s| s.gap(px(1.0)).px(px(8.0)))
+        .part(PartName("tab".into()), |s| {
+            s.h(px(32.0))
+                .px(px(10.0))
+                .gap(px(8.0))
+                .rounded(px(10.0))
+                .bg(transparent)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .selected_style(|sel| sel.bg(color("surface")).text_color(color("foreground")))
+                .disabled_style(|d| d.opacity(0.45))
+        })
+        .part(PartName("tab_icon".into()), |s| s.w(px(14.0)).h(px(14.0)))
+        .part(PartName("tab_label".into()), |s| {
+            s.text_size(px(13.0)).font_weight(500)
+        })
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(9.0))
+                .bg(transparent)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_pressed")).text_color(color("foreground")))
+        })
+        .part(PartName("divider".into()), |s| {
+            s.w(px(1.0)).h(px(16.0)).bg(color("edge"))
+        })
+        .part(PartName("add_button".into()), |s| {
+            s.w(px(26.0))
+                .h(px(26.0))
+                .rounded(px(13.0))
+                .bg(transparent)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")))
+        })
+        .part(PartName("drop_indicator".into()), |s| {
+            s.bg(color("primary").opacity(0.20))
+                .border(px(1.5))
+                .border_dashed()
+                .border_color(color("primary"))
+                .rounded(px(8.0))
+        })
+        .part(PartName("preview_card".into()), move |s| {
+            s.w(px(256.0))
+                .p(px(12.0))
+                .gap(px(4.0))
+                .rounded(px(12.0))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_strong"))
+                .text_color(color("foreground"))
+                .shadow(preview_shadow)
+        });
+
+    let pill_variant = StylePatch::default()
+        .h(px(36.0))
+        .part(PartName("track".into()), |s| s.gap(px(4.0)).px(px(4.0)))
+        .part(PartName("tab".into()), h_pill_tab);
+
+    let compact_variant = StylePatch::default()
+        .h(px(30.0))
+        .part(PartName("tab".into()), |s| {
+            s.h(px(26.0)).px(px(8.0)).gap(px(6.0)).rounded(px(6.0))
+        })
+        .part(PartName("tab_label".into()), |s| s.text_size(px(12.0)))
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(16.0)).h(px(16.0))
+        })
+        .part(PartName("add_button".into()), |s| s.w(px(22.0)).h(px(22.0)));
+
+    let variants = BTreeMap::from([
+        ("chrome".into(), StylePatch::default()),
+        ("default".into(), StylePatch::default()),
+        ("pill".into(), pill_variant),
+        ("compact".into(), compact_variant),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "track".into(),
+            "tab".into(),
+            "tab_icon".into(),
+            "tab_label".into(),
+            "close_button".into(),
+            "divider".into(),
+            "add_button".into(),
+            "drop_indicator".into(),
+            "preview_card".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn h_pill_tab(s: StylePatch) -> StylePatch {
+    s.h(px(28.0)).rounded(px(8.0))
 }

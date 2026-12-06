@@ -13,9 +13,10 @@ pub use components::{
     RadioGroup, RadioOption, RadioPart, RadioSelection, ResizeLimits, ScrollArea, ScrollAreaAxis,
     ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, Segment, Segmented, SegmentedPart, Select,
     SelectOption, SelectPart, SelectionValue, Slider, SliderPart, SliderRange, Switch,
-    SwitchContent, SwitchPart, Tab, Tabs, TabsPart, TextArea, TextAreaResize, TextInput,
-    TextInputMode, ThemedScrollbar, TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform,
-    TitleBarWindowControls,
+    SwitchContent, SwitchPart, Tab, TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem,
+    TabStrip, TabStripClosePolicy, TabStripHandle, TabStripPart, TabStripRenderState, Tabs,
+    TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar, TitleAlignment,
+    TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -40,8 +41,10 @@ pub mod prelude {
         ResizeLimits, ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode,
         ScrollbarVisibility, Segment, Segmented, SegmentedPart, Select, SelectOption, SelectPart,
         SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab,
-        Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar,
-        TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
+        TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip,
+        TabStripClosePolicy, TabStripHandle, TabStripPart, TabStripRenderState, Tabs, TabsPart,
+        TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar, TitleAlignment,
+        TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,

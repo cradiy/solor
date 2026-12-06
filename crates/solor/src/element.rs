@@ -466,6 +466,17 @@ impl<'paint> PaintContext<'paint> {
         self.corner_radii.fit_to(self.size)
     }
 
+    /// Returns this element's content box in view-local logical pixels.
+    pub fn view_bounds(&self) -> crate::platform::SurfaceRect {
+        crate::platform::SurfaceRect {
+            origin: Origin {
+                x: self.frame_offset.x + self.origin.x,
+                y: self.frame_offset.y + self.origin.y,
+            },
+            size: self.size,
+        }
+    }
+
     /// Reads the inherited foreground and tracks a bound color for repaint.
     pub fn text_color(&self) -> Result<crate::Ink> {
         match self.text_color {
@@ -2368,6 +2379,29 @@ impl Div {
             record_content::<FlexLayout>(scene, id, cx)?;
             draw(cx)
         }));
+        self
+    }
+
+    /// Mounts and reconciles a dynamic sequence of keyed children inside this container.
+    ///
+    /// Surviving keys retain their mounted subtrees and state across insertions,
+    /// removals, and reorders. Calling this method replaces any prior keyed child
+    /// sequence attached to the same container.
+    pub fn keyed_children<K, E>(
+        mut self,
+        items: impl Into<crate::ListItems<K>>,
+        build: impl Fn(K) -> E + 'static,
+    ) -> Self
+    where
+        K: Clone + Eq + std::hash::Hash + 'static,
+        E: IntoElement + 'static,
+    {
+        self.children.0.retain(|c| !matches!(c, Child::List(_)));
+        let list_offset = self.children.0.len();
+        let (watch, update) =
+            crate::uniform_list::keyed_children_update(items.into(), list_offset, build);
+        self.children.0.push(Child::List(update));
+        self.watches.push(watch);
         self
     }
 }

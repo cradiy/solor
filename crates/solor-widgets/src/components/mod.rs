@@ -14,6 +14,7 @@ pub mod select;
 mod shared;
 pub mod slider;
 pub mod switch;
+pub mod tab_strip;
 pub mod tabs;
 pub mod title_bar;
 
@@ -36,6 +37,10 @@ pub use select::{Select, SelectOption, SelectPart};
 pub use shared::{IntoSelectionValue, SelectionValue};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use switch::{Switch, SwitchContent, SwitchPart};
+pub use tab_strip::{
+    TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,
+    TabStripHandle, TabStripPart, TabStripRenderState,
+};
 pub use tabs::{Tab, Tabs, TabsPart};
 pub use title_bar::{
     TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,

@@ -47,6 +47,8 @@ pub enum BuiltinIcon {
     WindowRestore,
     /// Cross (`×`) close glyph for window title bars.
     WindowClose,
+    /// Plus (`+`) glyph for adding items or tabs.
+    Plus,
 }
 
 /// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
@@ -232,6 +234,8 @@ pub struct WidgetIcons {
     pub window_restore: Option<IconSource>,
     /// Icon rendered on the close caption button in [`super::TitleBar`].
     pub window_close: Option<IconSource>,
+    /// Icon rendered on add triggers such as [`super::TabStrip`] new-tab button.
+    pub plus: Option<IconSource>,
 }
 
 impl WidgetIcons {
@@ -319,6 +323,12 @@ impl WidgetIcons {
         self
     }
 
+    /// Overrides the add (`+`) glyph used on triggers such as [`super::TabStrip`].
+    pub fn plus(mut self, icon: impl Into<IconSource>) -> Self {
+        self.plus = Some(icon.into());
+        self
+    }
+
     /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
     pub fn merge(&self, overrides: &Self) -> Self {
         Self {
@@ -369,6 +379,7 @@ impl WidgetIcons {
                 .window_close
                 .clone()
                 .or_else(|| self.window_close.clone()),
+            plus: overrides.plus.clone().or_else(|| self.plus.clone()),
         }
     }
 
@@ -389,6 +400,7 @@ impl WidgetIcons {
             BuiltinIcon::WindowMaximize => &self.window_maximize,
             BuiltinIcon::WindowRestore => &self.window_restore,
             BuiltinIcon::WindowClose => &self.window_close,
+            BuiltinIcon::Plus => &self.plus,
         };
         configured
             .clone()
@@ -547,6 +559,11 @@ pub(crate) fn paint_builtin_icon(
             let win_stroke = px((s * 0.10).max(1.2));
             cx.stroke_polyline([pt(0.24, 0.24), pt(0.76, 0.76)], win_stroke, color)?;
             cx.stroke_polyline([pt(0.76, 0.24), pt(0.24, 0.76)], win_stroke, color)?;
+        }
+        BuiltinIcon::Plus => {
+            let plus_stroke = px((s * 0.12).max(1.3));
+            cx.stroke_polyline([pt(0.22, 0.50), pt(0.78, 0.50)], plus_stroke, color)?;
+            cx.stroke_polyline([pt(0.50, 0.22), pt(0.50, 0.78)], plus_stroke, color)?;
         }
     }
     Ok(())
