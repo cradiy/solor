@@ -954,6 +954,8 @@ fn handle_key_down(
             } else if let Some(cb) = &cfg.on_submit {
                 let current = cx.read(cfg.state)?.text().to_owned();
                 cb(&current, cx)?;
+            } else {
+                return Ok(());
             }
         }
         Key::Named(NamedKey::ArrowUp) if line_jump => {
@@ -1186,6 +1188,7 @@ pub struct TextInput {
     mask_char: Option<char>,
     purpose: TextInputPurpose,
     submit_action: Option<TextInputAction>,
+    auto_focus: bool,
     focus_handle: Option<FocusHandle>,
     on_change: Option<ChangeCallback>,
     on_submit: Option<SubmitCallback>,
@@ -1218,6 +1221,7 @@ pub struct TextArea {
     clearable: bool,
     purpose: TextInputPurpose,
     submit_action: Option<TextInputAction>,
+    auto_focus: bool,
     focus_handle: Option<FocusHandle>,
     on_change: Option<ChangeCallback>,
     on_submit: Option<SubmitCallback>,
@@ -1290,6 +1294,12 @@ macro_rules! impl_common_input_methods {
             /// Associates a platform software-keyboard action (e.g. `Search`, `Send`, `Done`).
             pub fn submit_action(mut self, action: TextInputAction) -> Self {
                 self.submit_action = Some(action);
+                self
+            }
+
+            /// Requests initial focus when its enclosing view or modal overlay mounts.
+            pub fn auto_focus(mut self, enabled: bool) -> Self {
+                self.auto_focus = enabled;
                 self
             }
 
@@ -1481,6 +1491,7 @@ impl TextInput {
             mask_char: None,
             purpose: TextInputPurpose::Text,
             submit_action: None,
+            auto_focus: false,
             focus_handle: None,
             on_change: None,
             on_submit: None,
@@ -1608,6 +1619,7 @@ impl TextArea {
             clearable: false,
             purpose: TextInputPurpose::Text,
             submit_action: None,
+            auto_focus: false,
             focus_handle: None,
             on_change: None,
             on_submit: None,
@@ -1933,11 +1945,14 @@ impl Render for TextInput {
             .tab_stop(self.disabled.clone().map(|d| !d))
             .track_focus(focus_handle);
 
-        let editable_bound = if is_password {
+        let mut editable_bound = if is_password {
             editable_base.password_text_input(state_sig)
         } else {
             editable_base.text_input_with_purpose(state_sig, self.purpose)
         };
+        if self.auto_focus {
+            editable_bound = editable_bound.auto_focus();
+        }
 
         let mut editable = editable_bound
             .text_input_ime(ime_enabled)
@@ -2331,7 +2346,11 @@ impl Render for TextArea {
             .read_only(self.read_only.clone())
             .disabled(self.disabled.clone())
             .tab_stop(self.disabled.clone().map(|d| !d))
-            .track_focus(focus_handle)
+            .track_focus(focus_handle);
+        if self.auto_focus {
+            editable = editable.auto_focus();
+        }
+        let mut editable = editable
             .multiline_text_input(state_sig)
             .text_input_ime(Property::from_signal(edit_blocked, |blocked| !*blocked))
             .on_focus(move |cx| cx.set(focused, true))

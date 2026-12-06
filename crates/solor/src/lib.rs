@@ -440,6 +440,7 @@ struct OverlayRegistration {
     dismiss_on_outside_pointer: bool,
     consume_outside_pointer: bool,
     on_dismiss: Option<overlay::DismissHandler>,
+    on_enter: Option<overlay::EnterHandler>,
 }
 
 struct MountedOverlay {
@@ -453,6 +454,7 @@ struct MountedOverlay {
     dismiss_on_outside_pointer: bool,
     consume_outside_pointer: bool,
     on_dismiss: Option<overlay::DismissHandler>,
+    on_enter: Option<overlay::EnterHandler>,
 }
 
 #[derive(Default)]
@@ -793,6 +795,26 @@ impl Instance {
         let idx = target?;
         let slot_node = self.active_overlays[idx].slot_node;
         let handler = self.active_overlays[idx].on_dismiss.as_ref()?;
+        let body = self.bodies.get_mut(&slot_node)?;
+        Some(handler(&mut Context {
+            focus: Some(self.pointer.callback_focus(self.focused, request)),
+            tasks,
+            engine,
+            state,
+            owned: Some(&mut body.owned),
+        }))
+    }
+
+    pub(crate) fn handle_top_overlay_on_enter(
+        &mut self,
+        tasks: &Tasks,
+        engine: &TextSystem,
+        state: &mut Runtime<()>,
+        request: &mut Option<FocusHandle>,
+    ) -> Option<Result<bool>> {
+        let top = self.active_overlays.last()?;
+        let slot_node = top.slot_node;
+        let handler = top.on_enter.as_ref()?.clone();
         let body = self.bodies.get_mut(&slot_node)?;
         Some(handler(&mut Context {
             focus: Some(self.pointer.callback_focus(self.focused, request)),
@@ -1311,7 +1333,13 @@ impl Instance {
             if self.focused.is_none() {
                 self.set_focus(Some(parent), false, cx.state, cx.engine, cx.tasks);
             } else {
-                self.pending_auto_focus.get_or_insert(parent);
+                let replace_pending = match self.pending_auto_focus {
+                    None => true,
+                    Some(existing) => self.is_descendant_or_self(parent, existing),
+                };
+                if replace_pending {
+                    self.pending_auto_focus = Some(parent);
+                }
             }
         }
         self.register_children(parent, path, children, cx)
@@ -1415,6 +1443,7 @@ impl Instance {
                             dismiss_on_outside_pointer: overlay.dismiss_on_outside_pointer,
                             consume_outside_pointer,
                             on_dismiss: overlay.on_dismiss,
+                            on_enter: overlay.on_enter,
                         },
                     );
                     if initial {
@@ -1656,6 +1685,7 @@ impl Instance {
         let dismiss_on_outside_pointer = reg.dismiss_on_outside_pointer;
         let consume_outside_pointer = reg.consume_outside_pointer;
         let on_dismiss = reg.on_dismiss.clone();
+        let on_enter = reg.on_enter.clone();
         let element = (reg.make)();
 
         let declarer_scope = self
@@ -1697,7 +1727,11 @@ impl Instance {
             return Err(error);
         }
         if let Some(target) = self.pending_auto_focus.take() {
-            if self.bodies.get(&target).is_some_and(MountedNode::can_focus) {
+            let keep_existing = self.focused.is_some_and(|cur| {
+                self.is_descendant_or_self(cur, slot_node)
+                    && !self.is_descendant_or_self(target, cur)
+            });
+            if !keep_existing && self.bodies.get(&target).is_some_and(MountedNode::can_focus) {
                 self.set_focus(Some(target), false, cx.state, cx.engine, cx.tasks);
             }
         } else {
@@ -1715,6 +1749,7 @@ impl Instance {
             dismiss_on_outside_pointer,
             consume_outside_pointer,
             on_dismiss,
+            on_enter,
         });
         self.tab_order = None;
         self.invalidate_geometry();

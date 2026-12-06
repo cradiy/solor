@@ -1,11 +1,12 @@
 //! Modal dialogs ([`Dialog`]) and confirmation alerts ([`AlertDialog`]) with focus trapping.
-use std::{rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Overlay, OverlayPosition,
     ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString,
-    Signal, Styled, Transition, TransitionProperty, component, div, percent, px, rgb,
+    Signal, Styled, Transition, TransitionProperty, component, div, percent, provide_context, px,
+    rgb,
     semantics::Role,
     style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property},
     text,
@@ -31,6 +32,53 @@ use crate::{
 type SlotFactory = Rc<dyn Fn() -> AnyElement>;
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
+
+#[derive(Clone)]
+pub(crate) struct DialogDefaultActionRegistry(Rc<RefCell<Vec<DialogFooterButton>>>);
+
+struct DialogFooterButton {
+    priority: u8,
+    disabled: Property<bool>,
+    on_press: ActionCallback,
+}
+
+impl DialogDefaultActionRegistry {
+    fn new() -> Self {
+        Self(Rc::new(RefCell::new(Vec::new())))
+    }
+
+    pub(crate) fn register(
+        &self,
+        priority: u8,
+        disabled: Property<bool>,
+        on_press: ActionCallback,
+    ) {
+        self.0.borrow_mut().push(DialogFooterButton {
+            priority,
+            disabled,
+            on_press,
+        });
+    }
+
+    fn invoke_default(&self, cx: &mut Context<'_>) -> Result<bool> {
+        let target = {
+            let buttons = self.0.borrow();
+            buttons
+                .iter()
+                .enumerate()
+                .max_by_key(|(idx, btn)| (btn.priority, *idx))
+                .map(|(_, btn)| (btn.disabled.clone(), Rc::clone(&btn.on_press)))
+        };
+        let Some((disabled, on_press)) = target else {
+            return Ok(false);
+        };
+        if disabled.read_in(cx)? {
+            return Ok(false);
+        }
+        on_press(cx)?;
+        Ok(true)
+    }
+}
 type ResolvedDialogParts =
     std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
 
@@ -413,6 +461,8 @@ pub struct Dialog {
     footer: Option<SlotFactory>,
     on_open_change: Option<OpenChangeCallback>,
     on_close: Option<ActionCallback>,
+    on_confirm: Option<ActionCallback>,
+    confirm_on_enter: bool,
     close_on_escape: bool,
     close_on_backdrop: bool,
     show_close_button: bool,
@@ -443,6 +493,8 @@ impl Dialog {
             footer: None,
             on_open_change: None,
             on_close: None,
+            on_confirm: None,
+            confirm_on_enter: true,
             close_on_escape: true,
             close_on_backdrop: true,
             show_close_button: true,
@@ -499,6 +551,23 @@ impl Dialog {
     /// Registers a callback invoked when the dialog is dismissed via Escape, backdrop, or close button.
     pub fn on_close(mut self, handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
+        self
+    }
+
+    /// Registers an explicit confirmation callback invoked when pressing `Enter` while
+    /// [`Self::confirm_on_enter`] is enabled, taking precedence over auto-discovered footer buttons.
+    pub fn on_confirm(
+        mut self,
+        handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_confirm = Some(Rc::new(handler));
+        self
+    }
+
+    /// Controls whether an unhandled `Enter` key press triggers [`Self::on_confirm`] or the
+    /// default footer action button (`true` by default; pass `false` to disable explicitly).
+    pub fn confirm_on_enter(mut self, confirm: bool) -> Self {
+        self.confirm_on_enter = confirm;
         self
     }
 
@@ -650,6 +719,8 @@ impl Render for Dialog {
 
         let open = self.open;
         let on_close = self.on_close;
+        let on_confirm = self.on_confirm;
+        let confirm_on_enter = self.confirm_on_enter;
         let on_open_change = self.on_open_change;
         let close_dialog: ActionCallback = Rc::new(move |cx| {
             if *cx.read(open)? {
@@ -679,14 +750,19 @@ impl Render for Dialog {
             .or_else(|| title.clone())
             .unwrap_or_else(|| SharedString::from("Dialog").into());
 
-        let modal_overlay = Overlay::new(Property::from_signal(open, |&v| v), {
+        let registry_holder: Rc<RefCell<Option<DialogDefaultActionRegistry>>> =
+            Rc::new(RefCell::new(None));
+
+        let mut modal_overlay = Overlay::new(Property::from_signal(open, |&v| v), {
             let style_cx = Rc::clone(&style_cx);
             let resolved_icons = Rc::clone(&resolved_icons);
             let close_dialog = Rc::clone(&close_dialog);
+            let registry_holder = Rc::clone(&registry_holder);
             move || {
                 let style_cx = Rc::clone(&style_cx);
                 let resolved_icons = Rc::clone(&resolved_icons);
                 let close_dialog = Rc::clone(&close_dialog);
+                let registry_holder = Rc::clone(&registry_holder);
                 let title = title.clone();
                 let description = description.clone();
                 let body = body.clone();
@@ -694,6 +770,8 @@ impl Render for Dialog {
                 let surface_label = surface_label.clone();
 
                 component(move |cx| {
+                    let footer_registry = DialogDefaultActionRegistry::new();
+                    *registry_holder.borrow_mut() = Some(footer_registry.clone());
                     let surface_focus_visible = cx.signal(false);
                     let dialog_visual = cx
                         .derived({
@@ -986,7 +1064,7 @@ impl Render for Dialog {
                                 AbsoluteLength::from(v.surface_padding_right)
                             }))
                             .flex_shrink(0.0)
-                            .child(footer_factory());
+                            .child(provide_context(footer_registry, footer_factory()));
                         if has_body {
                             footer_row = footer_row.pt(Property::from_signal(dialog_visual, |v| {
                                 let gap = (v.surface_gap.get()
@@ -1031,6 +1109,23 @@ impl Render for Dialog {
             move |cx| close_dialog(cx)
         });
 
+        if confirm_on_enter {
+            modal_overlay = modal_overlay.on_enter(move |cx| {
+                if !*cx.read(open)? {
+                    return Ok(false);
+                }
+                if let Some(cb) = &on_confirm {
+                    cb(cx)?;
+                    return Ok(true);
+                }
+                let registry = registry_holder.borrow().clone();
+                if let Some(registry) = registry {
+                    return registry.invoke_default(cx);
+                }
+                Ok(false)
+            });
+        }
+
         div().display(Display::None).overlay(modal_overlay)
     }
 }
@@ -1045,6 +1140,7 @@ pub struct AlertDialog {
     cancel_label: Property<SharedString>,
     destructive: bool,
     keep_open_on_confirm: bool,
+    confirm_on_enter: bool,
     close_on_escape: bool,
     close_on_backdrop: bool,
     on_confirm: Option<ActionCallback>,
@@ -1073,6 +1169,7 @@ impl AlertDialog {
             cancel_label: SharedString::from("Cancel").into(),
             destructive: false,
             keep_open_on_confirm: false,
+            confirm_on_enter: true,
             close_on_escape: true,
             close_on_backdrop: false,
             on_confirm: None,
@@ -1123,6 +1220,13 @@ impl AlertDialog {
     /// Keeps the dialog open after invoking `on_confirm` (`false` by default).
     pub fn keep_open_on_confirm(mut self, keep_open: bool) -> Self {
         self.keep_open_on_confirm = keep_open;
+        self
+    }
+
+    /// Controls whether an unhandled `Enter` key press triggers confirmation (`true` by default;
+    /// pass `false` to require explicit button activation).
+    pub fn confirm_on_enter(mut self, confirm: bool) -> Self {
+        self.confirm_on_enter = confirm;
         self
     }
 
@@ -1306,6 +1410,7 @@ impl Render for AlertDialog {
         let mut dialog = Dialog::new(open)
             .title(self.title)
             .role(Role::AlertDialog)
+            .confirm_on_enter(self.confirm_on_enter)
             .close_on_escape(self.close_on_escape)
             .close_on_backdrop(self.close_on_backdrop)
             .show_close_button(false)

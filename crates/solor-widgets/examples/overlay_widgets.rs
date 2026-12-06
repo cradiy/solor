@@ -233,7 +233,11 @@ fn main() -> Result<()> {
                     .flex_col()
                     .gap(px(10.0))
                     .child(text("Project Name").text_size(px(13.0)).font_weight(500))
-                    .child(TextInput::new(project_name).full_width(true))
+                    .child(
+                        TextInput::new(project_name)
+                            .full_width(true)
+                            .auto_focus(true),
+                    )
             })
             .footer(move || {
                 div()

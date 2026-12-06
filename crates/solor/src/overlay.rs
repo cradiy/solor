@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub(crate) type DismissHandler = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
+pub(crate) type EnterHandler = Rc<dyn Fn(&mut Context<'_>) -> Result<bool>>;
 
 static NEXT_ANCHOR_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -170,6 +171,7 @@ pub struct Overlay {
     pub(crate) dismiss_on_outside_pointer: bool,
     pub(crate) consume_outside_pointer: Option<bool>,
     pub(crate) on_dismiss: Option<DismissHandler>,
+    pub(crate) on_enter: Option<EnterHandler>,
 }
 
 impl Overlay {
@@ -189,6 +191,7 @@ impl Overlay {
             dismiss_on_outside_pointer: true,
             consume_outside_pointer: None,
             on_dismiss: None,
+            on_enter: None,
         }
     }
 
@@ -251,6 +254,17 @@ impl Overlay {
         handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+
+    /// Registers a callback invoked when an unhandled plain `Enter` key press reaches this overlay while topmost.
+    ///
+    /// Returning `Ok(true)` marks the key press as consumed; returning `Ok(false)` leaves it unhandled.
+    pub fn on_enter(
+        mut self,
+        handler: impl Fn(&mut Context<'_>) -> Result<bool> + 'static,
+    ) -> Self {
+        self.on_enter = Some(Rc::new(handler));
         self
     }
 }

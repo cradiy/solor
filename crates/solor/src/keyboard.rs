@@ -589,6 +589,30 @@ impl Ui {
             }
         }
         if event.state == KeyState::Down
+            && !event.repeat
+            && event.key == Key::Enter
+            && mods == Modifiers::default()
+        {
+            let mut enter_request = None;
+            if let Some(result) = instance.handle_top_overlay_on_enter(
+                &self.tasks,
+                &self.engine,
+                self.state.get_mut(),
+                &mut enter_request,
+            ) {
+                let consumed = result?;
+                instance.apply_focus_request(
+                    enter_request,
+                    self.state.get_mut(),
+                    &self.engine,
+                    &self.tasks,
+                );
+                if consumed {
+                    return Ok(KeyDispatch::Consumed);
+                }
+            }
+        }
+        if event.state == KeyState::Down
             && event.key == Key::Tab
             && !mods.alt
             && !mods.meta

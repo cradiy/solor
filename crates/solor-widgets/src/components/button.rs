@@ -686,7 +686,8 @@ impl Button {
         self
     }
 
-    pub(crate) fn auto_focus(mut self, enabled: bool) -> Self {
+    /// Requests focus for this button when its enclosing view or modal overlay mounts.
+    pub fn auto_focus(mut self, enabled: bool) -> Self {
         self.auto_focus = enabled;
         self
     }
@@ -702,6 +703,16 @@ impl WidgetStyled for Button {
 
 impl Render for Button {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
+        if let Some(registry) = cx.use_context::<super::dialog::DialogDefaultActionRegistry>()
+            && let Some(on_press) = &self.on_press
+        {
+            let priority = match self.variant.as_deref() {
+                Some("primary") => 3,
+                Some("destructive") => 2,
+                _ => 1,
+            };
+            registry.register(priority, self.disabled.clone(), Rc::clone(on_press));
+        }
         let runtime = resolve_runtime(cx, self.theme);
         let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
         let hovered = cx.signal(false);

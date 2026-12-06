@@ -14,12 +14,12 @@ use solor::{
     px,
     semantics::{Role, SemanticNodeId},
     text,
-    text::TextInputState,
+    text::{TextInputEvent, TextInputState},
 };
 use solor_widgets::{
     AlertDialog, BuiltinIcon, Button, ControlSize, Dialog, DialogPart, Popover, PopoverPart,
-    ResolveContext, TextInput, ThemeRuntime, ThemeStore, Token, WidgetIcons, WidgetStyled,
-    default_styles, default_theme, provide_icons, provide_theme,
+    ResolveContext, TextArea, TextInput, ThemeRuntime, ThemeStore, Token, WidgetIcons,
+    WidgetStyled, default_styles, default_theme, provide_icons, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -683,6 +683,427 @@ fn dialog_body_scrollport_preserves_focus_ring_clearance_and_clamps_tall_content
         close_rect.origin.y + close_rect.size.height,
         tall_dialog_rect.origin.y + tall_dialog_rect.size.height,
     );
+
+    Ok(())
+}
+
+#[test]
+fn dialog_default_enter_triggers_primary_button_and_respects_focus_and_opt_out() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let save_disabled = ui.context().signal(false);
+    let name_state = ui.context().signal(TextInputState::new("Solor"));
+    let notes_state = ui.context().signal(TextInputState::new("Line1"));
+    let saves = ui.context().signal(0usize);
+    let cancels = ui.context().signal(0usize);
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(720.0)).h(px(540.0)).child(
+            Dialog::new(open)
+                .title("Edit Workspace")
+                .body(move || {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(TextInput::new(name_state).accessible_label("Name"))
+                        .child(TextArea::new(notes_state).accessible_label("Notes"))
+                })
+                .footer(move || {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(Button::new("Cancel").on_press(move |cx| {
+                            cx.update_in_place(cancels, |n| *n += 1)?;
+                            cx.set(open, false)
+                        }))
+                        .child(
+                            Button::new("Save")
+                                .variant("primary")
+                                .disabled(save_disabled)
+                                .on_press(move |cx| {
+                                    cx.update_in_place(saves, |n| *n += 1)?;
+                                    cx.set(open, false)
+                                }),
+                        )
+                }),
+        )
+    }))?;
+
+    accept(&mut ui, view, 720.0, 540.0)?;
+    let dialog_node = find_nodes_by_role(&ui, view, Role::Dialog)?[0];
+    assert_eq!(ui.focused(view)?, Some(dialog_node));
+
+    // Repeated Enter key-down is ignored.
+    let repeat_enter = KeyEvent {
+        state: KeyState::Down,
+        repeat: true,
+        key: Key::Enter,
+        modifiers: Modifiers::default(),
+    };
+    ui.dispatch_key(view, &repeat_enter)?;
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(saves)?, 0);
+
+    // 1. Plain Enter on auto-focused dialog surface triggers the primary "Save" button.
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(saves)?, 1);
+    assert_eq!(*ui.context().read(cancels)?, 0);
+
+    // 2. Reopen, focus single-line TextInput (no on_submit) -> Enter triggers "Save".
+    ui.context().set(open, true)?;
+    accept(&mut ui, view, 720.0, 540.0)?;
+    let input_node = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(saves)?, 2);
+
+    // 3. Reopen, focus multiline TextArea -> Enter inserts newline instead of triggering "Save".
+    ui.context().set(open, true)?;
+    accept(&mut ui, view, 720.0, 540.0)?;
+    let area_node = find_nodes_by_role(&ui, view, Role::TextInput)?[1];
+    ui.focus(view, area_node)?;
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(saves)?, 2);
+    assert_eq!(ui.context().read(notes_state)?.text(), "Line1\n");
+
+    // 4. Focusing "Cancel" and pressing Enter activates Cancel (does NOT trigger Save).
+    let cancel_btn = find_nodes_by_role(&ui, view, Role::Button)?
+        .into_iter()
+        .find(|&id| {
+            ui.semantic_tree(view)
+                .ok()
+                .and_then(|t| t.get(id).and_then(|s| s.label.clone()))
+                .as_deref()
+                == Some("Cancel")
+        })
+        .expect("Cancel button");
+    ui.focus(view, cancel_btn)?;
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(cancels)?, 1);
+    assert_eq!(*ui.context().read(saves)?, 2);
+
+    // 5. Disabling primary "Save" blocks Enter from triggering either Save or Cancel.
+    ui.context().set(save_disabled, true)?;
+    ui.context().set(open, true)?;
+    accept(&mut ui, view, 720.0, 540.0)?;
+    ui.dispatch_key(view, &key_down(Key::Enter))?;
+    accept(&mut ui, view, 720.0, 540.0)?;
+    assert!(*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(saves)?, 2);
+    assert_eq!(*ui.context().read(cancels)?, 1);
+
+    // 6. Explicitly disabling confirm_on_enter(false) suppresses surface/TextInput Enter,
+    //    while focusing the Save button itself still activates it on Enter.
+    let mut opt_out_ui = Ui::new();
+    let oo_open = opt_out_ui.context().signal(true);
+    let oo_name = opt_out_ui.context().signal(TextInputState::new("Solor"));
+    let oo_saves = opt_out_ui.context().signal(0usize);
+    let oo_view = opt_out_ui.mount(component(move |_| {
+        div().w(px(720.0)).h(px(540.0)).child(
+            Dialog::new(oo_open)
+                .title("Edit Workspace")
+                .confirm_on_enter(false)
+                .body(move || TextInput::new(oo_name).accessible_label("Name"))
+                .footer(move || {
+                    Button::new("Save").variant("primary").on_press(move |cx| {
+                        cx.update_in_place(oo_saves, |n| *n += 1)?;
+                        cx.set(oo_open, false)
+                    })
+                }),
+        )
+    }))?;
+    accept(&mut opt_out_ui, oo_view, 720.0, 540.0)?;
+    opt_out_ui.dispatch_key(oo_view, &key_down(Key::Enter))?;
+    accept(&mut opt_out_ui, oo_view, 720.0, 540.0)?;
+    assert!(*opt_out_ui.context().read(oo_open)?);
+    assert_eq!(*opt_out_ui.context().read(oo_saves)?, 0);
+
+    let oo_input = find_nodes_by_role(&opt_out_ui, oo_view, Role::TextInput)?[0];
+    opt_out_ui.focus(oo_view, oo_input)?;
+    accept(&mut opt_out_ui, oo_view, 720.0, 540.0)?;
+    opt_out_ui.dispatch_key(oo_view, &key_down(Key::Enter))?;
+    accept(&mut opt_out_ui, oo_view, 720.0, 540.0)?;
+    assert!(*opt_out_ui.context().read(oo_open)?);
+    assert_eq!(*opt_out_ui.context().read(oo_saves)?, 0);
+
+    let save_btn = find_nodes_by_role(&opt_out_ui, oo_view, Role::Button)?
+        .into_iter()
+        .find(|&id| {
+            opt_out_ui
+                .semantic_tree(oo_view)
+                .ok()
+                .and_then(|t| t.get(id).and_then(|s| s.label.clone()))
+                .as_deref()
+                == Some("Save")
+        })
+        .expect("Save button");
+    opt_out_ui.focus(oo_view, save_btn)?;
+    accept(&mut opt_out_ui, oo_view, 720.0, 540.0)?;
+    assert!(opt_out_ui.dispatch_key(oo_view, &key_down(Key::Enter))?);
+    accept(&mut opt_out_ui, oo_view, 720.0, 540.0)?;
+    assert!(!*opt_out_ui.context().read(oo_open)?);
+    assert_eq!(*opt_out_ui.context().read(oo_saves)?, 1);
+
+    // 7. Explicit Dialog::on_confirm overrides footer discovery and can be disabled via confirm_on_enter(false).
+    let mut explicit_ui = Ui::new();
+    let ex_open = explicit_ui.context().signal(true);
+    let ex_confirms = explicit_ui.context().signal(0usize);
+    let ex_footer = explicit_ui.context().signal(0usize);
+    let ex_view = explicit_ui.mount(component(move |_| {
+        div().w(px(600.0)).h(px(400.0)).child(
+            Dialog::new(ex_open)
+                .title("Quick Action")
+                .on_confirm(move |cx| {
+                    cx.update_in_place(ex_confirms, |n| *n += 1)?;
+                    cx.set(ex_open, false)
+                })
+                .footer(move || {
+                    Button::new("Other")
+                        .variant("primary")
+                        .on_press(move |cx| cx.update_in_place(ex_footer, |n| *n += 1))
+                }),
+        )
+    }))?;
+    accept(&mut explicit_ui, ex_view, 600.0, 400.0)?;
+    assert!(explicit_ui.dispatch_key(ex_view, &key_down(Key::Enter))?);
+    accept(&mut explicit_ui, ex_view, 600.0, 400.0)?;
+    assert!(!*explicit_ui.context().read(ex_open)?);
+    assert_eq!(*explicit_ui.context().read(ex_confirms)?, 1);
+    assert_eq!(*explicit_ui.context().read(ex_footer)?, 0);
+
+    Ok(())
+}
+
+#[test]
+fn dialog_enter_blocked_by_nested_popover_and_alert_dialog_opt_out() -> Result<()> {
+    // Nested non-modal Popover above Dialog keeps Enter from firing the underlying Dialog button.
+    let mut ui = Ui::new();
+    let dialog_open = ui.context().signal(true);
+    let pop_open = ui.context().signal(false);
+    let confirms = ui.context().signal(0usize);
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(720.0)).h(px(520.0)).child(
+            Dialog::new(dialog_open)
+                .title("Outer")
+                .body(move || {
+                    Popover::new("Open Help", |_| div().child("Popover details"))
+                        .title("Help")
+                        .open(pop_open)
+                })
+                .footer(move || {
+                    Button::new("Apply").variant("primary").on_press(move |cx| {
+                        cx.update_in_place(confirms, |n| *n += 1)?;
+                        cx.set(dialog_open, false)
+                    })
+                }),
+        )
+    }))?;
+
+    accept(&mut ui, view, 720.0, 520.0)?;
+    ui.context().set(pop_open, true)?;
+    accept(&mut ui, view, 720.0, 520.0)?;
+    ui.dispatch_key(view, &key_down(Key::Enter))?;
+    accept(&mut ui, view, 720.0, 520.0)?;
+    assert!(*ui.context().read(dialog_open)?);
+    assert_eq!(*ui.context().read(confirms)?, 0);
+
+    // Once Popover closes via Escape, Enter on outer dialog confirms normally.
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Escape)))?);
+    accept(&mut ui, view, 720.0, 520.0)?;
+    assert!(!*ui.context().read(pop_open)?);
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 720.0, 520.0)?;
+    assert!(!*ui.context().read(dialog_open)?);
+    assert_eq!(*ui.context().read(confirms)?, 1);
+
+    // AlertDialog confirms on Enter from TextInput by default, and supports confirm_on_enter(false).
+    let mut alert_ui = Ui::new();
+    let a_open = alert_ui.context().signal(true);
+    let a_confirms = alert_ui.context().signal(0usize);
+    let reason = alert_ui.context().signal(TextInputState::new("ok"));
+
+    let alert_view = alert_ui.mount(component(move |_| {
+        div().w(px(640.0)).h(px(480.0)).child(
+            AlertDialog::new(a_open, "Confirm Action")
+                .body(move || TextInput::new(reason).accessible_label("Reason"))
+                .on_confirm(move |cx| cx.update_in_place(a_confirms, |n| *n += 1)),
+        )
+    }))?;
+
+    accept(&mut alert_ui, alert_view, 640.0, 480.0)?;
+    let reason_node = find_nodes_by_role(&alert_ui, alert_view, Role::TextInput)?[0];
+    alert_ui.focus(alert_view, reason_node)?;
+    accept(&mut alert_ui, alert_view, 640.0, 480.0)?;
+    assert!(alert_ui.dispatch_key(alert_view, &key_down(Key::Enter))?);
+    accept(&mut alert_ui, alert_view, 640.0, 480.0)?;
+    assert!(!*alert_ui.context().read(a_open)?);
+    assert_eq!(*alert_ui.context().read(a_confirms)?, 1);
+
+    // Opting out with confirm_on_enter(false) leaves AlertDialog open when Enter is pressed in TextInput.
+    let mut alert_oo_ui = Ui::new();
+    let ao_open = alert_oo_ui.context().signal(true);
+    let ao_confirms = alert_oo_ui.context().signal(0usize);
+    let ao_reason = alert_oo_ui.context().signal(TextInputState::new("ok"));
+    let alert_oo_view = alert_oo_ui.mount(component(move |_| {
+        div().w(px(640.0)).h(px(480.0)).child(
+            AlertDialog::new(ao_open, "Confirm Action")
+                .confirm_on_enter(false)
+                .body(move || TextInput::new(ao_reason).accessible_label("Reason"))
+                .on_confirm(move |cx| cx.update_in_place(ao_confirms, |n| *n += 1)),
+        )
+    }))?;
+    accept(&mut alert_oo_ui, alert_oo_view, 640.0, 480.0)?;
+    let ao_reason_node = find_nodes_by_role(&alert_oo_ui, alert_oo_view, Role::TextInput)?[0];
+    alert_oo_ui.focus(alert_oo_view, ao_reason_node)?;
+    accept(&mut alert_oo_ui, alert_oo_view, 640.0, 480.0)?;
+    alert_oo_ui.dispatch_key(alert_oo_view, &key_down(Key::Enter))?;
+    accept(&mut alert_oo_ui, alert_oo_view, 640.0, 480.0)?;
+    assert!(*alert_oo_ui.context().read(ao_open)?);
+    assert_eq!(*alert_oo_ui.context().read(ao_confirms)?, 0);
+
+    Ok(())
+}
+
+#[test]
+fn app_auto_focus_prioritizes_inputs_and_buttons_inside_overlays() -> Result<()> {
+    // 1. Dialog + TextInput::auto_focus(true): focuses input on open, allows immediate typing & Enter submit.
+    let mut ui = Ui::new();
+    let open = ui.context().signal(false);
+    let project = ui.context().signal(TextInputState::new("Solor"));
+    let saves = ui.context().signal(0usize);
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(700.0))
+            .h(px(500.0))
+            .child(Button::new("Edit").on_press(move |cx| cx.set(open, true)))
+            .child(
+                Dialog::new(open)
+                    .title("Project Settings")
+                    .body(move || {
+                        TextInput::new(project)
+                            .accessible_label("Project Name")
+                            .auto_focus(true)
+                    })
+                    .footer(move || {
+                        Button::new("Save").variant("primary").on_press(move |cx| {
+                            cx.update_in_place(saves, |n| *n += 1)?;
+                            cx.set(open, false)
+                        })
+                    }),
+            )
+    }))?;
+
+    accept(&mut ui, view, 700.0, 500.0)?;
+    let trigger = find_nodes_by_role(&ui, view, Role::Button)?[0];
+    ui.focus(view, trigger)?;
+    ui.context().set(open, true)?;
+    accept(&mut ui, view, 700.0, 500.0)?;
+
+    let input_node = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+    assert_eq!(ui.focused(view)?, Some(input_node));
+    ui.dispatch_text_input(view, TextInputEvent::Commit(" UI".into()))?;
+    accept(&mut ui, view, 700.0, 500.0)?;
+    assert_eq!(ui.context().read(project)?.text(), "Solor UI");
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 700.0, 500.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(saves)?, 1);
+
+    // 2. Dialog + TextArea::auto_focus(true): focuses textarea instead of dialog surface.
+    let mut area_ui = Ui::new();
+    let area_open = area_ui.context().signal(true);
+    let area_state = area_ui.context().signal(TextInputState::new("Notes"));
+    let area_view = area_ui.mount(component(move |_| {
+        div()
+            .w(px(640.0))
+            .h(px(480.0))
+            .child(Dialog::new(area_open).title("Memo").body(move || {
+                TextArea::new(area_state)
+                    .accessible_label("Memo field")
+                    .auto_focus(true)
+            }))
+    }))?;
+    accept(&mut area_ui, area_view, 640.0, 480.0)?;
+    let area_node = find_nodes_by_role(&area_ui, area_view, Role::TextInput)?[0];
+    assert_eq!(area_ui.focused(area_view)?, Some(area_node));
+
+    // 3. Dialog + explicit Button::auto_focus(true): focuses that footer button instead of dialog surface.
+    let mut btn_ui = Ui::new();
+    let btn_open = btn_ui.context().signal(true);
+    let btn_view = btn_ui.mount(component(move |_| {
+        div().w(px(640.0)).h(px(480.0)).child(
+            Dialog::new(btn_open)
+                .title("Actions")
+                .footer(|| Button::new("Custom Focus").auto_focus(true)),
+        )
+    }))?;
+    accept(&mut btn_ui, btn_view, 640.0, 480.0)?;
+    let custom_btn = find_nodes_by_role(&btn_ui, btn_view, Role::Button)?
+        .into_iter()
+        .find(|&id| {
+            btn_ui
+                .semantic_tree(btn_view)
+                .ok()
+                .and_then(|t| t.get(id).and_then(|s| s.label.clone()))
+                .as_deref()
+                == Some("Custom Focus")
+        })
+        .expect("Custom Focus button");
+    assert_eq!(btn_ui.focused(btn_view)?, Some(custom_btn));
+
+    // 4. AlertDialog + TextInput::auto_focus(true) in body: body input keeps priority over footer button.
+    let mut alert_ui = Ui::new();
+    let a_open = alert_ui.context().signal(true);
+    let a_reason = alert_ui.context().signal(TextInputState::new("reason"));
+    let a_view = alert_ui.mount(component(move |_| {
+        div().w(px(640.0)).h(px(480.0)).child(
+            AlertDialog::new(a_open, "Delete")
+                .destructive(true)
+                .body(move || {
+                    TextInput::new(a_reason)
+                        .accessible_label("Reason")
+                        .auto_focus(true)
+                }),
+        )
+    }))?;
+    accept(&mut alert_ui, a_view, 640.0, 480.0)?;
+    let a_input = find_nodes_by_role(&alert_ui, a_view, Role::TextInput)?[0];
+    assert_eq!(alert_ui.focused(a_view)?, Some(a_input));
+
+    // 5. Popover + TextInput::auto_focus(true): focuses input inside popover instead of popover container.
+    let mut pop_ui = Ui::new();
+    let p_open = pop_ui.context().signal(true);
+    let p_filter = pop_ui.context().signal(TextInputState::new(""));
+    let p_view = pop_ui.mount(component(move |_| {
+        div().w(px(640.0)).h(px(420.0)).child(
+            Popover::new("Filter", move |_| {
+                TextInput::new(p_filter)
+                    .accessible_label("Filter query")
+                    .auto_focus(true)
+            })
+            .title("Filter")
+            .open(p_open),
+        )
+    }))?;
+    accept(&mut pop_ui, p_view, 640.0, 420.0)?;
+    let p_input = find_nodes_by_role(&pop_ui, p_view, Role::TextInput)?[0];
+    assert_eq!(pop_ui.focused(p_view)?, Some(p_input));
 
     Ok(())
 }
