@@ -16,8 +16,9 @@ use anyhow::Context as _;
 use rustix::event::PollFlags;
 use solor::{
     platform::{
-        ColorScheme, PlatformWindow, SurfaceRect, WindowBackground, WindowHandle, WindowHandler,
-        WindowListeners, WindowOptions, WindowState, WindowSubscription,
+        AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, WindowBackground,
+        WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
+        WindowSubscription,
     },
     raster::Rgba8,
 };
@@ -44,6 +45,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 #[derive(Default)]
 pub(super) struct Desktop {
     pub(super) menus: Rc<super::menu::Menus>,
+    pub(super) app_menus: super::app_menu::Managers,
     pub(super) locks: Rc<super::session_lock::Locks>,
     pub(super) effects: Option<super::background_effect::Manager>,
     pub(super) file_drags: HashMap<u32, super::clipboard::Drag>,
@@ -302,6 +304,10 @@ pub(super) struct WindowLife {
     color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
     client_decorations: Cell<bool>,
     decoration_listeners: WindowListeners<bool>,
+    app_menu_update: RefCell<Option<Option<AppMenu>>>,
+    app_menu_presentation: Cell<AppMenuPresentation>,
+    app_menu_presentation_listeners: WindowListeners<AppMenuPresentation>,
+    app_menu_action_listeners: WindowListeners<String>,
     modal_parent: Weak<Self>,
     modal_children: RefCell<Vec<Weak<Self>>>,
     cancel_pointer: Cell<bool>,
@@ -336,6 +342,10 @@ impl WindowLife {
             color_scheme_listeners: Default::default(),
             client_decorations: Cell::new(false),
             decoration_listeners: Default::default(),
+            app_menu_update: Default::default(),
+            app_menu_presentation: Default::default(),
+            app_menu_presentation_listeners: Default::default(),
+            app_menu_action_listeners: Default::default(),
             revisit,
             modal_parent,
             modal_children: RefCell::default(),
@@ -438,6 +448,23 @@ impl WindowLife {
     pub(super) fn take_title_update(&self) -> Option<String> {
         self.title_update.borrow_mut().take()
     }
+
+    pub(super) fn take_app_menu_update(&self) -> Option<Option<AppMenu>> {
+        self.app_menu_update.borrow_mut().take()
+    }
+
+    pub(super) fn set_app_menu_presentation(&self, presentation: AppMenuPresentation) {
+        if self.app_menu_presentation.replace(presentation) != presentation {
+            self.app_menu_presentation_listeners.notify(presentation);
+            self.revisit.set(true);
+        }
+    }
+
+    pub(super) fn notify_app_menu_action(&self, action_id: String) {
+        if self.is_open() {
+            self.app_menu_action_listeners.notify(action_id);
+        }
+    }
 }
 
 impl WaylandWindowExt for WindowHandle {
@@ -530,6 +557,30 @@ impl PlatformWindow for WindowLife {
         self.decoration_listeners.observe(listener)
     }
 
+    fn set_app_menu(&self, menu: Option<AppMenu>) -> io::Result<()> {
+        if self.toplevel.get().is_none() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.app_menu_update.replace(Some(menu));
+        self.revisit.set(true);
+        Ok(())
+    }
+
+    fn app_menu_presentation(&self) -> AppMenuPresentation {
+        self.app_menu_presentation.get()
+    }
+
+    fn observe_app_menu_presentation(
+        &self,
+        listener: Box<dyn FnMut(AppMenuPresentation)>,
+    ) -> WindowSubscription {
+        self.app_menu_presentation_listeners.observe(listener)
+    }
+
+    fn observe_app_menu_actions(&self, listener: Box<dyn FnMut(String)>) -> WindowSubscription {
+        self.app_menu_action_listeners.observe(listener)
+    }
+
     fn activate(&self) {
         self.with_activation_target(ActivationTarget::request);
     }
@@ -540,6 +591,8 @@ impl PlatformWindow for WindowLife {
             self.decoration_listeners.clear();
             self.motion_listeners.clear();
             self.color_scheme_listeners.clear();
+            self.app_menu_presentation_listeners.clear();
+            self.app_menu_action_listeners.clear();
             if let Some(target) = &self.activation {
                 target.cancel();
             }
@@ -716,6 +769,13 @@ impl EventLoop {
                 globals.registry(),
                 global.name,
                 &global.interface,
+                &qh,
+            );
+            desktop.bind_app_menu(
+                globals.registry(),
+                global.name,
+                &global.interface,
+                global.version,
                 &qh,
             );
             if global.interface == "wl_seat" {
@@ -973,6 +1033,7 @@ impl WindowFactory {
         };
         let window = Window {
             popup_parent,
+            app_menu: None,
             control,
             preedit_owner: None,
             role,
@@ -1074,9 +1135,33 @@ impl EventLoop {
                 }
             }
             self.desktop.deliver_file_drops();
+            let registrar_changed = self.desktop.app_menus.take_registrar_changed();
+            let app_menu_globals_dirty = self.desktop.app_menus.take_globals_dirty();
+            for (window_key, action_id) in self.desktop.app_menus.take_actions() {
+                if let Some(window) = self.desktop.windows.values().find(|window| {
+                    window
+                        .app_menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.key() == window_key)
+                }) && window.life.is_open()
+                    && !window.life.blocked()
+                {
+                    window.life.notify_app_menu_action(action_id);
+                    self.windows.revisit.set(true);
+                }
+            }
             let mut deadline = more.then(Instant::now);
             let mut closed = Vec::new();
             for (id, window) in &mut self.desktop.windows {
+                if window.life.is_open() {
+                    let pending_menu = window.life.take_app_menu_update();
+                    if pending_menu.is_some()
+                        || registrar_changed.is_some()
+                        || app_menu_globals_dirty
+                    {
+                        window.sync_app_menu(&mut self.desktop.app_menus, wake, pending_menu, &qh);
+                    }
+                }
                 if window.failure.is_none()
                     && window.life.is_open()
                     && let Err(error) = window.view.poll_tasks(&waker)
@@ -1325,6 +1410,7 @@ impl Window {
     }
 
     fn destroy(self) {
+        drop(self.app_menu);
         drop(self.accessibility);
         drop(self.blur);
         drop(self.view);

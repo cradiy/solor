@@ -296,6 +296,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Desktop {
                     }
                 }
                 state.bind_background_effects(registry, name, &interface, qh);
+                state.bind_app_menu(registry, name, &interface, version, qh);
             }
             wl_registry::Event::GlobalRemove { name } => {
                 state.locks.remove_global(name);
@@ -305,6 +306,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Desktop {
                 if state.effects.as_ref().is_some_and(|m| m.name == name) {
                     state.effects.take();
                 }
+                state.remove_app_menu_global(name);
                 if let Some(index) = state.seats.iter().position(|s| s.name == name) {
                     let mut seat = state.seats.swap_remove(index);
                     if let Some(id) = seat.keyboard.as_ref().and_then(|k| k.focus.as_ref()) {

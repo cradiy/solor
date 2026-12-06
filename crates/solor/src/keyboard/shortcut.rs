@@ -191,6 +191,11 @@ impl From<Key> for Shortcut {
 }
 
 impl Shortcut {
+    /// Returns the logical key required by this shortcut.
+    pub fn key(&self) -> &Key {
+        &self.key
+    }
+
     /// Requires an additional modifier.
     pub fn with(mut self, modifier: Modifier) -> Self {
         match modifier {

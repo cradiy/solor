@@ -1,8 +1,12 @@
 //! Window lifecycle and input shared by platform implementations.
+mod app_menu;
 mod file_picker;
 mod listeners;
 mod mounted;
 mod navigation;
+pub use app_menu::{
+    AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu, AppMenuToggle,
+};
 pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
 #[doc(hidden)]
 pub use listeners::WindowListeners;
@@ -386,6 +390,25 @@ pub trait PlatformWindow: std::any::Any {
     ) -> WindowSubscription {
         WindowSubscription::default()
     }
+    /// Sets or clears this top-level window's exported application menu.
+    fn set_app_menu(&self, _menu: Option<AppMenu>) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Returns where this window's application menu is currently presented.
+    fn app_menu_presentation(&self) -> AppMenuPresentation {
+        AppMenuPresentation::Local
+    }
+    /// Observes host changes to application menu presentation mode on the UI thread.
+    fn observe_app_menu_presentation(
+        &self,
+        _listener: Box<dyn FnMut(AppMenuPresentation)>,
+    ) -> WindowSubscription {
+        WindowSubscription::default()
+    }
+    /// Observes action IDs activated from a globally presented application menu on the UI thread.
+    fn observe_app_menu_actions(&self, _listener: Box<dyn FnMut(String)>) -> WindowSubscription {
+        WindowSubscription::default()
+    }
     /// Sets the predicate for user-initiated top-level close requests.
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>);
     /// Marks the window closed and schedules native teardown before the event loop sleeps.
@@ -603,6 +626,57 @@ impl WindowHandle {
             .upgrade()
             .filter(|window| window.is_open())
             .map(|window| window.observe_color_scheme(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Publishes or clears this top-level window's exported application menu.
+    ///
+    /// Returns `BrokenPipe` if the window is closed or `InvalidInput` if the menu
+    /// contains an empty action identifier or any NUL byte.
+    pub fn set_app_menu(&self, menu: Option<AppMenu>) -> std::io::Result<()> {
+        let window = self
+            .0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
+        if let Some(menu) = &menu {
+            menu.validate()?;
+        }
+        window.set_app_menu(menu)
+    }
+
+    /// Returns whether the host currently presents this window's application menu globally.
+    pub fn app_menu_presentation(&self) -> AppMenuPresentation {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.app_menu_presentation())
+            .unwrap_or(AppMenuPresentation::Local)
+    }
+
+    /// Receives changes between [`AppMenuPresentation::Local`] and [`AppMenuPresentation::Global`]
+    /// on the UI thread.
+    pub fn observe_app_menu_presentation(
+        &self,
+        listener: impl FnMut(AppMenuPresentation) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_app_menu_presentation(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Receives action identifiers triggered from a globally presented application menu
+    /// on the UI thread.
+    pub fn observe_app_menu_actions(
+        &self,
+        listener: impl FnMut(String) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_app_menu_actions(Box::new(listener)))
             .unwrap_or_default()
     }
 

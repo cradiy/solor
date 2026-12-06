@@ -1,14 +1,16 @@
 //! Socket-backed windows using the production registry, protocols and window factory.
 use super::*;
+use crate::wayland::wake::EventWake;
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
+    sync::Arc,
 };
 use wayland_client::Dispatch;
 
 pub(in crate::wayland) struct Host {
     pub(super) events: EventLoop,
-    pub(super) peer: UnixStream,
+    pub(in crate::wayland) peer: UnixStream,
 }
 
 impl Host {
@@ -17,13 +19,25 @@ impl Host {
     }
 
     pub(super) fn without(omitted: &'static [&'static str]) -> anyhow::Result<Self> {
+        Self::with_globals(omitted, &[])
+    }
+
+    pub(in crate::wayland) fn with_globals(
+        omitted: &'static [&'static str],
+        extra: &[(&str, u32)],
+    ) -> anyhow::Result<Self> {
         let (socket, mut peer) = UnixStream::pair()?;
+        let extra: Vec<(String, u32)> = extra
+            .iter()
+            .map(|(iface, version)| ((*iface).to_owned(), *version))
+            .collect();
         let registry = std::thread::spawn(move || -> io::Result<_> {
             // Answer wl_display.get_registry and the initial wl_display.sync.
             let mut requests = [0; 24];
             peer.read_exact(&mut requests)?;
             let registry_id = &requests[8..12];
-            for (i, (interface, version)) in [
+            let mut next_name = 1u32;
+            for (interface, version) in [
                 ("wl_compositor", 4u32),
                 ("wl_shm", 1),
                 ("wp_viewporter", 1),
@@ -33,20 +47,29 @@ impl Host {
                 ("xdg_wm_base", 1),
                 ("wl_output", 3),
                 ("xdg_activation_v1", 1),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            ] {
                 if omitted.contains(&interface) {
+                    next_name += 1;
                     continue;
                 }
                 advertise(
                     &mut peer,
                     u32::from_ne_bytes(registry_id.try_into().unwrap()),
-                    i as u32 + 1,
+                    next_name,
                     interface,
                     version,
                 )?;
+                next_name += 1;
+            }
+            for (interface, version) in extra {
+                advertise(
+                    &mut peer,
+                    u32::from_ne_bytes(registry_id.try_into().unwrap()),
+                    next_name,
+                    &interface,
+                    version,
+                )?;
+                next_name += 1;
             }
             peer.write_all(&requests[20..24])?;
             peer.write_all(&(12u32 << 16).to_ne_bytes())?;
@@ -62,6 +85,56 @@ impl Host {
             events,
             peer: registry.join().unwrap()?,
         })
+    }
+
+    pub(in crate::wayland) fn open_toplevel(
+        &mut self,
+        options: WindowOptions<'_>,
+        view: impl WindowHandler<Rgba8> + 'static,
+    ) -> anyhow::Result<(ObjectId, WindowHandle)> {
+        let handle = self.application().open_window(options, Box::new(view))?;
+        Ok((self.install_pending(), handle))
+    }
+
+    pub(in crate::wayland) fn sync_app_menus(&mut self) -> anyhow::Result<()> {
+        let registrar_changed = self.events.desktop.app_menus.take_registrar_changed();
+        let globals_dirty = self.events.desktop.app_menus.take_globals_dirty();
+        for (window_key, action_id) in self.events.desktop.app_menus.take_actions() {
+            if let Some(window) = self.events.desktop.windows.values().find(|window| {
+                window
+                    .app_menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.key() == window_key)
+            }) && window.life.is_open()
+                && !window.life.blocked()
+            {
+                window.life.notify_app_menu_action(action_id);
+            }
+        }
+        let qh = self.events.queue.handle();
+        let wake = &self.events.windows.wake;
+        for window in self.events.desktop.windows.values_mut() {
+            if window.life.is_open() {
+                let pending = window.life.take_app_menu_update();
+                if pending.is_some() || registrar_changed.is_some() || globals_dirty {
+                    window.sync_app_menu(&mut self.events.desktop.app_menus, wake, pending, &qh);
+                }
+            }
+        }
+        self.events.connection.flush()?;
+        Ok(())
+    }
+
+    pub(in crate::wayland) fn queue_handle(&self) -> QueueHandle<Desktop> {
+        self.events.queue.handle()
+    }
+
+    pub(in crate::wayland) fn connection(&self) -> &Connection {
+        &self.events.connection
+    }
+
+    pub(in crate::wayland) fn wake(&self) -> &Arc<EventWake> {
+        &self.events.windows.wake
     }
 
     pub(in crate::wayland) fn open(

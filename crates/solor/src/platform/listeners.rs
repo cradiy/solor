@@ -16,7 +16,7 @@ impl<T> Default for WindowListeners<T> {
     }
 }
 
-impl<T: Copy + 'static> WindowListeners<T> {
+impl<T: Clone + 'static> WindowListeners<T> {
     /// Registers a listener and returns a subscription that unregisters on drop.
     pub fn observe(&self, listener: Box<dyn FnMut(T)>) -> WindowSubscription {
         let listeners = self.0.get_or_init(Rc::default);
@@ -45,7 +45,7 @@ impl<T: Copy + 'static> WindowListeners<T> {
                 list.borrow().iter().map(Rc::downgrade).collect();
             for entry in pending {
                 if let Some(listener) = entry.upgrade() {
-                    listener.borrow_mut()(value);
+                    listener.borrow_mut()(value.clone());
                 }
             }
         }

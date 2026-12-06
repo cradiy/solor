@@ -52,7 +52,8 @@ pub mod android {
 mod system;
 
 pub use solor::platform::{
-    AppLifecycle, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme, FileFilter,
+    AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu,
+    AppMenuToggle, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme, FileFilter,
     FilePickerOptions, GpuMemoryPolicy, HapticFeedback, InsetHandling, MemoryTrimLevel,
     PendingContentSize, PickerOptions, Renderer, ResizeEdge, ScreenOrientation, SurfaceRect,
     SystemBarAppearance, SystemBarStyle, ThermalState, WindowBackground, WindowContentSize,

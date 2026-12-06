@@ -2,6 +2,7 @@ use solor::px;
 mod accessibility;
 mod activation;
 pub use activation::WaylandWindowExt;
+mod app_menu;
 mod application;
 mod background_effect;
 mod buffer;
@@ -72,6 +73,7 @@ pub struct Wayland {
 
 struct Window {
     popup_parent: Option<std::rc::Rc<menu::Parent>>,
+    app_menu: Option<app_menu::WindowAppMenu>,
     control: Option<crate::surface_control::Binding>,
     preedit_owner: Option<(u32, u64)>,
     registration: Option<parent::Registration>,
