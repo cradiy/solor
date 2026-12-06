@@ -10,8 +10,9 @@ pub use components::{
     IntoCheckedProperty, IntoProgressValue, IntoRadioSelection, IntoSelectionValue,
     InvalidSliderRange, Progress, ProgressPart, ProgressShape, ProgressValue, RadioGroup,
     RadioOption, RadioPart, RadioSelection, ResizeLimits, Segment, Segmented, SegmentedPart,
-    SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab, Tabs,
-    TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
+    Select, SelectOption, SelectPart, SelectionValue, Slider, SliderPart, SliderRange, Switch,
+    SwitchContent, SwitchPart, Tab, Tabs, TabsPart, TextArea, TextAreaResize, TextInput,
+    TextInputMode,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -32,8 +33,9 @@ pub mod prelude {
         IntoCheckedProperty, IntoProgressValue, IntoRadioSelection, IntoSelectionValue,
         InvalidSliderRange, Progress, ProgressPart, ProgressShape, ProgressValue, RadioGroup,
         RadioOption, RadioPart, RadioSelection, ResizeLimits, Segment, Segmented, SegmentedPart,
-        SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab,
-        Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
+        Select, SelectOption, SelectPart, SelectionValue, Slider, SliderPart, SliderRange, Switch,
+        SwitchContent, SwitchPart, Tab, Tabs, TabsPart, TextArea, TextAreaResize, TextInput,
+        TextInputMode,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,

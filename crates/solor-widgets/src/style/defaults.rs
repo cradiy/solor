@@ -12,7 +12,7 @@ use crate::style::{
 
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
-/// `"slider"`, `"progress"`, `"segmented"`, and `"tabs"`.
+/// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, and `"select"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -171,6 +171,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("progress", progress_recipe());
     styles.insert("segmented", segmented_recipe());
     styles.insert("tabs", tabs_recipe());
+    styles.insert("select", select_recipe());
     styles
 }
 
@@ -657,6 +658,162 @@ fn tabs_recipe() -> Recipe {
         ]),
         base,
         variants: BTreeMap::new(),
+        materials: HashMap::new(),
+    }
+}
+
+fn select_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let popup_shadow: Rc<[BoxShadow]> = Rc::from([
+        BoxShadow::new(px(0.0), px(8.0), Rgba::new(15, 23, 42, 36)).blur(px(20.0)),
+        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 18)).blur(px(6.0)),
+    ]);
+
+    let base = StylePatch::default()
+        .w(px(240.0))
+        .min_w(px(120.0))
+        .h(length("control_height"))
+        .px(px(12.0))
+        .gap(length("spacing_compact"))
+        .rounded(length("radius_control"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .bg(color("surface"))
+        .text_size(length("font_body"))
+        .font_weight(400)
+        .text_color(color("foreground"))
+        .hover(|s| s.border_color(color("edge_strong")))
+        .selected_style(|s| s.border_color(color("primary")))
+        .focus_visible(|s| {
+            s.border_color(color("primary"))
+                .focus_ring_color(color("focus"))
+        })
+        .disabled_style(|s| {
+            s.bg(color("surface_disabled"))
+                .text_color(color("foreground_disabled"))
+                .border_color(color("edge_subtle"))
+                .opacity(0.65)
+        })
+        .part(PartName("value".into()), |s| {
+            s.text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("placeholder".into()), |s| {
+            s.text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("placeholder"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("chevron".into()), |s| {
+            s.w(px(14.0))
+                .h(px(14.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.text_color(color("foreground")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("popup".into()), |s| {
+            s.p(px(4.0))
+                .gap(px(2.0))
+                .rounded(length("radius_control"))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .shadow(popup_shadow)
+        })
+        .part(PartName("option".into()), |s| {
+            s.min_h(px(32.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .gap(px(8.0))
+                .rounded(px(6.0))
+                .text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .selected_style(|st| {
+                    st.bg(color("selection"))
+                        .text_color(color("on_selection"))
+                        .font_weight(500)
+                })
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.55))
+        })
+        .part(PartName("option_description".into()), |s| {
+            s.text_size(px(12.0))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("check".into()), |s| {
+            s.w(px(14.0))
+                .h(px(14.0))
+                .text_color(color("on_selection"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(15.0))
+                .h(px(15.0))
+                .text_color(color("foreground_secondary"))
+                .selected_style(|st| st.text_color(color("on_selection")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("empty".into()), |s| {
+            s.px(px(10.0))
+                .py(px(12.0))
+                .text_size(px(13.0))
+                .text_color(color("foreground_muted"))
+        });
+
+    let variants = BTreeMap::from([
+        ("outline".into(), StylePatch::default()),
+        (
+            "filled".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+                .hover(|s| s.bg(color("fill_hover")).border_color(color("edge_strong")))
+                .selected_style(|s| s.bg(color("surface")).border_color(color("primary"))),
+        ),
+        (
+            "subtle".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border_color(transparent)
+                .hover(|s| s.bg(color("fill_hover")).border_color(transparent))
+                .selected_style(|s| s.bg(color("fill_hover")).border_color(color("edge"))),
+        ),
+        (
+            "invalid".into(),
+            StylePatch::default()
+                .border_color(color("error"))
+                .hover(|s| s.border_color(color("error_hover")))
+                .selected_style(|s| s.border_color(color("error")))
+                .focus_visible(|s| {
+                    s.border_color(color("error"))
+                        .focus_ring_color(color("error").opacity(0.35))
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "value".into(),
+            "placeholder".into(),
+            "chevron".into(),
+            "popup".into(),
+            "option".into(),
+            "option_description".into(),
+            "check".into(),
+            "icon".into(),
+            "empty".into(),
+        ]),
+        base,
+        variants,
         materials: HashMap::new(),
     }
 }

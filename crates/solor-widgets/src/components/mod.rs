@@ -6,6 +6,7 @@ pub mod input;
 pub mod progress;
 pub mod radio;
 pub mod segmented;
+pub mod select;
 mod shared;
 pub mod slider;
 pub mod switch;
@@ -20,6 +21,7 @@ pub use input::{
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
 pub use segmented::{Segment, Segmented, SegmentedPart};
+pub use select::{Select, SelectOption, SelectPart};
 pub use shared::{IntoSelectionValue, SelectionValue};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use switch::{Switch, SwitchContent, SwitchPart};

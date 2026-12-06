@@ -33,6 +33,10 @@ pub enum BuiltinIcon {
     Check,
     /// Horizontal bar glyph for indeterminate / mixed selection controls.
     Minus,
+    /// Downward chevron glyph for closed dropdown triggers.
+    ChevronDown,
+    /// Upward chevron glyph for open dropdown triggers.
+    ChevronUp,
 }
 
 /// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
@@ -204,6 +208,10 @@ pub struct WidgetIcons {
     pub check: Option<IconSource>,
     /// Icon rendered inside an indeterminate (`Mixed`) [`super::Checkbox`].
     pub indeterminate: Option<IconSource>,
+    /// Icon rendered on a closed [`super::Select`] trigger.
+    pub chevron_down: Option<IconSource>,
+    /// Icon rendered on an open [`super::Select`] trigger.
+    pub chevron_up: Option<IconSource>,
 }
 
 impl WidgetIcons {
@@ -249,6 +257,18 @@ impl WidgetIcons {
         self
     }
 
+    /// Overrides the downward chevron glyph on closed dropdowns.
+    pub fn chevron_down(mut self, icon: impl Into<IconSource>) -> Self {
+        self.chevron_down = Some(icon.into());
+        self
+    }
+
+    /// Overrides the upward chevron glyph on open dropdowns.
+    pub fn chevron_up(mut self, icon: impl Into<IconSource>) -> Self {
+        self.chevron_up = Some(icon.into());
+        self
+    }
+
     /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
     pub fn merge(&self, overrides: &Self) -> Self {
         Self {
@@ -271,6 +291,14 @@ impl WidgetIcons {
                 .indeterminate
                 .clone()
                 .or_else(|| self.indeterminate.clone()),
+            chevron_down: overrides
+                .chevron_down
+                .clone()
+                .or_else(|| self.chevron_down.clone()),
+            chevron_up: overrides
+                .chevron_up
+                .clone()
+                .or_else(|| self.chevron_up.clone()),
         }
     }
 
@@ -284,6 +312,8 @@ impl WidgetIcons {
             BuiltinIcon::ResizeGrip => &self.resize_handle,
             BuiltinIcon::Check => &self.check,
             BuiltinIcon::Minus => &self.indeterminate,
+            BuiltinIcon::ChevronDown => &self.chevron_down,
+            BuiltinIcon::ChevronUp => &self.chevron_up,
         };
         configured
             .clone()
@@ -375,6 +405,20 @@ pub(crate) fn paint_builtin_icon(
         BuiltinIcon::Minus => {
             let minus_stroke = px((s * 0.14).max(1.6));
             cx.stroke_polyline([pt(0.20, 0.50), pt(0.80, 0.50)], minus_stroke, color)?;
+        }
+        BuiltinIcon::ChevronDown => {
+            cx.stroke_polyline(
+                [pt(0.24, 0.38), pt(0.50, 0.64), pt(0.76, 0.38)],
+                stroke,
+                color,
+            )?;
+        }
+        BuiltinIcon::ChevronUp => {
+            cx.stroke_polyline(
+                [pt(0.24, 0.62), pt(0.50, 0.36), pt(0.76, 0.62)],
+                stroke,
+                color,
+            )?;
         }
     }
     Ok(())
