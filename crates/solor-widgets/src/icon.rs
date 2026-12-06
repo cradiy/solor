@@ -39,6 +39,14 @@ pub enum BuiltinIcon {
     ChevronUp,
     /// Rightward chevron glyph for submenu triggers.
     ChevronRight,
+    /// Horizontal minimize glyph for window title bars.
+    WindowMinimize,
+    /// Single square maximize glyph for window title bars.
+    WindowMaximize,
+    /// Overlapping double-square restore glyph for maximized window title bars.
+    WindowRestore,
+    /// Cross (`×`) close glyph for window title bars.
+    WindowClose,
 }
 
 /// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
@@ -216,6 +224,14 @@ pub struct WidgetIcons {
     pub chevron_up: Option<IconSource>,
     /// Icon rendered on a submenu row in [`super::DropdownMenu`] and [`super::ContextMenu`].
     pub chevron_right: Option<IconSource>,
+    /// Icon rendered on the minimize caption button in [`super::TitleBar`].
+    pub window_minimize: Option<IconSource>,
+    /// Icon rendered on the maximize caption button in [`super::TitleBar`].
+    pub window_maximize: Option<IconSource>,
+    /// Icon rendered on the restore caption button in [`super::TitleBar`] when maximized.
+    pub window_restore: Option<IconSource>,
+    /// Icon rendered on the close caption button in [`super::TitleBar`].
+    pub window_close: Option<IconSource>,
 }
 
 impl WidgetIcons {
@@ -279,6 +295,30 @@ impl WidgetIcons {
         self
     }
 
+    /// Overrides the minimize caption button glyph on [`super::TitleBar`].
+    pub fn window_minimize(mut self, icon: impl Into<IconSource>) -> Self {
+        self.window_minimize = Some(icon.into());
+        self
+    }
+
+    /// Overrides the maximize caption button glyph on [`super::TitleBar`].
+    pub fn window_maximize(mut self, icon: impl Into<IconSource>) -> Self {
+        self.window_maximize = Some(icon.into());
+        self
+    }
+
+    /// Overrides the restore caption button glyph on [`super::TitleBar`] when maximized.
+    pub fn window_restore(mut self, icon: impl Into<IconSource>) -> Self {
+        self.window_restore = Some(icon.into());
+        self
+    }
+
+    /// Overrides the close caption button glyph on [`super::TitleBar`].
+    pub fn window_close(mut self, icon: impl Into<IconSource>) -> Self {
+        self.window_close = Some(icon.into());
+        self
+    }
+
     /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
     pub fn merge(&self, overrides: &Self) -> Self {
         Self {
@@ -313,6 +353,22 @@ impl WidgetIcons {
                 .chevron_right
                 .clone()
                 .or_else(|| self.chevron_right.clone()),
+            window_minimize: overrides
+                .window_minimize
+                .clone()
+                .or_else(|| self.window_minimize.clone()),
+            window_maximize: overrides
+                .window_maximize
+                .clone()
+                .or_else(|| self.window_maximize.clone()),
+            window_restore: overrides
+                .window_restore
+                .clone()
+                .or_else(|| self.window_restore.clone()),
+            window_close: overrides
+                .window_close
+                .clone()
+                .or_else(|| self.window_close.clone()),
         }
     }
 
@@ -329,6 +385,10 @@ impl WidgetIcons {
             BuiltinIcon::ChevronDown => &self.chevron_down,
             BuiltinIcon::ChevronUp => &self.chevron_up,
             BuiltinIcon::ChevronRight => &self.chevron_right,
+            BuiltinIcon::WindowMinimize => &self.window_minimize,
+            BuiltinIcon::WindowMaximize => &self.window_maximize,
+            BuiltinIcon::WindowRestore => &self.window_restore,
+            BuiltinIcon::WindowClose => &self.window_close,
         };
         configured
             .clone()
@@ -441,6 +501,52 @@ pub(crate) fn paint_builtin_icon(
                 stroke,
                 color,
             )?;
+        }
+        BuiltinIcon::WindowMinimize => {
+            let win_stroke = px((s * 0.10).max(1.2));
+            cx.stroke_polyline([pt(0.22, 0.54), pt(0.78, 0.54)], win_stroke, color)?;
+        }
+        BuiltinIcon::WindowMaximize => {
+            let win_stroke = px((s * 0.10).max(1.2));
+            cx.stroke_polygon(
+                [
+                    pt(0.22, 0.22),
+                    pt(0.78, 0.22),
+                    pt(0.78, 0.78),
+                    pt(0.22, 0.78),
+                ],
+                win_stroke,
+                color,
+            )?;
+        }
+        BuiltinIcon::WindowRestore => {
+            let win_stroke = px((s * 0.10).max(1.2));
+            cx.stroke_polygon(
+                [
+                    pt(0.20, 0.32),
+                    pt(0.68, 0.32),
+                    pt(0.68, 0.80),
+                    pt(0.20, 0.80),
+                ],
+                win_stroke,
+                color,
+            )?;
+            cx.stroke_polyline(
+                [
+                    pt(0.32, 0.32),
+                    pt(0.32, 0.20),
+                    pt(0.80, 0.20),
+                    pt(0.80, 0.68),
+                    pt(0.68, 0.68),
+                ],
+                win_stroke,
+                color,
+            )?;
+        }
+        BuiltinIcon::WindowClose => {
+            let win_stroke = px((s * 0.10).max(1.2));
+            cx.stroke_polyline([pt(0.24, 0.24), pt(0.76, 0.76)], win_stroke, color)?;
+            cx.stroke_polyline([pt(0.76, 0.24), pt(0.24, 0.76)], win_stroke, color)?;
         }
     }
     Ok(())

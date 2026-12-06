@@ -15,6 +15,7 @@ mod shared;
 pub mod slider;
 pub mod switch;
 pub mod tabs;
+pub mod title_bar;
 
 pub use button::{Button, ButtonPart};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
@@ -36,3 +37,6 @@ pub use shared::{IntoSelectionValue, SelectionValue};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use switch::{Switch, SwitchContent, SwitchPart};
 pub use tabs::{Tab, Tabs, TabsPart};
+pub use title_bar::{
+    TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
+};

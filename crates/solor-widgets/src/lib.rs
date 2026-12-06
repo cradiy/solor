@@ -14,7 +14,8 @@ pub use components::{
     ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, Segment, Segmented, SegmentedPart, Select,
     SelectOption, SelectPart, SelectionValue, Slider, SliderPart, SliderRange, Switch,
     SwitchContent, SwitchPart, Tab, Tabs, TabsPart, TextArea, TextAreaResize, TextInput,
-    TextInputMode, ThemedScrollbar,
+    TextInputMode, ThemedScrollbar, TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform,
+    TitleBarWindowControls,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -40,6 +41,7 @@ pub mod prelude {
         ScrollbarVisibility, Segment, Segmented, SegmentedPart, Select, SelectOption, SelectPart,
         SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab,
         Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar,
+        TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,

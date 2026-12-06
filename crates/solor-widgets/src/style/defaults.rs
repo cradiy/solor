@@ -13,7 +13,7 @@ use crate::style::{
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
-/// `"popover"`, and `"scroll_area"`.
+/// `"popover"`, `"scroll_area"`, and `"title_bar"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -177,6 +177,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("dialog", dialog_recipe());
     styles.insert("popover", popover_recipe());
     styles.insert("scroll_area", scroll_area_recipe());
+    styles.insert("title_bar", title_bar_recipe());
     styles
 }
 
@@ -1202,6 +1203,87 @@ fn scroll_area_recipe() -> Recipe {
             "track".into(),
             "thumb".into(),
             "corner".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn title_bar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .h(px(40.0))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_color(color("edge_subtle"))
+        .text_color(color("foreground"))
+        .text_size(length("font_body"))
+        .px(px(8.0))
+        .gap(px(8.0))
+        .part(PartName("leading".into()), |s| s.gap(px(6.0)).px(px(2.0)))
+        .part(PartName("center".into()), |s| s.gap(px(6.0)).px(px(4.0)))
+        .part(PartName("title".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(px(13.0))
+                .font_weight(600)
+        })
+        .part(PartName("trailing".into()), |s| s.gap(px(6.0)).px(px(2.0)))
+        .part(PartName("controls".into()), |s| s.gap(px(4.0)).px(px(4.0)))
+        .part(PartName("control_button".into()), |s| {
+            s.w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .bg(transparent)
+                .text_color(color("foreground"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .pressed(|p| p.bg(color("fill_pressed")))
+        })
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .bg(transparent)
+                .text_color(color("foreground"))
+                .hover(|h| h.bg(color("error")).text_color(color("on_error")))
+                .pressed(|p| p.bg(color("error_pressed")).text_color(color("on_error")))
+        });
+
+    let transparent_variant = StylePatch::default()
+        .bg(transparent)
+        .border(px(0.0))
+        .border_color(transparent);
+
+    let compact_variant = StylePatch::default()
+        .h(px(34.0))
+        .px(px(6.0))
+        .gap(px(6.0))
+        .part(PartName("title".into()), |s| s.text_size(px(12.0)))
+        .part(PartName("control_button".into()), |s| {
+            s.w(px(24.0)).h(px(24.0))
+        })
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(24.0)).h(px(24.0))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("transparent".into(), transparent_variant),
+        ("compact".into(), compact_variant),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "leading".into(),
+            "center".into(),
+            "title".into(),
+            "trailing".into(),
+            "controls".into(),
+            "control_button".into(),
+            "close_button".into(),
         ]),
         base,
         variants,
