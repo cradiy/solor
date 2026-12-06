@@ -14,7 +14,7 @@ pub mod video;
 use anyhow::{Context as _, Result, ensure};
 use images::{FrameImages, Images, TextureSource};
 use solor::{
-    ColorSpace, Draw, EffectShader, Fill, GradientKind, Rgba, ViewFrame,
+    ColorSpace, Draw, EffectShader, Fill, GradientKind, Rgba, Transform2D, ViewFrame,
     layout::{Origin, Size},
     px,
     raster::{Clip, DeviceSize, RasterScale, glyphs::GlyphRasterizer, shift_draws},
@@ -333,6 +333,26 @@ impl Renderer {
             {
                 if transform.is_some_and(|t| !t.is_invertible()) {
                     continue;
+                }
+                if *alpha == 255
+                    && gradient_map.is_none()
+                    && clip.is_none()
+                    && let Some(m) = *transform
+                    && is_pure_translation(m)
+                {
+                    let mut shifted = draws.clone();
+                    if shift_draws(
+                        &mut shifted,
+                        Origin {
+                            x: px(m.tx),
+                            y: px(m.ty),
+                        },
+                    )
+                    .is_ok()
+                    {
+                        self.record_draws(&shifted, size, scale, depth, frame);
+                        continue;
+                    }
                 }
                 let vw = size.width as f32 / scale.0 as f32;
                 let vh = size.height as f32 / scale.0 as f32;
@@ -1331,6 +1351,15 @@ fn visible_bounds(
         return None;
     }
     Some(bounds)
+}
+
+fn is_pure_translation(t: Transform2D) -> bool {
+    (t.a - 1.0).abs() < 1e-6
+        && t.b.abs() < 1e-6
+        && t.c.abs() < 1e-6
+        && (t.d - 1.0).abs() < 1e-6
+        && t.tx.is_finite()
+        && t.ty.is_finite()
 }
 
 fn batch(batches: &mut Vec<Batch>, material: Material, clip: u32, instances: Range<u32>) {

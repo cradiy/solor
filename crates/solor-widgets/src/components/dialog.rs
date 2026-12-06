@@ -43,7 +43,7 @@ struct DialogFooterButton {
 }
 
 impl DialogDefaultActionRegistry {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Rc::new(RefCell::new(Vec::new())))
     }
 
@@ -60,7 +60,7 @@ impl DialogDefaultActionRegistry {
         });
     }
 
-    fn invoke_default(&self, cx: &mut Context<'_>) -> Result<bool> {
+    pub(crate) fn invoke_default(&self, cx: &mut Context<'_>) -> Result<bool> {
         let target = {
             let buttons = self.0.borrow();
             buttons

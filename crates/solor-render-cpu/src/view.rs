@@ -508,6 +508,21 @@ impl Surface {
         bounds: Clip,
         replay: &mut Replay<'_>,
     ) -> Result<()> {
+        if alpha == 255 && gradient_map.is_none() && is_pure_translation(transform) {
+            let mut shifted = draws.to_vec();
+            if shift_draws(
+                &mut shifted,
+                Origin {
+                    x: px(transform.tx),
+                    y: px(transform.ty),
+                },
+            )
+            .is_ok()
+            {
+                self.replay_commands(&shifted, scale, bounds, replay);
+                return Ok(());
+            }
+        }
         let Some(inv) = transform.inverse() else {
             return Ok(());
         };
@@ -750,6 +765,15 @@ fn clip_to_content(
         }
     }
     bounds
+}
+
+fn is_pure_translation(t: Transform2D) -> bool {
+    (t.a - 1.0).abs() < 1e-6
+        && t.b.abs() < 1e-6
+        && t.c.abs() < 1e-6
+        && (t.d - 1.0).abs() < 1e-6
+        && t.tx.is_finite()
+        && t.ty.is_finite()
 }
 
 fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {

@@ -4,6 +4,7 @@ pub mod accordion;
 pub mod button;
 pub mod checkbox;
 pub mod dialog;
+pub mod drawer;
 pub mod input;
 pub mod menu;
 pub mod popover;
@@ -27,6 +28,7 @@ pub use accordion::{
 pub use button::{Button, ButtonPart};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
 pub use dialog::{AlertDialog, Dialog, DialogPart};
+pub use drawer::{Drawer, DrawerPart, DrawerSide};
 pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,

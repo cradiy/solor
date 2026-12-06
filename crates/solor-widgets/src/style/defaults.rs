@@ -14,7 +14,7 @@ use crate::style::{
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
 /// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
-/// `"disclosure"`, and `"accordion"`.
+/// `"disclosure"`, `"accordion"`, and `"drawer"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -183,6 +183,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("split_pane", split_pane_recipe());
     styles.insert("disclosure", disclosure_recipe());
     styles.insert("accordion", accordion_recipe());
+    styles.insert("drawer", drawer_recipe());
     styles
 }
 
@@ -1668,6 +1669,123 @@ fn accordion_recipe() -> Recipe {
             "icon".into(),
             "title".into(),
             "content".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn drawer_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let drawer_shadow: Rc<[BoxShadow]> =
+        Rc::from([BoxShadow::new(px(0.0), px(6.0), Rgba::new(15, 23, 42, 36)).blur(px(18.0))]);
+    let floating_shadow: Rc<[BoxShadow]> =
+        Rc::from([BoxShadow::new(px(0.0), px(12.0), Rgba::new(15, 23, 42, 44)).blur(px(24.0))]);
+
+    let base = StylePatch::default()
+        .w(px(420.0))
+        .h(px(320.0))
+        .p(px(20.0))
+        .gap(px(16.0))
+        .rounded(px(0.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge_subtle"))
+        .shadow(drawer_shadow.clone())
+        .focus_visible(|s| s.focus_ring_color(color("focus")))
+        .part(PartName("backdrop".into()), |s| {
+            s.bg(Rgba::new(15, 23, 42, 115)).p(px(0.0))
+        })
+        .part(PartName("surface".into()), |s| {
+            s.w(px(420.0))
+                .h(px(320.0))
+                .p(px(20.0))
+                .gap(px(16.0))
+                .rounded(px(0.0))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .shadow(drawer_shadow.clone())
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("header".into()), |s| s.gap(px(4.0)))
+        .part(PartName("title".into()), |s| {
+            s.text_size(px(17.0))
+                .font_weight(600)
+                .text_color(color("foreground"))
+        })
+        .part(PartName("description".into()), |s| {
+            s.text_size(px(13.5))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+        })
+        .part(PartName("body".into()), |s| {
+            s.py(px(6.0))
+                .gap(px(12.0))
+                .text_size(length("font_body"))
+                .text_color(color("foreground"))
+        })
+        .part(PartName("footer".into()), |s| s.gap(px(8.0)))
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("resize_handle".into()), |s| {
+            s.w(px(4.0))
+                .bg(transparent)
+                .hover(|h| h.bg(color("primary")))
+                .pressed(|p| p.bg(color("primary")))
+        });
+
+    let floating = StylePatch::default()
+        .part(PartName("backdrop".into()), |s| s.p(px(12.0)))
+        .part(PartName("surface".into()), move |s| {
+            s.rounded(px(12.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge"))
+                .shadow(floating_shadow)
+        });
+
+    let compact = StylePatch::default()
+        .w(px(320.0))
+        .h(px(260.0))
+        .part(PartName("surface".into()), |s| {
+            s.w(px(320.0)).h(px(260.0)).p(px(16.0)).gap(px(12.0))
+        });
+
+    let wide = StylePatch::default()
+        .w(px(560.0))
+        .h(px(440.0))
+        .part(PartName("surface".into()), |s| s.w(px(560.0)).h(px(440.0)));
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("floating".into(), floating),
+        ("compact".into(), compact),
+        ("wide".into(), wide),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "backdrop".into(),
+            "surface".into(),
+            "header".into(),
+            "title".into(),
+            "description".into(),
+            "body".into(),
+            "footer".into(),
+            "close_button".into(),
+            "resize_handle".into(),
         ]),
         base,
         variants,

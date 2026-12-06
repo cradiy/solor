@@ -173,3 +173,101 @@ fn transform_overflow_clip_and_incremental_cpu_window_damage_repair() -> Result<
     let _ = Waker::noop();
     Ok(())
 }
+
+#[test]
+fn pure_translation_group_matches_direct_layout_and_preserves_clip_and_opacity() -> Result<()> {
+    let size = DeviceSize {
+        width: 120,
+        height: 100,
+    };
+
+    let render =
+        |overlapping: bool, translate: Option<(f32, f32)>, group_opacity: f32| -> Result<Vec<u8>> {
+            let mut ui = Ui::new();
+            let view = ui.mount(component(move |_| {
+                let mut inner = if overlapping {
+                    div()
+                        .w(px(40.0))
+                        .h(px(40.0))
+                        .p(px(8.0))
+                        .bg(rgb(0xd93838))
+                        .child(div().w_full().h_full().bg(rgb(0x2563eb)))
+                } else {
+                    div()
+                        .w(px(40.0))
+                        .h(px(40.0))
+                        .flex()
+                        .flex_col()
+                        .child(div().w_full().h(px(20.0)).bg(rgb(0xd93838)))
+                        .child(div().w_full().h(px(20.0)).bg(rgb(0x2563eb)))
+                };
+                if let Some((tx, ty)) = translate {
+                    inner = inner.transform(Rc::from([Transform::Translate(
+                        px(tx).into(),
+                        px(ty).into(),
+                    )]));
+                } else {
+                    inner = inner.ml(px(24.0)).mt(px(12.0));
+                }
+                if group_opacity < 1.0 {
+                    inner = inner.opacity(group_opacity);
+                }
+
+                let body = if overlapping {
+                    inner
+                } else {
+                    div()
+                        .w(px(50.0))
+                        .h(px(45.0))
+                        .rounded(px(12.0))
+                        .overflow_hidden()
+                        .child(inner)
+                };
+
+                div().w_full().h_full().p(px(20.0)).child(body)
+            }))?;
+            ui.flush()?;
+            ui.layout(
+                view,
+                Size {
+                    width: px(120.0),
+                    height: px(100.0),
+                },
+            )?;
+            let frame = ui.record_frame(view)?;
+            Ok(Surface::draw_view(&frame, size, RasterScale::ONE)?.rgba)
+        };
+
+    // Opaque pure translation hits the direct shifted replay fast path and must match direct
+    // layout pixel-for-pixel, including rounded ancestor clipping on the right/bottom edges.
+    let fast_translated = render(false, Some((24.0, 12.0)), 1.0)?;
+    let direct_layout = render(false, None, 1.0)?;
+    assert_eq!(fast_translated, direct_layout);
+    assert_eq!(
+        px_rgb(&fast_translated, size.width, 50, 40),
+        [0xd9, 0x38, 0x38]
+    );
+    assert_eq!(
+        px_rgb(&fast_translated, size.width, 50, 56),
+        [0x25, 0x63, 0xeb]
+    );
+    assert_eq!(
+        px_rgb(&fast_translated, size.width, 69, 64),
+        [255, 255, 255]
+    );
+    assert_eq!(
+        px_rgb(&fast_translated, size.width, 72, 40),
+        [255, 255, 255]
+    );
+
+    // Translucent pure translation must still composite atomically as a group rather than
+    // blending child fills independently.
+    let translucent_translated = render(true, Some((24.0, 12.0)), 0.5)?;
+    let translucent_direct = render(true, None, 0.5)?;
+    assert_eq!(translucent_translated, translucent_direct);
+    let overlap_px = px_rgb(&translucent_translated, size.width, 60, 50);
+    assert_ne!(overlap_px, [0x25, 0x63, 0xeb]);
+    assert_ne!(overlap_px, [255, 255, 255]);
+
+    Ok(())
+}
