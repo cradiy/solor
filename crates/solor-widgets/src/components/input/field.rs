@@ -2065,7 +2065,9 @@ impl Render for TextInput {
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_pointer_down({
                 let disabled_prop = self.disabled.clone();
+                let preferred_x = Rc::clone(&preferred_x);
                 move |_, cx| {
+                    preferred_x.set(None);
                     if !disabled_prop.read_in(cx)? {
                         cx.focus(focus_handle)?;
                     }
@@ -2619,7 +2621,9 @@ impl Render for TextArea {
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_pointer_down({
                 let disabled_prop = self.disabled.clone();
+                let preferred_x = Rc::clone(&preferred_x);
                 move |_, cx| {
+                    preferred_x.set(None);
                     if !disabled_prop.read_in(cx)? {
                         cx.focus(focus_handle)?;
                     }

@@ -124,6 +124,24 @@ impl TextInputState {
         Some(TextSelection::caret(offset))
     }
 
+    /// Finds the logical line segment containing a committed caret boundary, excluding `\r`/`\n`.
+    pub fn line_selection_at(&self, offset: usize) -> Option<TextSelection> {
+        if self.preedit.is_some() || !self.text.is_char_boundary(offset) {
+            return None;
+        }
+        let start = self.text[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let raw_end = self.text[offset..]
+            .find('\n')
+            .map_or(self.text.len(), |i| offset + i);
+        let end = self.text[start..raw_end]
+            .strip_suffix('\r')
+            .map_or(raw_end, |s| start + s.len());
+        Some(TextSelection {
+            anchor: start,
+            head: end,
+        })
+    }
+
     /// Moves the caret. A directional move collapses an existing selection to that edge.
     pub fn move_caret(&mut self, movement: CaretMove) {
         if self.preedit.is_some() {

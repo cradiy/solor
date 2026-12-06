@@ -27,6 +27,25 @@ struct Press {
     eligible: bool,
 }
 
+const MULTI_CLICK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(450);
+const MULTI_CLICK_SLOP_PX: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+struct TextSelectionDrag {
+    owner: NodeId,
+    anchor_start: usize,
+    anchor_end: usize,
+    granularity: super::frame::SelectionGranularity,
+}
+
+#[derive(Clone, Copy)]
+struct TextClickStreak {
+    owner: NodeId,
+    position: crate::layout::Origin,
+    at: Instant,
+    count: u8,
+}
+
 #[derive(Default)]
 pub(crate) struct PointerRouter {
     fixed_size: bool,
@@ -36,6 +55,8 @@ pub(crate) struct PointerRouter {
     pub(super) scroll_rows: RefCell<super::scroll_rows::ScrollRows>,
     pub(super) geometry: OnceCell<Arc<HitGeometry>>,
     presses: HashMap<PointerId, Vec<Press>>,
+    text_drags: HashMap<PointerId, TextSelectionDrag>,
+    last_text_click: Option<TextClickStreak>,
     pub(super) hover: super::hover::Hover,
     pub(crate) tooltips: super::tooltip::Tooltips,
 }
@@ -70,6 +91,17 @@ impl PointerRouter {
             presses.retain(|press| press.owner != node);
             !presses.is_empty()
         });
+        self.text_drags.retain(|_, drag| drag.owner != node);
+        if self
+            .last_text_click
+            .is_some_and(|click| click.owner == node)
+        {
+            self.last_text_click = None;
+        }
+    }
+
+    fn has_text_drag(&self, id: PointerId) -> bool {
+        self.text_drags.contains_key(&id)
     }
 
     fn capture(&self, id: PointerId) -> Option<NodeId> {
@@ -212,6 +244,7 @@ impl Delivery<'_> {
         };
         let Some((leaf, recipients)) = frame.hit_for_kind(sample.position, sample.kind) else {
             if button == PointerButton::Primary {
+                self.instance.pointer.last_text_click = None;
                 self.instance
                     .set_focus(None, false, self.state, self.engine, self.tasks);
             }
@@ -227,8 +260,63 @@ impl Delivery<'_> {
             let focus_target = recipients
                 .focus
                 .filter(|id| self.instance.bodies.get(id).is_some_and(|b| b.can_focus()));
-            if let Some(owner) = focus_target {
-                frame.place_caret(owner, sample.position, self.state)?;
+            if let Some(owner) = focus_target.filter(|&owner| frame.has_text_field(owner)) {
+                let already_focused = self.instance.focused == Some(owner);
+                let allow_drag = sample.kind != super::PointerKind::Touch;
+                let click_count = if sample.modifiers.shift || !allow_drag {
+                    self.instance.pointer.last_text_click = None;
+                    1
+                } else {
+                    let now = Instant::now();
+                    let next = match self.instance.pointer.last_text_click {
+                        Some(prev)
+                            if prev.owner == owner
+                                && now.saturating_duration_since(prev.at)
+                                    <= MULTI_CLICK_INTERVAL
+                                && (sample.position.x - prev.position.x).get().abs()
+                                    <= MULTI_CLICK_SLOP_PX
+                                && (sample.position.y - prev.position.y).get().abs()
+                                    <= MULTI_CLICK_SLOP_PX =>
+                        {
+                            match prev.count {
+                                1 => 2,
+                                2 => 3,
+                                _ => 1,
+                            }
+                        }
+                        _ => 1,
+                    };
+                    self.instance.pointer.last_text_click = Some(TextClickStreak {
+                        owner,
+                        position: sample.position,
+                        at: now,
+                        count: next,
+                    });
+                    next
+                };
+                if let Some(frame) = self.instance.pointer.frame.as_ref()
+                    && let Some((anchor_range, granularity)) = frame.begin_text_selection(
+                        owner,
+                        sample.position,
+                        sample.modifiers.shift,
+                        already_focused,
+                        click_count,
+                        allow_drag,
+                        self.state,
+                    )?
+                {
+                    self.instance.pointer.text_drags.insert(
+                        sample.id,
+                        TextSelectionDrag {
+                            owner,
+                            anchor_start: anchor_range.start,
+                            anchor_end: anchor_range.end,
+                            granularity,
+                        },
+                    );
+                }
+            } else {
+                self.instance.pointer.last_text_click = None;
             }
             self.instance
                 .set_focus(focus_target, false, self.state, self.engine, self.tasks);
@@ -316,6 +404,9 @@ impl Delivery<'_> {
             && capture.is_none()
             && !captured
             && (handlers.click.is_some() || control.is_some());
+        if captured {
+            self.instance.pointer.text_drags.remove(&sample.id);
+        }
         let presses = self.instance.pointer.presses.entry(sample.id).or_default();
         if captured {
             for press in presses.iter_mut() {
@@ -383,6 +474,25 @@ impl Delivery<'_> {
     }
 
     fn moved(&mut self, sample: PointerSample) -> Result<()> {
+        if let Some(drag) = self.instance.pointer.text_drags.get(&sample.id).copied() {
+            let valid = self.instance.is_pointer_active(drag.owner)
+                && self
+                    .instance
+                    .bodies
+                    .get(&drag.owner)
+                    .is_some_and(|b| b.visible && b.can_focus());
+            if valid && let Some(frame) = self.instance.pointer.frame.as_ref() {
+                frame.extend_text_selection(
+                    drag.owner,
+                    sample.position,
+                    drag.anchor_start..drag.anchor_end,
+                    drag.granularity,
+                    self.state,
+                )?;
+                return Ok(());
+            }
+            self.instance.pointer.text_drags.remove(&sample.id);
+        }
         let capture = self.instance.pointer.capture(sample.id);
         let target = capture.or_else(|| {
             self.instance
@@ -412,6 +522,9 @@ impl Delivery<'_> {
         sample: PointerSample,
         button: PointerButton,
     ) -> Result<Option<WindowControl>> {
+        if button == PointerButton::Primary {
+            self.instance.pointer.text_drags.remove(&sample.id);
+        }
         let capture = self.instance.pointer.capture(sample.id);
         let Some(press) = self.instance.pointer.release(sample.id, button) else {
             return Ok(None);
@@ -449,6 +562,7 @@ impl Delivery<'_> {
     }
 
     fn cancel(&mut self, id: PointerId) -> Result<()> {
+        self.instance.pointer.text_drags.remove(&id);
         let Some(presses) = self.instance.pointer.presses.remove(&id) else {
             return Ok(());
         };
@@ -810,6 +924,12 @@ impl Ui {
                 })
                 .map(|(&id, _)| id)
                 .collect();
+            router.text_drags.retain(|_, drag| {
+                frame.has_text_field(drag.owner)
+                    && bodies
+                        .get(&drag.owner)
+                        .is_some_and(|b| b.visible && !b.disabled && !b.inert)
+            });
             let changed = router
                 .frame
                 .as_ref()
@@ -870,7 +990,10 @@ impl Ui {
                 PointerInput::Move(sample) => delivery.moved(sample).map(|()| None),
                 PointerInput::Up(sample, button) => delivery.up(sample, button),
                 PointerInput::Cancel(id) => delivery.cancel(id).map(|()| None),
-                PointerInput::Leave(id) if delivery.instance.pointer.capture(id).is_none() => {
+                PointerInput::Leave(id)
+                    if delivery.instance.pointer.capture(id).is_none()
+                        && !delivery.instance.pointer.has_text_drag(id) =>
+                {
                     delivery.cancel(id).map(|()| None)
                 }
                 PointerInput::Leave(_) => Ok(None),
@@ -883,6 +1006,8 @@ impl Ui {
     pub fn cancel_pointers(&mut self, view: ViewId) -> Result<()> {
         self.with_pointer_delivery(view, |delivery| {
             let ids = delivery.instance.pointer.presses.keys().copied().collect();
+            delivery.instance.pointer.text_drags.clear();
+            delivery.instance.pointer.last_text_click = None;
             delivery.instance.pointer.hover.clear();
             delivery.hover_changed().and(delivery.cancel_ids(ids))
         })

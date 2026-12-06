@@ -397,3 +397,45 @@ fn multiline_caret_auto_scrolls_on_enter_and_arrows_without_fighting_wheel_scrol
     assert_eq!(scroll_handle.metrics().unwrap().offset.y, px(0.0));
     Ok(())
 }
+
+#[test]
+fn line_selection_at_selects_logical_lines_and_handles_crlf_and_empty_lines() -> Result<()> {
+    let state = TextInputState::new("alpha\r\nbeta gamma\n\nomega");
+    assert_eq!(
+        state.line_selection_at(2),
+        Some(TextSelection { anchor: 0, head: 5 })
+    );
+    // Inside "\r\n" right after "alpha\r" still belongs to the first line without including "\r\n".
+    assert_eq!(
+        state.line_selection_at(6),
+        Some(TextSelection { anchor: 0, head: 5 })
+    );
+    // Line 2: "beta gamma" (bytes 7..17).
+    assert_eq!(
+        state.line_selection_at(12),
+        Some(TextSelection {
+            anchor: 7,
+            head: 17
+        })
+    );
+    // Empty line between two '\n's at byte 18 selects 18..18.
+    assert_eq!(
+        state.line_selection_at(18),
+        Some(TextSelection {
+            anchor: 18,
+            head: 18
+        })
+    );
+    // Final line: "omega" (bytes 19..24).
+    assert_eq!(
+        state.line_selection_at(24),
+        Some(TextSelection {
+            anchor: 19,
+            head: 24
+        })
+    );
+    // Non-char boundary rejects cleanly.
+    let utf8 = TextInputState::new("你好\n世界");
+    assert_eq!(utf8.line_selection_at(1), None);
+    Ok(())
+}

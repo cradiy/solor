@@ -1117,3 +1117,368 @@ fn shortcuts_follow_runtime_secondary_modifier_and_handle_uppercase_and_apple_ke
 
     Ok(())
 }
+
+fn caret_center_at(
+    ui: &mut Ui,
+    view: ViewId,
+    state: solor::Signal<TextInputState>,
+    offset: usize,
+    width: f32,
+    height: f32,
+) -> Result<Origin> {
+    ui.context()
+        .update_in_place(state, |s| s.select(TextSelection::caret(offset)))??;
+    accept(ui, view, width, height)?;
+    let frame = ui.record_frame(view)?;
+    let bounds = frame
+        .caret_bounds()
+        .expect("focused input caret bounds at offset");
+    Ok(Origin {
+        x: bounds.origin.x + px(bounds.size.width.get() * 0.5),
+        y: bounds.origin.y + px(bounds.size.height.get() * 0.5),
+    })
+}
+
+fn sample_with_shift(pos: Origin, shift: bool) -> PointerSample {
+    PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: pos,
+        modifiers: Modifiers {
+            shift,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn text_input_mouse_drag_shift_click_double_and_triple_click_selection() -> Result<()> {
+    let text = "alpha beta gamma";
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let state = ui.context().signal(TextInputState::new(text));
+    let read_only = ui.context().signal(false);
+    let disabled = ui.context().signal(false);
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().p(px(16.0)).child(
+                TextInput::new(state)
+                    .w(px(300.0))
+                    .read_only(read_only)
+                    .disabled(disabled)
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 360.0, 80.0)?;
+    let node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+    ui.focus(view, node)?;
+
+    let p0 = caret_center_at(&mut ui, view, state, 0, 360.0, 80.0)?;
+    let p_alpha_mid = caret_center_at(&mut ui, view, state, 2, 360.0, 80.0)?;
+    let p_beta_start = caret_center_at(&mut ui, view, state, 6, 360.0, 80.0)?;
+    let p_beta_mid = caret_center_at(&mut ui, view, state, 8, 360.0, 80.0)?;
+    let p_beta_end = caret_center_at(&mut ui, view, state, 10, 360.0, 80.0)?;
+    let p_gamma_mid = caret_center_at(&mut ui, view, state, 13, 360.0, 80.0)?;
+    let far_right = Origin {
+        x: px(420.0),
+        y: p0.y,
+    };
+
+    // 1. Click & drag forward ("beta"), drag past right edge ("beta gamma"), then back after Up.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_beta_start, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(sample_with_shift(p_beta_end, false)),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "beta");
+
+    // Drag outside window bounds still extends selection to end.
+    ui.dispatch_pointer(view, PointerInput::Leave(PointerId(1)))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(sample_with_shift(far_right, false)),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "beta gamma");
+
+    // Dragging backward from anchor (6 -> 0) flips direction cleanly ("alpha ").
+    ui.dispatch_pointer(view, PointerInput::Move(sample_with_shift(p0, false)))?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection { anchor: 6, head: 0 }
+    );
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p0, false), Primary),
+    )?;
+
+    // Moving mouse after release must not alter selection.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(sample_with_shift(p_gamma_mid, false)),
+    )?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection { anchor: 6, head: 0 }
+    );
+
+    // 2. Shift+Click extends from existing anchor (wait streak or Shift clears streak).
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_beta_mid, true), Primary),
+    )?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection { anchor: 6, head: 8 }
+    );
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(sample_with_shift(p_beta_end, true)),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "beta");
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_beta_end, true), Primary),
+    )?;
+
+    // 3. Double-click selects word ("beta"), drag extends whole words ("beta gamma"),
+    //    triple-click selects entire line, 4th click collapses to caret.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_beta_mid, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_beta_mid, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_beta_mid, false), Primary),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "beta");
+
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(sample_with_shift(p_gamma_mid, false)),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "beta gamma");
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(sample_with_shift(p_alpha_mid, false)),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "alpha beta");
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_alpha_mid, false), Primary),
+    )?;
+
+    // Triple click at beta_mid (streak count advances 1 -> 2 -> 3 from p_beta_mid!).
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_beta_mid, false), Primary),
+    )?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection {
+            anchor: 0,
+            head: text.len()
+        }
+    );
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_beta_mid, false), Primary),
+    )?;
+
+    // 4th click cycles back to collapsed caret.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_beta_mid, false), Primary),
+    )?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection::caret(8)
+    );
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_beta_mid, false), Primary),
+    )?;
+
+    // 4. Read-only allows drag selection; disabled blocks mouse selection.
+    ui.context().set(read_only, true)?;
+    accept(&mut ui, view, 360.0, 80.0)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p0, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(sample_with_shift(p_beta_end, false)),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_beta_end, false), Primary),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "alpha beta");
+
+    ui.context().set(disabled, true)?;
+    accept(&mut ui, view, 360.0, 80.0)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_alpha_mid, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_alpha_mid, false), Primary),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "alpha beta");
+
+    Ok(())
+}
+
+#[test]
+fn password_input_mouse_drag_and_double_click_preserve_mask_privacy() -> Result<()> {
+    let secret_str = "my secret pass";
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let state = ui.context().signal(TextInputState::new(secret_str));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().p(px(16.0)).child(
+                TextInput::password(state)
+                    .w(px(280.0))
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 340.0, 80.0)?;
+    let node = find_nodes(&ui, view, Role::PasswordInput)?[0].0;
+    ui.focus(view, node)?;
+
+    let p3 = caret_center_at(&mut ui, view, state, 3, 340.0, 80.0)?;
+    let p9 = caret_center_at(&mut ui, view, state, 9, 340.0, 80.0)?;
+    let p5 = caret_center_at(&mut ui, view, state, 5, 340.0, 80.0)?;
+
+    // Click & drag selects masked bytes 3..9 ("secret").
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p3, false), Primary),
+    )?;
+    ui.dispatch_pointer(view, PointerInput::Move(sample_with_shift(p9, false)))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p9, false), Primary),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "secret");
+
+    // Double-click on masked input selects entire text without exposing underlying word boundaries.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p5, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p5, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p5, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p5, false), Primary),
+    )?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection {
+            anchor: 0,
+            head: secret_str.len()
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn textarea_mouse_drag_and_triple_click_select_across_lines() -> Result<()> {
+    let text = "line one\nline two\nline three";
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let state = ui.context().signal(TextInputState::new(text));
+
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(
+            runtime,
+            div().p(px(16.0)).child(
+                TextArea::new(state)
+                    .w(px(300.0))
+                    .rows(4)
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+    accept(&mut ui, view, 360.0, 180.0)?;
+    let node = find_nodes(&ui, view, Role::TextInput)?[0].0;
+    ui.focus(view, node)?;
+
+    let p_l1 = caret_center_at(&mut ui, view, state, 5, 360.0, 180.0)?; // "one" start
+    let p_l2_mid = caret_center_at(&mut ui, view, state, 14, 360.0, 180.0)?; // inside "two"
+    let p_l3 = caret_center_at(&mut ui, view, state, 23, 360.0, 180.0)?; // inside "three"
+
+    // Drag across lines 1..3.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_l1, false), Primary),
+    )?;
+    ui.dispatch_pointer(view, PointerInput::Move(sample_with_shift(p_l3, false)))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_l3, false), Primary),
+    )?;
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection {
+            anchor: 5,
+            head: 23
+        }
+    );
+
+    // Triple-click on line 2 selects only "line two" (9..17), then dragging down extends to line 3 (9..28).
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_l2_mid, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_l2_mid, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_l2_mid, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_l2_mid, false), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample_with_shift(p_l2_mid, false), Primary),
+    )?;
+    assert_eq!(ui.context().read(state)?.selected_text(), "line two");
+
+    ui.dispatch_pointer(view, PointerInput::Move(sample_with_shift(p_l3, false)))?;
+    assert_eq!(
+        ui.context().read(state)?.selected_text(),
+        "line two\nline three"
+    );
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample_with_shift(p_l3, false), Primary),
+    )?;
+    Ok(())
+}

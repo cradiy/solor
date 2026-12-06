@@ -17,6 +17,13 @@ use crate::{
     text::{InputHorizontalScroll, Text},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SelectionGranularity {
+    Character,
+    Word,
+    Line,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Recipients<T = Option<NodeId>> {
     pub focus: T,
@@ -182,10 +189,88 @@ impl PointerFrame {
         ))
     }
 
-    pub(super) fn place_caret(
+    pub(super) fn has_text_field(&self, owner: NodeId) -> bool {
+        self.geometry.fields.contains_key(&owner)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn begin_text_selection(
         &self,
         owner: NodeId,
         point: Origin,
+        shift: bool,
+        already_focused: bool,
+        click_count: u8,
+        allow_drag: bool,
+        state: &mut crate::state::Runtime<()>,
+    ) -> Result<Option<(Range<usize>, SelectionGranularity)>> {
+        let Some(field) = self.geometry.fields.get(&owner) else {
+            return Ok(None);
+        };
+        let Ok(input) = state.read(field.source) else {
+            return Ok(None);
+        };
+        let Some(byte) = self.text_input_offset(owner, input, point) else {
+            return Ok(None);
+        };
+        let (selection, anchor_range, granularity) = if shift && already_focused {
+            let anchor = input.selection().anchor;
+            (
+                crate::text::TextSelection { anchor, head: byte },
+                anchor..anchor,
+                SelectionGranularity::Character,
+            )
+        } else if click_count == 2 {
+            let range = if input.is_masked() {
+                0..input.text().len()
+            } else {
+                input
+                    .word_selection_at(byte)
+                    .map_or(byte..byte, crate::text::TextSelection::range)
+            };
+            (
+                crate::text::TextSelection {
+                    anchor: range.start,
+                    head: range.end,
+                },
+                range,
+                SelectionGranularity::Word,
+            )
+        } else if click_count >= 3 {
+            let range = if input.is_masked() {
+                0..input.text().len()
+            } else {
+                input
+                    .line_selection_at(byte)
+                    .map_or(byte..byte, crate::text::TextSelection::range)
+            };
+            (
+                crate::text::TextSelection {
+                    anchor: range.start,
+                    head: range.end,
+                },
+                range,
+                SelectionGranularity::Line,
+            )
+        } else {
+            (
+                crate::text::TextSelection::caret(byte),
+                byte..byte,
+                SelectionGranularity::Character,
+            )
+        };
+        if input.selection() != selection {
+            state.update_in_place(field.source, |s| s.select(selection))??;
+        }
+        Ok(allow_drag.then_some((anchor_range, granularity)))
+    }
+
+    pub(super) fn extend_text_selection(
+        &self,
+        owner: NodeId,
+        point: Origin,
+        anchor_range: Range<usize>,
+        granularity: SelectionGranularity,
         state: &mut crate::state::Runtime<()>,
     ) -> Result<()> {
         let Some(field) = self.geometry.fields.get(&owner) else {
@@ -194,11 +279,56 @@ impl PointerFrame {
         let Ok(input) = state.read(field.source) else {
             return Ok(());
         };
-        if let Some(byte) = self.text_input_offset(owner, input, point) {
-            let selection = crate::text::TextSelection::caret(byte);
-            if input.selection() != selection {
-                state.update_in_place(field.source, |s| s.select(selection))??;
+        let Some(byte) = self.text_input_offset(owner, input, point) else {
+            return Ok(());
+        };
+        let len = input.text().len();
+        let anchor_start = input
+            .text()
+            .floor_char_boundary(anchor_range.start.min(len));
+        let anchor_end = input
+            .text()
+            .floor_char_boundary(anchor_range.end.min(len))
+            .max(anchor_start);
+        let selection = match granularity {
+            SelectionGranularity::Character => crate::text::TextSelection {
+                anchor: anchor_start,
+                head: byte,
+            },
+            SelectionGranularity::Word | SelectionGranularity::Line => {
+                if input.is_masked() {
+                    crate::text::TextSelection {
+                        anchor: 0,
+                        head: len,
+                    }
+                } else {
+                    let target = match granularity {
+                        SelectionGranularity::Word => input.word_selection_at(byte),
+                        SelectionGranularity::Line => input.line_selection_at(byte),
+                        SelectionGranularity::Character => unreachable!(),
+                    }
+                    .map_or(byte..byte, crate::text::TextSelection::range);
+                    if target.start < anchor_start {
+                        crate::text::TextSelection {
+                            anchor: anchor_end,
+                            head: target.start,
+                        }
+                    } else if target.end > anchor_end {
+                        crate::text::TextSelection {
+                            anchor: anchor_start,
+                            head: target.end,
+                        }
+                    } else {
+                        crate::text::TextSelection {
+                            anchor: anchor_start,
+                            head: anchor_end,
+                        }
+                    }
+                }
             }
+        };
+        if input.selection() != selection {
+            state.update_in_place(field.source, |s| s.select(selection))??;
         }
         Ok(())
     }
@@ -209,7 +339,9 @@ impl PointerFrame {
         input: &crate::text::TextInputState,
         point: Origin,
     ) -> Option<usize> {
-        self.text_hits.as_ref()?.get(&owner)?.offset(input, point)
+        let field = self.geometry.fields.get(&owner)?;
+        let local = self.map_view_point(self.geometry.entries[field.entry].transform, point)?;
+        self.text_hits.as_ref()?.get(&owner)?.offset(input, local)
     }
 
     pub(crate) fn move_text_input_vertical(
