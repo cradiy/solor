@@ -1,0 +1,404 @@
+//! Integration tests for [`Segmented`] and [`Tabs`] widgets.
+use std::time::Duration;
+
+use anyhow::Result;
+use solor::{
+    NodeId, SharedString, Styled, Ui, ViewId, component, div,
+    keyboard::{Key, KeyEvent, KeyState, Modifiers},
+    layout::Size,
+    platform::SurfaceRect,
+    pointer::{
+        PointerButton::Primary,
+        PointerId,
+        PointerInput::{Down, Up},
+        PointerKind, PointerSample,
+    },
+    px,
+    semantics::{Checked, Role, SemanticAction},
+    text::TextInputState,
+};
+use solor_widgets::{
+    BuiltinIcon, ControlSize, ResolveContext, Segment, Segmented, SegmentedPart, Tab, Tabs,
+    TabsPart, TextInput, ThemeRuntime, ThemeStore, Token, WidgetStyled, default_styles,
+    default_theme, provide_theme,
+};
+
+fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
+    PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Mouse,
+        position: solor::layout::Origin { x: px(x), y: px(y) },
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn key_event(key: Key, state: KeyState) -> KeyEvent {
+    KeyEvent {
+        state,
+        repeat: false,
+        key,
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(width),
+            height: px(height),
+        },
+    )?;
+    let frame = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(frame)
+}
+
+fn find_nodes_by_role(ui: &Ui, view: ViewId, role: Role) -> Result<Vec<NodeId>> {
+    let tree = ui.semantic_tree(view)?;
+    let mut out = Vec::new();
+    let mut stack = vec![ui.root(view)?];
+    while let Some(node) = stack.pop() {
+        if let Some(sem) = tree.get(node)
+            && sem.role == role
+        {
+            out.push(node);
+        }
+        let children: Vec<NodeId> = ui.children(view, node)?.collect();
+        stack.extend(children.into_iter().rev());
+    }
+    Ok(out)
+}
+
+fn view_rect(ui: &Ui, view: ViewId, target: NodeId) -> Result<SurfaceRect> {
+    let mut stack = vec![(ui.root(view)?, px(0.0), px(0.0))];
+    while let Some((node, ox, oy)) = stack.pop() {
+        let Some(geom) = ui.geometry(view, node) else {
+            continue;
+        };
+        let abs_x = ox + geom.origin.x;
+        let abs_y = oy + geom.origin.y;
+        if node == target {
+            return Ok(SurfaceRect {
+                origin: solor::layout::Origin { x: abs_x, y: abs_y },
+                size: geom.metrics.size,
+            });
+        }
+        let children: Vec<NodeId> = ui.children(view, node)?.collect();
+        for child in children.into_iter().rev() {
+            stack.push((child, abs_x, abs_y));
+        }
+    }
+    anyhow::bail!("node {target:?} not found in view tree")
+}
+
+#[test]
+fn segmented_click_roving_arrows_home_end_icon_only_and_disabled() -> Result<()> {
+    let mut ui = Ui::new();
+    let selected = ui.context().signal(None::<SharedString>);
+    let group_disabled = ui.context().signal(false);
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(420.0)).h(px(120.0)).p(px(12.0)).child(
+            Segmented::new(
+                [
+                    Segment::new("locked", "Locked").disabled(true),
+                    Segment::new("day", "Day"),
+                    Segment::new("skip", "Skip").disabled(true),
+                    Segment::new("week", "Week").icon_only(BuiltinIcon::Check),
+                ],
+                selected,
+            )
+            .accessible_label("View switcher")
+            .disabled(group_disabled)
+            .transition_duration(Duration::ZERO)
+            .on_change(move |value, cx| cx.set(selected, Some(value))),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 120.0)?;
+    let group = find_nodes_by_role(&ui, view, Role::Group)?[0];
+    let items = find_nodes_by_role(&ui, view, Role::Radio)?;
+    assert_eq!(items.len(), 4);
+
+    // Equal widths across segments.
+    let w0 = view_rect(&ui, view, items[0])?.size.width.get();
+    let w1 = view_rect(&ui, view, items[1])?.size.width.get();
+    let w3 = view_rect(&ui, view, items[3])?.size.width.get();
+    assert!((w0 - w1).abs() < 0.5 && (w1 - w3).abs() < 0.5);
+
+    // `icon_only` segment keeps accessible label while omitting visible text child (only icon child).
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(items[3])
+            .and_then(|s| s.label.as_deref()),
+        Some("Week")
+    );
+    let icon_only_children: Vec<NodeId> = ui.children(view, items[3])?.collect();
+    assert_eq!(icon_only_children.len(), 1);
+
+    // Single Tab stop enters first enabled segment (index 1: "day").
+    ui.focus_next(view)?;
+    accept(&mut ui, view, 420.0, 120.0)?;
+    assert_eq!(ui.focused(view)?, Some(items[1]));
+
+    // ArrowRight skips disabled index 2 -> lands on "week" (index 3) and selects it.
+    ui.dispatch_key(view, &key_event(Key::ArrowRight, KeyState::Down))?;
+    accept(&mut ui, view, 420.0, 120.0)?;
+    assert_eq!(ui.focused(view)?, Some(items[3]));
+    assert_eq!(ui.context().read(selected)?.as_deref(), Some("week"));
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(items[3])
+            .and_then(|s| s.checked),
+        Some(Checked::Checked)
+    );
+
+    // ArrowLeft wraps/skips disabled index 2 back to "day" (index 1).
+    ui.dispatch_key(view, &key_event(Key::ArrowLeft, KeyState::Down))?;
+    accept(&mut ui, view, 420.0, 120.0)?;
+    assert_eq!(ui.focused(view)?, Some(items[1]));
+    assert_eq!(ui.context().read(selected)?.as_deref(), Some("day"));
+
+    // End -> "week", Home -> "day".
+    ui.dispatch_key(view, &key_event(Key::End, KeyState::Down))?;
+    accept(&mut ui, view, 420.0, 120.0)?;
+    assert_eq!(ui.context().read(selected)?.as_deref(), Some("week"));
+    ui.dispatch_key(view, &key_event(Key::Home, KeyState::Down))?;
+    accept(&mut ui, view, 420.0, 120.0)?;
+    assert_eq!(ui.context().read(selected)?.as_deref(), Some("day"));
+
+    // Clicking "week" selects it and pill indicator paints cleanly.
+    let week_rect = view_rect(&ui, view, items[3])?;
+    let wx = week_rect.origin.x.get() + week_rect.size.width.get() * 0.5;
+    let wy = week_rect.origin.y.get() + week_rect.size.height.get() * 0.5;
+    ui.dispatch_pointer(view, Down(mouse_sample(1, wx, wy), Primary))?;
+    ui.dispatch_pointer(view, Up(mouse_sample(1, wx, wy), Primary))?;
+    accept(&mut ui, view, 420.0, 120.0)?;
+    assert_eq!(ui.context().read(selected)?.as_deref(), Some("week"));
+
+    let mut draws = Vec::new();
+    ui.paint(view, group, &mut draws)?;
+    assert!(draws.len() >= 2);
+
+    // Disabling group blocks pointer & semantic actions.
+    ui.context().set(group_disabled, true)?;
+    accept(&mut ui, view, 420.0, 120.0)?;
+    assert!(!ui.dispatch_semantic_action(view, items[1], SemanticAction::Click)?);
+    accept(&mut ui, view, 420.0, 120.0)?;
+    assert_eq!(ui.context().read(selected)?.as_deref(), Some("week"));
+
+    Ok(())
+}
+
+#[test]
+fn tabs_automatic_activation_panels_semantics_and_state_preservation() -> Result<()> {
+    let mut ui = Ui::new();
+    let selected = ui.context().signal(SharedString::from("first"));
+    let field_state = ui.context().signal(TextInputState::new("hello"));
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(460.0)).h(px(260.0)).p(px(12.0)).child(
+            Tabs::new(
+                [
+                    Tab::new("first", "First")
+                        .icon(BuiltinIcon::Check)
+                        .panel(TextInput::new(field_state)),
+                    Tab::new("disabled", "Disabled").disabled(true).panel(div()),
+                    Tab::new("second", "Second").panel(div().h(px(40.0))),
+                ],
+                selected,
+            )
+            .accessible_label("Main tabs")
+            .transition_duration(Duration::ZERO)
+            .on_change(move |value, cx| cx.set(selected, value)),
+        )
+    }))?;
+
+    accept(&mut ui, view, 460.0, 260.0)?;
+    let tab_lists = find_nodes_by_role(&ui, view, Role::TabList)?;
+    let tabs = find_nodes_by_role(&ui, view, Role::Tab)?;
+    let panels = find_nodes_by_role(&ui, view, Role::TabPanel)?;
+    assert_eq!(tab_lists.len(), 1);
+    assert_eq!(tabs.len(), 3);
+    // Inactive panels (`Display::None`) are pruned from the semantic tree while staying mounted.
+    assert_eq!(panels.len(), 1);
+
+    // Verify `controls` and `labelled_by` semantic wiring + initial visibility.
+    let tree = ui.semantic_tree(view)?;
+    let first_tab_sem = tree.get(tabs[0]).expect("first tab");
+    let first_panel_sem = tree.get(panels[0]).expect("first panel");
+    assert_eq!(first_tab_sem.selected, Some(true));
+    assert_eq!(first_tab_sem.controls, Some(first_panel_sem.id));
+    assert_eq!(first_panel_sem.labelled_by, Some(first_tab_sem.id));
+    assert!(view_rect(&ui, view, panels[0])?.size.height.get() > 0.0);
+
+    // Mutate input inside first panel, then switch to "second" via ArrowRight (skipping disabled middle tab).
+    ui.context()
+        .update_in_place(field_state, |s| s.commit(" world"))?;
+    ui.focus_next(view)?;
+    accept(&mut ui, view, 460.0, 260.0)?;
+    assert_eq!(ui.focused(view)?, Some(tabs[0]));
+
+    ui.dispatch_key(view, &key_event(Key::ArrowRight, KeyState::Down))?;
+    accept(&mut ui, view, 460.0, 260.0)?;
+    assert_eq!(ui.focused(view)?, Some(tabs[2]));
+    assert_eq!(ui.context().read(selected)?.as_ref(), "second");
+
+    let second_panels = find_nodes_by_role(&ui, view, Role::TabPanel)?;
+    assert_eq!(second_panels.len(), 1);
+    let tree = ui.semantic_tree(view)?;
+    let second_tab_sem = tree.get(tabs[2]).expect("second tab");
+    let second_panel_sem = tree.get(second_panels[0]).expect("second panel");
+    assert_eq!(second_tab_sem.controls, Some(second_panel_sem.id));
+    assert_eq!(second_panel_sem.labelled_by, Some(second_tab_sem.id));
+    assert!(view_rect(&ui, view, second_panels[0])?.size.height.get() > 0.0);
+
+    // Switch back to "first" via Home: retained TextInput state is preserved.
+    ui.dispatch_key(view, &key_event(Key::Home, KeyState::Down))?;
+    accept(&mut ui, view, 460.0, 260.0)?;
+    assert_eq!(ui.context().read(selected)?.as_ref(), "first");
+    let back_panels = find_nodes_by_role(&ui, view, Role::TabPanel)?;
+    assert_eq!(back_panels.len(), 1);
+    assert_eq!(back_panels[0], panels[0]);
+    assert_eq!(ui.context().read(field_state)?.text(), "hello world");
+
+    Ok(())
+}
+
+#[test]
+fn tabs_manual_activation_moves_focus_without_selecting_until_enter_or_space() -> Result<()> {
+    let mut ui = Ui::new();
+    let selected = ui.context().signal(SharedString::from("a"));
+    let changes = ui.context().signal(0_usize);
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(420.0)).h(px(180.0)).p(px(12.0)).child(
+            Tabs::new(
+                [
+                    Tab::new("a", "Alpha").panel(div().h(px(24.0))),
+                    Tab::new("b", "Beta").panel(div().h(px(24.0))),
+                    Tab::new("c", "Gamma").panel(div().h(px(24.0))),
+                ],
+                selected,
+            )
+            .manual_activation(true)
+            .transition_duration(Duration::ZERO)
+            .on_change(move |value, cx| {
+                cx.set(selected, value)?;
+                cx.update_in_place(changes, |n| *n += 1)
+            }),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 180.0)?;
+    let tabs = find_nodes_by_role(&ui, view, Role::Tab)?;
+
+    // Focus tab 0, press ArrowRight -> moves focus to tab 1 WITHOUT changing `selected`.
+    ui.focus_next(view)?;
+    accept(&mut ui, view, 420.0, 180.0)?;
+    assert_eq!(ui.focused(view)?, Some(tabs[0]));
+
+    ui.dispatch_key(view, &key_event(Key::ArrowRight, KeyState::Down))?;
+    accept(&mut ui, view, 420.0, 180.0)?;
+    assert_eq!(ui.focused(view)?, Some(tabs[1]));
+    assert_eq!(ui.context().read(selected)?.as_ref(), "a");
+    assert_eq!(*ui.context().read(changes)?, 0);
+
+    // Space activates the focused tab ("b").
+    ui.dispatch_key(view, &key_event(Key::Space, KeyState::Down))?;
+    ui.dispatch_key(view, &key_event(Key::Space, KeyState::Up))?;
+    accept(&mut ui, view, 420.0, 180.0)?;
+    assert_eq!(ui.context().read(selected)?.as_ref(), "b");
+    assert_eq!(*ui.context().read(changes)?, 1);
+
+    // ArrowRight moves focus to "c" without selecting, then Enter activates "c".
+    ui.dispatch_key(view, &key_event(Key::ArrowRight, KeyState::Down))?;
+    accept(&mut ui, view, 420.0, 180.0)?;
+    assert_eq!(ui.focused(view)?, Some(tabs[2]));
+    assert_eq!(ui.context().read(selected)?.as_ref(), "b");
+
+    ui.dispatch_key(view, &key_event(Key::Enter, KeyState::Down))?;
+    accept(&mut ui, view, 420.0, 180.0)?;
+    assert_eq!(ui.context().read(selected)?.as_ref(), "c");
+    assert_eq!(*ui.context().read(changes)?, 2);
+
+    Ok(())
+}
+
+#[test]
+fn navigation_recipes_validate_parts_sizes_and_modes() -> Result<()> {
+    let theme = default_theme();
+    let styles = default_styles();
+    styles.validate(&theme)?;
+
+    let ctx = ResolveContext::new(&theme, "light", "neutral")?;
+
+    let seg = Segmented::new([Segment::new("a", "A")], "a")
+        .part(SegmentedPart::Item, |s| s.font_weight(600))
+        .part(SegmentedPart::Indicator, |s| s.rounded(px(12.0)))
+        .part(SegmentedPart::Icon, |s| s.w(px(16.0)).h(px(16.0)));
+    seg.validate(&ctx, &styles)?;
+
+    assert!(
+        Segmented::new([Segment::new("a", "A")], "a")
+            .bg(Token::<solor::Rgba>::new("missing"))
+            .validate(&ctx, &styles)
+            .is_err()
+    );
+
+    let tabs = Tabs::new([Tab::new("a", "A")], "a")
+        .part(TabsPart::List, |s| s.gap(px(8.0)))
+        .part(TabsPart::Tab, |s| s.h(px(40.0)))
+        .part(TabsPart::Indicator, |s| s.h(px(3.0)))
+        .part(TabsPart::Icon, |s| s.w(px(14.0)))
+        .part(TabsPart::Panel, |s| s.p(px(20.0)));
+    tabs.validate(&ctx, &styles)?;
+
+    assert!(
+        Tabs::new([Tab::new("a", "A")], "a")
+            .variant("nonexistent")
+            .validate(&ctx, &styles)
+            .is_err()
+    );
+
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        runtime.set_mode(cx, "dark").expect("dark mode");
+
+        provide_theme(
+            runtime,
+            div()
+                .w(px(440.0))
+                .h(px(280.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    Segmented::new([Segment::new("1", "1"), Segment::new("2", "2")], "1")
+                        .size(ControlSize::Sm),
+                )
+                .child(
+                    Segmented::new([Segment::new("1", "1"), Segment::new("2", "2")], "1")
+                        .size(ControlSize::Lg),
+                )
+                .child(Tabs::new([Tab::new("t1", "T1")], "t1").size(ControlSize::Sm))
+                .child(Tabs::new([Tab::new("t1", "T1")], "t1").size(ControlSize::Lg)),
+        )
+    }))?;
+
+    accept(&mut ui, view, 440.0, 280.0)?;
+    let groups = find_nodes_by_role(&ui, view, Role::Group)?;
+    let seg_sm = view_rect(&ui, view, groups[0])?;
+    let seg_lg = view_rect(&ui, view, groups[1])?;
+    assert!(seg_lg.size.height > seg_sm.size.height);
+
+    let tab_nodes = find_nodes_by_role(&ui, view, Role::Tab)?;
+    let tab_sm = view_rect(&ui, view, tab_nodes[0])?;
+    let tab_lg = view_rect(&ui, view, tab_nodes[1])?;
+    assert!(tab_lg.size.height > tab_sm.size.height);
+
+    Ok(())
+}

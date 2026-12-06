@@ -5,9 +5,11 @@ pub mod checkbox;
 pub mod input;
 pub mod progress;
 pub mod radio;
+pub mod segmented;
 mod shared;
 pub mod slider;
 pub mod switch;
+pub mod tabs;
 
 pub use button::{Button, ButtonPart};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
@@ -17,5 +19,8 @@ pub use input::{
 };
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
+pub use segmented::{Segment, Segmented, SegmentedPart};
+pub use shared::{IntoSelectionValue, SelectionValue};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use switch::{Switch, SwitchContent, SwitchPart};
+pub use tabs::{Tab, Tabs, TabsPart};

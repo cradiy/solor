@@ -2,8 +2,8 @@
 use std::rc::Rc;
 
 use solor::{
-    Pixels, ReadContext, Rgba, Signal,
-    style::{BorderStyle, BoxShadow},
+    Pixels, ReadContext, Rgba, SharedString, Signal,
+    style::{BorderStyle, BoxShadow, Property},
 };
 
 use crate::{
@@ -184,4 +184,103 @@ pub(crate) fn circle_points(
             }
         })
         .collect()
+}
+
+#[derive(Clone)]
+enum SelectionSource {
+    Fixed(Option<SharedString>),
+    Signal(Signal<Option<SharedString>>),
+    Property(Property<Option<SharedString>>),
+    ValueSignal(Signal<SharedString>),
+    ValueProperty(Property<SharedString>),
+}
+
+/// Reactive optional string selection passed to [`super::Segmented::new`] and [`super::Tabs::new`].
+#[derive(Clone)]
+pub struct SelectionValue(SelectionSource);
+
+impl SelectionValue {
+    pub(crate) fn read(&self, r: &ReadContext<'_>) -> anyhow::Result<Option<SharedString>> {
+        match &self.0 {
+            SelectionSource::Fixed(value) => Ok(value.clone()),
+            SelectionSource::Signal(sig) => Ok(r.read(*sig)?.clone()),
+            SelectionSource::Property(prop) => Ok(r.read_prop(prop)?),
+            SelectionSource::ValueSignal(sig) => Ok(Some(r.read(*sig)?.clone())),
+            SelectionSource::ValueProperty(prop) => Ok(Some(r.read_prop(prop)?)),
+        }
+    }
+}
+
+/// Conversions into a reactive [`SelectionValue`].
+pub trait IntoSelectionValue {
+    /// Converts `self` into a reactive optional selection value.
+    fn into_selection_value(self) -> SelectionValue;
+}
+
+impl IntoSelectionValue for SelectionValue {
+    fn into_selection_value(self) -> SelectionValue {
+        self
+    }
+}
+
+impl IntoSelectionValue for Option<SharedString> {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::Fixed(self))
+    }
+}
+
+impl IntoSelectionValue for Option<&'static str> {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::Fixed(self.map(SharedString::from)))
+    }
+}
+
+impl IntoSelectionValue for Option<String> {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::Fixed(self.map(SharedString::from)))
+    }
+}
+
+impl IntoSelectionValue for Signal<Option<SharedString>> {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::Signal(self))
+    }
+}
+
+impl IntoSelectionValue for Property<Option<SharedString>> {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::Property(self))
+    }
+}
+
+impl IntoSelectionValue for SharedString {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::Fixed(Some(self)))
+    }
+}
+
+impl IntoSelectionValue for &str {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::Fixed(Some(SharedString::from(
+            self.to_owned(),
+        ))))
+    }
+}
+
+impl IntoSelectionValue for String {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::Fixed(Some(SharedString::from(self))))
+    }
+}
+
+impl IntoSelectionValue for Signal<SharedString> {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::ValueSignal(self))
+    }
+}
+
+impl IntoSelectionValue for Property<SharedString> {
+    fn into_selection_value(self) -> SelectionValue {
+        SelectionValue(SelectionSource::ValueProperty(self))
+    }
 }

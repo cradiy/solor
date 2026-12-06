@@ -6,11 +6,13 @@ use std::{
 
 use solor::{Rgba, px, style::BoxShadow};
 
-use crate::style::{ComponentStyles, PartName, Recipe, State, StylePatch, Token, WidgetStyled};
+use crate::style::{
+    ComponentStyles, PartName, Recipe, State, StylePatch, StyleValue, Token, WidgetStyled,
+};
 
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
-/// `"slider"`, and `"progress"`.
+/// `"slider"`, `"progress"`, `"segmented"`, and `"tabs"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -167,6 +169,8 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("radio", radio_recipe());
     styles.insert("slider", slider_recipe());
     styles.insert("progress", progress_recipe());
+    styles.insert("segmented", segmented_recipe());
+    styles.insert("tabs", tabs_recipe());
     styles
 }
 
@@ -541,6 +545,118 @@ fn progress_recipe() -> Recipe {
         parts: BTreeSet::from(["track".into(), "fill".into(), "label".into()]),
         base,
         variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn segmented_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let indicator_shadow: Rc<[BoxShadow]> =
+        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 28)).blur(px(3.0))]);
+
+    let base = StylePatch::default()
+        .w(px(300.0))
+        .h(px(38.0))
+        .p(px(4.0))
+        .rounded(px(999.0))
+        .bg(StyleValue::from(color("muted_surface")).mix(color("surface_sunken"), 0.35))
+        .disabled_style(|d| d.opacity(0.5))
+        .part(PartName("item".into()), |s| {
+            s.px(px(10.0))
+                .gap(px(6.0))
+                .rounded(px(999.0))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.text_color(color("foreground")))
+                .selected_style(|st| st.text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.rounded(px(999.0))
+                .bg(color("surface_raised"))
+                .shadow(indicator_shadow)
+                .disabled_style(|d| d.bg(color("surface_disabled")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(15.0))
+                .h(px(15.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.text_color(color("foreground")))
+                .selected_style(|st| st.text_color(color("foreground")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["item".into(), "indicator".into(), "icon".into()]),
+        base,
+        variants: BTreeMap::new(),
+        materials: HashMap::new(),
+    }
+}
+
+fn tabs_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+
+    let base = StylePatch::default()
+        .gap(px(12.0))
+        .text_size(length("font_body"))
+        .text_color(color("foreground"))
+        .part(PartName("list".into()), |s| {
+            s.gap(px(4.0)).border_color(color("divider"))
+        })
+        .part(PartName("tab".into()), |s| {
+            s.h(px(38.0))
+                .px(px(14.0))
+                .gap(px(8.0))
+                .rounded(px(8.0))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .text_color(color("foreground_secondary"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")))
+                .selected_style(|st| st.text_color(color("primary")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.h(px(2.5))
+                .rounded(px(999.0))
+                .bg(color("primary"))
+                .disabled_style(|d| d.bg(color("fill_disabled")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(15.0))
+                .h(px(15.0))
+                .text_color(color("foreground_secondary"))
+                .hover(|h| h.text_color(color("foreground")))
+                .selected_style(|st| st.text_color(color("primary")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("panel".into()), |s| {
+            s.p(px(16.0))
+                .rounded(length("radius_control"))
+                .bg(color("surface"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .text_color(color("foreground"))
+                .text_size(length("font_body"))
+        });
+
+    Recipe {
+        parts: BTreeSet::from([
+            "list".into(),
+            "tab".into(),
+            "indicator".into(),
+            "icon".into(),
+            "panel".into(),
+        ]),
+        base,
+        variants: BTreeMap::new(),
         materials: HashMap::new(),
     }
 }

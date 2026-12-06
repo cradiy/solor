@@ -7,10 +7,11 @@ pub mod theme;
 
 pub use components::{
     Button, ButtonPart, Checkbox, CheckboxPart, InputPart, InputSlot, InputValidation,
-    IntoCheckedProperty, IntoProgressValue, IntoRadioSelection, InvalidSliderRange, Progress,
-    ProgressPart, ProgressShape, ProgressValue, RadioGroup, RadioOption, RadioPart, RadioSelection,
-    ResizeLimits, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, TextArea,
-    TextAreaResize, TextInput, TextInputMode,
+    IntoCheckedProperty, IntoProgressValue, IntoRadioSelection, IntoSelectionValue,
+    InvalidSliderRange, Progress, ProgressPart, ProgressShape, ProgressValue, RadioGroup,
+    RadioOption, RadioPart, RadioSelection, ResizeLimits, Segment, Segmented, SegmentedPart,
+    SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab, Tabs,
+    TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -28,10 +29,11 @@ pub use theme::{
 pub mod prelude {
     pub use crate::components::{
         Button, ButtonPart, Checkbox, CheckboxPart, InputPart, InputSlot, InputValidation,
-        IntoCheckedProperty, IntoProgressValue, IntoRadioSelection, InvalidSliderRange, Progress,
-        ProgressPart, ProgressShape, ProgressValue, RadioGroup, RadioOption, RadioPart,
-        RadioSelection, ResizeLimits, Slider, SliderPart, SliderRange, Switch, SwitchContent,
-        SwitchPart, TextArea, TextAreaResize, TextInput, TextInputMode,
+        IntoCheckedProperty, IntoProgressValue, IntoRadioSelection, IntoSelectionValue,
+        InvalidSliderRange, Progress, ProgressPart, ProgressShape, ProgressValue, RadioGroup,
+        RadioOption, RadioPart, RadioSelection, ResizeLimits, Segment, Segmented, SegmentedPart,
+        SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab,
+        Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,
