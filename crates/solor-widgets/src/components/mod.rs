@@ -2,8 +2,10 @@
 
 pub mod button;
 pub mod checkbox;
+pub mod dialog;
 pub mod input;
 pub mod menu;
+pub mod popover;
 pub mod progress;
 pub mod radio;
 pub mod segmented;
@@ -15,11 +17,13 @@ pub mod tabs;
 
 pub use button::{Button, ButtonPart};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
+pub use dialog::{AlertDialog, Dialog, DialogPart};
 pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
 pub use menu::{ContextMenu, DropdownMenu, MenuItem, MenuPart, MenuTrigger};
+pub use popover::{Popover, PopoverPart, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
 pub use segmented::{Segment, Segmented, SegmentedPart};

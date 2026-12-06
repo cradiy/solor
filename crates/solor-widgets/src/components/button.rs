@@ -490,6 +490,7 @@ pub struct Button {
     disabled: Property<bool>,
     selected: Property<bool>,
     full_width: bool,
+    auto_focus: bool,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
     material: MaterialPreference,
@@ -517,6 +518,7 @@ impl Button {
             disabled: false.into(),
             selected: false.into(),
             full_width: false,
+            auto_focus: false,
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
             material: MaterialPreference::Follow,
@@ -681,6 +683,11 @@ impl Button {
         + 'static,
     ) -> Self {
         self.on_key_down = Some(Rc::new(handler));
+        self
+    }
+
+    pub(crate) fn auto_focus(mut self, enabled: bool) -> Self {
+        self.auto_focus = enabled;
         self
     }
 }
@@ -887,6 +894,9 @@ impl Render for Button {
 
         if let Some(handle) = self.focus_handle {
             node = node.track_focus(handle);
+        }
+        if self.auto_focus {
+            node = node.auto_focus();
         }
 
         if has_static_flow || has_dynamic {

@@ -1,0 +1,677 @@
+//! Integration tests for [`Dialog`], [`AlertDialog`], and [`Popover`].
+use anyhow::Result;
+use solor::{
+    NodeId, OverlayPlacement, Styled, Ui, ViewId, component, div,
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    layout::Size,
+    platform::SurfaceRect,
+    pointer::{
+        PointerButton::Primary,
+        PointerId,
+        PointerInput::{Down, Up},
+        PointerKind, PointerSample,
+    },
+    px,
+    semantics::{Role, SemanticNodeId},
+    text,
+    text::TextInputState,
+};
+use solor_widgets::{
+    AlertDialog, BuiltinIcon, Button, ControlSize, Dialog, DialogPart, Popover, PopoverPart,
+    ResolveContext, TextInput, ThemeRuntime, ThemeStore, Token, WidgetIcons, WidgetStyled,
+    default_styles, default_theme, provide_icons, provide_theme,
+};
+
+fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
+    PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Mouse,
+        position: solor::layout::Origin { x: px(x), y: px(y) },
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn key_down(key: Key) -> KeyEvent {
+    KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key,
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(width),
+            height: px(height),
+        },
+    )?;
+    let frame = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(frame)
+}
+
+fn find_nodes_by_role(ui: &Ui, view: ViewId, role: Role) -> Result<Vec<NodeId>> {
+    let tree = ui.semantic_tree(view)?;
+    let mut out = Vec::new();
+    let mut stack = vec![tree.root];
+    while let Some(id) = stack.pop() {
+        let Some(sem) = tree.nodes.get(&id) else {
+            continue;
+        };
+        if sem.role == role
+            && let SemanticNodeId::Element(node) = id
+        {
+            out.push(node);
+        }
+        for &child in sem.children.iter().rev() {
+            stack.push(child);
+        }
+    }
+    Ok(out)
+}
+
+fn find_button_bounds(ui: &Ui, view: ViewId, label: &str) -> Result<SurfaceRect> {
+    let tree = ui.semantic_tree(view)?;
+    let node = tree
+        .nodes
+        .values()
+        .find(|n| n.role == Role::Button && n.label.as_deref() == Some(label))
+        .expect("matching semantic button");
+    Ok(node.bounds.expect("laid-out button bounds"))
+}
+
+fn find_dialog_bounds(ui: &Ui, view: ViewId, role: Role, label: &str) -> Result<SurfaceRect> {
+    let tree = ui.semantic_tree(view)?;
+    let node = tree
+        .nodes
+        .values()
+        .find(|n| n.role == role && n.label.as_deref() == Some(label))
+        .expect("matching dialog/popover semantic node");
+    Ok(node.bounds.expect("laid-out dialog bounds"))
+}
+
+#[test]
+fn dialog_and_popover_recipes_validate_parts_variants_sizes_and_modes() -> Result<()> {
+    let theme = default_theme();
+    let styles = default_styles();
+    styles.validate(&theme)?;
+
+    let mut ui = Ui::new();
+    let dummy_open = ui.context().signal(false);
+
+    for mode in ["light", "dark"] {
+        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
+
+        for variant in ["default", "alert", "wide"] {
+            let d = Dialog::new(dummy_open)
+                .variant(variant)
+                .part(DialogPart::Backdrop, |s| s.opacity(0.9))
+                .part(DialogPart::Surface, |s| s.p(px(24.0)))
+                .part(DialogPart::Header, |s| s.gap(px(6.0)))
+                .part(DialogPart::Title, |s| s.font_weight(700))
+                .part(DialogPart::Description, |s| s.text_size(px(13.0)))
+                .part(DialogPart::Body, |s| s.gap(px(10.0)))
+                .part(DialogPart::Footer, |s| s.gap(px(12.0)))
+                .part(DialogPart::CloseButton, |s| s.w(px(30.0)).h(px(30.0)));
+            d.validate(&ctx, &styles)?;
+        }
+        assert!(
+            Dialog::new(dummy_open)
+                .variant("missing")
+                .validate(&ctx, &styles)
+                .is_err()
+        );
+        assert!(
+            Dialog::new(dummy_open)
+                .part(DialogPart::Surface, |s| s.bg(Token::new("unknown_token")))
+                .validate(&ctx, &styles)
+                .is_err()
+        );
+
+        let a = AlertDialog::new(dummy_open, "Delete?").variant("alert");
+        a.validate(&ctx, &styles)?;
+
+        for variant in ["default", "compact"] {
+            let p = Popover::new("Info", |_| div())
+                .variant(variant)
+                .part(PopoverPart::Popup, |s| s.p(px(16.0)))
+                .part(PopoverPart::Header, |s| s.gap(px(4.0)))
+                .part(PopoverPart::Title, |s| s.font_weight(700))
+                .part(PopoverPart::Description, |s| s.text_size(px(12.0)))
+                .part(PopoverPart::Body, |s| s.gap(px(8.0)))
+                .part(PopoverPart::CloseButton, |s| s.w(px(26.0)).h(px(26.0)));
+            p.validate(&ctx, &styles)?;
+        }
+        assert!(
+            Popover::new("Info", |_| div())
+                .variant("missing")
+                .validate(&ctx, &styles)
+                .is_err()
+        );
+    }
+
+    let open_wide = ui.context().signal(true);
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        provide_theme(
+            runtime,
+            div().w(px(800.0)).h(px(600.0)).child(
+                Dialog::new(open_wide)
+                    .variant("wide")
+                    .size(ControlSize::Lg)
+                    .title("Wide"),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 800.0, 600.0)?;
+    let rect = find_dialog_bounds(&ui, view, Role::Dialog, "Wide")?;
+    assert!(rect.size.width >= px(500.0));
+
+    Ok(())
+}
+
+#[test]
+fn dialog_modal_isolation_focus_trap_backdrop_escape_and_close_button() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(false);
+    let bg_clicks = ui.context().signal(0usize);
+    let close_events = ui.context().signal(0usize);
+    let open_events = ui.context().signal(Vec::<bool>::new());
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(700.0))
+            .h(px(500.0))
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(Button::new("Open Dialog").on_press(move |cx| cx.set(open, true)))
+            .child(
+                Button::new("Background Action")
+                    .on_press(move |cx| cx.update_in_place(bg_clicks, |n| *n += 1)),
+            )
+            .child(
+                Dialog::new(open)
+                    .title("Settings")
+                    .description("Modal focus isolation test")
+                    .width(px(320.0))
+                    .on_close(move |cx| cx.update_in_place(close_events, |n| *n += 1))
+                    .on_open_change(move |v, cx| cx.update_in_place(open_events, |log| log.push(v)))
+                    .body(|| div().child(Button::new("First Action")))
+                    .footer(move || Button::new("Save Action")),
+            )
+    }))?;
+
+    accept(&mut ui, view, 700.0, 500.0)?;
+    let open_btn = find_nodes_by_role(&ui, view, Role::Button)?[0];
+    let bg_rect = find_button_bounds(&ui, view, "Background Action")?;
+    let open_rect = find_button_bounds(&ui, view, "Open Dialog")?;
+
+    ui.focus(view, open_btn)?;
+    let click_open = mouse_sample(
+        1,
+        open_rect.origin.x.get() + 12.0,
+        open_rect.origin.y.get() + 12.0,
+    );
+    ui.dispatch_pointer(view, Down(click_open, Primary))?;
+    ui.dispatch_pointer(view, Up(click_open, Primary))?;
+    accept(&mut ui, view, 700.0, 500.0)?;
+
+    let dialog_node = find_nodes_by_role(&ui, view, Role::Dialog)?[0];
+    assert_eq!(ui.focused(view)?, Some(dialog_node));
+
+    // Semantic tree hides background buttons while modal is open.
+    let sem = ui.semantic_tree(view)?;
+    assert!(
+        !sem.nodes
+            .values()
+            .any(|n| n.label.as_deref() == Some("Background Action"))
+    );
+
+    // Tab cycles strictly among modal elements (Close, First Action, Save Action, Dialog) and never escapes to background.
+    let mut visited = Vec::new();
+    for _ in 0..5 {
+        let next = ui.focus_next(view)?.expect("modal focus trap target");
+        assert_ne!(next, open_btn);
+        visited.push(next);
+    }
+    assert!(visited.len() == 5);
+
+    // Click inside empty surface area (near center) does NOT dismiss via backdrop!
+    let dialog_rect = find_dialog_bounds(&ui, view, Role::Dialog, "Settings")?;
+    let inside_click = mouse_sample(
+        1,
+        dialog_rect.origin.x.get() + 12.0,
+        dialog_rect.origin.y.get() + 12.0,
+    );
+    ui.dispatch_pointer(view, Down(inside_click, Primary))?;
+    ui.dispatch_pointer(view, Up(inside_click, Primary))?;
+    accept(&mut ui, view, 700.0, 500.0)?;
+    assert!(*ui.context().read(open)?);
+
+    // Clicking background coordinates hits backdrop scrim -> closes dialog cleanly without firing Background Action.
+    let scrim_click = mouse_sample(
+        1,
+        bg_rect.origin.x.get() + 10.0,
+        bg_rect.origin.y.get() + 10.0,
+    );
+    ui.dispatch_pointer(view, Down(scrim_click, Primary))?;
+    ui.dispatch_pointer(view, Up(scrim_click, Primary))?;
+    accept(&mut ui, view, 700.0, 500.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(bg_clicks)?, 0);
+    assert_eq!(*ui.context().read(close_events)?, 1);
+    assert_eq!(ui.focused(view)?, Some(open_btn));
+
+    // Reopen and close using Close icon button -> restores focus and fires callbacks.
+    ui.context().set(open, true)?;
+    accept(&mut ui, view, 700.0, 500.0)?;
+    let close_rect = find_button_bounds(&ui, view, "Close")?;
+    let click_close = mouse_sample(
+        1,
+        close_rect.origin.x.get() + 8.0,
+        close_rect.origin.y.get() + 8.0,
+    );
+    ui.dispatch_pointer(view, Down(click_close, Primary))?;
+    ui.dispatch_pointer(view, Up(click_close, Primary))?;
+    accept(&mut ui, view, 700.0, 500.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(close_events)?, 2);
+    assert_eq!(ui.focused(view)?, Some(open_btn));
+
+    // Reopen and close via Escape.
+    ui.context().set(open, true)?;
+    accept(&mut ui, view, 700.0, 500.0)?;
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Escape)))?);
+    accept(&mut ui, view, 700.0, 500.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(close_events)?, 3);
+    assert_eq!(*ui.context().read(open_events)?, vec![false, false, false]);
+
+    Ok(())
+}
+
+#[test]
+fn alert_dialog_defaults_non_backdrop_dismiss_focuses_safe_button_and_callbacks() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(false);
+    let confirmed = ui.context().signal(0usize);
+    let cancelled = ui.context().signal(0usize);
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(640.0))
+            .h(px(480.0))
+            .p(px(20.0))
+            .child(Button::new("Trigger Alert").on_press(move |cx| cx.set(open, true)))
+            .child(
+                AlertDialog::new(open, "Delete Item?")
+                    .description("This cannot be undone.")
+                    .confirm_label("Delete")
+                    .cancel_label("Keep")
+                    .destructive(true)
+                    .on_confirm(move |cx| cx.update_in_place(confirmed, |n| *n += 1))
+                    .on_cancel(move |cx| cx.update_in_place(cancelled, |n| *n += 1)),
+            )
+    }))?;
+
+    accept(&mut ui, view, 640.0, 480.0)?;
+    let trigger = find_nodes_by_role(&ui, view, Role::Button)?[0];
+    ui.focus(view, trigger)?;
+    ui.context().set(open, true)?;
+    accept(&mut ui, view, 640.0, 480.0)?;
+
+    // Destructive AlertDialog automatically focuses the safe "Keep" button!
+    assert_eq!(find_nodes_by_role(&ui, view, Role::AlertDialog)?.len(), 1);
+    let focused_id = ui.focused(view)?.expect("auto_focus on safe button");
+    let tree = ui.semantic_tree(view)?;
+    assert_eq!(tree.get(focused_id).unwrap().label.as_deref(), Some("Keep"));
+
+    // Pressing Enter activates focused "Keep" button -> cancels & restores focus to trigger.
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 640.0, 480.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(cancelled)?, 1);
+    assert_eq!(*ui.context().read(confirmed)?, 0);
+    assert_eq!(ui.focused(view)?, Some(trigger));
+
+    // Reopen: clicking outside scrim does NOT close AlertDialog (close_on_backdrop defaults to false),
+    // then clicking "Delete" fires on_confirm ONLY, closes dialog, and restores focus.
+    ui.context().set(open, true)?;
+    accept(&mut ui, view, 640.0, 480.0)?;
+    let scrim_click = mouse_sample(1, 10.0, 10.0);
+    ui.dispatch_pointer(view, Down(scrim_click, Primary))?;
+    ui.dispatch_pointer(view, Up(scrim_click, Primary))?;
+    accept(&mut ui, view, 640.0, 480.0)?;
+    assert!(*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(cancelled)?, 1);
+
+    let delete_rect = find_button_bounds(&ui, view, "Delete")?;
+    let click_delete = mouse_sample(
+        1,
+        delete_rect.origin.x.get() + 12.0,
+        delete_rect.origin.y.get() + 10.0,
+    );
+    ui.dispatch_pointer(view, Down(click_delete, Primary))?;
+    ui.dispatch_pointer(view, Up(click_delete, Primary))?;
+    accept(&mut ui, view, 640.0, 480.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(confirmed)?, 1);
+    assert_eq!(*ui.context().read(cancelled)?, 1);
+    assert_eq!(ui.focused(view)?, Some(trigger));
+
+    Ok(())
+}
+
+#[test]
+fn popover_anchored_trigger_content_close_outside_dismiss_and_escape() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(false);
+    let open_events = ui.context().signal(Vec::<bool>::new());
+    let outside_clicks = ui.context().signal(0usize);
+
+    let custom_icons = WidgetIcons::default().clear(BuiltinIcon::Minus);
+
+    let view = ui.mount(component(move |_| {
+        provide_icons(
+            custom_icons.clone(),
+            div()
+                .w(px(640.0))
+                .h(px(420.0))
+                .p(px(20.0))
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(280.0))
+                .child(
+                    Popover::new("Inspect", move |trigger| {
+                        div().flex().flex_col().gap(px(8.0)).child(
+                            Button::new("Dismiss Inside").on_press(move |cx| trigger.close(cx)),
+                        )
+                    })
+                    .title("Inspector")
+                    .show_close_button(true)
+                    .placement(OverlayPlacement::Below)
+                    .open(open)
+                    .on_open_change(move |v, cx| {
+                        cx.update_in_place(open_events, |log| log.push(v))
+                    }),
+                )
+                .child(
+                    Button::new("Outside Button")
+                        .on_press(move |cx| cx.update_in_place(outside_clicks, |n| *n += 1)),
+                ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 640.0, 420.0)?;
+    let buttons = find_nodes_by_role(&ui, view, Role::Button)?;
+    let trigger = buttons[0];
+    let trigger_rect = find_button_bounds(&ui, view, "Inspect")?;
+    let outside_rect = find_button_bounds(&ui, view, "Outside Button")?;
+
+    ui.focus(view, trigger)?;
+    assert_eq!(
+        ui.semantic_tree(view)?.get(trigger).unwrap().expanded,
+        Some(false)
+    );
+
+    // ArrowDown opens popover and updates expanded state + focus.
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::ArrowDown)))?);
+    accept(&mut ui, view, 640.0, 420.0)?;
+    assert!(*ui.context().read(open)?);
+    assert_eq!(
+        ui.semantic_tree(view)?.get(trigger).unwrap().expanded,
+        Some(true)
+    );
+
+    let pop_rect = find_dialog_bounds(&ui, view, Role::Dialog, "Inspector")?;
+    assert!(pop_rect.origin.y >= trigger_rect.origin.y + trigger_rect.size.height);
+
+    // Clicking Dismiss Inside closes popover via PopoverTrigger::close and restores focus to trigger.
+    let inside_rect = find_button_bounds(&ui, view, "Dismiss Inside")?;
+    let click_inside = mouse_sample(
+        1,
+        inside_rect.origin.x.get() + 12.0,
+        inside_rect.origin.y.get() + 10.0,
+    );
+    ui.dispatch_pointer(view, Down(click_inside, Primary))?;
+    ui.dispatch_pointer(view, Up(click_inside, Primary))?;
+    accept(&mut ui, view, 640.0, 420.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(ui.focused(view)?, Some(trigger));
+
+    // Click trigger to reopen, then click Outside Button -> closes without firing Outside Button.
+    let click_trigger = mouse_sample(
+        1,
+        trigger_rect.origin.x.get() + 12.0,
+        trigger_rect.origin.y.get() + 12.0,
+    );
+    ui.dispatch_pointer(view, Down(click_trigger, Primary))?;
+    ui.dispatch_pointer(view, Up(click_trigger, Primary))?;
+    accept(&mut ui, view, 640.0, 420.0)?;
+    assert!(*ui.context().read(open)?);
+
+    let click_outside = mouse_sample(
+        1,
+        outside_rect.origin.x.get() + 12.0,
+        outside_rect.origin.y.get() + 12.0,
+    );
+    ui.dispatch_pointer(view, Down(click_outside, Primary))?;
+    ui.dispatch_pointer(view, Up(click_outside, Primary))?;
+    accept(&mut ui, view, 640.0, 420.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(outside_clicks)?, 0);
+    assert_eq!(
+        *ui.context().read(open_events)?,
+        vec![true, false, true, false]
+    );
+
+    // Reopen and dismiss via Escape -> restores focus to trigger.
+    ui.dispatch_pointer(view, Down(click_trigger, Primary))?;
+    ui.dispatch_pointer(view, Up(click_trigger, Primary))?;
+    accept(&mut ui, view, 640.0, 420.0)?;
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Escape)))?);
+    accept(&mut ui, view, 640.0, 420.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(ui.focused(view)?, Some(trigger));
+
+    Ok(())
+}
+
+#[test]
+fn dialog_with_nested_popover_uses_lifo_escape_and_restores_focus() -> Result<()> {
+    let mut ui = Ui::new();
+    let dialog_open = ui.context().signal(false);
+    let popover_open = ui.context().signal(false);
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(720.0))
+            .h(px(520.0))
+            .p(px(20.0))
+            .child(Button::new("Open Outer Dialog").on_press(move |cx| cx.set(dialog_open, true)))
+            .child(
+                Dialog::new(dialog_open)
+                    .title("Outer Dialog")
+                    .show_close_button(false)
+                    .body(move || {
+                        Popover::new("Help Details", |_| div().child("Contextual explanation"))
+                            .title("Help")
+                            .open(popover_open)
+                    }),
+            )
+    }))?;
+
+    accept(&mut ui, view, 720.0, 520.0)?;
+    let outer_btn = find_nodes_by_role(&ui, view, Role::Button)?[0];
+    ui.focus(view, outer_btn)?;
+
+    // Open Dialog -> focus enters Dialog; Tab/focus Help Details button and open nested Popover.
+    ui.context().set(dialog_open, true)?;
+    accept(&mut ui, view, 720.0, 520.0)?;
+    assert_eq!(find_nodes_by_role(&ui, view, Role::Dialog)?.len(), 1);
+
+    let help_btn = find_nodes_by_role(&ui, view, Role::Button)?[0];
+    let help_rect = find_button_bounds(&ui, view, "Help Details")?;
+    ui.focus(view, help_btn)?;
+    let click_help = mouse_sample(
+        1,
+        help_rect.origin.x.get() + 12.0,
+        help_rect.origin.y.get() + 12.0,
+    );
+    ui.dispatch_pointer(view, Down(click_help, Primary))?;
+    ui.dispatch_pointer(view, Up(click_help, Primary))?;
+    accept(&mut ui, view, 720.0, 520.0)?;
+
+    assert!(*ui.context().read(popover_open)?);
+    assert_eq!(find_nodes_by_role(&ui, view, Role::Dialog)?.len(), 2);
+
+    // First Escape closes ONLY nested Popover and restores focus to Help Details inside Dialog!
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Escape)))?);
+    accept(&mut ui, view, 720.0, 520.0)?;
+    assert!(!*ui.context().read(popover_open)?);
+    assert!(*ui.context().read(dialog_open)?);
+    assert_eq!(ui.focused(view)?, Some(help_btn));
+
+    // Second Escape closes Dialog and restores focus back to Open Outer Dialog button!
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Escape)))?);
+    accept(&mut ui, view, 720.0, 520.0)?;
+    assert!(!*ui.context().read(dialog_open)?);
+    assert_eq!(ui.focused(view)?, Some(outer_btn));
+
+    Ok(())
+}
+
+#[test]
+fn dialog_body_scrollport_preserves_focus_ring_clearance_and_clamps_tall_content() -> Result<()> {
+    // Case 1: Focus ring clearance around TextInput inside scrollable Dialog body.
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let project_name = ui.context().signal(TextInputState::new("Solor Desktop"));
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(800.0)).h(px(600.0)).child(
+            Dialog::new(open)
+                .title("Project Settings")
+                .description("Update metadata for this workspace before publishing.")
+                .body(move || {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(text("Project Name").text_size(px(13.0)).font_weight(500))
+                        .child(TextInput::new(project_name).full_width(true))
+                })
+                .footer(|| Button::new("Save Changes")),
+        )
+    }))?;
+
+    accept(&mut ui, view, 800.0, 600.0)?;
+
+    let dialog_node = find_nodes_by_role(&ui, view, Role::Dialog)?[0];
+    let dialog_rect = find_dialog_bounds(&ui, view, Role::Dialog, "Project Settings")?;
+    let children: Vec<NodeId> = ui.children(view, dialog_node)?.collect();
+    assert_eq!(
+        children.len(),
+        3,
+        "dialog should have header, body, and footer"
+    );
+    let body_node = children[1];
+    let body_geom = ui
+        .geometry(view, body_node)
+        .expect("laid-out dialog body geometry");
+    let body_left = dialog_rect.origin.x + body_geom.origin.x;
+    let body_top = dialog_rect.origin.y + body_geom.origin.y;
+    let body_right = body_left + body_geom.metrics.size.width;
+    let body_bottom = body_top + body_geom.metrics.size.height;
+
+    let tree = ui.semantic_tree(view)?;
+    let input_rect = tree
+        .nodes
+        .values()
+        .find(|n| n.role == Role::TextInput)
+        .and_then(|n| n.bounds)
+        .expect("laid-out TextInput bounds inside dialog body");
+
+    assert!(input_rect.size.height > px(0.0));
+    assert!(input_rect.size.width > px(100.0));
+    assert!(
+        input_rect.origin.y >= body_top + px(4.0),
+        "top focus ring clipped: input top {:?} vs body top {:?}",
+        input_rect.origin.y,
+        body_top,
+    );
+    assert!(
+        input_rect.origin.y + input_rect.size.height + px(4.0) <= body_bottom,
+        "bottom focus ring clipped: input bottom {:?} vs body bottom {:?}",
+        input_rect.origin.y + input_rect.size.height,
+        body_bottom,
+    );
+    assert!(
+        input_rect.origin.x >= body_left + px(4.0),
+        "left focus ring clipped: input left {:?} vs body left {:?}",
+        input_rect.origin.x,
+        body_left,
+    );
+    assert!(
+        input_rect.origin.x + input_rect.size.width + px(4.0) <= body_right,
+        "right focus ring clipped: input right {:?} vs body right {:?}",
+        input_rect.origin.x + input_rect.size.width,
+        body_right,
+    );
+
+    // Case 2: Constrained max_height scrollable dialog keeps footer visible while clamping body.
+    let mut tall_ui = Ui::new();
+    let tall_open = tall_ui.context().signal(true);
+
+    let tall_view = tall_ui.mount(component(move |_| {
+        div().w(px(800.0)).h(px(600.0)).child(
+            Dialog::new(tall_open)
+                .max_height(px(240.0))
+                .title("Terms")
+                .body(move || {
+                    let mut rows = div().flex().flex_col().gap(px(8.0));
+                    for idx in 1..=14 {
+                        rows = rows.child(
+                            text(format!("Clause {idx}: Scrollable dialog clause entry."))
+                                .text_size(px(13.0)),
+                        );
+                    }
+                    rows
+                })
+                .footer(|| Button::new("Close")),
+        )
+    }))?;
+
+    accept(&mut tall_ui, tall_view, 800.0, 600.0)?;
+
+    let tall_dialog_node = find_nodes_by_role(&tall_ui, tall_view, Role::Dialog)?[0];
+    let tall_dialog_rect = find_dialog_bounds(&tall_ui, tall_view, Role::Dialog, "Terms")?;
+    assert!(tall_dialog_rect.size.height <= px(241.0));
+
+    let tall_children: Vec<NodeId> = tall_ui.children(tall_view, tall_dialog_node)?.collect();
+    assert_eq!(tall_children.len(), 3);
+    let tall_body_geom = tall_ui
+        .geometry(tall_view, tall_children[1])
+        .expect("laid-out scrollable dialog body geometry");
+    assert!(tall_body_geom.metrics.size.height > px(0.0));
+    assert!(tall_body_geom.content.height > tall_body_geom.metrics.size.height);
+
+    let close_rect = find_button_bounds(&tall_ui, tall_view, "Close")?;
+    assert!(
+        close_rect.origin.y + close_rect.size.height
+            <= tall_dialog_rect.origin.y + tall_dialog_rect.size.height,
+        "footer button overflowed dialog surface: close bottom {:?} vs dialog bottom {:?}",
+        close_rect.origin.y + close_rect.size.height,
+        tall_dialog_rect.origin.y + tall_dialog_rect.size.height,
+    );
+
+    Ok(())
+}

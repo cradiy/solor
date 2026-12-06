@@ -6,13 +6,14 @@ pub mod style;
 pub mod theme;
 
 pub use components::{
-    Button, ButtonPart, Checkbox, CheckboxPart, ContextMenu, DropdownMenu, InputPart, InputSlot,
-    InputValidation, IntoCheckedProperty, IntoProgressValue, IntoRadioSelection,
-    IntoSelectionValue, InvalidSliderRange, MenuItem, MenuPart, MenuTrigger, Progress,
-    ProgressPart, ProgressShape, ProgressValue, RadioGroup, RadioOption, RadioPart, RadioSelection,
-    ResizeLimits, Segment, Segmented, SegmentedPart, Select, SelectOption, SelectPart,
-    SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab, Tabs,
-    TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
+    AlertDialog, Button, ButtonPart, Checkbox, CheckboxPart, ContextMenu, Dialog, DialogPart,
+    DropdownMenu, InputPart, InputSlot, InputValidation, IntoCheckedProperty, IntoProgressValue,
+    IntoRadioSelection, IntoSelectionValue, InvalidSliderRange, MenuItem, MenuPart, MenuTrigger,
+    Popover, PopoverPart, PopoverTrigger, Progress, ProgressPart, ProgressShape, ProgressValue,
+    RadioGroup, RadioOption, RadioPart, RadioSelection, ResizeLimits, Segment, Segmented,
+    SegmentedPart, Select, SelectOption, SelectPart, SelectionValue, Slider, SliderPart,
+    SliderRange, Switch, SwitchContent, SwitchPart, Tab, Tabs, TabsPart, TextArea, TextAreaResize,
+    TextInput, TextInputMode,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -29,13 +30,14 @@ pub use theme::{
 /// Convenient imports for building themed and customizable widgets.
 pub mod prelude {
     pub use crate::components::{
-        Button, ButtonPart, Checkbox, CheckboxPart, ContextMenu, DropdownMenu, InputPart,
-        InputSlot, InputValidation, IntoCheckedProperty, IntoProgressValue, IntoRadioSelection,
-        IntoSelectionValue, InvalidSliderRange, MenuItem, MenuPart, MenuTrigger, Progress,
-        ProgressPart, ProgressShape, ProgressValue, RadioGroup, RadioOption, RadioPart,
-        RadioSelection, ResizeLimits, Segment, Segmented, SegmentedPart, Select, SelectOption,
-        SelectPart, SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent,
-        SwitchPart, Tab, Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
+        AlertDialog, Button, ButtonPart, Checkbox, CheckboxPart, ContextMenu, Dialog, DialogPart,
+        DropdownMenu, InputPart, InputSlot, InputValidation, IntoCheckedProperty,
+        IntoProgressValue, IntoRadioSelection, IntoSelectionValue, InvalidSliderRange, MenuItem,
+        MenuPart, MenuTrigger, Popover, PopoverPart, PopoverTrigger, Progress, ProgressPart,
+        ProgressShape, ProgressValue, RadioGroup, RadioOption, RadioPart, RadioSelection,
+        ResizeLimits, Segment, Segmented, SegmentedPart, Select, SelectOption, SelectPart,
+        SelectionValue, Slider, SliderPart, SliderRange, Switch, SwitchContent, SwitchPart, Tab,
+        Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,

@@ -12,7 +12,7 @@ use crate::style::{
 
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
-/// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, and `"menu"`.
+/// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`, and `"popover"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -173,6 +173,8 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("tabs", tabs_recipe());
     styles.insert("select", select_recipe());
     styles.insert("menu", menu_recipe());
+    styles.insert("dialog", dialog_recipe());
+    styles.insert("popover", popover_recipe());
     styles
 }
 
@@ -948,6 +950,183 @@ fn menu_recipe() -> Recipe {
             "chevron".into(),
             "separator".into(),
             "section".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn dialog_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let dialog_shadow: Rc<[BoxShadow]> = Rc::from([
+        BoxShadow::new(px(0.0), px(16.0), Rgba::new(15, 23, 42, 48)).blur(px(36.0)),
+        BoxShadow::new(px(0.0), px(4.0), Rgba::new(15, 23, 42, 22)).blur(px(12.0)),
+    ]);
+
+    let base = StylePatch::default()
+        .w(px(460.0))
+        .min_w(px(300.0))
+        .p(px(20.0))
+        .gap(px(16.0))
+        .rounded(px(12.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge_subtle"))
+        .shadow(dialog_shadow.clone())
+        .focus_visible(|s| s.focus_ring_color(color("focus")))
+        .part(PartName("backdrop".into()), |s| {
+            s.bg(Rgba::new(15, 23, 42, 115))
+        })
+        .part(PartName("surface".into()), |s| {
+            s.w(px(460.0))
+                .min_w(px(300.0))
+                .p(px(20.0))
+                .gap(px(16.0))
+                .rounded(px(12.0))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .shadow(dialog_shadow.clone())
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("header".into()), |s| s.gap(px(4.0)))
+        .part(PartName("title".into()), |s| {
+            s.text_size(px(17.0))
+                .font_weight(600)
+                .text_color(color("foreground"))
+        })
+        .part(PartName("description".into()), |s| {
+            s.text_size(px(13.5))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+        })
+        .part(PartName("body".into()), |s| {
+            s.py(px(6.0))
+                .gap(px(12.0))
+                .text_size(length("font_body"))
+                .text_color(color("foreground"))
+        })
+        .part(PartName("footer".into()), |s| s.gap(px(8.0)))
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        });
+
+    let alert = StylePatch::default()
+        .w(px(420.0))
+        .part(PartName("surface".into()), |s| s.w(px(420.0)));
+    let wide = StylePatch::default()
+        .w(px(620.0))
+        .part(PartName("surface".into()), |s| s.w(px(620.0)));
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("alert".into(), alert),
+        ("wide".into(), wide),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "backdrop".into(),
+            "surface".into(),
+            "header".into(),
+            "title".into(),
+            "description".into(),
+            "body".into(),
+            "footer".into(),
+            "close_button".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn popover_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let popup_shadow: Rc<[BoxShadow]> = Rc::from([
+        BoxShadow::new(px(0.0), px(10.0), Rgba::new(15, 23, 42, 36)).blur(px(24.0)),
+        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 18)).blur(px(6.0)),
+    ]);
+
+    let base = StylePatch::default()
+        .min_w(px(240.0))
+        .p(px(14.0))
+        .gap(px(10.0))
+        .rounded(px(10.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge_subtle"))
+        .shadow(popup_shadow.clone())
+        .focus_visible(|s| s.focus_ring_color(color("focus")))
+        .part(PartName("popup".into()), |s| {
+            s.min_w(px(240.0))
+                .p(px(14.0))
+                .gap(px(10.0))
+                .rounded(px(10.0))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .shadow(popup_shadow.clone())
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("header".into()), |s| s.gap(px(2.0)))
+        .part(PartName("title".into()), |s| {
+            s.text_size(px(14.5))
+                .font_weight(600)
+                .text_color(color("foreground"))
+        })
+        .part(PartName("description".into()), |s| {
+            s.text_size(px(12.5))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+        })
+        .part(PartName("body".into()), |s| {
+            s.gap(px(8.0))
+                .text_size(length("font_body"))
+                .text_color(color("foreground"))
+        })
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        });
+
+    let compact = StylePatch::default()
+        .min_w(px(200.0))
+        .p(px(10.0))
+        .gap(px(8.0))
+        .part(PartName("popup".into()), |s| {
+            s.min_w(px(200.0)).p(px(10.0)).gap(px(8.0))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("compact".into(), compact),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "popup".into(),
+            "header".into(),
+            "title".into(),
+            "description".into(),
+            "body".into(),
+            "close_button".into(),
         ]),
         base,
         variants,
