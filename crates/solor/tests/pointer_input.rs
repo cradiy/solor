@@ -1582,15 +1582,18 @@ fn a_hidden_root_resumes_with_the_latest_child_display_and_visibility() -> Resul
     assert!(ui.geometry(view, child).is_none());
     ui.context().set(root_display, Display::Flex)?;
     accept(&mut ui, view, 40.)?;
+    assert_eq!(ui.geometry(view, child).unwrap().origin.x, px(0.));
     assert_eq!(ui.geometry(view, child).unwrap().origin.y, px(0.));
     assert!(ui.record_frame(view)?.draws().is_empty());
     ui.context().set(visible, true)?;
     accept(&mut ui, view, 40.)?;
     assert_eq!(ui.record_frame(view)?.draws().len(), 1);
-    for (mounted, y) in [(true, 4.), (false, 0.)] {
+    for (mounted, x) in [(true, 4.), (false, 0.)] {
         ui.context().set(extra, mounted)?;
         accept(&mut ui, view, 40.)?;
-        assert_eq!(ui.geometry(view, child).unwrap().origin.y, px(y));
+        let origin = ui.geometry(view, child).unwrap().origin;
+        assert_eq!(origin.x, px(x));
+        assert_eq!(origin.y, px(0.));
     }
     ui.context().set(root_display, Display::None)?;
     accept(&mut ui, view, 40.)?;

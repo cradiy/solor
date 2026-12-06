@@ -14,7 +14,7 @@ macro_rules! keywords {
 
 keywords! {
     /// Formatting model used for an element and its children.
-    Display { Block: "Block layout.", Flex: "Flexible box layout.", Grid: "Grid layout.", None: "Omit the box from layout." }
+    Display { Block: "Block layout.", Flex: "Flexible box layout, placing children horizontally by default.", Grid: "Grid layout.", None: "Omit the box from layout." }
     /// How the element participates in flow and interprets offsets.
     Position {
         Static: "Normal flow without offsets.", Relative: "Shift from the normal flow position.",

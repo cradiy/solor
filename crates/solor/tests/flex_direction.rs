@@ -521,3 +521,81 @@ fn alignment_uses_the_baseline_after_a_nested_column_justifies_its_content() -> 
     );
     Ok(())
 }
+
+#[test]
+fn flex_display_defaults_to_row_and_respects_explicit_and_reactive_overrides() -> Result<()> {
+    use solor::style::Display;
+
+    let mut ui = Ui::new();
+    let flex_style = StyleRefinement::default().flex();
+    let display_sig = ui.context().signal(Display::Block);
+    let view = ui.mount(component(move |_| {
+        div()
+            .child(pair(div().flex()))
+            .child(pair(div()).with_style(&flex_style))
+            .child(pair(div().flex().flex_col()))
+            .child(pair(div().flex_col().flex()))
+            .child(pair(div().flex().block()))
+            .child(pair(div()))
+            .child(pair(div().display(display_sig)))
+    }))?;
+    ui.layout(
+        view,
+        Size {
+            width: px(100.0),
+            height: px(150.0),
+        },
+    )?;
+
+    let containers: Vec<_> = ui.children(view, ui.root(view)?)?.collect();
+    for (index, &container) in containers[..6].iter().enumerate() {
+        let second = ui.children(view, container)?.nth(1).unwrap();
+        let (width, height, x, y) = if index < 2 {
+            (18.0, 7.5, 13.0, 0.0)
+        } else {
+            (10.5, 17.5, 0.0, 10.0)
+        };
+        assert_eq!(
+            ui.geometry(view, container).unwrap().metrics.size,
+            Size {
+                width: px(width),
+                height: px(height),
+            }
+        );
+        assert_eq!(
+            ui.geometry(view, second).unwrap().origin,
+            Origin { x: px(x), y: px(y) }
+        );
+    }
+
+    let reactive = containers[6];
+    let reactive_second = ui.children(view, reactive)?.nth(1).unwrap();
+    for (mode, (width, height, x, y)) in [
+        (Display::Block, (10.5, 17.5, 0.0, 10.0)),
+        (Display::Flex, (18.0, 7.5, 13.0, 0.0)),
+        (Display::Block, (10.5, 17.5, 0.0, 10.0)),
+    ] {
+        ui.context().set(display_sig, mode)?;
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(100.0),
+                height: px(150.0),
+            },
+        )?;
+        assert_eq!(
+            ui.geometry(view, reactive).unwrap().metrics.size,
+            Size {
+                width: px(width),
+                height: px(height),
+            }
+        );
+        assert_eq!(
+            ui.geometry(view, reactive_second).unwrap().origin,
+            Origin { x: px(x), y: px(y) }
+        );
+    }
+
+    Ok(())
+}

@@ -20,7 +20,9 @@ use super::{Attachment, Context, Repaints, Result, SharedString, ViewId};
 use crate::layout::{FlexDirection, FlexLayout};
 use crate::length::UnitResolver;
 use crate::pointer::Handlers;
-use crate::style::{Align, Background, BorderPaint, Corners, Foreground, TextStyleRefinement};
+use crate::style::{
+    Align, Background, BorderPaint, Corners, Display, Foreground, TextStyleRefinement,
+};
 use crate::style::{PointerEvents, Visibility};
 use crate::text::{Line, Paragraph, Text, TextStyle};
 use crate::{Fill, Pixels, Style, StyleRefinement, Styled, StyledBody, px};
@@ -99,7 +101,12 @@ impl Element for FlexLayout {
 
     fn prepare_content(&mut self, style: &Style) -> Result<()> {
         if let Some(layout) = &style.layout {
-            self.direction = layout.flex_direction.unwrap_or(self.direction);
+            let default_direction = match layout.display {
+                Some(Display::Flex) => FlexDirection::Row,
+                Some(Display::Block) => FlexDirection::Column,
+                _ => self.direction,
+            };
+            self.direction = layout.flex_direction.unwrap_or(default_direction);
             self.justify_content = layout.justify_content.unwrap_or(self.justify_content);
             self.align_items = layout.align_items.unwrap_or(self.align_items);
         }
@@ -2348,7 +2355,8 @@ impl Div {
     }
 }
 
-/// Creates a container that stacks children vertically by default.
+/// Creates a container that stacks children vertically by default, or horizontally when
+/// [`Display::Flex`] (`.flex()`) is set without an explicit flex direction.
 pub fn div() -> Div {
     node(
         FlexLayout {
