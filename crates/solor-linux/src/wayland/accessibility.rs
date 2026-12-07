@@ -703,6 +703,8 @@ fn map_role(role: Role) -> accesskit::Role {
         Role::ListItem => accesskit::Role::ListItem,
         Role::ListBox => accesskit::Role::ListBox,
         Role::ListBoxOption => accesskit::Role::ListBoxOption,
+        Role::Tree => accesskit::Role::Tree,
+        Role::TreeItem => accesskit::Role::TreeItem,
         Role::TabList => accesskit::Role::TabList,
         Role::Tab => accesskit::Role::Tab,
         Role::TabPanel => accesskit::Role::TabPanel,

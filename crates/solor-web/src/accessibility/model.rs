@@ -741,6 +741,8 @@ fn map_aria_role(role: Role, has_window_name: bool) -> &'static str {
         Role::ListItem => "listitem",
         Role::ListBox => "listbox",
         Role::ListBoxOption => "option",
+        Role::Tree => "tree",
+        Role::TreeItem => "treeitem",
         Role::TabList => "tablist",
         Role::Tab => "tab",
         Role::TabPanel => "tabpanel",

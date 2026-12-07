@@ -26,6 +26,7 @@ pub mod tabs;
 pub mod title_bar;
 pub mod toast;
 pub mod tooltip;
+pub mod tree_view;
 
 pub use accordion::{
     Accordion, AccordionItem, AccordionMode, AccordionPart, ChevronPlacement, Disclosure,
@@ -72,3 +73,6 @@ pub use title_bar::{
 };
 pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPart, ToastPlacement};
 pub use tooltip::{Tooltip, TooltipHandle, TooltipPart, TooltipSide};
+pub use tree_view::{
+    IntoTreeNodes, TreeNode, TreeNodes, TreeSelectionMode, TreeView, TreeViewAction, TreeViewPart,
+};

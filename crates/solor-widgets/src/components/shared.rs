@@ -629,6 +629,8 @@ pub mod key_context {
     pub const COMMAND_PALETTE: &str = "CommandPalette";
     /// Context attached to [`crate::Combobox`] inputs and popups.
     pub const COMBOBOX: &str = "Combobox";
+    /// Context attached to [`crate::TreeView`] hierarchical lists.
+    pub const TREE_VIEW: &str = "TreeView";
 }
 
 /// Display-only keyboard shortcut hint accepting either static/reactive text or a platform-formatted [`Shortcut`].

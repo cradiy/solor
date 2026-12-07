@@ -153,6 +153,10 @@ pub enum Role {
     ListBox,
     /// Selectable option inside a list box.
     ListBoxOption,
+    /// Hierarchical tree container.
+    Tree,
+    /// Item inside a tree container.
+    TreeItem,
     /// Container of selectable tabs.
     TabList,
     /// Selectable tab trigger.
@@ -1214,10 +1218,10 @@ impl Instance {
             .and_then(|body| body.semantics.as_deref())
             .and_then(|sem| sem.role)
             .unwrap_or(Role::List);
-        let default_role = if parent_role == Role::ListBox {
-            Role::ListBoxOption
-        } else {
-            Role::ListItem
+        let default_role = match parent_role {
+            Role::ListBox => Role::ListBoxOption,
+            Role::Tree => Role::TreeItem,
+            _ => Role::ListItem,
         };
         Some(ListItemContext {
             position_in_set: row_layout.content.range_start + child_idx + 1,

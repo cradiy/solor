@@ -234,6 +234,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("tooltip", tooltip_recipe());
     styles.insert("command_palette", command_palette_recipe());
     styles.insert("combobox", combobox_recipe());
+    styles.insert("tree_view", tree_view_recipe());
     styles
 }
 
@@ -2198,6 +2199,130 @@ fn combobox_recipe() -> Recipe {
             "check".into(),
             "icon".into(),
             "chevron".into(),
+            "empty".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn tree_view_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(260.0))
+        .min_w(px(160.0))
+        .h(px(280.0))
+        .p(px(4.0))
+        .rounded(length("radius_control"))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge_subtle"))
+        .focus_visible(|s| s.focus_ring_color(color("focus")))
+        .disabled_style(|s| s.opacity(0.65))
+        .part(PartName("row".into()), |s| {
+            s.min_h(px(28.0))
+                .px(px(8.0))
+                .gap(px(6.0))
+                .rounded(px(6.0))
+                .text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .selected_style(|st| {
+                    st.bg(color("selection"))
+                        .text_color(color("on_selection"))
+                        .font_weight(500)
+                })
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.55))
+        })
+        .part(PartName("chevron".into()), |s| {
+            s.w(px(14.0))
+                .h(px(14.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.text_color(color("foreground")))
+                .selected_style(|st| st.text_color(color("on_selection")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(15.0))
+                .h(px(15.0))
+                .text_color(color("foreground_secondary"))
+                .selected_style(|st| st.text_color(color("on_selection")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .selected_style(|st| st.text_color(color("on_selection")).font_weight(500))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("badge".into()), |s| {
+            s.text_size(px(11.5))
+                .font_weight(500)
+                .text_color(color("foreground_muted"))
+                .selected_style(|st| st.text_color(color("on_selection")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("indent_guide".into()), |s| {
+            s.w(px(1.0)).bg(color("edge_subtle"))
+        })
+        .part(PartName("empty".into()), |s| {
+            s.px(px(12.0))
+                .py(px(20.0))
+                .text_size(px(13.0))
+                .text_color(color("foreground_muted"))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default()
+                .clear_bg()
+                .border(px(0.0))
+                .border_color(transparent)
+                .p(px(0.0))
+                .rounded(px(0.0)),
+        ),
+        (
+            "compact".into(),
+            StylePatch::default()
+                .part(PartName("row".into()), |s| {
+                    s.min_h(px(24.0))
+                        .px(px(6.0))
+                        .gap(px(5.0))
+                        .text_size(px(12.5))
+                })
+                .part(PartName("label".into()), |s| s.text_size(px(12.5))),
+        ),
+        (
+            "comfortable".into(),
+            StylePatch::default()
+                .part(PartName("row".into()), |s| {
+                    s.min_h(px(34.0))
+                        .px(px(10.0))
+                        .gap(px(8.0))
+                        .text_size(px(14.0))
+                })
+                .part(PartName("label".into()), |s| s.text_size(px(14.0))),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "row".into(),
+            "chevron".into(),
+            "icon".into(),
+            "label".into(),
+            "badge".into(),
+            "indent_guide".into(),
             "empty".into(),
         ]),
         base,

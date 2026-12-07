@@ -523,7 +523,10 @@ impl AndroidAccessibilityState {
         if sem.role == Role::Heading {
             flags |= FLAG_HEADING;
         }
-        if matches!(sem.role, Role::ScrollView | Role::List | Role::ListBox) {
+        if matches!(
+            sem.role,
+            Role::ScrollView | Role::List | Role::ListBox | Role::Tree
+        ) {
             flags |= FLAG_SCROLLABLE;
         }
         match sem.live {
@@ -676,6 +679,7 @@ fn prefers_content_description(role: Role) -> bool {
             | Role::ScrollView
             | Role::List
             | Role::ListBox
+            | Role::Tree
             | Role::TabPanel
             | Role::Table
             | Role::Toolbar
@@ -695,7 +699,7 @@ fn map_class_name(role: Role) -> &'static str {
         Role::TextInput | Role::TextArea | Role::PasswordInput => "android.widget.EditText",
         Role::Slider => "android.widget.SeekBar",
         Role::ProgressBar => "android.widget.ProgressBar",
-        Role::List | Role::ListBox => "android.widget.ListView",
+        Role::List | Role::ListBox | Role::Tree => "android.widget.ListView",
         Role::ScrollView => "android.widget.ScrollView",
         Role::Image => "android.widget.ImageView",
         Role::Label | Role::Heading => "android.widget.TextView",
