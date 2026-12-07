@@ -14,15 +14,16 @@ use crate::style::{
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
 /// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
-/// `"disclosure"`, `"accordion"`, `"drawer"`, and `"badge"`.
+/// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, and `"toast"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
 /// `"text"`, `"link"`, and `"destructive"` variants; `"progress"` provides
 /// `"success"`, `"warning"`, and `"error"` variants; `"badge"` provides
 /// `"success"`, `"warning"`, `"error"`, `"info"`, `"accent"`, and `"neutral"`
-/// variants; form controls provide `"invalid"` validation variants and
-/// customizable sub-parts.
+/// variants; `"toast"` provides `"info"`, `"success"`, `"warning"`, `"error"`,
+/// and `"loading"` variants; form controls provide `"invalid"` validation
+/// variants and customizable sub-parts.
 pub fn default_styles() -> ComponentStyles {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
@@ -187,6 +188,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("accordion", accordion_recipe());
     styles.insert("drawer", drawer_recipe());
     styles.insert("badge", badge_recipe());
+    styles.insert("toast", toast_recipe());
     styles
 }
 
@@ -1830,6 +1832,72 @@ fn badge_recipe() -> Recipe {
 
     Recipe {
         parts: BTreeSet::from(["label".into()]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn toast_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let toast_shadow: Rc<[BoxShadow]> = Rc::from([
+        BoxShadow::new(px(0.0), px(8.0), Rgba::new(15, 23, 42, 32)).blur(px(24.0)),
+        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 16)).blur(px(6.0)),
+    ]);
+
+    let base = StylePatch::default()
+        .w(px(360.0))
+        .p(px(16.0))
+        .rounded(px(16.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge_subtle"))
+        .text_color(color("foreground"))
+        .text_size(length("font_body"))
+        .shadow(toast_shadow)
+        .part(PartName("message".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+        })
+        .part(PartName("description".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .text_size(px(12.0))
+                .font_weight(400)
+        })
+        .part(PartName("close".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("icon".into()), |s| s.text_color(color("info")));
+
+    let variants = [
+        ("info", "info"),
+        ("success", "success"),
+        ("warning", "warning"),
+        ("error", "error"),
+        ("loading", "primary"),
+    ]
+    .into_iter()
+    .map(|(name, tone)| {
+        (
+            name.into(),
+            StylePatch::default().part(PartName("icon".into()), move |s| s.text_color(color(tone))),
+        )
+    })
+    .collect();
+
+    Recipe {
+        parts: BTreeSet::from([
+            "message".into(),
+            "description".into(),
+            "icon".into(),
+            "close".into(),
+        ]),
         base,
         variants,
         materials: HashMap::new(),

@@ -49,6 +49,16 @@ pub enum BuiltinIcon {
     WindowClose,
     /// Plus (`+`) glyph for adding items or tabs.
     Plus,
+    /// Circle-enclosed `i` glyph for informational feedback.
+    Info,
+    /// Circle-enclosed checkmark glyph for success feedback.
+    CircleCheck,
+    /// Circle-enclosed `!` glyph for warning feedback.
+    CircleAlert,
+    /// Circle-enclosed `×` glyph for error feedback.
+    CircleX,
+    /// Open spinner arc glyph for indeterminate loading feedback.
+    Loader,
 }
 
 /// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
@@ -236,6 +246,16 @@ pub struct WidgetIcons {
     pub window_close: Option<IconSource>,
     /// Icon rendered on add triggers such as [`super::TabStrip`] new-tab button.
     pub plus: Option<IconSource>,
+    /// Icon rendered on informational notifications such as [`super::Toast`].
+    pub info: Option<IconSource>,
+    /// Icon rendered on success notifications such as [`super::Toast`].
+    pub circle_check: Option<IconSource>,
+    /// Icon rendered on warning notifications such as [`super::Toast`].
+    pub circle_alert: Option<IconSource>,
+    /// Icon rendered on error notifications such as [`super::Toast`].
+    pub circle_x: Option<IconSource>,
+    /// Icon rendered on loading notifications such as [`super::Toast`].
+    pub loader: Option<IconSource>,
 }
 
 impl WidgetIcons {
@@ -329,6 +349,36 @@ impl WidgetIcons {
         self
     }
 
+    /// Overrides the informational (`i`) glyph used on [`super::Toast`].
+    pub fn info(mut self, icon: impl Into<IconSource>) -> Self {
+        self.info = Some(icon.into());
+        self
+    }
+
+    /// Overrides the circle checkmark glyph used on [`super::Toast`].
+    pub fn circle_check(mut self, icon: impl Into<IconSource>) -> Self {
+        self.circle_check = Some(icon.into());
+        self
+    }
+
+    /// Overrides the circle alert (`!`) glyph used on [`super::Toast`].
+    pub fn circle_alert(mut self, icon: impl Into<IconSource>) -> Self {
+        self.circle_alert = Some(icon.into());
+        self
+    }
+
+    /// Overrides the circle cross (`×`) glyph used on [`super::Toast`].
+    pub fn circle_x(mut self, icon: impl Into<IconSource>) -> Self {
+        self.circle_x = Some(icon.into());
+        self
+    }
+
+    /// Overrides the circular spinner glyph used on loading [`super::Toast`] entries.
+    pub fn loader(mut self, icon: impl Into<IconSource>) -> Self {
+        self.loader = Some(icon.into());
+        self
+    }
+
     /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
     pub fn merge(&self, overrides: &Self) -> Self {
         Self {
@@ -380,6 +430,17 @@ impl WidgetIcons {
                 .clone()
                 .or_else(|| self.window_close.clone()),
             plus: overrides.plus.clone().or_else(|| self.plus.clone()),
+            info: overrides.info.clone().or_else(|| self.info.clone()),
+            circle_check: overrides
+                .circle_check
+                .clone()
+                .or_else(|| self.circle_check.clone()),
+            circle_alert: overrides
+                .circle_alert
+                .clone()
+                .or_else(|| self.circle_alert.clone()),
+            circle_x: overrides.circle_x.clone().or_else(|| self.circle_x.clone()),
+            loader: overrides.loader.clone().or_else(|| self.loader.clone()),
         }
     }
 
@@ -401,6 +462,11 @@ impl WidgetIcons {
             BuiltinIcon::WindowRestore => &self.window_restore,
             BuiltinIcon::WindowClose => &self.window_close,
             BuiltinIcon::Plus => &self.plus,
+            BuiltinIcon::Info => &self.info,
+            BuiltinIcon::CircleCheck => &self.circle_check,
+            BuiltinIcon::CircleAlert => &self.circle_alert,
+            BuiltinIcon::CircleX => &self.circle_x,
+            BuiltinIcon::Loader => &self.loader,
         };
         configured
             .clone()
@@ -564,6 +630,51 @@ pub(crate) fn paint_builtin_icon(
             let plus_stroke = px((s * 0.12).max(1.3));
             cx.stroke_polyline([pt(0.22, 0.50), pt(0.78, 0.50)], plus_stroke, color)?;
             cx.stroke_polyline([pt(0.50, 0.22), pt(0.50, 0.78)], plus_stroke, color)?;
+        }
+        BuiltinIcon::Info => {
+            let ring = circle_points(ox + 0.50 * s, oy + 0.50 * s, 0.37 * s, 20);
+            cx.stroke_polygon(ring, stroke, color)?;
+            cx.fill_circle(pt(0.50, 0.34), px((s * 0.055).max(0.9)), color)?;
+            cx.stroke_polyline([pt(0.50, 0.46), pt(0.50, 0.68)], stroke, color)?;
+        }
+        BuiltinIcon::CircleCheck => {
+            let ring = circle_points(ox + 0.50 * s, oy + 0.50 * s, 0.37 * s, 20);
+            cx.stroke_polygon(ring, stroke, color)?;
+            cx.stroke_polyline(
+                [pt(0.34, 0.51), pt(0.45, 0.62), pt(0.67, 0.39)],
+                stroke,
+                color,
+            )?;
+        }
+        BuiltinIcon::CircleAlert => {
+            let ring = circle_points(ox + 0.50 * s, oy + 0.50 * s, 0.37 * s, 20);
+            cx.stroke_polygon(ring, stroke, color)?;
+            cx.stroke_polyline([pt(0.50, 0.31), pt(0.50, 0.55)], stroke, color)?;
+            cx.fill_circle(pt(0.50, 0.67), px((s * 0.055).max(0.9)), color)?;
+        }
+        BuiltinIcon::CircleX => {
+            let ring = circle_points(ox + 0.50 * s, oy + 0.50 * s, 0.37 * s, 20);
+            cx.stroke_polygon(ring, stroke, color)?;
+            cx.stroke_polyline([pt(0.37, 0.37), pt(0.63, 0.63)], stroke, color)?;
+            cx.stroke_polyline([pt(0.63, 0.37), pt(0.37, 0.63)], stroke, color)?;
+        }
+        BuiltinIcon::Loader => {
+            let radius = 0.35 * s;
+            let cx_pt = ox + 0.50 * s;
+            let cy_pt = oy + 0.50 * s;
+            let steps = 18;
+            let sweep = std::f32::consts::TAU * 0.75;
+            let start = -std::f32::consts::FRAC_PI_2;
+            let arc: Vec<Origin> = (0..=steps)
+                .map(|i| {
+                    let angle = start + sweep * (i as f32 / steps as f32);
+                    Origin {
+                        x: px(cx_pt + radius * angle.cos()),
+                        y: px(cy_pt + radius * angle.sin()),
+                    }
+                })
+                .collect();
+            cx.stroke_polyline(arc, stroke, color)?;
         }
     }
     Ok(())

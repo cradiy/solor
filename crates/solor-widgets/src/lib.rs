@@ -20,7 +20,8 @@ pub use components::{
     TabExternalHover, TabItem, TabStrip, TabStripClosePolicy, TabStripHandle, TabStripPart,
     TabStripRenderState, Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode,
     ThemedScrollbar, TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform,
-    TitleBarWindowControls, format_badge_content,
+    TitleBarWindowControls, Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPart,
+    ToastPlacement, format_badge_content,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -51,7 +52,8 @@ pub mod prelude {
         SwitchContent, SwitchPart, Tab, TabDetachOutcome, TabDetachRequest, TabExternalHover,
         TabItem, TabStrip, TabStripClosePolicy, TabStripHandle, TabStripPart, TabStripRenderState,
         Tabs, TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar,
-        TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
+        TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls, Toast,
+        ToastHandle, ToastHost, ToastId, ToastKind, ToastPart, ToastPlacement,
         format_badge_content,
     };
     pub use crate::icon::{

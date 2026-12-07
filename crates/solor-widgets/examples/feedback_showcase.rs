@@ -1,17 +1,21 @@
-//! Desktop showcase for Feedback & Status widgets (`Badge` & `Badged`) aligned with `gpui-fusion`.
+//! Desktop showcase for Feedback & Status widgets (`Badge`, `Badged`, and `Toast`)
+//! aligned with `gpui-fusion`.
 //!
 //! Run with:
 //! `cargo run -p solor-widgets --example feedback_showcase`
+use std::time::Duration;
+
 use anyhow::Result;
 use solor::{
-    Rgba, SharedString, Signal, Styled, Ui, component, div, px,
+    Rgba, SharedString, Signal, Styled, Ui, component, div, px, sleep,
     style::{Background, BorderStyle, Property},
     text,
 };
 use solor_platform::{WindowOptions, current_platform};
 use solor_widgets::{
     Badge, BadgeCorner, BadgeHandle, Badged, Button, ControlSize, ResolveContext, ThemeRuntime,
-    ThemeStore, TitleBar, Token, WidgetStyled, default_theme, provide_theme,
+    ThemeStore, TitleBar, Toast, ToastHandle, ToastHost, ToastKind, ToastPlacement, Token,
+    WidgetStyled, default_theme, provide_theme,
 };
 
 fn token_color(
@@ -33,8 +37,8 @@ fn main() -> Result<()> {
         let options = WindowOptions::new("Solor Feedback & Status Showcase")
             .app_id("solor.widgets.feedback_showcase")
             .without_decorations()
-            .size(px(880.0), px(560.0))
-            .min_size(px(560.0), px(420.0));
+            .size(px(920.0), px(660.0))
+            .min_size(px(560.0), px(460.0));
 
         app.open_window_with(options, Ui::new(), |win_handle| {
             let handle_ui = win_handle;
@@ -49,6 +53,7 @@ fn main() -> Result<()> {
                 let inbox_handle = BadgeHandle::new(cx);
                 let updates_handle = BadgeHandle::new(cx);
                 let beta_handle = BadgeHandle::new(cx);
+                let toast_handle = ToastHandle::new(cx);
 
                 let canvas_bg = token_color(runtime, "canvas", cx);
                 let surface_bg = token_color(runtime, "surface", cx);
@@ -126,20 +131,14 @@ fn main() -> Result<()> {
                             .on_press(move |cx| cx.set(unread_count, 0)),
                     )
                     .child(
-                        Badged::new(
-                            Button::new("Live"),
-                            Badge::dot().variant("success"),
-                        )
-                        .corner(BadgeCorner::BottomRight)
-                        .offset(px(-2.0), px(-2.0)),
+                        Badged::new(Button::new("Live"), Badge::dot().variant("success"))
+                            .corner(BadgeCorner::BottomRight)
+                            .offset(px(-2.0), px(-2.0)),
                     )
                     .child(
-                        Badged::new(
-                            Button::new("Preview"),
-                            Badge::text("v0.1").variant("info"),
-                        )
-                        .corner(BadgeCorner::TopLeft)
-                        .offset(px(-6.0), px(-6.0)),
+                        Badged::new(Button::new("Preview"), Badge::text("v0.1").variant("info"))
+                            .corner(BadgeCorner::TopLeft)
+                            .offset(px(-6.0), px(-6.0)),
                     );
 
                 let dismissible_row = div()
@@ -187,11 +186,143 @@ fn main() -> Result<()> {
                             }),
                     );
 
+                let toast_triggers = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(Button::new("Info Toast").size(ControlSize::Sm).on_press({
+                        let toast_handle = toast_handle.clone();
+                        move |cx| {
+                            toast_handle.show(
+                                Toast::new("Synchronization scheduled")
+                                    .description("Background workspace index will refresh shortly.")
+                                    .kind(ToastKind::Info),
+                                cx,
+                            )?;
+                            Ok(())
+                        }
+                    }))
+                    .child(
+                        Button::new("Success Toast")
+                            .size(ControlSize::Sm)
+                            .on_press({
+                                let toast_handle = toast_handle.clone();
+                                move |cx| {
+                                    toast_handle.show(
+                                        Toast::new("Build succeeded")
+                                            .description("All workspace targets compiled cleanly.")
+                                            .kind(ToastKind::Success),
+                                        cx,
+                                    )?;
+                                    Ok(())
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("Warning Toast")
+                            .size(ControlSize::Sm)
+                            .on_press({
+                                let toast_handle = toast_handle.clone();
+                                move |cx| {
+                                    toast_handle.show(
+                                        Toast::new("Low disk headroom")
+                                            .description("Less than 2 GB free on target volume.")
+                                            .kind(ToastKind::Warning),
+                                        cx,
+                                    )?;
+                                    Ok(())
+                                }
+                            }),
+                    )
+                    .child(Button::new("Error Toast").size(ControlSize::Sm).on_press({
+                        let toast_handle = toast_handle.clone();
+                        move |cx| {
+                            toast_handle.show(
+                                Toast::new("Upload failed")
+                                    .description("Remote endpoint closed connection unexpectedly.")
+                                    .kind(ToastKind::Error),
+                                cx,
+                            )?;
+                            Ok(())
+                        }
+                    }))
+                    .child(
+                        Button::new("Loading -> Success")
+                            .variant("primary")
+                            .size(ControlSize::Sm)
+                            .on_press({
+                                let toast_handle = toast_handle.clone();
+                                move |cx| {
+                                    let id = toast_handle.show(
+                                        Toast::new("Deploying bundle...")
+                                            .description("Uploading artifacts to staging host.")
+                                            .kind(ToastKind::Loading),
+                                        cx,
+                                    )?;
+                                    let handle = toast_handle.clone();
+                                    cx.spawn(move |async_cx| async move {
+                                        sleep(Duration::from_millis(1400)).await?;
+                                        let _ = handle.update_toast_async(
+                                            id,
+                                            Toast::new("Deployment complete")
+                                                .description("Release v0.1 is live.")
+                                                .kind(ToastKind::Success),
+                                            &async_cx,
+                                        )?;
+                                        Ok(())
+                                    })
+                                    .detach();
+                                    Ok(())
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("Clear All")
+                            .size(ControlSize::Sm)
+                            .variant("text")
+                            .on_press({
+                                let toast_handle = toast_handle.clone();
+                                move |cx| toast_handle.clear(cx)
+                            }),
+                    );
+
+                let placements = [
+                    ("TopLeft", ToastPlacement::TopLeft),
+                    ("Top", ToastPlacement::Top),
+                    ("TopRight", ToastPlacement::TopRight),
+                    ("BottomLeft", ToastPlacement::BottomLeft),
+                    ("Bottom", ToastPlacement::Bottom),
+                    ("BottomRight", ToastPlacement::BottomRight),
+                ];
+                let mut placement_row = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0));
+                for (label, placement) in placements {
+                    let h = toast_handle.clone();
+                    let active_sig = cx
+                        .derived({
+                            let h = h.clone();
+                            move |r| Ok(h.placement(r)? == placement)
+                        })
+                        .expect("placement active signal");
+                    placement_row = placement_row.child(
+                        Button::new(label)
+                            .size(ControlSize::Sm)
+                            .selected(active_sig)
+                            .on_press(move |cx| h.set_placement(placement, cx)),
+                    );
+                }
+
                 let content = div()
                     .flex_1()
                     .w_full()
                     .p(px(28.0))
-                    .gap(px(20.0))
+                    .gap(px(18.0))
                     .flex()
                     .flex_col()
                     .bg(Property::from_signal(surface_bg, |&c| Background::from(c)))
@@ -224,7 +355,20 @@ fn main() -> Result<()> {
                         .text_size(px(13.0))
                         .text_color(Property::from_signal(muted_col, |&c| c)),
                     )
-                    .child(dismissible_row);
+                    .child(dismissible_row)
+                    .child(
+                        text("Toast Notifications (ToastHost)")
+                            .text_size(px(16.0))
+                            .font_weight(600)
+                            .text_color(Property::from_signal(fg_col, |&c| c)),
+                    )
+                    .child(
+                        text("Trigger queued notifications, update Loading to Success in-place, hover a card to pause auto-dismiss, or switch placement.")
+                            .text_size(px(13.0))
+                            .text_color(Property::from_signal(muted_col, |&c| c)),
+                    )
+                    .child(toast_triggers)
+                    .child(placement_row);
 
                 provide_theme(
                     runtime,
@@ -240,7 +384,8 @@ fn main() -> Result<()> {
                         .border_color(Property::from_signal(border_col, |&c| c))
                         .bg(Property::from_signal(canvas_bg, |&c| Background::from(c)))
                         .child(title_bar)
-                        .child(content),
+                        .child(content)
+                        .child(ToastHost::new(toast_handle)),
                 )
             })
         })?;
