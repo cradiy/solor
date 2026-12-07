@@ -285,6 +285,44 @@ fn stepper_buttons_increment_decrement_clamp_and_wrap() -> Result<()> {
 }
 
 #[test]
+fn tiny_steps_reach_the_bound_and_update_the_controlled_field() -> Result<()> {
+    for (precision, expected) in [(None, "0.00000000000002"), (Some(15), "0.000000000000020")] {
+        let mut ui = Ui::new();
+        let value = ui.context().signal(1e-14);
+        let view = ui.mount(component(move |cx| {
+            let input = NumberInput::new()
+                .value(value)
+                .step(1e-14)
+                .range(0.0, 2e-14)
+                .wrap(true)
+                .on_change(move |v, cx| cx.set(value, v));
+            let input = match precision {
+                Some(p) => input.precision(p),
+                None => input,
+            };
+            provide_theme(ThemeRuntime::default_in(cx), input)
+        }))?;
+        accept(&mut ui, view, 320.0, 80.0)?;
+        let field = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+        ui.focus(view, field)?;
+        assert!(ui.dispatch_key(view, &key_down(Key::ArrowUp))?);
+        accept(&mut ui, view, 320.0, 80.0)?;
+        assert_eq!(*ui.context().read(value)?, 2e-14);
+        let tree = ui.semantic_tree(view)?;
+        assert_eq!(
+            tree.get(SemanticNodeId::Element(field))
+                .unwrap()
+                .value
+                .as_deref(),
+            Some(expected)
+        );
+        assert!(ui.dispatch_key(view, &key_down(Key::ArrowUp))?);
+        assert_eq!(*ui.context().read(value)?, 0.0);
+    }
+    Ok(())
+}
+
+#[test]
 fn keyboard_stepping_commit_revert_and_custom_key_bindings() -> Result<()> {
     let mut ui = Ui::new();
     let value = ui.context().signal(10.0_f64);

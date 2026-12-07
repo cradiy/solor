@@ -93,7 +93,8 @@ pub(super) fn default_number_input_bindings() -> Vec<(Shortcut, NumberInputActio
     ]
 }
 
-const MAX_AUTO_DECIMALS: usize = 6;
+// The smallest subnormal is 2^-1074, the longest exact decimal fraction of a binary64.
+const F64_FRACTION_DIGITS: usize = (f64::MANTISSA_DIGITS as i32 - f64::MIN_EXP) as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NumberSpec {
@@ -143,20 +144,30 @@ impl NumberSpec {
     pub(crate) fn effective_large_step(&self) -> f64 {
         self.large_step
             .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or_else(|| clean_float(self.effective_step() * 10.0, MAX_AUTO_DECIMALS))
+            .unwrap_or_else(|| {
+                let step = self.effective_step();
+                clean_float(
+                    (step * 10.0).min(f64::MAX),
+                    implied_decimals(step).saturating_sub(1),
+                )
+            })
     }
 
     pub(crate) fn effective_fine_step(&self) -> f64 {
         self.fine_step
             .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or_else(|| clean_float(self.effective_step() * 0.1, MAX_AUTO_DECIMALS))
+            .unwrap_or_else(|| {
+                let step = self.effective_step();
+                clean_float(step / 10.0, implied_decimals(step) + 1)
+            })
     }
 
     pub(crate) fn normalize(&self, value: f64, clamp: bool) -> f64 {
         let base = if value.is_finite() { value } else { 0.0 };
         let (min, max) = self.canonicalize_bounds();
+        let rounded = self.precision.map_or(base, |p| clean_float(base, p));
         let bounded = if clamp {
-            let mut v = base;
+            let mut v = rounded;
             if let Some(lo) = min {
                 v = v.max(lo);
             }
@@ -165,13 +176,9 @@ impl NumberSpec {
             }
             v
         } else {
-            base
+            rounded
         };
-        let rounded = match self.precision {
-            Some(p) => clean_float(bounded, p),
-            None => clean_float(bounded, MAX_AUTO_DECIMALS),
-        };
-        canonical_zero(rounded)
+        canonical_zero(bounded)
     }
 
     pub(crate) fn step_by(&self, current: f64, delta: f64) -> f64 {
@@ -179,47 +186,34 @@ impl NumberSpec {
             return self.normalize(current, true);
         }
         let base = if current.is_finite() { current } else { 0.0 };
-        let raw = base + delta;
+        let decimals = self
+            .precision
+            .unwrap_or_else(|| implied_decimals(base).max(implied_decimals(delta)));
+        let raw = clean_float((base + delta).clamp(f64::MIN, f64::MAX), decimals);
         let (min, max) = self.canonicalize_bounds();
 
         let target = if self.wrap
             && let (Some(lo), Some(hi)) = (min, max)
             && hi > lo
         {
-            if raw > hi + 1e-12 {
-                if (base - hi).abs() <= 1e-9 && delta > 0.0 {
-                    lo
-                } else {
-                    lo + (raw - lo).rem_euclid(hi - lo)
-                }
-            } else if raw < lo - 1e-12 {
-                if (base - lo).abs() <= 1e-9 && delta < 0.0 {
-                    hi
-                } else {
-                    lo + (raw - lo).rem_euclid(hi - lo)
-                }
+            if raw > hi && base == hi {
+                lo
+            } else if raw < lo && base == lo {
+                hi
+            } else if raw > hi || raw < lo {
+                let wrapped = lo + (raw - lo).rem_euclid(hi - lo);
+                clean_float(
+                    wrapped,
+                    decimals.max(implied_decimals(lo)).max(implied_decimals(hi)),
+                )
             } else {
                 raw
             }
         } else {
-            let mut v = raw;
-            if let Some(lo) = min {
-                v = v.max(lo);
-            }
-            if let Some(hi) = max {
-                v = v.min(hi);
-            }
-            v
+            raw
         };
 
-        let decimals = self.precision.unwrap_or_else(|| {
-            implied_decimals(delta.abs())
-                .max(implied_decimals(self.effective_step()))
-                .max(implied_decimals(base))
-                .min(MAX_AUTO_DECIMALS)
-        });
-        let cleaned = clean_float(target, decimals);
-        self.normalize(cleaned, true)
+        self.normalize(target, true)
     }
 
     pub(crate) fn can_increment(&self, current: f64) -> bool {
@@ -227,7 +221,7 @@ impl NumberSpec {
         if self.wrap && min.is_some() && max.is_some() {
             return min.unwrap_or(0.0) < max.unwrap_or(0.0);
         }
-        max.is_none_or(|hi| current < hi - 1e-12)
+        max.is_none_or(|hi| current < hi)
     }
 
     pub(crate) fn can_decrement(&self, current: f64) -> bool {
@@ -235,27 +229,17 @@ impl NumberSpec {
         if self.wrap && min.is_some() && max.is_some() {
             return min.unwrap_or(0.0) < max.unwrap_or(0.0);
         }
-        min.is_none_or(|lo| current > lo + 1e-12)
+        min.is_none_or(|lo| current > lo)
     }
 
     pub(crate) fn format(&self, value: f64) -> String {
         let v = self.normalize(value, false);
         match self.precision {
             Some(p) => {
-                let p = p.min(12);
-                let rounded = canonical_zero(clean_float(v, p));
-                format!("{rounded:.p$}")
+                let p = p.min(F64_FRACTION_DIGITS);
+                format!("{v:.p$}")
             }
-            None => {
-                let rounded = canonical_zero(clean_float(v, MAX_AUTO_DECIMALS));
-                let raw = format!("{rounded:.MAX_AUTO_DECIMALS$}");
-                let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
-                if trimmed == "-0" || trimmed.is_empty() {
-                    "0".to_owned()
-                } else {
-                    trimmed.to_owned()
-                }
-            }
+            None => v.to_string(),
         }
     }
 
@@ -282,9 +266,9 @@ impl NumberSpec {
 
     pub(crate) fn allows_decimal(&self) -> bool {
         self.precision.is_some_and(|p| p > 0)
-            || implied_decimals(self.effective_step()) > 0
-            || self.min.is_some_and(|v| v.fract().abs() > 1e-12)
-            || self.max.is_some_and(|v| v.fract().abs() > 1e-12)
+            || self.effective_step().fract() != 0.0
+            || self.min.is_some_and(|v| v.fract() != 0.0)
+            || self.max.is_some_and(|v| v.fract() != 0.0)
     }
 
     pub(crate) fn allows_negative(&self) -> bool {
@@ -301,23 +285,31 @@ pub(crate) fn clean_float(value: f64, decimals: usize) -> f64 {
     if !value.is_finite() {
         return 0.0;
     }
-    let scale = 10_f64.powi(decimals.min(12) as i32);
-    if !scale.is_finite() {
+    if decimals >= F64_FRACTION_DIGITS || decimals >= implied_decimals(value) {
         return canonical_zero(value);
     }
-    canonical_zero((value * scale).round() / scale)
+    if decimals <= f64::DIGITS as usize {
+        let scale = 10_f64.powi(decimals as i32);
+        let scaled = value * scale;
+        if scaled.abs() < (1_u64 << f64::MANTISSA_DIGITS) as f64 {
+            return canonical_zero(scaled.round() / scale);
+        }
+    }
+    canonical_zero(
+        format!("{value:.decimals$}")
+            .parse()
+            .expect("formatted finite number"),
+    )
 }
 
 pub(crate) fn implied_decimals(value: f64) -> usize {
-    if !value.is_finite() || value == 0.0 {
+    if value.fract() == 0.0 {
         return 0;
     }
-    let s = format!("{value:.MAX_AUTO_DECIMALS$}");
-    let trimmed = s.trim_end_matches('0');
-    match trimmed.split_once('.') {
-        Some((_, frac)) => frac.len(),
-        None => 0,
-    }
+    value
+        .to_string()
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
 }
 
 #[cfg(test)]

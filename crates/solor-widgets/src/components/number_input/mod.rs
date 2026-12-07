@@ -532,7 +532,8 @@ impl NumberInput {
         self
     }
 
-    /// Sets fixed decimal places used when formatting and rounding values.
+    /// Sets fixed decimal places for rounding and display, up to the 1,074 fractional
+    /// digits of an exact `f64`. By default, values use their shortest decimal representation.
     pub fn precision(mut self, decimals: usize) -> Self {
         self.spec.precision = Some(decimals);
         self
@@ -973,7 +974,7 @@ impl Render for NumberInput {
                     cx.set(internal_value, next)?;
                 }
                 set_input_text(cx, input_state, &formatted)?;
-                if (next - prev).abs() > 1e-12
+                if next != prev
                     && let Some(cb) = &on_change
                 {
                     cb(next, cx)?;
@@ -1252,7 +1253,11 @@ impl Render for NumberInput {
                                 spec.effective_step()
                             };
                             let steps = (f64::from(dx) / f64::from(sensitivity)).trunc();
-                            let next = spec.step_by(drag.start_value, steps * active_step);
+                            let delta = model::clean_float(
+                                steps * active_step,
+                                model::implied_decimals(active_step),
+                            );
+                            let next = spec.step_by(drag.start_value, delta);
                             apply_scrub(cx, next, false)
                         }
                     })
