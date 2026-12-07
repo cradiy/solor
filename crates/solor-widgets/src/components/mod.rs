@@ -1,6 +1,7 @@
 //! Interactive styled UI components built on Solor primitives.
 
 pub mod accordion;
+pub mod badge;
 pub mod button;
 pub mod checkbox;
 pub mod dialog;
@@ -24,6 +25,10 @@ pub mod title_bar;
 pub use accordion::{
     Accordion, AccordionItem, AccordionMode, AccordionPart, ChevronPlacement, Disclosure,
     DisclosurePart,
+};
+pub use badge::{
+    Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, IntoBadgeContent,
+    IntoBadgeCount, format_badge_content,
 };
 pub use button::{Button, ButtonPart};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};

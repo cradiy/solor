@@ -14,13 +14,15 @@ use crate::style::{
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
 /// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
-/// `"disclosure"`, `"accordion"`, and `"drawer"`.
+/// `"disclosure"`, `"accordion"`, `"drawer"`, and `"badge"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
 /// `"text"`, `"link"`, and `"destructive"` variants; `"progress"` provides
-/// `"success"`, `"warning"`, and `"error"` variants; form controls provide
-/// `"invalid"` validation variants and customizable sub-parts.
+/// `"success"`, `"warning"`, and `"error"` variants; `"badge"` provides
+/// `"success"`, `"warning"`, `"error"`, `"info"`, `"accent"`, and `"neutral"`
+/// variants; form controls provide `"invalid"` validation variants and
+/// customizable sub-parts.
 pub fn default_styles() -> ComponentStyles {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
@@ -184,6 +186,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("disclosure", disclosure_recipe());
     styles.insert("accordion", accordion_recipe());
     styles.insert("drawer", drawer_recipe());
+    styles.insert("badge", badge_recipe());
     styles
 }
 
@@ -1787,6 +1790,46 @@ fn drawer_recipe() -> Recipe {
             "close_button".into(),
             "resize_handle".into(),
         ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn badge_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+
+    let base = StylePatch::default()
+        .bg(color("primary"))
+        .text_color(color("on_primary"))
+        .text_size(px(11.0))
+        .font_weight(600)
+        .rounded(px(999.0));
+
+    let mut variants = BTreeMap::new();
+    for (name, foreground) in [
+        ("success", "on_success"),
+        ("warning", "on_warning"),
+        ("error", "on_error"),
+        ("info", "on_info"),
+        ("accent", "on_accent"),
+    ] {
+        variants.insert(
+            name.into(),
+            StylePatch::default()
+                .bg(color(name))
+                .text_color(color(foreground)),
+        );
+    }
+    variants.insert(
+        "neutral".into(),
+        StylePatch::default()
+            .bg(color("fill_hover"))
+            .text_color(color("foreground")),
+    );
+
+    Recipe {
+        parts: BTreeSet::from(["label".into()]),
         base,
         variants,
         materials: HashMap::new(),
