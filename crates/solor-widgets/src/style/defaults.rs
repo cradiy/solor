@@ -60,7 +60,7 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
 /// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, `"tooltip"`,
 /// `"command_palette"`, `"combobox"`, `"tree_view"`, `"divider"`, `"tag"`,
-/// `"breadcrumb"`, and `"number_input"`.
+/// `"breadcrumb"`, `"number_input"`, `"table"`, and `"pagination"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -240,6 +240,8 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("tag", tag_recipe());
     styles.insert("breadcrumb", breadcrumb_recipe());
     styles.insert("number_input", number_input_recipe());
+    styles.insert("table", table_recipe());
+    styles.insert("pagination", pagination_recipe());
     styles
 }
 
@@ -2689,6 +2691,294 @@ fn number_input_recipe() -> Recipe {
             "suffix".into(),
             "stepper".into(),
             "stepper_button".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn table_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(640.0))
+        .h(px(320.0))
+        .min_w(px(200.0))
+        .min_h(px(120.0))
+        .rounded(length("radius_control"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .bg(color("surface"))
+        .text_color(color("foreground"))
+        .focus_visible(|s| s.focus_ring_color(color("focus")))
+        .disabled_style(|s| s.opacity(0.6))
+        .part(PartName("header".into()), |s| {
+            s.h(px(36.0))
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+        })
+        .part(PartName("header_cell".into()), |s| {
+            s.px(px(12.0))
+                .gap(px(6.0))
+                .text_size(px(12.5))
+                .font_weight(600)
+                .text_color(color("foreground_secondary"))
+                .bg(transparent)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+        })
+        .part(PartName("resize_handle".into()), |s| {
+            s.w(px(6.0))
+                .bg(color("primary"))
+                .border_color(color("edge"))
+        })
+        .part(PartName("row".into()), |s| {
+            s.h(px(34.0))
+                .bg(transparent)
+                .border_color(color("edge_subtle"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .selected_style(|st| st.bg(color("selection")).text_color(color("on_selection")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.opacity(0.5))
+        })
+        .part(PartName("cell".into()), |s| {
+            s.px(px(12.0))
+                .text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .selected_style(|st| st.text_color(color("on_selection")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("checkbox".into()), |s| {
+            s.w(px(15.0))
+                .h(px(15.0))
+                .rounded(px(4.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_strong"))
+                .bg(color("surface"))
+                .text_color(color("on_primary"))
+                .hover(|h| h.border_color(color("primary")))
+                .selected_style(|st| {
+                    st.bg(color("primary"))
+                        .border_color(color("primary"))
+                        .text_color(color("on_primary"))
+                })
+                .indeterminate_style(|ind| {
+                    ind.bg(color("primary"))
+                        .border_color(color("primary"))
+                        .text_color(color("on_primary"))
+                })
+                .disabled_style(|d| d.opacity(0.55))
+        })
+        .part(PartName("empty".into()), |s| {
+            s.px(px(16.0))
+                .py(px(28.0))
+                .text_size(px(13.0))
+                .text_color(color("foreground_muted"))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default()
+                .clear_bg()
+                .border(px(0.0))
+                .border_color(transparent)
+                .rounded(px(0.0)),
+        ),
+        (
+            "compact".into(),
+            StylePatch::default()
+                .part(PartName("header".into()), |s| s.h(px(30.0)))
+                .part(PartName("header_cell".into()), |s| {
+                    s.px(px(8.0)).text_size(px(11.5))
+                })
+                .part(PartName("row".into()), |s| s.h(px(26.0)))
+                .part(PartName("cell".into()), |s| {
+                    s.px(px(8.0)).text_size(px(12.5))
+                }),
+        ),
+        (
+            "comfortable".into(),
+            StylePatch::default()
+                .part(PartName("header".into()), |s| s.h(px(42.0)))
+                .part(PartName("row".into()), |s| s.h(px(42.0)))
+                .part(PartName("cell".into()), |s| {
+                    s.px(px(14.0)).text_size(px(14.0))
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "header".into(),
+            "header_cell".into(),
+            "resize_handle".into(),
+            "row".into(),
+            "cell".into(),
+            "checkbox".into(),
+            "empty".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn pagination_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .gap(px(6.0))
+        .text_size(px(13.0))
+        .part(PartName("item".into()), |s| {
+            s.min_w(px(30.0))
+                .h(px(30.0))
+                .px(px(8.0))
+                .rounded(length("radius_control"))
+                .text_size(px(13.0))
+                .font_weight(500)
+                .text_color(color("foreground_secondary"))
+                .bg(transparent)
+                .border(px(1.0))
+                .border_solid()
+                .border_color(transparent)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.55))
+        })
+        .part(PartName("active_item".into()), |s| {
+            s.min_w(px(30.0))
+                .h(px(30.0))
+                .px(px(8.0))
+                .rounded(length("radius_control"))
+                .text_size(px(13.0))
+                .font_weight(600)
+                .text_color(color("on_primary"))
+                .bg(color("primary"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("primary"))
+                .hover(|h| {
+                    h.bg(color("primary_hover"))
+                        .border_color(color("primary_hover"))
+                })
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.opacity(0.6))
+        })
+        .part(PartName("nav_button".into()), |s| {
+            s.w(px(30.0))
+                .h(px(30.0))
+                .rounded(length("radius_control"))
+                .text_size(px(13.0))
+                .text_color(color("foreground_secondary"))
+                .bg(transparent)
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .hover(|h| {
+                    h.bg(color("fill_hover"))
+                        .text_color(color("foreground"))
+                        .border_color(color("edge"))
+                })
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| {
+                    d.text_color(color("foreground_disabled"))
+                        .border_color(color("edge_subtle"))
+                        .opacity(0.45)
+                })
+        })
+        .part(PartName("ellipsis".into()), |s| {
+            s.min_w(px(28.0))
+                .h(px(30.0))
+                .px(px(4.0))
+                .rounded(length("radius_control"))
+                .text_size(px(13.0))
+                .font_weight(500)
+                .text_color(color("foreground_muted"))
+                .bg(transparent)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.5))
+        })
+        .part(PartName("summary".into()), |s| {
+            s.text_size(px(12.5))
+                .text_color(color("foreground_secondary"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "outlined".into(),
+            StylePatch::default()
+                .part(PartName("item".into()), |s| {
+                    s.bg(color("surface")).border_color(color("edge"))
+                })
+                .part(PartName("nav_button".into()), |s| {
+                    s.bg(color("surface")).border_color(color("edge"))
+                })
+                .part(PartName("active_item".into()), |s| {
+                    s.bg(color("selection"))
+                        .text_color(color("on_selection"))
+                        .border_color(color("primary"))
+                        .hover(|h| {
+                            h.bg(color("selection"))
+                                .border_color(color("primary_hover"))
+                        })
+                }),
+        ),
+        (
+            "ghost".into(),
+            StylePatch::default()
+                .part(PartName("nav_button".into()), |s| {
+                    s.border_color(transparent)
+                        .hover(|h| {
+                            h.bg(color("fill_hover"))
+                                .text_color(color("foreground"))
+                                .border_color(transparent)
+                        })
+                        .disabled_style(|d| {
+                            d.text_color(color("foreground_disabled"))
+                                .border_color(transparent)
+                                .opacity(0.45)
+                        })
+                })
+                .part(PartName("active_item".into()), |s| {
+                    s.bg(color("selection"))
+                        .text_color(color("on_selection"))
+                        .border_color(transparent)
+                        .hover(|h| h.bg(color("selection")).border_color(transparent))
+                }),
+        ),
+        (
+            "pill".into(),
+            StylePatch::default()
+                .part(PartName("item".into()), |s| s.rounded(px(999.0)))
+                .part(PartName("active_item".into()), |s| s.rounded(px(999.0)))
+                .part(PartName("nav_button".into()), |s| s.rounded(px(999.0)))
+                .part(PartName("ellipsis".into()), |s| s.rounded(px(999.0))),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "item".into(),
+            "active_item".into(),
+            "nav_button".into(),
+            "ellipsis".into(),
+            "summary".into(),
         ]),
         base,
         variants,

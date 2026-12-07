@@ -37,6 +37,8 @@ pub enum BuiltinIcon {
     ChevronDown,
     /// Upward chevron glyph for open dropdown triggers.
     ChevronUp,
+    /// Leftward chevron glyph for previous-page and back triggers.
+    ChevronLeft,
     /// Rightward chevron glyph for submenu triggers.
     ChevronRight,
     /// Horizontal minimize glyph for window title bars.
@@ -234,6 +236,8 @@ pub struct WidgetIcons {
     pub chevron_down: Option<IconSource>,
     /// Icon rendered on an open [`super::Select`] trigger.
     pub chevron_up: Option<IconSource>,
+    /// Icon rendered on previous-page triggers in [`super::Pagination`].
+    pub chevron_left: Option<IconSource>,
     /// Icon rendered on a submenu row in [`super::DropdownMenu`] and [`super::ContextMenu`].
     pub chevron_right: Option<IconSource>,
     /// Icon rendered on the minimize caption button in [`super::TitleBar`].
@@ -310,6 +314,12 @@ impl WidgetIcons {
     /// Overrides the upward chevron glyph on open dropdowns.
     pub fn chevron_up(mut self, icon: impl Into<IconSource>) -> Self {
         self.chevron_up = Some(icon.into());
+        self
+    }
+
+    /// Overrides the leftward chevron glyph on previous-page triggers.
+    pub fn chevron_left(mut self, icon: impl Into<IconSource>) -> Self {
+        self.chevron_left = Some(icon.into());
         self
     }
 
@@ -409,6 +419,10 @@ impl WidgetIcons {
                 .chevron_up
                 .clone()
                 .or_else(|| self.chevron_up.clone()),
+            chevron_left: overrides
+                .chevron_left
+                .clone()
+                .or_else(|| self.chevron_left.clone()),
             chevron_right: overrides
                 .chevron_right
                 .clone()
@@ -456,6 +470,7 @@ impl WidgetIcons {
             BuiltinIcon::Minus => &self.indeterminate,
             BuiltinIcon::ChevronDown => &self.chevron_down,
             BuiltinIcon::ChevronUp => &self.chevron_up,
+            BuiltinIcon::ChevronLeft => &self.chevron_left,
             BuiltinIcon::ChevronRight => &self.chevron_right,
             BuiltinIcon::WindowMinimize => &self.window_minimize,
             BuiltinIcon::WindowMaximize => &self.window_maximize,
@@ -569,6 +584,13 @@ pub(crate) fn paint_builtin_icon(
         BuiltinIcon::ChevronUp => {
             cx.stroke_polyline(
                 [pt(0.24, 0.62), pt(0.50, 0.36), pt(0.76, 0.62)],
+                stroke,
+                color,
+            )?;
+        }
+        BuiltinIcon::ChevronLeft => {
+            cx.stroke_polyline(
+                [pt(0.62, 0.24), pt(0.36, 0.50), pt(0.62, 0.76)],
                 stroke,
                 color,
             )?;

@@ -13,6 +13,7 @@ pub mod drawer;
 pub mod input;
 pub mod menu;
 pub mod number_input;
+pub mod pagination;
 pub(crate) mod picker;
 pub mod popover;
 pub mod progress;
@@ -25,6 +26,7 @@ pub mod slider;
 pub mod split_pane;
 pub mod switch;
 pub mod tab_strip;
+pub mod table;
 pub mod tabs;
 pub mod tag;
 pub mod title_bar;
@@ -61,6 +63,7 @@ pub use input::{
 };
 pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
 pub use number_input::{NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle};
+pub use pagination::{Pagination, PaginationBinding, PaginationPart, PaginationSummary};
 pub use popover::{Popover, PopoverPart, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
@@ -76,6 +79,11 @@ pub use switch::{Switch, SwitchContent, SwitchPart};
 pub use tab_strip::{
     TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,
     TabStripHandle, TabStripPart, TabStripRenderState,
+};
+pub use table::{
+    IntoTableColumns, IntoTableRows, Table, TableAction, TableAlign, TableCellContext,
+    TableCellRenderState, TableColumn, TableColumns, TableContextMenuEvent, TableHeaderContext,
+    TablePart, TableRow, TableRows, TableSelectionMode, TableSort, TableSortDirection,
 };
 pub use tabs::{Tab, Tabs, TabsPart};
 pub use tag::{Tag, TagPart};
