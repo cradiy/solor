@@ -104,15 +104,20 @@ impl GlyphRasterizer {
                         if scaler.scale_outline_into(glyph.id, &mut self.outline) {
                             // Outline coordinates grow upward from the baseline.
                             let offset = Vector::new(0., -f32::from(y_phase) / Y_PHASES as f32);
-                            mask.placement =
-                                Mask::with_scratch(self.outline.path(), &mut self.scratch)
-                                    .origin(MaskOrigin::BottomLeft)
-                                    .offset(offset)
-                                    .render_offset(offset)
-                                    .inspect(|format, w, h| {
-                                        mask.data.resize(format.buffer_size(w, h), 0)
-                                    })
-                                    .render_into(&mut mask.data, None);
+                            let mut outline =
+                                Mask::with_scratch(self.outline.path(), &mut self.scratch);
+                            let mut pixels = None;
+                            outline
+                                .origin(MaskOrigin::BottomLeft)
+                                .offset(offset)
+                                .render_offset(offset)
+                                .inspect(|_, w, h| pixels = w.checked_mul(h));
+                            let bytes = pixels
+                                .ok_or_else(|| Error::other("glyph mask dimensions overflow"))?
+                                as usize;
+                            mask.data.try_reserve(bytes).map_err(Error::other)?;
+                            mask.data.resize(bytes, 0);
+                            mask.placement = outline.render_into(&mut mask.data, None);
                             return Ok(());
                         }
                         if scaler.scale_color_bitmap_into(glyph.id, StrikeWith::BestFit, mask)

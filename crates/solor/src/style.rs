@@ -424,9 +424,6 @@ impl Style {
         }
         self.text.line_height = match text.line_height {
             Some(Length::Percent(value)) => self.text.size * (value / 100.0),
-            Some(Length::Absolute(height)) if later.text.line_height.is_none() => {
-                units.absolute(height).max(self.text.size)
-            }
             Some(Length::Absolute(height)) => units.absolute(height),
             None if text.size.is_none() => self.text.line_height,
             None | Some(Length::Auto) => {

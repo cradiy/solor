@@ -51,7 +51,7 @@ impl<'a> LineLayout<'a> {
         let font_metrics = measure(self.context, "Mg")?;
         let ascent = font_metrics.font_bounding_box_ascent() as f32;
         let descent = font_metrics.font_bounding_box_descent() as f32;
-        let baseline = (ascent + (line_height - ascent - descent) / 2.0).clamp(0.0, line_height);
+        let baseline = ascent + (line_height - ascent - descent) / 2.0;
         let width = self.request.width.map(|width| f64::from(width.get()));
         let wrap = matches!(
             self.request.white_space,

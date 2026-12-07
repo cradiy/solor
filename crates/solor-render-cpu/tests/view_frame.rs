@@ -18,6 +18,52 @@ fn pixel(surface: &Surface, x: usize, y: usize) -> &[u8] {
 }
 
 #[test]
+fn large_heading_uses_inherited_line_spacing_in_layout_and_paint() -> Result<()> {
+    let font = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
+    let mut ui = Ui::with_font(font.to_vec())?;
+    let spacing = ui.context().signal(px(160.));
+    let view = ui.mount(component(|_| {
+        div()
+            .flex_col()
+            .bg(rgb(0xffffff))
+            .text_color(rgb(0))
+            .line_height(spacing)
+            .child(text("H\nH").text_size(px(192.)))
+    }))?;
+    let size = DeviceSize {
+        width: 320,
+        height: 640,
+    };
+    for height in [160, 300] {
+        ui.context().set(spacing, px(height as f32))?;
+        ui.flush()?;
+        ui.layout(view, size.at_unit_scale())?;
+        let frame = ui.record_frame(view)?;
+        let paragraph = frame
+            .draws()
+            .iter()
+            .find_map(|draw| match draw {
+                solor::Draw::Text { paragraph, .. } => Some(paragraph),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(paragraph.content.height, px(2. * height as f32));
+        let [first, second] = paragraph.lines.as_slice() else {
+            panic!("expected two lines")
+        };
+        assert!((second.baseline - first.baseline - height as f32).abs() < 0.001);
+        let surface = Surface::draw_view(&frame, size, RasterScale::ONE)?;
+        let stride = size.width as usize * 4;
+        let band = height / 4 * stride..(height * 3 / 4) * stride;
+        let first_ink = &surface.rgba[band.clone()];
+        let second_ink = &surface.rgba[band.start + height * stride..band.end + height * stride];
+        assert!(first_ink.as_chunks::<4>().0.contains(&[0, 0, 0, 255]));
+        assert!(first_ink == second_ink);
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_paint_and_input_share_the_published_origin() -> Result<()> {
     let size = DeviceSize {
         width: 100,

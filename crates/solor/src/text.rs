@@ -71,13 +71,9 @@ impl TextStyle {
     }
 
     pub(crate) fn validate(self) -> Result<()> {
-        if !self.size.is_extent() || !self.line_height.is_extent() {
-            return Err(LayoutError::InvalidSize);
-        }
-        if self.size.get() == 0.0
-            || self.size.get() > 128.0
-            || self.line_height < self.size
-            || self.line_height.get() > 256.0
+        if [self.size, self.line_height]
+            .iter()
+            .any(|value| !value.is_extent() || value.get() == 0.0)
         {
             return Err(LayoutError::InvalidSize);
         }
@@ -152,7 +148,7 @@ pub struct Paragraph {
     pub lines: Vec<Line>,
     /// Logical-pixel extent of the shaped content.
     pub content: Size,
-    /// First line's baseline in logical pixels.
+    /// First line's baseline for layout, constrained to the paragraph box.
     pub baseline: Option<Pixels>,
     /// Coverage source for text measured by the host.
     pub platform_raster: Option<PlatformTextRaster>,
@@ -729,9 +725,7 @@ impl Engine {
                     )
                 };
             content.width = content.width.max(extent(line_width)?);
-            content.height = content
-                .height
-                .max(extent((run.line_top + run.line_height).max(run.line_y))?);
+            content.height = content.height.max(extent(run.line_top + run.line_height)?);
             while source_line < run.line_i {
                 let previous = &buffer.lines[source_line];
                 source_start += previous.text().len() + previous.ending().as_str().len();
@@ -747,7 +741,10 @@ impl Engine {
                 glyphs,
             });
         }
-        let baseline = lines.first().map(|l| extent(l.baseline)).transpose()?;
+        let baseline = lines
+            .first()
+            .map(|l| extent(l.baseline.clamp(0.0, content.height.get())))
+            .transpose()?;
         Ok(Cached {
             width,
             width_independent,
@@ -1093,7 +1090,7 @@ impl Text {
         }
         let baseline = lines
             .first()
-            .map(|line| extent(line.baseline))
+            .map(|line| extent(line.baseline.clamp(0.0, content.height.get())))
             .transpose()?;
         Ok(Cached {
             width,
