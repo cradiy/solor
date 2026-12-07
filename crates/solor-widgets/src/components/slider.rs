@@ -9,13 +9,13 @@ use solor::{
     pointer::PointerId,
     px, rgb,
     semantics::{Orientation, Role},
-    style::{Corners, Cursor, Property},
+    style::{BoxShadow, Corners, Cursor, Property},
 };
 
 use super::shared::{
     PatchValidationCache, ValueTransition, build_resolve_context, build_state_selector,
     circle_points, read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-    resolved_opacity, resolved_px, validate_component_style,
+    resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
     style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
@@ -172,6 +172,7 @@ struct SliderVisual {
     thumb_bg: Fill,
     thumb_border_width: f32,
     thumb_border_color: Rgba,
+    thumb_shadows: Rc<[BoxShadow]>,
     focus_ring_color: Option<Rgba>,
     cursor: Cursor,
     touch_min_target: Pixels,
@@ -195,6 +196,7 @@ impl SliderVisual {
             thumb_bg: Fill::Solid(rgb(0xffffff)),
             thumb_border_width: 2.0,
             thumb_border_color: err,
+            thumb_shadows: Rc::from([]),
             focus_ring_color: None,
             cursor: Cursor::Default,
             touch_min_target: px(44.0),
@@ -362,6 +364,7 @@ fn compute_slider_visual(
             ),
             thumb_border_width: resolved_px(&thumb.border_width, 2.0).get().max(0.0),
             thumb_border_color: resolved_color(&thumb.border_color, transparent),
+            thumb_shadows: resolved_shadows(&thumb.shadows),
             focus_ring_color: ring,
             cursor: if disabled {
                 Cursor::NotAllowed
@@ -862,24 +865,31 @@ impl Render for Slider {
                 let thumb_cx = pad_x + track_w * frac;
                 let thumb_x = thumb_cx - thumb_w * 0.5;
                 let thumb_y = center_y - thumb_h * 0.5;
+                let thumb_origin = Origin {
+                    x: px(thumb_x),
+                    y: px(thumb_y),
+                };
+                let thumb_size = Size {
+                    width: px(thumb_w),
+                    height: px(thumb_h),
+                };
+                let thumb_radii = Corners::all(px(v.thumb_radius));
 
                 if let Some(ring_color) = v.focus_ring_color {
                     let ring = circle_points(thumb_cx, center_y, thumb_w * 0.5 + 3.0, 24);
                     paint_cx.stroke_polygon(ring, px(2.0), ring_color)?;
                 }
 
+                for shadow in v.thumb_shadows.iter().filter(|s| !s.inset) {
+                    paint_cx.paint_shadow(thumb_origin, thumb_size, thumb_radii, *shadow)?;
+                }
+
                 let border_w = v.thumb_border_width.min(thumb_w * 0.45);
                 if border_w > 0.0 {
                     paint_cx.fill_rounded_rect(
-                        Origin {
-                            x: px(thumb_x),
-                            y: px(thumb_y),
-                        },
-                        Size {
-                            width: px(thumb_w),
-                            height: px(thumb_h),
-                        },
-                        Corners::all(px(v.thumb_radius)),
+                        thumb_origin,
+                        thumb_size,
+                        thumb_radii,
                         Fill::Solid(v.thumb_border_color),
                     )?;
                     let inner_w = (thumb_w - 2.0 * border_w).max(0.0);
@@ -900,17 +910,15 @@ impl Render for Slider {
                     }
                 } else {
                     paint_cx.fill_rounded_rect(
-                        Origin {
-                            x: px(thumb_x),
-                            y: px(thumb_y),
-                        },
-                        Size {
-                            width: px(thumb_w),
-                            height: px(thumb_h),
-                        },
-                        Corners::all(px(v.thumb_radius)),
+                        thumb_origin,
+                        thumb_size,
+                        thumb_radii,
                         v.thumb_bg,
                     )?;
+                }
+
+                for shadow in v.thumb_shadows.iter().filter(|s| s.inset) {
+                    paint_cx.paint_shadow(thumb_origin, thumb_size, thumb_radii, *shadow)?;
                 }
 
                 Ok(())

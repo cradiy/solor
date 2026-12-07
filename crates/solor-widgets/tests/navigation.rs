@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use solor::{
-    NodeId, SharedString, Styled, Ui, ViewId, component, div,
+    Draw, NodeId, SharedString, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers},
     layout::Size,
     platform::SurfaceRect,
@@ -15,6 +15,7 @@ use solor::{
     },
     px,
     semantics::{Checked, Role, SemanticAction},
+    style::BoxShadow,
     text::TextInputState,
 };
 use solor_widgets::{
@@ -399,6 +400,86 @@ fn navigation_recipes_validate_parts_sizes_and_modes() -> Result<()> {
     let tab_sm = view_rect(&ui, view, tab_nodes[0])?;
     let tab_lg = view_rect(&ui, view, tab_nodes[1])?;
     assert!(tab_lg.size.height > tab_sm.size.height);
+
+    Ok(())
+}
+
+fn paint_subtree(ui: &Ui, view: ViewId, root: NodeId, draws: &mut Vec<Draw>) -> Result<()> {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        ui.paint(view, node, draws)?;
+        let children: Vec<NodeId> = ui.children(view, node)?.collect();
+        stack.extend(children.into_iter().rev());
+    }
+    Ok(())
+}
+
+fn collect_shadows(draws: &[Draw], out: &mut Vec<BoxShadow<solor::Pixels>>) {
+    for draw in draws {
+        match draw {
+            Draw::Shadow { shadow, .. } => out.push(*shadow),
+            Draw::Group { draws, .. } => collect_shadows(draws, out),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn segmented_indicator_paints_theme_aware_shadows_and_clears_when_disabled() -> Result<()> {
+    let mut ui = Ui::new();
+    let disabled = ui.context().signal(false);
+    let runtime_sig = ui.context().signal(None::<ThemeRuntime>);
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let _ = cx.set(runtime_sig, Some(runtime));
+
+        provide_theme(
+            runtime,
+            div().w(px(360.0)).h(px(100.0)).p(px(12.0)).child(
+                Segmented::new([Segment::new("a", "One"), Segment::new("b", "Two")], "a")
+                    .disabled(disabled)
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 360.0, 100.0)?;
+    let group = find_nodes_by_role(&ui, view, Role::Group)?[0];
+
+    let mut light_draws = Vec::new();
+    paint_subtree(&ui, view, group, &mut light_draws)?;
+    let mut light_shadows = Vec::new();
+    collect_shadows(&light_draws, &mut light_shadows);
+    assert!(
+        !light_shadows.is_empty(),
+        "enabled segmented indicator should paint shadows in light mode"
+    );
+
+    let runtime = ui.context().read(runtime_sig)?.expect("runtime");
+    {
+        let mut cx = ui.context();
+        runtime.set_mode(&mut cx, "dark")?;
+    }
+    accept(&mut ui, view, 360.0, 100.0)?;
+    let mut dark_draws = Vec::new();
+    paint_subtree(&ui, view, group, &mut dark_draws)?;
+    let mut dark_shadows = Vec::new();
+    collect_shadows(&dark_draws, &mut dark_shadows);
+    assert_eq!(dark_shadows.len(), light_shadows.len());
+    assert!(dark_shadows[0].color.alpha > light_shadows[0].color.alpha);
+
+    ui.context().set(disabled, true)?;
+    accept(&mut ui, view, 360.0, 100.0)?;
+    let mut disabled_draws = Vec::new();
+    paint_subtree(&ui, view, group, &mut disabled_draws)?;
+    let mut disabled_shadows = Vec::new();
+    collect_shadows(&disabled_draws, &mut disabled_shadows);
+    assert!(
+        disabled_shadows.is_empty(),
+        "disabled segmented indicator should not paint shadows"
+    );
 
     Ok(())
 }

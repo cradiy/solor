@@ -1,18 +1,12 @@
 //! Layered style patches, state rules, typed sub-parts, and recipe cascade resolution.
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    rc::Rc,
-};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use solor::{
-    Pixels, Rgba,
-    style::{BorderStyle, BoxShadow},
-};
+use solor::{Pixels, Rgba, style::BorderStyle};
 
 use crate::{
     style::{
-        BorderMotion, ComputedStyle, Declarations, Material, MaterialMode, ShadowOverride, State,
-        StateSelector, StyleGradient, StyleProperty, StyleValue,
+        BorderMotion, ComputedStyle, Declarations, IntoStyleShadows, Material, MaterialMode,
+        ShadowOverride, State, StateSelector, StyleGradient, StyleProperty, StyleValue,
     },
     theme::{ResolveContext, StyleError},
 };
@@ -203,9 +197,9 @@ pub trait WidgetStyled: Sized {
         self
     }
 
-    /// Sets outer or inset box shadows for this layer.
-    fn shadow(mut self, shadows: impl Into<Rc<[BoxShadow]>>) -> Self {
-        self.style_mut().properties.shadows = ShadowOverride::Set(shadows.into());
+    /// Sets concrete or theme-aware symbolic box shadows for this layer.
+    fn shadow(mut self, shadows: impl IntoStyleShadows) -> Self {
+        self.style_mut().properties.shadows = shadows.into_shadow_override();
         self
     }
 

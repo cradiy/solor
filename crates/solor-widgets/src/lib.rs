@@ -26,8 +26,9 @@ pub use components::{
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
 pub use style::{
-    BorderMotion, ComponentStyles, Material, MaterialMode, Part, Recipe, State, StateSelector,
-    StyleGradient, StylePatch, StyleValue, Token, WidgetStyled, default_styles,
+    BorderMotion, ComponentStyles, IntoStyleShadows, Material, MaterialMode, Part, Recipe, State,
+    StateSelector, StyleGradient, StylePatch, StyleShadow, StyleValue, Token, WidgetStyled,
+    default_styles,
 };
 pub use theme::{
     ControlSize, ModeValues, ResolveContext, StyleError, StyleSet, Theme, ThemeConfig,
@@ -60,8 +61,8 @@ pub mod prelude {
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,
     };
     pub use crate::style::{
-        BorderMotion, Material, MaterialMode, Part, State, StyleGradient, StylePatch, StyleValue,
-        Token, WidgetStyled, default_styles,
+        BorderMotion, IntoStyleShadows, Material, MaterialMode, Part, State, StyleGradient,
+        StylePatch, StyleShadow, StyleValue, Token, WidgetStyled, default_styles,
     };
     pub use crate::theme::{
         ControlSize, ModeValues, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime,

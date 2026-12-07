@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use solor::{
-    NodeId, Styled, Ui, ViewId, component, div,
+    Draw, NodeId, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers},
     layout::Size,
     platform::SurfaceRect,
@@ -15,6 +15,7 @@ use solor::{
     },
     px,
     semantics::{Role, SemanticAction},
+    style::BoxShadow,
 };
 use solor_widgets::{
     ControlSize, Progress, ProgressPart, ProgressShape, ResolveContext, Slider, SliderPart,
@@ -394,5 +395,75 @@ fn range_recipes_validate_parts_variants_and_sizes() -> Result<()> {
     assert!(r_lg.size.height > r_sm.size.height);
 
     let _ = ThemeScope::new();
+    Ok(())
+}
+
+fn collect_shadows(draws: &[Draw], out: &mut Vec<BoxShadow<solor::Pixels>>) {
+    for draw in draws {
+        match draw {
+            Draw::Shadow { shadow, .. } => out.push(*shadow),
+            Draw::Group { draws, .. } => collect_shadows(draws, out),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn slider_thumb_paints_theme_aware_shadows_and_clears_when_disabled() -> Result<()> {
+    let mut ui = Ui::new();
+    let disabled = ui.context().signal(false);
+    let runtime_sig = ui.context().signal(None::<ThemeRuntime>);
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let _ = cx.set(runtime_sig, Some(runtime));
+
+        provide_theme(
+            runtime,
+            div().w(px(340.0)).h(px(100.0)).p(px(12.0)).child(
+                Slider::new(50.0)
+                    .disabled(disabled)
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 340.0, 100.0)?;
+    let slider = find_nodes_by_role(&ui, view, Role::Slider)?[0];
+
+    let mut light_draws = Vec::new();
+    paint_subtree(&ui, view, slider, &mut light_draws)?;
+    let mut light_shadows = Vec::new();
+    collect_shadows(&light_draws, &mut light_shadows);
+    assert!(
+        !light_shadows.is_empty(),
+        "enabled slider thumb should paint shadows in light mode"
+    );
+
+    let runtime = ui.context().read(runtime_sig)?.expect("runtime");
+    {
+        let mut cx = ui.context();
+        runtime.set_mode(&mut cx, "dark")?;
+    }
+    accept(&mut ui, view, 340.0, 100.0)?;
+    let mut dark_draws = Vec::new();
+    paint_subtree(&ui, view, slider, &mut dark_draws)?;
+    let mut dark_shadows = Vec::new();
+    collect_shadows(&dark_draws, &mut dark_shadows);
+    assert_eq!(dark_shadows.len(), light_shadows.len());
+    assert!(dark_shadows[0].color.alpha > light_shadows[0].color.alpha);
+
+    ui.context().set(disabled, true)?;
+    accept(&mut ui, view, 340.0, 100.0)?;
+    let mut disabled_draws = Vec::new();
+    paint_subtree(&ui, view, slider, &mut disabled_draws)?;
+    let mut disabled_shadows = Vec::new();
+    collect_shadows(&disabled_draws, &mut disabled_shadows);
+    assert!(
+        disabled_shadows.is_empty(),
+        "disabled slider thumb should not paint shadows"
+    );
+
     Ok(())
 }

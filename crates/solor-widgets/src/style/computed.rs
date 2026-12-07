@@ -7,7 +7,9 @@ use solor::{
 };
 
 use crate::{
-    style::{BorderMotion, Material, ResolvedGradient, StyleGradient, StyleType, StyleValue},
+    style::{
+        BorderMotion, Material, ResolvedGradient, StyleGradient, StyleShadow, StyleType, StyleValue,
+    },
     theme::{ResolveContext, StyleError},
 };
 
@@ -40,6 +42,8 @@ pub enum ShadowOverride {
     Clear,
     /// Replace lower-layer shadows with the provided slice.
     Set(Rc<[BoxShadow]>),
+    /// Replace lower-layer shadows with theme-aware symbolic shadows.
+    SetSymbolic(Rc<[StyleShadow]>),
 }
 
 /// Resolved property output after applying style layers in context.
@@ -167,6 +171,13 @@ macro_rules! declarations {
                     ShadowOverride::Unset => {}
                     ShadowOverride::Clear => target.shadows = Resolved::Clear,
                     ShadowOverride::Set(shadows) => target.shadows = Resolved::Value(shadows.clone()),
+                    ShadowOverride::SetSymbolic(shadows) => {
+                        let mut resolved = Vec::with_capacity(shadows.len());
+                        for shadow in shadows.iter() {
+                            resolved.push(shadow.resolve(context)?);
+                        }
+                        target.shadows = Resolved::Value(Rc::from(resolved));
+                    }
                 }
                 Ok(())
             }

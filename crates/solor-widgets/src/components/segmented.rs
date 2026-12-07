@@ -9,7 +9,7 @@ use solor::{
     layout::{Origin, Size},
     percent, px, rgb,
     semantics::{Checked, Orientation, Role},
-    style::{Background, BorderStyle, Corners, Cursor, Property},
+    style::{Background, BorderStyle, BoxShadow, Corners, Cursor, Property},
     text,
 };
 
@@ -17,7 +17,7 @@ use super::shared::{
     IntoSelectionValue, PatchValidationCache, SelectionValue, ValueTransition,
     build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
     resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-    validate_component_style,
+    resolved_shadows, validate_component_style,
 };
 use crate::{
     icon::{IconContext, IconSource},
@@ -124,6 +124,7 @@ struct SegmentedRootVisual {
     opacity: f32,
     indicator_bg: Fill,
     indicator_radius: f32,
+    indicator_shadows: Rc<[BoxShadow]>,
     animations_enabled: bool,
 }
 
@@ -143,6 +144,7 @@ impl SegmentedRootVisual {
             opacity: 1.0,
             indicator_bg: Fill::Solid(rgb(0xffffff)),
             indicator_radius: 999.0,
+            indicator_shadows: Rc::from([]),
             animations_enabled: false,
         }
     }
@@ -309,6 +311,7 @@ fn compute_segmented_root(
                 Rgba::new(255, 255, 255, 255),
             ),
             indicator_radius: resolved_px(&indicator.radius, 999.0).get().max(0.0),
+            indicator_shadows: resolved_shadows(&indicator.shadows),
             animations_enabled: !state.reduced_motion
                 && !cfg.transition_duration.is_zero()
                 && !group_disabled,
@@ -762,18 +765,23 @@ impl Render for Segmented {
                     target_idx as f32
                 };
                 let slot_w = w / (count as f32);
-                paint_cx.fill_rounded_rect(
-                    Origin {
-                        x: px(slot_w * pos),
-                        y: px(0.0),
-                    },
-                    Size {
-                        width: px(slot_w),
-                        height: px(h),
-                    },
-                    Corners::all(px(rv.indicator_radius.min(h * 0.5))),
-                    rv.indicator_bg,
-                )
+                let ind_origin = Origin {
+                    x: px(slot_w * pos),
+                    y: px(0.0),
+                };
+                let ind_size = Size {
+                    width: px(slot_w),
+                    height: px(h),
+                };
+                let ind_radii = Corners::all(px(rv.indicator_radius.min(h * 0.5)));
+                for shadow in rv.indicator_shadows.iter().filter(|s| !s.inset) {
+                    paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
+                }
+                paint_cx.fill_rounded_rect(ind_origin, ind_size, ind_radii, rv.indicator_bg)?;
+                for shadow in rv.indicator_shadows.iter().filter(|s| s.inset) {
+                    paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
+                }
+                Ok(())
             });
 
         if let Some(a11y_label) = self.accessible_label {

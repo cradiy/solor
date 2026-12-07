@@ -4,11 +4,55 @@ use std::{
     rc::Rc,
 };
 
-use solor::{Rgba, px, style::BoxShadow};
+use solor::{Rgba, px};
 
 use crate::style::{
-    ComponentStyles, PartName, Recipe, State, StylePatch, StyleValue, Token, WidgetStyled,
+    ComponentStyles, PartName, Recipe, State, StylePatch, StyleShadow, StyleValue, Token,
+    WidgetStyled,
 };
+
+fn shadow_token() -> Token<Rgba> {
+    Token::new("shadow")
+}
+
+fn shadow_control() -> Rc<[StyleShadow]> {
+    Rc::from([StyleShadow::new(px(0.0), px(1.0), shadow_token().opacity(0.55)).blur(px(2.0))])
+}
+
+fn shadow_handle() -> Rc<[StyleShadow]> {
+    Rc::from([
+        StyleShadow::new(px(0.0), px(1.0), shadow_token().opacity(0.85)).blur(px(3.0)),
+        StyleShadow::new(px(0.0), px(0.5), shadow_token().opacity(0.45)).blur(px(1.0)),
+    ])
+}
+
+fn shadow_tooltip() -> Rc<[StyleShadow]> {
+    Rc::from([
+        StyleShadow::new(px(0.0), px(4.0), shadow_token().opacity(0.70)).blur(px(12.0)),
+        StyleShadow::new(px(0.0), px(1.0), shadow_token().opacity(0.40)).blur(px(3.0)),
+    ])
+}
+
+fn shadow_popover() -> Rc<[StyleShadow]> {
+    Rc::from([
+        StyleShadow::new(px(0.0), px(8.0), shadow_token().opacity(0.95)).blur(px(22.0)),
+        StyleShadow::new(px(0.0), px(2.0), shadow_token().opacity(0.50)).blur(px(6.0)),
+    ])
+}
+
+fn shadow_drawer() -> Rc<[StyleShadow]> {
+    Rc::from([
+        StyleShadow::new(px(0.0), px(6.0), shadow_token().opacity(1.0)).blur(px(18.0)),
+        StyleShadow::new(px(0.0), px(2.0), shadow_token().opacity(0.45)).blur(px(6.0)),
+    ])
+}
+
+fn shadow_modal() -> Rc<[StyleShadow]> {
+    Rc::from([
+        StyleShadow::new(px(0.0), px(16.0), shadow_token().opacity(1.0)).blur(px(36.0)),
+        StyleShadow::new(px(0.0), px(4.0), shadow_token().opacity(0.60)).blur(px(12.0)),
+    ])
+}
 
 /// Builds the default [`ComponentStyles`] registry containing neutral recipes for
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
@@ -29,9 +73,6 @@ pub fn default_styles() -> ComponentStyles {
     let length = |name| Token::<solor::Pixels>::new(name);
     let transparent = Rgba::new(0, 0, 0, 0);
 
-    let resting_shadow: Rc<[BoxShadow]> =
-        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 20)).blur(px(2.0))]);
-
     let base = StylePatch::default()
         .h(length("control_height"))
         .text_size(length("font_body"))
@@ -44,7 +85,7 @@ pub fn default_styles() -> ComponentStyles {
         .border_color(color("edge"))
         .text_color(color("foreground"))
         .bg(color("surface"))
-        .shadow(resting_shadow)
+        .shadow(shadow_control())
         .hover(|s| s.bg(color("fill_hover")).border_color(color("edge_strong")))
         .pressed(|s| {
             s.bg(color("fill_pressed"))
@@ -57,7 +98,7 @@ pub fn default_styles() -> ComponentStyles {
                 .text_color(color("on_selection"))
         })
         .focus_visible(|s| s.focus_ring_color(color("focus")))
-        .disabled_style(|s| s.opacity(0.45));
+        .disabled_style(|s| s.opacity(0.45).clear_shadow());
 
     let mut variants = BTreeMap::from([
         ("secondary".into(), StylePatch::default()),
@@ -362,8 +403,6 @@ fn switch_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
     let transparent = Rgba::new(0, 0, 0, 0);
-    let thumb_shadow: Rc<[BoxShadow]> =
-        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 46)).blur(px(3.0))]);
 
     let base = StylePatch::default()
         .w(px(44.0))
@@ -393,9 +432,9 @@ fn switch_recipe() -> Recipe {
                 .text_color(color("foreground_secondary"))
                 .text_size(px(11.0))
                 .font_weight(600)
-                .shadow(thumb_shadow)
+                .shadow(shadow_handle())
                 .selected_style(|st| st.text_color(color("primary")))
-                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).clear_shadow())
         })
         .part(PartName("label".into()), |s| {
             s.text_color(color("foreground"))
@@ -481,8 +520,6 @@ fn radio_recipe() -> Recipe {
 
 fn slider_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
-    let thumb_shadow: Rc<[BoxShadow]> =
-        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 42)).blur(px(3.0))]);
 
     let base = StylePatch::default()
         .w(px(280.0))
@@ -507,13 +544,14 @@ fn slider_recipe() -> Recipe {
                 .border(px(2.0))
                 .border_solid()
                 .border_color(color("primary"))
-                .shadow(thumb_shadow)
+                .shadow(shadow_handle())
                 .hover(|h| h.border_color(color("primary_hover")))
                 .pressed(|p| p.border_color(color("primary_pressed")))
                 .focus_visible(|f| f.focus_ring_color(color("focus")))
                 .disabled_style(|d| {
                     d.bg(color("surface_disabled"))
                         .border_color(color("fill_disabled"))
+                        .clear_shadow()
                 })
         });
 
@@ -571,8 +609,6 @@ fn progress_recipe() -> Recipe {
 fn segmented_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
-    let indicator_shadow: Rc<[BoxShadow]> =
-        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 28)).blur(px(3.0))]);
 
     let base = StylePatch::default()
         .w(px(300.0))
@@ -596,8 +632,8 @@ fn segmented_recipe() -> Recipe {
         .part(PartName("indicator".into()), |s| {
             s.rounded(px(999.0))
                 .bg(color("surface_raised"))
-                .shadow(indicator_shadow)
-                .disabled_style(|d| d.bg(color("surface_disabled")))
+                .shadow(shadow_handle())
+                .disabled_style(|d| d.bg(color("surface_disabled")).clear_shadow())
         })
         .part(PartName("icon".into()), |s| {
             s.w(px(15.0))
@@ -684,10 +720,6 @@ fn select_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
     let transparent = Rgba::new(0, 0, 0, 0);
-    let popup_shadow: Rc<[BoxShadow]> = Rc::from([
-        BoxShadow::new(px(0.0), px(8.0), Rgba::new(15, 23, 42, 36)).blur(px(20.0)),
-        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 18)).blur(px(6.0)),
-    ]);
 
     let base = StylePatch::default()
         .w(px(240.0))
@@ -742,7 +774,7 @@ fn select_recipe() -> Recipe {
                 .border(px(1.0))
                 .border_solid()
                 .border_color(color("edge_subtle"))
-                .shadow(popup_shadow)
+                .shadow(shadow_popover())
         })
         .part(PartName("option".into()), |s| {
             s.min_h(px(32.0))
@@ -839,10 +871,6 @@ fn select_recipe() -> Recipe {
 fn menu_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
-    let popup_shadow: Rc<[BoxShadow]> = Rc::from([
-        BoxShadow::new(px(0.0), px(8.0), Rgba::new(15, 23, 42, 36)).blur(px(20.0)),
-        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 18)).blur(px(6.0)),
-    ]);
 
     let base = StylePatch::default()
         .min_w(px(184.0))
@@ -853,7 +881,7 @@ fn menu_recipe() -> Recipe {
         .border(px(1.0))
         .border_solid()
         .border_color(color("edge_subtle"))
-        .shadow(popup_shadow.clone())
+        .shadow(shadow_popover())
         .focus_visible(|s| s.focus_ring_color(color("focus")))
         .part(PartName("popup".into()), |s| {
             s.min_w(px(184.0))
@@ -864,7 +892,7 @@ fn menu_recipe() -> Recipe {
                 .border(px(1.0))
                 .border_solid()
                 .border_color(color("edge_subtle"))
-                .shadow(popup_shadow.clone())
+                .shadow(shadow_popover())
                 .focus_visible(|f| f.focus_ring_color(color("focus")))
         })
         .part(PartName("item".into()), |s| {
@@ -975,10 +1003,6 @@ fn menu_recipe() -> Recipe {
 fn dialog_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
-    let dialog_shadow: Rc<[BoxShadow]> = Rc::from([
-        BoxShadow::new(px(0.0), px(16.0), Rgba::new(15, 23, 42, 48)).blur(px(36.0)),
-        BoxShadow::new(px(0.0), px(4.0), Rgba::new(15, 23, 42, 22)).blur(px(12.0)),
-    ]);
 
     let base = StylePatch::default()
         .w(px(460.0))
@@ -990,11 +1014,9 @@ fn dialog_recipe() -> Recipe {
         .border(px(1.0))
         .border_solid()
         .border_color(color("edge_subtle"))
-        .shadow(dialog_shadow.clone())
+        .shadow(shadow_modal())
         .focus_visible(|s| s.focus_ring_color(color("focus")))
-        .part(PartName("backdrop".into()), |s| {
-            s.bg(Rgba::new(15, 23, 42, 115))
-        })
+        .part(PartName("backdrop".into()), |s| s.bg(color("scrim")))
         .part(PartName("surface".into()), |s| {
             s.w(px(460.0))
                 .min_w(px(300.0))
@@ -1005,7 +1027,7 @@ fn dialog_recipe() -> Recipe {
                 .border(px(1.0))
                 .border_solid()
                 .border_color(color("edge_subtle"))
-                .shadow(dialog_shadow.clone())
+                .shadow(shadow_modal())
                 .focus_visible(|f| f.focus_ring_color(color("focus")))
         })
         .part(PartName("header".into()), |s| s.gap(px(4.0)))
@@ -1068,10 +1090,6 @@ fn dialog_recipe() -> Recipe {
 fn popover_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
-    let popup_shadow: Rc<[BoxShadow]> = Rc::from([
-        BoxShadow::new(px(0.0), px(10.0), Rgba::new(15, 23, 42, 36)).blur(px(24.0)),
-        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 18)).blur(px(6.0)),
-    ]);
 
     let base = StylePatch::default()
         .min_w(px(240.0))
@@ -1082,7 +1100,7 @@ fn popover_recipe() -> Recipe {
         .border(px(1.0))
         .border_solid()
         .border_color(color("edge_subtle"))
-        .shadow(popup_shadow.clone())
+        .shadow(shadow_popover())
         .focus_visible(|s| s.focus_ring_color(color("focus")))
         .part(PartName("popup".into()), |s| {
             s.min_w(px(240.0))
@@ -1093,7 +1111,7 @@ fn popover_recipe() -> Recipe {
                 .border(px(1.0))
                 .border_solid()
                 .border_color(color("edge_subtle"))
-                .shadow(popup_shadow.clone())
+                .shadow(shadow_popover())
                 .focus_visible(|f| f.focus_ring_color(color("focus")))
         })
         .part(PartName("header".into()), |s| s.gap(px(2.0)))
@@ -1306,10 +1324,6 @@ fn title_bar_recipe() -> Recipe {
 fn tab_strip_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let transparent = Rgba::new(0, 0, 0, 0);
-    let preview_shadow: Rc<[BoxShadow]> = Rc::from([
-        BoxShadow::new(px(0.0), px(10.0), Rgba::new(15, 23, 42, 48)).blur(px(22.0)),
-        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 24)).blur(px(6.0)),
-    ]);
 
     let base = StylePatch::default()
         .h(px(38.0))
@@ -1359,7 +1373,7 @@ fn tab_strip_recipe() -> Recipe {
                 .border_color(color("primary"))
                 .rounded(px(8.0))
         })
-        .part(PartName("preview_card".into()), move |s| {
+        .part(PartName("preview_card".into()), |s| {
             s.w(px(256.0))
                 .p(px(12.0))
                 .gap(px(4.0))
@@ -1367,9 +1381,9 @@ fn tab_strip_recipe() -> Recipe {
                 .bg(color("surface_raised"))
                 .border(px(1.0))
                 .border_solid()
-                .border_color(color("edge_strong"))
+                .border_color(color("edge_subtle"))
                 .text_color(color("foreground"))
-                .shadow(preview_shadow)
+                .shadow(shadow_popover())
         });
 
     let pill_variant = StylePatch::default()
@@ -1482,8 +1496,6 @@ fn disclosure_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
     let transparent = Rgba::new(0, 0, 0, 0);
-    let card_shadow: Rc<[BoxShadow]> =
-        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 20)).blur(px(3.0))]);
 
     let base = StylePatch::default()
         .rounded(length("radius_control"))
@@ -1542,7 +1554,7 @@ fn disclosure_recipe() -> Recipe {
         .bg(color("surface_raised"))
         .border(px(1.0))
         .border_color(color("edge"))
-        .shadow(card_shadow);
+        .shadow(shadow_control());
 
     let variants = BTreeMap::from([
         ("default".into(), StylePatch::default()),
@@ -1568,8 +1580,6 @@ fn accordion_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
     let transparent = Rgba::new(0, 0, 0, 0);
-    let card_shadow: Rc<[BoxShadow]> =
-        Rc::from([BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 20)).blur(px(3.0))]);
 
     let base = StylePatch::default()
         .bg(transparent)
@@ -1634,13 +1644,13 @@ fn accordion_recipe() -> Recipe {
         .bg(transparent)
         .border(px(0.0))
         .gap(px(8.0))
-        .part(PartName("item".into()), move |s| {
+        .part(PartName("item".into()), |s| {
             s.bg(color("surface_raised"))
                 .border(px(1.0))
                 .border_solid()
                 .border_color(color("edge"))
                 .rounded(length("radius_control"))
-                .shadow(card_shadow)
+                .shadow(shadow_control())
         })
         .part(PartName("trigger".into()), |s| {
             s.rounded(length("radius_control"))
@@ -1686,10 +1696,6 @@ fn drawer_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
     let transparent = Rgba::new(0, 0, 0, 0);
-    let drawer_shadow: Rc<[BoxShadow]> =
-        Rc::from([BoxShadow::new(px(0.0), px(6.0), Rgba::new(15, 23, 42, 36)).blur(px(18.0))]);
-    let floating_shadow: Rc<[BoxShadow]> =
-        Rc::from([BoxShadow::new(px(0.0), px(12.0), Rgba::new(15, 23, 42, 44)).blur(px(24.0))]);
 
     let base = StylePatch::default()
         .w(px(420.0))
@@ -1701,10 +1707,10 @@ fn drawer_recipe() -> Recipe {
         .border(px(1.0))
         .border_solid()
         .border_color(color("edge_subtle"))
-        .shadow(drawer_shadow.clone())
+        .shadow(shadow_drawer())
         .focus_visible(|s| s.focus_ring_color(color("focus")))
         .part(PartName("backdrop".into()), |s| {
-            s.bg(Rgba::new(15, 23, 42, 115)).p(px(0.0))
+            s.bg(color("scrim")).p(px(0.0))
         })
         .part(PartName("surface".into()), |s| {
             s.w(px(420.0))
@@ -1716,7 +1722,7 @@ fn drawer_recipe() -> Recipe {
                 .border(px(1.0))
                 .border_solid()
                 .border_color(color("edge_subtle"))
-                .shadow(drawer_shadow.clone())
+                .shadow(shadow_drawer())
                 .focus_visible(|f| f.focus_ring_color(color("focus")))
         })
         .part(PartName("header".into()), |s| s.gap(px(4.0)))
@@ -1754,12 +1760,12 @@ fn drawer_recipe() -> Recipe {
 
     let floating = StylePatch::default()
         .part(PartName("backdrop".into()), |s| s.p(px(12.0)))
-        .part(PartName("surface".into()), move |s| {
+        .part(PartName("surface".into()), |s| {
             s.rounded(px(12.0))
                 .border(px(1.0))
                 .border_solid()
                 .border_color(color("edge"))
-                .shadow(floating_shadow)
+                .shadow(shadow_modal())
         });
 
     let compact = StylePatch::default()
@@ -1842,10 +1848,6 @@ fn badge_recipe() -> Recipe {
 fn toast_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
-    let toast_shadow: Rc<[BoxShadow]> = Rc::from([
-        BoxShadow::new(px(0.0), px(8.0), Rgba::new(15, 23, 42, 32)).blur(px(24.0)),
-        BoxShadow::new(px(0.0), px(2.0), Rgba::new(15, 23, 42, 16)).blur(px(6.0)),
-    ]);
 
     let base = StylePatch::default()
         .w(px(360.0))
@@ -1857,7 +1859,7 @@ fn toast_recipe() -> Recipe {
         .border_color(color("edge_subtle"))
         .text_color(color("foreground"))
         .text_size(length("font_body"))
-        .shadow(toast_shadow)
+        .shadow(shadow_popover())
         .part(PartName("message".into()), |s| {
             s.text_color(color("foreground"))
                 .text_size(length("font_body"))
@@ -1907,10 +1909,6 @@ fn toast_recipe() -> Recipe {
 
 fn tooltip_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
-    let tooltip_shadow: Rc<[BoxShadow]> = Rc::from([
-        BoxShadow::new(px(0.0), px(4.0), Rgba::new(15, 23, 42, 24)).blur(px(12.0)),
-        BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 14)).blur(px(3.0)),
-    ]);
 
     let base = StylePatch::default()
         .px(px(10.0))
@@ -1923,7 +1921,7 @@ fn tooltip_recipe() -> Recipe {
         .border_color(color("edge_subtle"))
         .text_color(color("foreground"))
         .text_size(px(13.0))
-        .shadow(tooltip_shadow)
+        .shadow(shadow_tooltip())
         .part(PartName("shortcut".into()), |s| {
             s.text_color(color("foreground_muted")).text_size(px(12.0))
         });

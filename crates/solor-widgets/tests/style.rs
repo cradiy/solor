@@ -1,11 +1,11 @@
 //! Unit and integration tests for `solor-widgets` theme tokens, style patches, and recipes.
 use std::collections::{BTreeMap, BTreeSet};
 
-use solor::{Pixels, Rgba, px, rgb};
+use solor::{Pixels, Rgba, px, rgb, style::BoxShadow};
 use solor_widgets::{
     Button, ButtonPart, Material, MaterialMode, ModeValues, Part, Recipe, ResolveContext, State,
-    StateSelector, StyleGradient, StylePatch, StyleSet, StyleValue, Theme, ThemeScope, ThemeStore,
-    Token, TokenDefinition, WidgetStyled, default_styles, default_theme,
+    StateSelector, StyleGradient, StylePatch, StyleSet, StyleShadow, StyleValue, Theme, ThemeScope,
+    ThemeStore, Token, TokenDefinition, WidgetStyled, default_styles, default_theme,
     style::{Resolved, resolve_style},
 };
 
@@ -555,4 +555,158 @@ fn resolve_context_deep_inheritance_and_cycle_errors() {
         .resolve(&cyc_ctx)
         .unwrap_err();
     assert!(err.to_string().contains("token reference cycle"), "{err}");
+}
+
+#[test]
+fn symbolic_shadows_adapt_across_modes_validate_errors_and_preserve_literal_compat() {
+    let theme = default_theme();
+    let light_ctx = ResolveContext::new(&theme, "light", "neutral").unwrap();
+    let dark_ctx = ResolveContext::new(&theme, "dark", "neutral").unwrap();
+    let empty_states = StateSelector::default();
+    let disabled_states = State::Disabled.into();
+
+    // 1. Symbolic StyleShadow resolves to distinct light/dark theme colors.
+    let symbolic = StylePatch::default().shadow([StyleShadow::new(
+        px(0.0),
+        px(4.0),
+        Token::<Rgba>::new("shadow"),
+    )
+    .blur(px(12.0))]);
+    symbolic.validate(&light_ctx, &[]).unwrap();
+    let light_resolved = resolve_style(&[&symbolic], &light_ctx, &empty_states, None).unwrap();
+    let dark_resolved = resolve_style(&[&symbolic], &dark_ctx, &empty_states, None).unwrap();
+    let light_shadows = light_resolved.shadows.value().expect("light shadow");
+    let dark_shadows = dark_resolved.shadows.value().expect("dark shadow");
+    assert_eq!(light_shadows.len(), 1);
+    assert!(dark_shadows[0].color.alpha > light_shadows[0].color.alpha);
+
+    // 2. Concrete BoxShadow preserves literal colors unchanged across modes.
+    let literal = StylePatch::default()
+        .shadow([BoxShadow::new(px(0.0), px(2.0), rgb(0x112233)).blur(px(4.0))]);
+    let lit_light = resolve_style(&[&literal], &light_ctx, &empty_states, None).unwrap();
+    let lit_dark = resolve_style(&[&literal], &dark_ctx, &empty_states, None).unwrap();
+    assert_eq!(lit_light.shadows, lit_dark.shadows);
+
+    // 3. Invalid StyleShadow bounds or unknown tokens fail patch validation.
+    let neg_blur = StylePatch::default().shadow([StyleShadow::new(
+        px(0.0),
+        px(2.0),
+        Token::<Rgba>::new("shadow"),
+    )
+    .blur(px(-1.0))]);
+    assert!(neg_blur.validate(&light_ctx, &[]).is_err());
+
+    let nan_offset = StylePatch::default().shadow([StyleShadow::new(
+        px(f32::NAN),
+        px(2.0),
+        Token::<Rgba>::new("shadow"),
+    )]);
+    assert!(nan_offset.validate(&light_ctx, &[]).is_err());
+
+    let missing_token = StylePatch::default().shadow([StyleShadow::new(
+        px(0.0),
+        px(2.0),
+        Token::<Rgba>::new("missing_shadow_token"),
+    )]);
+    assert!(missing_token.validate(&light_ctx, &[]).is_err());
+
+    // 4. Default recipes adapt shadows and scrims across light and dark modes, and clear on disabled.
+    let styles = default_styles();
+    let instance = StylePatch::default();
+    for (component, part) in [
+        ("button", None),
+        ("dialog", Some("surface")),
+        ("drawer", Some("surface")),
+        ("popover", Some("popup")),
+        ("select", Some("popup")),
+        ("menu", Some("popup")),
+        ("toast", None),
+        ("tooltip", None),
+        ("slider", Some("thumb")),
+        ("segmented", Some("indicator")),
+    ] {
+        let recipe = styles.recipes.get(component).expect("component recipe");
+        let l = recipe
+            .resolve(
+                None,
+                MaterialMode::Plain,
+                &[],
+                &instance,
+                &light_ctx,
+                &empty_states,
+                part,
+            )
+            .unwrap();
+        let d = recipe
+            .resolve(
+                None,
+                MaterialMode::Plain,
+                &[],
+                &instance,
+                &dark_ctx,
+                &empty_states,
+                part,
+            )
+            .unwrap();
+        let ls = l.shadows.value().expect("light default shadow");
+        let ds = d.shadows.value().expect("dark default shadow");
+        assert!(!ls.is_empty(), "{component}.{part:?} should have shadows");
+        assert!(
+            ds[0].color.alpha > ls[0].color.alpha,
+            "{component}.{part:?} dark shadow should be stronger than light"
+        );
+    }
+
+    for overlay in ["dialog", "drawer"] {
+        let recipe = styles.recipes.get(overlay).expect("overlay recipe");
+        let l = recipe
+            .resolve(
+                None,
+                MaterialMode::Plain,
+                &[],
+                &instance,
+                &light_ctx,
+                &empty_states,
+                Some("backdrop"),
+            )
+            .unwrap();
+        let d = recipe
+            .resolve(
+                None,
+                MaterialMode::Plain,
+                &[],
+                &instance,
+                &dark_ctx,
+                &empty_states,
+                Some("backdrop"),
+            )
+            .unwrap();
+        let lc = *l.background.value().expect("light scrim");
+        let dc = *d.background.value().expect("dark scrim");
+        assert!(dc.alpha > lc.alpha, "{overlay} dark scrim should be darker");
+    }
+
+    for (component, part) in [
+        ("button", None),
+        ("slider", Some("thumb")),
+        ("segmented", Some("indicator")),
+    ] {
+        let recipe = styles.recipes.get(component).expect("component recipe");
+        let disabled = recipe
+            .resolve(
+                None,
+                MaterialMode::Plain,
+                &[],
+                &instance,
+                &light_ctx,
+                &disabled_states,
+                part,
+            )
+            .unwrap();
+        assert_eq!(
+            disabled.shadows,
+            Resolved::Clear,
+            "{component}.{part:?} should clear shadow when disabled"
+        );
+    }
 }

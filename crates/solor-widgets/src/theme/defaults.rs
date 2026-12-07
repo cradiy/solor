@@ -28,8 +28,8 @@ pub fn default_theme() -> Theme {
         ("foreground_muted", 0x626c7b, 0x99a3b3),
         ("foreground_disabled", 0x929292, 0x777777),
         ("foreground_inverse", 0xf1f2f4, 0x202126),
-        ("edge", 0xd9d9d9, 0x424242),
-        ("edge_subtle", 0xe7e9ee, 0x343840),
+        ("edge", 0xd9d9d9, 0x494f5c),
+        ("edge_subtle", 0xe7e9ee, 0x3d424d),
         ("edge_strong", 0x8893a3, 0x8290a4),
         ("primary", 0x1677ff, 0x1668dc),
         ("primary_hover", 0x4096ff, 0x3c89e8),
@@ -112,7 +112,7 @@ pub fn default_theme() -> Theme {
 
     for (name, light, dark) in [
         ("scrim", 0x10182866, 0x00000099),
-        ("shadow", 0x10182824, 0x00000066),
+        ("shadow", 0x10182824, 0x00000073),
     ] {
         tokens.insert(
             name.into(),
