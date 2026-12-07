@@ -14,7 +14,7 @@ use crate::style::{
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
 /// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
-/// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, and `"toast"`.
+/// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, and `"tooltip"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -189,6 +189,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("drawer", drawer_recipe());
     styles.insert("badge", badge_recipe());
     styles.insert("toast", toast_recipe());
+    styles.insert("tooltip", tooltip_recipe());
     styles
 }
 
@@ -1900,6 +1901,37 @@ fn toast_recipe() -> Recipe {
         ]),
         base,
         variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn tooltip_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let tooltip_shadow: Rc<[BoxShadow]> = Rc::from([
+        BoxShadow::new(px(0.0), px(4.0), Rgba::new(15, 23, 42, 24)).blur(px(12.0)),
+        BoxShadow::new(px(0.0), px(1.0), Rgba::new(15, 23, 42, 14)).blur(px(3.0)),
+    ]);
+
+    let base = StylePatch::default()
+        .px(px(10.0))
+        .py(px(7.0))
+        .gap(px(10.0))
+        .rounded(px(9.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge_subtle"))
+        .text_color(color("foreground"))
+        .text_size(px(13.0))
+        .shadow(tooltip_shadow)
+        .part(PartName("shortcut".into()), |s| {
+            s.text_color(color("foreground_muted")).text_size(px(12.0))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["shortcut".into()]),
+        base,
+        variants: BTreeMap::new(),
         materials: HashMap::new(),
     }
 }

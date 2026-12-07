@@ -1,4 +1,4 @@
-//! Desktop showcase for Feedback & Status widgets (`Badge`, `Badged`, and `Toast`)
+//! Desktop showcase for Feedback & Status widgets (`Badge`, `Badged`, `Toast`, and `Tooltip`)
 //! aligned with `gpui-fusion`.
 //!
 //! Run with:
@@ -14,8 +14,8 @@ use solor::{
 use solor_platform::{WindowOptions, current_platform};
 use solor_widgets::{
     Badge, BadgeCorner, BadgeHandle, Badged, Button, ControlSize, ResolveContext, ThemeRuntime,
-    ThemeStore, TitleBar, Toast, ToastHandle, ToastHost, ToastKind, ToastPlacement, Token,
-    WidgetStyled, default_theme, provide_theme,
+    ThemeStore, TitleBar, Toast, ToastHandle, ToastHost, ToastKind, ToastPlacement, Token, Tooltip,
+    TooltipSide, WidgetStyled, default_theme, provide_theme,
 };
 
 fn token_color(
@@ -37,8 +37,8 @@ fn main() -> Result<()> {
         let options = WindowOptions::new("Solor Feedback & Status Showcase")
             .app_id("solor.widgets.feedback_showcase")
             .without_decorations()
-            .size(px(920.0), px(660.0))
-            .min_size(px(560.0), px(460.0));
+            .size(px(920.0), px(740.0))
+            .min_size(px(560.0), px(520.0));
 
         app.open_window_with(options, Ui::new(), |win_handle| {
             let handle_ui = win_handle;
@@ -318,6 +318,53 @@ fn main() -> Result<()> {
                     );
                 }
 
+                let tooltip_row = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        Tooltip::new(
+                            "Save workspace",
+                            Button::new("Save").size(ControlSize::Sm),
+                        )
+                        .shortcut("Ctrl+S"),
+                    )
+                    .child(
+                        Tooltip::new(
+                            "Appears immediately on hover",
+                            Button::new("Instant").size(ControlSize::Sm),
+                        )
+                        .show_delay(Duration::ZERO),
+                    )
+                    .child(
+                        Tooltip::new("Top placement", Button::new("Top").size(ControlSize::Sm))
+                            .side(TooltipSide::Top),
+                    )
+                    .child(
+                        Tooltip::new(
+                            "Bottom placement",
+                            Button::new("Bottom").size(ControlSize::Sm),
+                        )
+                        .side(TooltipSide::Bottom),
+                    )
+                    .child(
+                        Tooltip::new("Left placement", Button::new("Left").size(ControlSize::Sm))
+                            .side(TooltipSide::Left),
+                    )
+                    .child(
+                        Tooltip::new("Right placement", Button::new("Right").size(ControlSize::Sm))
+                            .side(TooltipSide::Right),
+                    )
+                    .child(
+                        Tooltip::new(
+                            "Suppressed hint",
+                            Button::new("Hint Disabled").size(ControlSize::Sm),
+                        )
+                        .disabled(true),
+                    );
+
                 let content = div()
                     .flex_1()
                     .w_full()
@@ -368,7 +415,19 @@ fn main() -> Result<()> {
                             .text_color(Property::from_signal(muted_col, |&c| c)),
                     )
                     .child(toast_triggers)
-                    .child(placement_row);
+                    .child(placement_row)
+                    .child(
+                        text("Tooltips (Hover & Keyboard Focus)")
+                            .text_size(px(16.0))
+                            .font_weight(600)
+                            .text_color(Property::from_signal(fg_col, |&c| c)),
+                    )
+                    .child(
+                        text("Hover any button or move keyboard focus with Tab; clicking or pressing Escape dismisses until pointer leaves.")
+                            .text_size(px(13.0))
+                            .text_color(Property::from_signal(muted_col, |&c| c)),
+                    )
+                    .child(tooltip_row);
 
                 provide_theme(
                     runtime,

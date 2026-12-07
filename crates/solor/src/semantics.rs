@@ -173,6 +173,8 @@ pub enum Role {
     Status,
     /// High-priority alert message.
     Alert,
+    /// Contextual hover or focus hint popup.
+    Tooltip,
     /// Modal or non-modal dialog container.
     Dialog,
     /// Alert dialog requiring user attention.

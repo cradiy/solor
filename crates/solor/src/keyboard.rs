@@ -325,8 +325,57 @@ impl Instance {
                     log::error!("focus_visible listener failed: {err:#}");
                 }
             }
+
+            let old_chain = self.focus_ancestor_chain(prev_visible);
+            let new_chain = self.focus_ancestor_chain(next_visible);
+            for (id, visible) in old_chain
+                .iter()
+                .copied()
+                .filter(|id| !new_chain.contains(id))
+                .map(|id| (id, false))
+                .chain(
+                    new_chain
+                        .iter()
+                        .copied()
+                        .filter(|id| !old_chain.contains(id))
+                        .map(|id| (id, true)),
+                )
+            {
+                let Some(node) = self.bodies.get_mut(&id) else {
+                    continue;
+                };
+                let Some(callback) = node
+                    .handlers
+                    .as_deref()
+                    .and_then(|handlers| handlers.focus_within_visible.as_ref())
+                else {
+                    continue;
+                };
+                if let Err(err) = callback(
+                    visible,
+                    &mut Context {
+                        state,
+                        engine,
+                        tasks,
+                        owned: Some(&mut node.owned),
+                        focus: Some(self.pointer.callback_focus(current, &mut request)),
+                    },
+                ) {
+                    log::error!("focus_within_visible listener failed: {err:#}");
+                }
+            }
         }
         request
+    }
+
+    fn focus_ancestor_chain(&self, start: Option<NodeId>) -> Vec<NodeId> {
+        let mut chain = Vec::new();
+        let mut cur = start;
+        while let Some(id) = cur {
+            chain.push(id);
+            cur = self.scene.parent(id).ok().flatten();
+        }
+        chain
     }
 
     pub(super) fn set_focus(

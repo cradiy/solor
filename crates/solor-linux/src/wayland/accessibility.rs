@@ -713,6 +713,7 @@ fn map_role(role: Role) -> accesskit::Role {
         Role::Toolbar => accesskit::Role::Toolbar,
         Role::Status => accesskit::Role::Status,
         Role::Alert => accesskit::Role::Alert,
+        Role::Tooltip => accesskit::Role::Tooltip,
         Role::Dialog => accesskit::Role::Dialog,
         Role::AlertDialog => accesskit::Role::AlertDialog,
         Role::Menu => accesskit::Role::Menu,

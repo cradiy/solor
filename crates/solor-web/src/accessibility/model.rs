@@ -751,6 +751,7 @@ fn map_aria_role(role: Role, has_window_name: bool) -> &'static str {
         Role::Toolbar => "toolbar",
         Role::Status => "status",
         Role::Alert => "alert",
+        Role::Tooltip => "tooltip",
         Role::Dialog => "dialog",
         Role::AlertDialog => "alertdialog",
         Role::Menu => "menu",

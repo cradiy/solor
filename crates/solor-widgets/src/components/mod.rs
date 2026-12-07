@@ -22,6 +22,7 @@ pub mod tab_strip;
 pub mod tabs;
 pub mod title_bar;
 pub mod toast;
+pub mod tooltip;
 
 pub use accordion::{
     Accordion, AccordionItem, AccordionMode, AccordionPart, ChevronPlacement, Disclosure,
@@ -61,3 +62,4 @@ pub use title_bar::{
     TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
 };
 pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPart, ToastPlacement};
+pub use tooltip::{Tooltip, TooltipHandle, TooltipPart, TooltipSide};
