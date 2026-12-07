@@ -1,6 +1,8 @@
 //! Interactive styled UI components built on Solor primitives.
 
 pub mod accordion;
+pub mod alert;
+pub mod avatar;
 pub mod badge;
 pub mod breadcrumb;
 pub mod button;
@@ -10,6 +12,7 @@ pub mod command_palette;
 pub mod dialog;
 pub mod divider;
 pub mod drawer;
+pub mod empty_state;
 pub mod input;
 pub mod menu;
 pub mod number_input;
@@ -22,6 +25,7 @@ pub mod scroll_area;
 pub mod segmented;
 pub mod select;
 mod shared;
+pub mod skeleton;
 pub mod slider;
 pub mod split_pane;
 pub mod switch;
@@ -38,6 +42,8 @@ pub use accordion::{
     Accordion, AccordionItem, AccordionMode, AccordionPart, ChevronPlacement, Disclosure,
     DisclosurePart,
 };
+pub use alert::{Alert, AlertKind, AlertPart};
+pub use avatar::{Avatar, AvatarGroup, AvatarPart, AvatarShape, AvatarStatus};
 pub use badge::{
     Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, IntoBadgeContent,
     IntoBadgeCount, format_badge_content,
@@ -57,6 +63,7 @@ pub use command_palette::{
 pub use dialog::{AlertDialog, Dialog, DialogPart};
 pub use divider::{Divider, DividerLabelAlign, DividerOrientation, DividerPart};
 pub use drawer::{Drawer, DrawerPart, DrawerSide};
+pub use empty_state::{EmptyState, EmptyStatePart};
 pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
@@ -73,6 +80,7 @@ pub use scroll_area::{
 pub use segmented::{Segment, Segmented, SegmentedPart};
 pub use select::{Select, SelectAction, SelectOption, SelectPart};
 pub use shared::{IntoSelectionValue, SelectionValue, ShortcutHint, key_context};
+pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonPart, SkeletonShape};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use split_pane::{SplitAxis, SplitPane, SplitPanePart, SplitSizing};
 pub use switch::{Switch, SwitchContent, SwitchPart};

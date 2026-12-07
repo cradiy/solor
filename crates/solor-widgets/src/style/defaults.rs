@@ -60,7 +60,8 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
 /// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, `"tooltip"`,
 /// `"command_palette"`, `"combobox"`, `"tree_view"`, `"divider"`, `"tag"`,
-/// `"breadcrumb"`, `"number_input"`, `"table"`, and `"pagination"`.
+/// `"breadcrumb"`, `"number_input"`, `"table"`, `"pagination"`, `"alert"`,
+/// `"empty_state"`, `"skeleton"`, and `"avatar"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -242,6 +243,10 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("number_input", number_input_recipe());
     styles.insert("table", table_recipe());
     styles.insert("pagination", pagination_recipe());
+    styles.insert("alert", alert_recipe());
+    styles.insert("empty_state", empty_state_recipe());
+    styles.insert("skeleton", skeleton_recipe());
+    styles.insert("avatar", avatar_recipe());
     styles
 }
 
@@ -2979,6 +2984,330 @@ fn pagination_recipe() -> Recipe {
             "nav_button".into(),
             "ellipsis".into(),
             "summary".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn alert_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .px(px(14.0))
+        .py(px(12.0))
+        .gap(px(12.0))
+        .rounded(px(10.0))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .bg(color("muted_surface"))
+        .text_color(color("foreground"))
+        .part(PartName("icon".into()), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .text_color(color("foreground_secondary"))
+        })
+        .part(PartName("title".into()), |s| {
+            s.text_size(px(13.5))
+                .font_weight(600)
+                .text_color(color("foreground"))
+        })
+        .part(PartName("description".into()), |s| {
+            s.text_size(px(13.0))
+                .font_weight(400)
+                .text_color(color("foreground_secondary"))
+        })
+        .part(PartName("actions".into()), |s| s.gap(px(8.0)))
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(transparent)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        });
+
+    let variants = BTreeMap::from([
+        ("neutral".into(), StylePatch::default()),
+        (
+            "info".into(),
+            StylePatch::default()
+                .bg(color("info_subtle"))
+                .border_color(color("info_edge"))
+                .part(PartName("icon".into()), |s| {
+                    s.text_color(color("info_foreground"))
+                }),
+        ),
+        (
+            "success".into(),
+            StylePatch::default()
+                .bg(color("success_subtle"))
+                .border_color(color("success_edge"))
+                .part(PartName("icon".into()), |s| {
+                    s.text_color(color("success_foreground"))
+                }),
+        ),
+        (
+            "warning".into(),
+            StylePatch::default()
+                .bg(color("warning_subtle"))
+                .border_color(color("warning_edge"))
+                .part(PartName("icon".into()), |s| {
+                    s.text_color(color("warning_foreground"))
+                }),
+        ),
+        (
+            "error".into(),
+            StylePatch::default()
+                .bg(color("error_subtle"))
+                .border_color(color("error_edge"))
+                .part(PartName("icon".into()), |s| {
+                    s.text_color(color("error_foreground"))
+                }),
+        ),
+        (
+            "solid".into(),
+            StylePatch::default()
+                .bg(color("primary"))
+                .border_color(color("primary"))
+                .text_color(color("on_primary"))
+                .part(PartName("icon".into()), |s| {
+                    s.text_color(color("on_primary"))
+                })
+                .part(PartName("title".into()), |s| {
+                    s.text_color(color("on_primary"))
+                })
+                .part(PartName("description".into()), |s| {
+                    s.text_color(color("on_primary").opacity(0.9))
+                })
+                .part(PartName("close_button".into()), |s| {
+                    s.text_color(color("on_primary").opacity(0.85)).hover(|h| {
+                        h.bg(color("on_primary").opacity(0.16))
+                            .text_color(color("on_primary"))
+                    })
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "icon".into(),
+            "title".into(),
+            "description".into(),
+            "actions".into(),
+            "close_button".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn empty_state_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .px(px(28.0))
+        .py(px(32.0))
+        .gap(px(14.0))
+        .rounded(px(12.0))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(transparent)
+        .bg(transparent)
+        .text_color(color("foreground"))
+        .part(PartName("icon".into()), |s| {
+            s.w(px(48.0))
+                .h(px(48.0))
+                .rounded(px(24.0))
+                .bg(color("muted_surface"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .text_color(color("foreground_secondary"))
+        })
+        .part(PartName("title".into()), |s| {
+            s.text_size(px(15.0))
+                .font_weight(600)
+                .text_color(color("foreground"))
+        })
+        .part(PartName("description".into()), |s| {
+            s.text_size(px(13.0))
+                .font_weight(400)
+                .text_color(color("foreground_secondary"))
+        })
+        .part(PartName("actions".into()), |s| s.gap(px(8.0)));
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "card".into(),
+            StylePatch::default()
+                .bg(color("surface"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge")),
+        ),
+        (
+            "dashed".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border(px(1.0))
+                .border_dashed()
+                .border_color(color("edge_strong")),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "icon".into(),
+            "title".into(),
+            "description".into(),
+            "actions".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn skeleton_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+
+    let base = StylePatch::default()
+        .gap(px(8.0))
+        .rounded(length("radius_control"))
+        .bg(color("fill_hover"))
+        .text_color(color("surface"))
+        .part(PartName("block".into()), |s| {
+            s.rounded(length("radius_control"))
+                .bg(color("fill_hover"))
+                .text_color(color("surface"))
+        })
+        .part(PartName("line".into()), |s| {
+            s.h(px(13.0))
+                .rounded(px(6.0))
+                .bg(color("fill_hover"))
+                .text_color(color("surface"))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "subtle".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .text_color(color("fill_hover"))
+                .part(PartName("block".into()), |s| {
+                    s.bg(color("muted_surface")).text_color(color("fill_hover"))
+                })
+                .part(PartName("line".into()), |s| {
+                    s.bg(color("muted_surface")).text_color(color("fill_hover"))
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from(["block".into(), "line".into()]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn avatar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(34.0))
+        .h(px(34.0))
+        .rounded(px(999.0))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(transparent)
+        .bg(color("fill_hover"))
+        .text_color(color("foreground_secondary"))
+        .part(PartName("fallback".into()), |s| {
+            s.text_size(px(13.0))
+                .font_weight(600)
+                .text_color(color("foreground_secondary"))
+        })
+        .part(PartName("image".into()), |s| s.opacity(1.0))
+        .part(PartName("status".into()), |s| {
+            s.w(px(10.0))
+                .h(px(10.0))
+                .rounded(px(999.0))
+                .border(px(2.0))
+                .border_solid()
+                .border_color(color("surface"))
+                .bg(color("success"))
+        })
+        .part(PartName("overflow".into()), |s| {
+            s.bg(color("muted_surface"))
+                .border(px(2.0))
+                .border_solid()
+                .border_color(color("surface"))
+                .text_size(px(12.0))
+                .font_weight(600)
+                .text_color(color("foreground_secondary"))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "subtle".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+                .part(PartName("fallback".into()), |s| {
+                    s.text_color(color("foreground_secondary"))
+                }),
+        ),
+        (
+            "primary".into(),
+            StylePatch::default()
+                .bg(color("selection"))
+                .border_color(color("selection_edge"))
+                .part(PartName("fallback".into()), |s| {
+                    s.text_color(color("on_selection"))
+                }),
+        ),
+        (
+            "accent".into(),
+            StylePatch::default()
+                .bg(color("accent_subtle"))
+                .border_color(color("accent_edge"))
+                .part(PartName("fallback".into()), |s| {
+                    s.text_color(color("accent_foreground"))
+                }),
+        ),
+        (
+            "bordered".into(),
+            StylePatch::default()
+                .bg(color("surface"))
+                .border(px(1.5))
+                .border_solid()
+                .border_color(color("edge_strong"))
+                .part(PartName("fallback".into()), |s| {
+                    s.text_color(color("foreground"))
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "fallback".into(),
+            "image".into(),
+            "status".into(),
+            "overflow".into(),
         ]),
         base,
         variants,
