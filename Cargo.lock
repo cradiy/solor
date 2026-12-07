@@ -3576,6 +3576,7 @@ dependencies = [
  "log",
  "solor",
  "solor-platform",
+ "solor-render-cpu",
 ]
 
 [[package]]

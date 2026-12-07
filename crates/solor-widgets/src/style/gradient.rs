@@ -22,7 +22,7 @@ pub struct StyleGradient {
     pub kind: GradientKind,
     /// Base clockwise angle in degrees (`0.0` points upward, `180.0` downward).
     pub angle: f32,
-    /// Between 2 and 64 ordered color stops.
+    /// At least two color stops in nondecreasing position order.
     pub stops: Vec<GradientStop>,
 }
 
@@ -60,7 +60,6 @@ impl StyleGradient {
     ) -> Result<ResolvedGradient, StyleError> {
         if !self.angle.is_finite()
             || self.stops.len() < 2
-            || self.stops.len() > 64
             || self
                 .stops
                 .iter()
@@ -69,7 +68,7 @@ impl StyleGradient {
         {
             return Err(StyleError::new(
                 "gradient",
-                "expected a finite angle and 2..=64 ordered stops in 0.0..=1.0",
+                "expected a finite angle and at least two ordered stops in 0.0..=1.0",
             ));
         }
         let mut stops = Vec::with_capacity(self.stops.len());

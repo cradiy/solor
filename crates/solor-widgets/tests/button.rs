@@ -408,6 +408,43 @@ fn button_supports_nested_provide_scope_dynamic_style_and_focus_visible_outline(
 }
 
 #[test]
+fn button_paints_dense_gradient_with_a_scoped_end_color() -> Result<()> {
+    use solor::raster::{DeviceSize, RasterScale};
+    use solor_render_cpu::pixels::Surface;
+    use solor_widgets::Token;
+
+    let mut ui = Ui::new();
+    let size = DeviceSize {
+        width: 256,
+        height: 40,
+    };
+    let view = ui.mount(component(|cx| {
+        let stops = (0..=128).map(|i| {
+            let color = if i < 96 {
+                solor::Rgba::new((i * 2) as u8, 0, 0, 255).into()
+            } else {
+                Token::new("accent").into()
+            };
+            (i as f32 / 128.0, color)
+        });
+        provide_theme(
+            ThemeRuntime::default_in(cx),
+            provide_scope(
+                ThemeScope::new().color("accent", rgb(0x2876ba)),
+                Button::new("").bg_gradient(StyleGradient::linear(90.0, stops)),
+            ),
+        )
+    }))?;
+    ui.layout(view, size.at_unit_scale())?;
+    let frame = ui.record_frame(view)?;
+    let surface = Surface::draw_view(&frame, size, RasterScale::ONE)?;
+    let row = &surface.rgba.as_chunks::<4>().0[20 * 256..21 * 256];
+    assert!(row[64][0].abs_diff(64) <= 1);
+    assert_eq!(row[224], [0x28, 0x76, 0xba, 255]);
+    Ok(())
+}
+
+#[test]
 fn buttons_in_horizontal_row_do_not_shrink_or_wrap_labels() -> Result<()> {
     let mut ui = Ui::new();
     let view = ui.mount(component(|_| {

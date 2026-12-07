@@ -12,6 +12,7 @@ solor = { workspace = true }
 
 [dev-dependencies]
 solor-platform = { workspace = true }
+solor-render-cpu.workspace = true
 
 [lints]
 workspace = true
