@@ -74,5 +74,7 @@ pub use title_bar::{
 pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPart, ToastPlacement};
 pub use tooltip::{Tooltip, TooltipHandle, TooltipPart, TooltipSide};
 pub use tree_view::{
-    IntoTreeNodes, TreeNode, TreeNodes, TreeSelectionMode, TreeView, TreeViewAction, TreeViewPart,
+    IntoTreeNodes, TreeCheckMode, TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode,
+    TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeView, TreeViewAction,
+    TreeViewPart, apply_tree_drop,
 };

@@ -24,8 +24,9 @@ pub use components::{
     TabsPart, TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar, TitleAlignment,
     TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls, Toast, ToastHandle,
     ToastHost, ToastId, ToastKind, ToastPart, ToastPlacement, Tooltip, TooltipHandle, TooltipPart,
-    TooltipSide, TreeNode, TreeNodes, TreeSelectionMode, TreeView, TreeViewAction, TreeViewPart,
-    format_badge_content, key_context,
+    TooltipSide, TreeCheckMode, TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode,
+    TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeView, TreeViewAction,
+    TreeViewPart, apply_tree_drop, format_badge_content, key_context,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use solor::Checked;
@@ -62,8 +63,10 @@ pub mod prelude {
         TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar, TitleAlignment,
         TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls, Toast, ToastHandle,
         ToastHost, ToastId, ToastKind, ToastPart, ToastPlacement, Tooltip, TooltipHandle,
-        TooltipPart, TooltipSide, TreeNode, TreeNodes, TreeSelectionMode, TreeView, TreeViewAction,
-        TreeViewPart, format_badge_content, key_context,
+        TooltipPart, TooltipSide, TreeCheckMode, TreeContextMenuEvent, TreeDropEvent,
+        TreeDropPosition, TreeNode, TreeNodes, TreeRowContext, TreeRowRenderState,
+        TreeSelectionMode, TreeView, TreeViewAction, TreeViewPart, apply_tree_drop,
+        format_badge_content, key_context,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,

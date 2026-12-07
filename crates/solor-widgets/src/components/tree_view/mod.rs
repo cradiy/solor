@@ -1,26 +1,32 @@
-//! Virtualized hierarchical tree list (`TreeView`) with single/multiple selection,
-//! expand/collapse state, indent guides, ARIA tree semantics, and customizable key bindings.
+//! Virtualized hierarchical tree list (`TreeView`) supporting single/multiple selection,
+//! expand/collapse state, indent guides, custom row/trailing renderers, context menus,
+//! tri-state checking, inline renaming, drag-and-drop, and customizable key bindings.
+pub mod model;
+
 use std::{
-    cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
-    hash::Hash,
+    cell::{Cell, RefCell},
+    collections::{BTreeSet, HashMap},
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, ListScrollHandle, Pixels,
-    ReadContext, Render, Rgba, ScrollAlignment, SharedString, Signal, Styled, component, div,
+    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, IntoElement, Length,
+    ListScrollHandle, Pixels, ReadContext, Render, Rgba, ScrollAlignment, SharedString, Signal,
+    Styled, component, div,
     keyboard::{Key, Modifier, NamedKey, Shortcut},
+    layout::Origin,
     px, rgb,
     semantics::{Role, SemanticActionKind},
-    style::{Background, BorderStyle, Cursor, Display, Property, Transform},
-    text, uniform_list,
+    style::{Background, BorderStyle, Cursor, Display, Position, Property, Transform},
+    text,
+    text::TextInputState,
+    uniform_list,
 };
 
 use super::{
-    ThemedScrollbar,
+    TextInput, ThemedScrollbar,
     shared::{
         IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
         build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_material_mode,
@@ -29,9 +35,9 @@ use super::{
     },
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
     style::{
-        ComputedStyle, MaterialMode, Part, Resolved, ResolvedGradient, StylePatch, WidgetStyled,
+        ComputedStyle, MaterialMode, PartName, Resolved, ResolvedGradient, StylePatch, WidgetStyled,
     },
     theme::{
         ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
@@ -39,423 +45,36 @@ use crate::{
     },
 };
 
+use model::{
+    FlattenedTree, TREE_VIEW_PARTS, TreeNodesSource, TreeRowKey, collect_all_branch_ids,
+    compute_checked_map, default_tree_bindings, find_first_enabled_child,
+    find_nearest_enabled_ancestor, flatten_tree, resolve_drop_target, step_visible_enabled,
+    toggle_checked_node,
+};
+pub use model::{
+    IntoTreeNodes, TreeCheckMode, TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode,
+    TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeViewAction, TreeViewPart,
+    apply_tree_drop,
+};
+
 type SelectCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type SelectionChangeCallback = Rc<dyn Fn(Vec<SharedString>, &mut Context<'_>) -> Result<()>>;
 type ToggleCallback = Rc<dyn Fn(SharedString, bool, &mut Context<'_>) -> Result<()>>;
 type ActivateCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
+type ContextMenuCallback = Rc<dyn Fn(TreeContextMenuEvent, &mut Context<'_>) -> Result<()>>;
+type CheckChangeCallback = Rc<dyn Fn(BTreeSet<SharedString>, &mut Context<'_>) -> Result<()>>;
+type RenameCallback = Rc<dyn Fn(SharedString, SharedString, &mut Context<'_>) -> Result<()>>;
+type RenameCancelCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
+type DropCallback = Rc<dyn Fn(TreeDropEvent, &mut Context<'_>) -> Result<()>>;
+type RowRenderer = Rc<dyn Fn(&TreeRowContext, &mut Context<'_>) -> AnyElement>;
 type ResolvedTreeParts = std::result::Result<(Vec<ComputedStyle>, MaterialMode), StyleError>;
-
-const TREE_VIEW_PARTS: &[&str] = &[
-    "row",
-    "chevron",
-    "icon",
-    "label",
-    "badge",
-    "indent_guide",
-    "empty",
-];
 
 const DEFAULT_ROW_HEIGHT_PX: f32 = 28.0;
 const MIN_ROW_HEIGHT_PX: f32 = 16.0;
 const DEFAULT_INDENT_WIDTH_PX: f32 = 16.0;
-const CHEVRON_SLOT_WIDTH_PX: f32 = 18.0;
+const MIN_CHEVRON_SLOT_WIDTH_PX: f32 = 16.0;
 const DOUBLE_CLICK_MAX_INTERVAL: Duration = Duration::from_millis(500);
-
-/// One node in a [`TreeView`] hierarchy.
-#[derive(Clone, Debug)]
-pub struct TreeNode {
-    /// Unique identifier for selection, expansion, and callbacks.
-    pub id: SharedString,
-    /// Primary display label rendered on the row.
-    pub label: SharedString,
-    /// Optional icon shown before [`Self::label`] (or when collapsed if [`Self::expanded_icon`] is set).
-    pub icon: Option<IconSource>,
-    /// Optional alternate icon shown while this node is expanded.
-    pub expanded_icon: Option<IconSource>,
-    /// Optional trailing metadata badge (e.g. item count or file status).
-    pub badge: Option<SharedString>,
-    /// Disables pointer, keyboard, and semantic interaction for this node.
-    pub disabled: bool,
-    /// Nested child nodes rendered when this branch is expanded.
-    pub children: Vec<TreeNode>,
-    /// Overrides automatic branch detection (`Some(true)` enables lazy-loaded branches).
-    pub has_children: Option<bool>,
-}
-
-impl TreeNode {
-    /// Creates an enabled leaf node with unique identifier `id` and display `label`.
-    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            icon: None,
-            expanded_icon: None,
-            badge: None,
-            disabled: false,
-            children: Vec::new(),
-            has_children: None,
-        }
-    }
-
-    /// Sets a leading icon displayed before [`Self::label`].
-    pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icon = Some(icon.into());
-        self
-    }
-
-    /// Sets an alternate leading icon shown when this node is expanded.
-    pub fn expanded_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.expanded_icon = Some(icon.into());
-        self
-    }
-
-    /// Sets a trailing badge string displayed on the right side of the row.
-    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
-        self.badge = Some(badge.into());
-        self
-    }
-
-    /// Marks this node as disabled.
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    /// Replaces this node's child list from an iterator.
-    pub fn children(mut self, children: impl IntoIterator<Item = TreeNode>) -> Self {
-        self.children = children.into_iter().collect();
-        self
-    }
-
-    /// Appends a single child node.
-    pub fn child(mut self, child: TreeNode) -> Self {
-        self.children.push(child);
-        self
-    }
-
-    /// Explicitly marks whether this node behaves as an expandable branch (useful for lazy loading).
-    pub fn has_children(mut self, has_children: bool) -> Self {
-        self.has_children = Some(has_children);
-        self
-    }
-
-    /// Returns whether this node should render a disclosure chevron and expand/collapse semantics.
-    pub fn is_branch(&self) -> bool {
-        self.has_children.unwrap_or(!self.children.is_empty())
-    }
-}
-
-#[derive(Clone)]
-enum TreeNodesSource {
-    Fixed(Rc<[TreeNode]>),
-    Signal(Signal<Vec<TreeNode>>),
-    Property(Property<Vec<TreeNode>>),
-}
-
-impl TreeNodesSource {
-    fn read_rc(&self, r: &ReadContext<'_>) -> Result<Rc<[TreeNode]>> {
-        match self {
-            Self::Fixed(nodes) => Ok(Rc::clone(nodes)),
-            Self::Signal(sig) => Ok(Rc::from(r.read(*sig)?.as_slice())),
-            Self::Property(prop) => Ok(Rc::from(r.read_prop(prop)?.as_slice())),
-        }
-    }
-
-    fn read_in(&self, cx: &Context<'_>) -> Result<Rc<[TreeNode]>> {
-        match self {
-            Self::Fixed(nodes) => Ok(Rc::clone(nodes)),
-            Self::Signal(sig) => Ok(Rc::from(cx.read(*sig)?.as_slice())),
-            Self::Property(prop) => Ok(Rc::from(prop.read_in(cx)?.as_slice())),
-        }
-    }
-}
-
-/// Opaque node source produced by [`IntoTreeNodes`].
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct TreeNodes(TreeNodesSource);
-
-/// Converts vectors, slices, signals, or properties of [`TreeNode`] into a [`TreeView`] data source.
-pub trait IntoTreeNodes {
-    #[doc(hidden)]
-    fn into_tree_nodes(self) -> TreeNodes;
-}
-
-impl IntoTreeNodes for Vec<TreeNode> {
-    fn into_tree_nodes(self) -> TreeNodes {
-        TreeNodes(TreeNodesSource::Fixed(Rc::from(self)))
-    }
-}
-
-impl IntoTreeNodes for Rc<[TreeNode]> {
-    fn into_tree_nodes(self) -> TreeNodes {
-        TreeNodes(TreeNodesSource::Fixed(self))
-    }
-}
-
-impl IntoTreeNodes for Signal<Vec<TreeNode>> {
-    fn into_tree_nodes(self) -> TreeNodes {
-        TreeNodes(TreeNodesSource::Signal(self))
-    }
-}
-
-impl IntoTreeNodes for Property<Vec<TreeNode>> {
-    fn into_tree_nodes(self) -> TreeNodes {
-        TreeNodes(TreeNodesSource::Property(self))
-    }
-}
-
-/// Row selection cardinality supported by [`TreeView`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum TreeSelectionMode {
-    /// Only one node may be selected at a time.
-    #[default]
-    Single,
-    /// Multiple nodes may be selected via Ctrl/Cmd+Click, Shift+Click, Space, or SelectAll.
-    Multiple,
-}
-
-/// Keyboard navigation, expansion, and selection actions supported by [`TreeView`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TreeViewAction {
-    /// Move the active cursor to the previous visible enabled node.
-    Previous,
-    /// Move the active cursor to the next visible enabled node.
-    Next,
-    /// Move the active cursor to the first visible enabled node.
-    First,
-    /// Move the active cursor to the last visible enabled node.
-    Last,
-    /// Expand a collapsed branch, or step into its first enabled child when already expanded.
-    ExpandOrNext,
-    /// Collapse an expanded branch, or move to its nearest enabled ancestor when collapsed or a leaf.
-    CollapseOrParent,
-    /// Toggle expansion on the active node if it is a branch.
-    ToggleExpand,
-    /// Select (in `Single` mode) or toggle selection (in `Multiple` mode) on the active node.
-    Select,
-    /// Select the active node and invoke [`TreeView::on_activate`] (or toggle a branch if unset).
-    Activate,
-    /// Select all currently visible enabled nodes when in [`TreeSelectionMode::Multiple`].
-    SelectAll,
-}
-
-fn default_tree_bindings() -> Vec<(Shortcut, TreeViewAction)> {
-    vec![
-        (Key::ArrowUp.into(), TreeViewAction::Previous),
-        (Key::ArrowDown.into(), TreeViewAction::Next),
-        (Key::ArrowRight.into(), TreeViewAction::ExpandOrNext),
-        (Key::ArrowLeft.into(), TreeViewAction::CollapseOrParent),
-        (Key::Named(NamedKey::Home).into(), TreeViewAction::First),
-        (Key::Named(NamedKey::End).into(), TreeViewAction::Last),
-        (Key::Space.into(), TreeViewAction::Select),
-        (Key::Enter.into(), TreeViewAction::Activate),
-        (Key::A.with(Modifier::Secondary), TreeViewAction::SelectAll),
-    ]
-}
-
-/// Sub-part selectors exposed by [`TreeView`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TreeViewPart {
-    /// Interactive visible row container (`Role::TreeItem`).
-    Row,
-    /// Disclosure chevron glyph on branch rows.
-    Chevron,
-    /// Optional leading node icon.
-    Icon,
-    /// Node text label.
-    Label,
-    /// Optional trailing badge text.
-    Badge,
-    /// Vertical indentation guide line rendered per ancestor level.
-    IndentGuide,
-    /// Empty-state message displayed when no visible rows exist.
-    Empty,
-}
-
-impl Part for TreeViewPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Row => "row",
-            Self::Chevron => "chevron",
-            Self::Icon => "icon",
-            Self::Label => "label",
-            Self::Badge => "badge",
-            Self::IndentGuide => "indent_guide",
-            Self::Empty => "empty",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct FlatTreeRow {
-    id: SharedString,
-    parent_id: Option<SharedString>,
-    depth: usize,
-    label: SharedString,
-    icon: Option<IconSource>,
-    expanded_icon: Option<IconSource>,
-    badge: Option<SharedString>,
-    disabled: bool,
-    is_branch: bool,
-    is_expanded: bool,
-}
-
-#[derive(Clone)]
-struct FlattenedTree {
-    rows: Vec<FlatTreeRow>,
-    enabled_indices: Vec<usize>,
-    index_by_id: HashMap<SharedString, usize>,
-}
-
-impl PartialEq for FlattenedTree {
-    fn eq(&self, other: &Self) -> bool {
-        if self.rows.len() != other.rows.len() {
-            return false;
-        }
-        self.rows.iter().zip(&other.rows).all(|(a, b)| {
-            a.id == b.id
-                && a.depth == b.depth
-                && a.label == b.label
-                && a.badge == b.badge
-                && a.disabled == b.disabled
-                && a.is_branch == b.is_branch
-                && a.is_expanded == b.is_expanded
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct TreeRowKey {
-    id: SharedString,
-    is_branch: bool,
-    depth: usize,
-}
-
-fn collect_all_branch_ids(roots: &[TreeNode], out: &mut BTreeSet<SharedString>) {
-    for node in roots {
-        if node.is_branch() {
-            out.insert(node.id.clone());
-        }
-        collect_all_branch_ids(&node.children, out);
-    }
-}
-
-fn flatten_tree(roots: &[TreeNode], expanded: &BTreeSet<SharedString>) -> FlattenedTree {
-    struct Accumulator<'a> {
-        expanded: &'a BTreeSet<SharedString>,
-        rows: Vec<FlatTreeRow>,
-        enabled_indices: Vec<usize>,
-        index_by_id: HashMap<SharedString, usize>,
-        seen: HashSet<SharedString>,
-    }
-
-    impl Accumulator<'_> {
-        fn walk(&mut self, nodes: &[TreeNode], parent_id: Option<&SharedString>, depth: usize) {
-            for node in nodes {
-                if !self.seen.insert(node.id.clone()) {
-                    continue;
-                }
-                let is_branch = node.is_branch();
-                let is_expanded = is_branch && self.expanded.contains(&node.id);
-                let row_idx = self.rows.len();
-                self.index_by_id.insert(node.id.clone(), row_idx);
-                if !node.disabled {
-                    self.enabled_indices.push(row_idx);
-                }
-                self.rows.push(FlatTreeRow {
-                    id: node.id.clone(),
-                    parent_id: parent_id.cloned(),
-                    depth,
-                    label: node.label.clone(),
-                    icon: node.icon.clone(),
-                    expanded_icon: node.expanded_icon.clone(),
-                    badge: node.badge.clone(),
-                    disabled: node.disabled,
-                    is_branch,
-                    is_expanded,
-                });
-                if is_expanded && !node.children.is_empty() {
-                    self.walk(&node.children, Some(&node.id), depth + 1);
-                }
-            }
-        }
-    }
-
-    let mut acc = Accumulator {
-        expanded,
-        rows: Vec::new(),
-        enabled_indices: Vec::new(),
-        index_by_id: HashMap::new(),
-        seen: HashSet::new(),
-    };
-    acc.walk(roots, None, 0);
-
-    FlattenedTree {
-        rows: acc.rows,
-        enabled_indices: acc.enabled_indices,
-        index_by_id: acc.index_by_id,
-    }
-}
-
-fn step_visible_enabled(
-    flat: &FlattenedTree,
-    current_row: Option<usize>,
-    delta: isize,
-) -> Option<usize> {
-    if flat.enabled_indices.is_empty() {
-        return None;
-    }
-    let Some(cur) = current_row else {
-        return if delta >= 0 {
-            flat.enabled_indices.first().copied()
-        } else {
-            flat.enabled_indices.last().copied()
-        };
-    };
-    if let Some(pos) = flat.enabled_indices.iter().position(|&idx| idx == cur) {
-        let next = (pos as isize + delta).clamp(0, (flat.enabled_indices.len() - 1) as isize);
-        return Some(flat.enabled_indices[next as usize]);
-    }
-    if delta >= 0 {
-        flat.enabled_indices
-            .iter()
-            .copied()
-            .find(|&idx| idx > cur)
-            .or_else(|| flat.enabled_indices.last().copied())
-    } else {
-        flat.enabled_indices
-            .iter()
-            .copied()
-            .rev()
-            .find(|&idx| idx < cur)
-            .or_else(|| flat.enabled_indices.first().copied())
-    }
-}
-
-fn find_first_enabled_child(flat: &FlattenedTree, branch_idx: usize) -> Option<usize> {
-    let branch_depth = flat.rows.get(branch_idx)?.depth;
-    for (idx, row) in flat.rows.iter().enumerate().skip(branch_idx + 1) {
-        if row.depth <= branch_depth {
-            break;
-        }
-        if !row.disabled {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-fn find_nearest_enabled_ancestor(flat: &FlattenedTree, mut idx: usize) -> Option<usize> {
-    while let Some(parent_id) = flat.rows.get(idx).and_then(|r| r.parent_id.as_ref()) {
-        let &parent_idx = flat.index_by_id.get(parent_id)?;
-        if !flat.rows[parent_idx].disabled {
-            return Some(parent_idx);
-        }
-        idx = parent_idx;
-    }
-    None
-}
+const DRAG_START_THRESHOLD_PX: f32 = 6.0;
 
 #[derive(Clone)]
 struct TreeStyleConfig {
@@ -549,6 +168,9 @@ struct TreeRootVisual {
     outline_color: Rgba,
     guide_width: AbsoluteLength,
     guide_bg: Fill,
+    drop_height: AbsoluteLength,
+    drop_bg: Fill,
+    drop_border_color: Rgba,
     empty_px: AbsoluteLength,
     empty_py: AbsoluteLength,
     empty_font_size: AbsoluteLength,
@@ -579,6 +201,9 @@ impl TreeRootVisual {
             outline_color: Rgba::new(0, 0, 0, 0),
             guide_width: px(1.0).into(),
             guide_bg: Fill::Solid(rgb(0xe7e9ee)),
+            drop_height: px(2.0).into(),
+            drop_bg: Fill::Solid(rgb(0x2563eb)),
+            drop_border_color: rgb(0x2563eb),
             empty_px: px(12.0).into(),
             empty_py: px(20.0).into(),
             empty_font_size: px(13.0).into(),
@@ -616,7 +241,13 @@ fn compute_root_visual(
     let resolved = cfg.resolve_parts(
         r,
         &states,
-        &[None, Some("indent_guide"), Some("empty"), Some("row")],
+        &[
+            None,
+            Some("indent_guide"),
+            Some("drop_indicator"),
+            Some("empty"),
+            Some("row"),
+        ],
     )?;
 
     let Ok((parts, _)) = resolved else {
@@ -625,8 +256,9 @@ fn compute_root_visual(
 
     let root = &parts[0];
     let guide = &parts[1];
-    let empty = &parts[2];
-    let row = &parts[3];
+    let drop_ind = &parts[2];
+    let empty = &parts[3];
+    let row = &parts[4];
 
     let (outline_style, outline_width, outline_offset, outline_color) =
         focus_ring(focus_visible, disabled, &root.focus_ring_color);
@@ -655,6 +287,13 @@ fn compute_root_visual(
         outline_color,
         guide_width: resolved_px(&guide.width, 1.0).into(),
         guide_bg: fill_of(&guide.background_gradient, &guide.background, rgb(0xe7e9ee)),
+        drop_height: resolved_px(&drop_ind.height, 2.0).into(),
+        drop_bg: fill_of(
+            &drop_ind.background_gradient,
+            &drop_ind.background,
+            rgb(0x2563eb),
+        ),
+        drop_border_color: resolved_color(&drop_ind.border_color, rgb(0x2563eb)),
         empty_px: resolved_px(&empty.padding_left, 12.0).into(),
         empty_py: resolved_px(&empty.padding_top, 20.0).into(),
         empty_font_size: resolved_px(&empty.font_size, 13.0).into(),
@@ -727,6 +366,36 @@ impl TreeRowVisual {
             } else {
                 Cursor::Pointer
             },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TreeCheckboxVisual {
+    width: Length,
+    height: Length,
+    radius: AbsoluteLength,
+    border_width: AbsoluteLength,
+    border_style: BorderStyle,
+    border_color: Rgba,
+    bg: Fill,
+    fg: Rgba,
+    opacity: f32,
+}
+
+impl TreeCheckboxVisual {
+    fn error_fallback(disabled: bool, checked: Checked) -> Self {
+        let active = checked != Checked::Unchecked;
+        Self {
+            width: px(15.0).into(),
+            height: px(15.0).into(),
+            radius: px(4.0).into(),
+            border_width: px(1.0).into(),
+            border_style: BorderStyle::Solid,
+            border_color: if active { rgb(0x2563eb) } else { rgb(0x9aa2b1) },
+            bg: Fill::Solid(if active { rgb(0x2563eb) } else { rgb(0xffffff) }),
+            fg: rgb(0xffffff),
+            opacity: if disabled { 0.55 } else { 1.0 },
         }
     }
 }
@@ -811,8 +480,47 @@ fn compute_row_visual(
     })
 }
 
+fn compute_checkbox_visual(
+    r: &ReadContext<'_>,
+    cfg: &TreeStyleConfig,
+    row_disabled: bool,
+    tree_disabled: &Property<bool>,
+    hovered: Signal<bool>,
+    checked: Signal<Checked>,
+) -> Result<TreeCheckboxVisual> {
+    let disabled = row_disabled || r.read_prop(tree_disabled)?;
+    let state = *r.read(checked)?;
+    let is_hovered = !disabled && *r.read(hovered)?;
+    let states = build_state_selector(
+        disabled,
+        is_hovered,
+        false,
+        false,
+        state == Checked::Checked,
+        state == Checked::Mixed,
+    );
+    let resolved = cfg.resolve_parts(r, &states, &[Some("checkbox")])?;
+
+    let Ok((parts, _)) = resolved else {
+        return Ok(TreeCheckboxVisual::error_fallback(disabled, state));
+    };
+    let cb = &parts[0];
+    Ok(TreeCheckboxVisual {
+        width: Length::from(resolved_px(&cb.width, 15.0)),
+        height: Length::from(resolved_px(&cb.height, 15.0)),
+        radius: resolved_px(&cb.radius, 4.0).into(),
+        border_width: resolved_px(&cb.border_width, 1.0).into(),
+        border_style: cb.border_style.unwrap_or(BorderStyle::Solid),
+        border_color: resolved_color(&cb.border_color, rgb(0x9aa2b1)),
+        bg: fill_of(&cb.background_gradient, &cb.background, rgb(0xffffff)),
+        fg: resolved_color(&cb.foreground, rgb(0xffffff)),
+        opacity: resolved_opacity(&cb.opacity, 1.0),
+    })
+}
+
 /// Virtualized hierarchical tree widget (`"tree_view"` recipe) supporting single/multiple selection,
-/// branch expand/collapse, indent guides, ARIA `Tree`/`TreeItem` semantics, and custom key bindings.
+/// branch expand/collapse, indent guides, custom row/trailing renderers, context menus,
+/// checkable propagation, inline rename, drag-and-drop, and customizable keyboard bindings.
 pub struct TreeView {
     nodes: TreeNodesSource,
     selection_mode: Option<TreeSelectionMode>,
@@ -830,10 +538,23 @@ pub struct TreeView {
     disabled: Property<bool>,
     focus_handle: Option<FocusHandle>,
     scroll_handle: Option<ListScrollHandle>,
+    check_mode: Option<TreeCheckMode>,
+    checked_ids: Option<Signal<BTreeSet<SharedString>>>,
+    default_checked: BTreeSet<SharedString>,
+    renamable: bool,
+    editing_id: Option<Signal<Option<SharedString>>>,
+    draggable: bool,
     on_select: Option<SelectCallback>,
     on_selection_change: Option<SelectionChangeCallback>,
     on_toggle: Option<ToggleCallback>,
     on_activate: Option<ActivateCallback>,
+    on_context_menu: Option<ContextMenuCallback>,
+    on_check_change: Option<CheckChangeCallback>,
+    on_rename: Option<RenameCallback>,
+    on_rename_cancel: Option<RenameCancelCallback>,
+    on_drop: Option<DropCallback>,
+    render_row: Option<RowRenderer>,
+    render_trailing: Option<RowRenderer>,
     key_bindings: Vec<(Shortcut, TreeViewAction)>,
     icons: WidgetIcons,
     size: Option<ControlSize>,
@@ -865,10 +586,23 @@ impl TreeView {
             disabled: false.into(),
             focus_handle: None,
             scroll_handle: None,
+            check_mode: None,
+            checked_ids: None,
+            default_checked: BTreeSet::new(),
+            renamable: false,
+            editing_id: None,
+            draggable: false,
             on_select: None,
             on_selection_change: None,
             on_toggle: None,
             on_activate: None,
+            on_context_menu: None,
+            on_check_change: None,
+            on_rename: None,
+            on_rename_cancel: None,
+            on_drop: None,
+            render_row: None,
+            render_trailing: None,
             key_bindings: default_tree_bindings(),
             icons: WidgetIcons::default(),
             size: None,
@@ -939,7 +673,7 @@ impl TreeView {
         self
     }
 
-    /// Sets the fixed row height used by the virtualized list (`28px` by default, minimum `16px`).
+    /// Sets a fixed row height used by the virtualized list (overrides recipe/variant row height; minimum `16px`).
     pub fn row_height(mut self, height: Pixels) -> Self {
         self.row_height = Some(height.max(px(MIN_ROW_HEIGHT_PX)));
         self
@@ -975,6 +709,45 @@ impl TreeView {
         self
     }
 
+    /// Enables node checkboxes using [`TreeCheckMode::Cascade`] or [`TreeCheckMode::Independent`].
+    pub fn checkable(mut self, mode: TreeCheckMode) -> Self {
+        self.check_mode = Some(mode);
+        self
+    }
+
+    /// Binds a controlled set of checked leaf/node IDs (enables [`TreeCheckMode::Cascade`] unless [`Self::checkable`] is set).
+    pub fn checked_ids(mut self, ids: Signal<BTreeSet<SharedString>>) -> Self {
+        self.checked_ids = Some(ids);
+        self
+    }
+
+    /// Pre-checks node IDs when using uncontrolled check state.
+    pub fn default_checked(
+        mut self,
+        ids: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) -> Self {
+        self.default_checked.extend(ids.into_iter().map(Into::into));
+        self
+    }
+
+    /// Enables inline node renaming via `F2` / [`TreeViewAction::Rename`] or programmatic [`Self::editing_id`].
+    pub fn renamable(mut self, enabled: bool) -> Self {
+        self.renamable = enabled;
+        self
+    }
+
+    /// Binds a controlled signal identifying the node currently being inline-renamed.
+    pub fn editing_id(mut self, id: Signal<Option<SharedString>>) -> Self {
+        self.editing_id = Some(id);
+        self
+    }
+
+    /// Enables pointer drag-and-drop reordering and reparenting across tree rows.
+    pub fn draggable(mut self, enabled: bool) -> Self {
+        self.draggable = enabled;
+        self
+    }
+
     /// Registers a callback invoked with the newly selected (or primary clicked) node ID.
     pub fn on_select(
         mut self,
@@ -984,7 +757,7 @@ impl TreeView {
         self
     }
 
-    /// Registers a callback invoked whenever the full selection set changes (in visible/tree order or ID order).
+    /// Registers a callback invoked whenever the full selection set changes.
     pub fn on_selection_change(
         mut self,
         handler: impl Fn(Vec<SharedString>, &mut Context<'_>) -> Result<()> + 'static,
@@ -1008,6 +781,69 @@ impl TreeView {
         handler: impl Fn(SharedString, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
         self.on_activate = Some(Rc::new(handler));
+        self
+    }
+
+    /// Registers a callback invoked when a row receives a secondary click or keyboard context-menu request.
+    pub fn on_context_menu(
+        mut self,
+        handler: impl Fn(TreeContextMenuEvent, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_context_menu = Some(Rc::new(handler));
+        self
+    }
+
+    /// Registers a callback invoked with the updated checked ID set whenever a node is toggled.
+    pub fn on_check_change(
+        mut self,
+        handler: impl Fn(BTreeSet<SharedString>, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_check_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// Registers a callback invoked with `(node_id, new_label)` when inline renaming commits.
+    pub fn on_rename(
+        mut self,
+        handler: impl Fn(SharedString, SharedString, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_rename = Some(Rc::new(handler));
+        self
+    }
+
+    /// Registers a callback invoked with `node_id` when inline renaming is cancelled or left blank.
+    pub fn on_rename_cancel(
+        mut self,
+        handler: impl Fn(SharedString, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_rename_cancel = Some(Rc::new(handler));
+        self
+    }
+
+    /// Registers a callback invoked when dragged row(s) are dropped onto a valid target.
+    pub fn on_drop(
+        mut self,
+        handler: impl Fn(TreeDropEvent, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_drop = Some(Rc::new(handler));
+        self
+    }
+
+    /// Replaces the default row body (icon + label + badge) with a custom renderer while keeping indentation, chevron, checkbox, and drag-drop intact.
+    pub fn render_row(
+        mut self,
+        renderer: impl Fn(&TreeRowContext, &mut Context<'_>) -> AnyElement + 'static,
+    ) -> Self {
+        self.render_row = Some(Rc::new(renderer));
+        self
+    }
+
+    /// Appends a custom trailing slot on the right edge of each non-editing row (e.g., hover actions or counters).
+    pub fn render_trailing(
+        mut self,
+        renderer: impl Fn(&TreeRowContext, &mut Context<'_>) -> AnyElement + 'static,
+    ) -> Self {
+        self.render_trailing = Some(Rc::new(renderer));
         self
     }
 
@@ -1096,42 +932,54 @@ fn tree_size_patch(size: ControlSize) -> Option<StylePatch> {
         ControlSize::Md => None,
         ControlSize::Sm => Some(
             StylePatch::default()
-                .part(crate::style::PartName("row".into()), |s| {
+                .part(PartName("row".into()), |s| {
                     s.min_h(px(24.0))
                         .px(px(6.0))
                         .gap(px(5.0))
                         .text_size(px(12.5))
                 })
-                .part(crate::style::PartName("label".into()), |s| {
-                    s.text_size(px(12.5))
-                }),
+                .part(PartName("label".into()), |s| s.text_size(px(12.5))),
         ),
         ControlSize::Lg => Some(
             StylePatch::default()
-                .part(crate::style::PartName("row".into()), |s| {
+                .part(PartName("row".into()), |s| {
                     s.min_h(px(34.0))
                         .px(px(10.0))
                         .gap(px(8.0))
                         .text_size(px(14.0))
                 })
-                .part(crate::style::PartName("label".into()), |s| {
-                    s.text_size(px(14.0))
-                }),
+                .part(PartName("label".into()), |s| s.text_size(px(14.0))),
         ),
     }
+}
+
+#[derive(Clone, Debug)]
+struct DragSession {
+    primary_id: SharedString,
+    source_ids: Vec<SharedString>,
+    start_view: Origin,
+    viewport_top_y: f32,
+    active: bool,
 }
 
 #[derive(Clone)]
 struct TreeController {
     selection_mode: TreeSelectionMode,
     toggle_on_click: bool,
+    check_mode: Option<TreeCheckMode>,
+    renamable: bool,
+    draggable: bool,
+    row_height_px: f32,
     nodes_source: TreeNodesSource,
     expanded_sig: Signal<BTreeSet<SharedString>>,
     selected_prop: Option<SelectionValue>,
     internal_selected: Signal<Option<SharedString>>,
     selected_ids_sig: Signal<BTreeSet<SharedString>>,
+    checked_ids_sig: Signal<BTreeSet<SharedString>>,
+    editing_id_sig: Signal<Option<SharedString>>,
     active_id: Signal<Option<SharedString>>,
     selection_anchor: Signal<Option<SharedString>>,
+    active_drop: Signal<Option<(SharedString, TreeDropPosition)>>,
     scroll_handle: ListScrollHandle,
     disabled_prop: Property<bool>,
     tree_focus: FocusHandle,
@@ -1139,7 +987,13 @@ struct TreeController {
     on_selection_change: Option<SelectionChangeCallback>,
     on_toggle: Option<ToggleCallback>,
     on_activate: Option<ActivateCallback>,
+    on_context_menu: Option<ContextMenuCallback>,
+    on_check_change: Option<CheckChangeCallback>,
+    on_rename: Option<RenameCallback>,
+    on_rename_cancel: Option<RenameCancelCallback>,
+    on_drop: Option<DropCallback>,
     last_click: Rc<RefCell<Option<(Instant, SharedString)>>>,
+    drag_session: Rc<RefCell<Option<DragSession>>>,
 }
 
 impl TreeController {
@@ -1154,6 +1008,13 @@ impl TreeController {
             Some(sel) => sel.read_in(cx),
             None => Ok(cx.read(self.internal_selected)?.clone()),
         }
+    }
+
+    fn is_id_selected(&self, id: &SharedString, cx: &Context<'_>) -> Result<bool> {
+        Ok(match self.selection_mode {
+            TreeSelectionMode::Single => self.current_single_selected(cx)?.as_ref() == Some(id),
+            TreeSelectionMode::Multiple => cx.read(self.selected_ids_sig)?.contains(id),
+        })
     }
 
     fn resolve_active_index(
@@ -1405,26 +1266,134 @@ impl TreeController {
         }
         Ok(())
     }
+
+    fn toggle_check_id(&self, id: &SharedString, cx: &mut Context<'_>) -> Result<()> {
+        let Some(mode) = self.check_mode else {
+            return Ok(());
+        };
+        let roots = self.nodes_source.read_in(cx)?;
+        let current = cx.read(self.checked_ids_sig)?;
+        let next = toggle_checked_node(&roots, current, id, mode);
+        if &next != current {
+            cx.set(self.checked_ids_sig, next.clone())?;
+            if let Some(cb) = &self.on_check_change {
+                cb(next, cx)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn start_rename_id(&self, id: SharedString, cx: &mut Context<'_>) -> Result<()> {
+        if !self.renamable {
+            return Ok(());
+        }
+        cx.set(self.editing_id_sig, Some(id))
+    }
+
+    fn finish_rename(
+        &self,
+        id: SharedString,
+        raw_text: &str,
+        restore_focus: bool,
+        cx: &mut Context<'_>,
+    ) -> Result<()> {
+        let trimmed = raw_text.trim();
+        cx.set(self.editing_id_sig, None)?;
+        if restore_focus {
+            cx.focus(self.tree_focus)?;
+        }
+        if trimmed.is_empty() {
+            if let Some(cb) = &self.on_rename_cancel {
+                cb(id, cx)?;
+            }
+        } else if let Some(cb) = &self.on_rename {
+            cb(id, SharedString::from(trimmed.to_owned()), cx)?;
+        }
+        Ok(())
+    }
+
+    fn cancel_rename(
+        &self,
+        id: SharedString,
+        restore_focus: bool,
+        cx: &mut Context<'_>,
+    ) -> Result<()> {
+        cx.set(self.editing_id_sig, None)?;
+        if restore_focus {
+            cx.focus(self.tree_focus)?;
+        }
+        if let Some(cb) = &self.on_rename_cancel {
+            cb(id, cx)?;
+        }
+        Ok(())
+    }
+
+    fn open_context_menu(
+        &self,
+        id: SharedString,
+        position: Origin,
+        cx: &mut Context<'_>,
+    ) -> Result<()> {
+        let Some(cb) = &self.on_context_menu else {
+            return Ok(());
+        };
+        cx.focus(self.tree_focus)?;
+        let flat = self.flatten_now(cx)?;
+        if let Some(&idx) = flat.index_by_id.get(&id) {
+            if flat.rows[idx].disabled {
+                return Ok(());
+            }
+            if !self.is_id_selected(&id, cx)? {
+                self.select_row_at(idx, &flat, false, false, cx)?;
+            } else {
+                self.move_cursor_to(idx, &flat, cx)?;
+            }
+        }
+        cb(TreeContextMenuEvent { id, position }, cx)
+    }
+
+    fn clear_drag(&self, cx: &mut Context<'_>) -> Result<()> {
+        *self.drag_session.borrow_mut() = None;
+        if cx.read(self.active_drop)?.is_some() {
+            cx.set(self.active_drop, None)?;
+        }
+        Ok(())
+    }
+
+    fn collect_drag_sources(
+        &self,
+        primary_id: &SharedString,
+        flat: &FlattenedTree,
+        cx: &Context<'_>,
+    ) -> Result<Vec<SharedString>> {
+        if self.selection_mode == TreeSelectionMode::Multiple {
+            let selected = cx.read(self.selected_ids_sig)?;
+            if selected.contains(primary_id) {
+                let ordered: Vec<SharedString> = flat
+                    .rows
+                    .iter()
+                    .filter(|r| !r.disabled && selected.contains(&r.id))
+                    .map(|r| r.id.clone())
+                    .collect();
+                if !ordered.is_empty() {
+                    return Ok(ordered);
+                }
+            }
+        }
+        Ok(vec![primary_id.clone()])
+    }
 }
 
-fn render_indent_container(
+fn append_indent_slots(
+    mut container: solor::Div,
     depth: usize,
-    indent_width: Pixels,
+    slot_width: Pixels,
     indent_guides: bool,
     root_visual: Signal<TreeRootVisual>,
-) -> Option<solor::AnyElement> {
-    if depth == 0 {
-        return None;
-    }
-    let mut container = div()
-        .h_full()
-        .flex_shrink(0.0)
-        .flex()
-        .flex_row()
-        .items_stretch();
+) -> solor::Div {
     for _ in 0..depth {
         let mut slot = div()
-            .w(indent_width)
+            .w(slot_width)
             .h_full()
             .flex_shrink(0.0)
             .flex()
@@ -1442,7 +1411,7 @@ fn render_indent_container(
         }
         container = container.child(slot);
     }
-    Some(container.into_element())
+    container
 }
 
 impl Render for TreeView {
@@ -1470,6 +1439,11 @@ impl Render for TreeView {
             } else {
                 TreeSelectionMode::Single
             });
+        let check_mode = self.check_mode.or(if self.checked_ids.is_some() {
+            Some(TreeCheckMode::Cascade)
+        } else {
+            None
+        });
         let initial_nodes = nodes_source.read_in(cx).unwrap_or_else(|_| Rc::from([]));
         let mut initial_expanded = self.default_expanded;
         if self.default_expand_all {
@@ -1482,6 +1456,11 @@ impl Render for TreeView {
         let selected_ids_sig = self
             .selected_ids
             .unwrap_or_else(|| cx.signal(BTreeSet::new()));
+        let checked_ids_sig = self
+            .checked_ids
+            .unwrap_or_else(|| cx.signal(self.default_checked));
+        let editing_id_sig = self.editing_id.unwrap_or_else(|| cx.signal(None));
+        let active_drop = cx.signal(None::<(SharedString, TreeDropPosition)>);
 
         let flat_tree = cx
             .derived({
@@ -1494,9 +1473,24 @@ impl Render for TreeView {
             })
             .expect("tree flattened rows signal");
 
+        let checked_map = cx
+            .derived({
+                let nodes_source = nodes_source.clone();
+                move |r| {
+                    let Some(mode) = check_mode else {
+                        return Ok(HashMap::new());
+                    };
+                    let roots = nodes_source.read_rc(r)?;
+                    let checked = r.read(checked_ids_sig)?;
+                    Ok(compute_checked_map(&roots, checked, mode))
+                }
+            })
+            .expect("tree checked map signal");
+
         let row_keys = cx
             .derived(move |r| {
                 let flat = r.read(flat_tree)?;
+                let editing = r.read(editing_id_sig)?.clone();
                 Ok(flat
                     .rows
                     .iter()
@@ -1504,6 +1498,7 @@ impl Render for TreeView {
                         id: row.id.clone(),
                         is_branch: row.is_branch,
                         depth: row.depth,
+                        is_editing: editing.as_ref() == Some(&row.id),
                     })
                     .collect::<Vec<_>>())
             })
@@ -1529,7 +1524,17 @@ impl Render for TreeView {
         let active_id = cx.signal(initial_active.clone());
         let selection_anchor = cx.signal(initial_active);
         let tree_focus = self.focus_handle.unwrap_or_default();
-        let scroll_handle = self.scroll_handle.unwrap_or_default();
+        let (scroll_handle, list_pos_sig) = match self.scroll_handle {
+            Some(handle) => (handle, None),
+            None => {
+                let (handle, pos) = ListScrollHandle::with_position_signal(cx);
+                (handle, Some(pos))
+            }
+        };
+        let has_overflow = list_pos_sig.map(|pos_sig| {
+            cx.derived(move |r| Ok(r.read(pos_sig)?.is_some_and(|p| p.max_offset_px > 0.5)))
+                .expect("tree scrollbar overflow signal")
+        });
         let tree_focus_visible = cx.signal(false);
         let disabled_prop = self.disabled;
 
@@ -1541,6 +1546,12 @@ impl Render for TreeView {
             })
             .expect("tree root visual signal");
 
+        let row_height = self.row_height.unwrap_or_else(|| {
+            cx.read(root_visual)
+                .map(|v| v.default_row_height)
+                .unwrap_or(px(DEFAULT_ROW_HEIGHT_PX))
+        });
+
         let has_rows = cx
             .derived(move |r| Ok(!r.read(flat_tree)?.rows.is_empty()))
             .expect("tree has_rows signal");
@@ -1548,13 +1559,20 @@ impl Render for TreeView {
         let controller = Rc::new(TreeController {
             selection_mode,
             toggle_on_click: self.toggle_on_click,
+            check_mode,
+            renamable: self.renamable,
+            draggable: self.draggable,
+            row_height_px: row_height.get(),
             nodes_source,
             expanded_sig,
             selected_prop: selected_prop.clone(),
             internal_selected,
             selected_ids_sig,
+            checked_ids_sig,
+            editing_id_sig,
             active_id,
             selection_anchor,
+            active_drop,
             scroll_handle: scroll_handle.clone(),
             disabled_prop: disabled_prop.clone(),
             tree_focus,
@@ -1562,28 +1580,40 @@ impl Render for TreeView {
             on_selection_change: self.on_selection_change,
             on_toggle: self.on_toggle,
             on_activate: self.on_activate,
+            on_context_menu: self.on_context_menu,
+            on_check_change: self.on_check_change,
+            on_rename: self.on_rename,
+            on_rename_cancel: self.on_rename_cancel,
+            on_drop: self.on_drop,
             last_click: Rc::new(RefCell::new(None)),
+            drag_session: Rc::new(RefCell::new(None)),
         });
 
         let chevron_glyph = resolved_icons.resolve(BuiltinIcon::ChevronRight);
+        let check_glyph = resolved_icons.resolve(BuiltinIcon::Check);
+        let minus_glyph = resolved_icons.resolve(BuiltinIcon::Minus);
         let indent_width = self.indent_width;
         let indent_guides = self.indent_guides;
-        let row_height = self.row_height.unwrap_or_else(|| {
-            cx.read(root_visual)
-                .map(|v| v.default_row_height)
-                .unwrap_or(px(DEFAULT_ROW_HEIGHT_PX))
-        });
+        let render_row_custom = self.render_row;
+        let render_trailing_custom = self.render_trailing;
 
         let list = uniform_list(row_keys, row_height, {
             let cfg = Rc::clone(&cfg);
             let controller = Rc::clone(&controller);
             let chevron_glyph = chevron_glyph.clone();
+            let check_glyph = check_glyph.clone();
+            let minus_glyph = minus_glyph.clone();
             move |key: TreeRowKey| {
                 let row_id = key.id.clone();
                 let is_branch = key.is_branch;
+                let is_editing_row = key.is_editing;
                 let controller = Rc::clone(&controller);
                 let cfg = Rc::clone(&cfg);
                 let chevron_glyph = chevron_glyph.clone();
+                let check_glyph = check_glyph.clone();
+                let minus_glyph = minus_glyph.clone();
+                let render_row_custom = render_row_custom.clone();
+                let render_trailing_custom = render_trailing_custom.clone();
 
                 component(move |cx| {
                     let row_snapshot = {
@@ -1597,13 +1627,13 @@ impl Render for TreeView {
                         return div().h(px(1.0));
                     };
 
-                    let row_id_state = row_id.clone();
                     let row_hovered = cx.signal(false);
+                    let checkbox_hovered = cx.signal(false);
                     let row_disabled = initial_row.disabled;
 
                     let row_meta = cx
                         .derived({
-                            let row_id = row_id_state.clone();
+                            let row_id = row_id.clone();
                             move |r| {
                                 let flat = r.read(flat_tree)?;
                                 Ok(flat
@@ -1627,7 +1657,7 @@ impl Render for TreeView {
 
                     let is_selected = cx
                         .derived({
-                            let row_id = row_id_state.clone();
+                            let row_id = row_id.clone();
                             let selected_prop = controller.selected_prop.clone();
                             let internal_selected = controller.internal_selected;
                             let selected_ids_sig = controller.selected_ids_sig;
@@ -1652,9 +1682,29 @@ impl Render for TreeView {
                         })
                         .expect("tree row selected signal");
 
+                    let row_checked = cx
+                        .derived({
+                            let row_id = row_id.clone();
+                            let has_check_mode = controller.check_mode.is_some();
+                            move |r| {
+                                if !has_check_mode {
+                                    return Ok(None);
+                                }
+                                let map = r.read(checked_map)?;
+                                Ok(Some(
+                                    map.get(&row_id).copied().unwrap_or(Checked::Unchecked),
+                                ))
+                            }
+                        })
+                        .expect("tree row checked signal");
+
+                    let checkbox_checked_sig = cx
+                        .derived(move |r| Ok(r.read(row_checked)?.unwrap_or(Checked::Unchecked)))
+                        .expect("tree row checkbox state signal");
+
                     let is_active = cx
                         .derived({
-                            let row_id = row_id_state.clone();
+                            let row_id = row_id.clone();
                             move |r| {
                                 Ok(!row_disabled && r.read(active_id)?.as_ref() == Some(&row_id))
                             }
@@ -1697,6 +1747,47 @@ impl Render for TreeView {
                         .derived(move |r| Ok(r.read(row_meta)?.3))
                         .expect("tree row expanded signal");
 
+                    let row_drop = cx
+                        .derived({
+                            let row_id = row_id.clone();
+                            move |r| {
+                                Ok(r.read(active_drop)?
+                                    .as_ref()
+                                    .filter(|(id, _)| id == &row_id)
+                                    .map(|(_, pos)| *pos))
+                            }
+                        })
+                        .expect("tree row drop state");
+
+                    let row_render_state = cx
+                        .derived({
+                            let row_id = row_id.clone();
+                            let disabled_prop = controller.disabled_prop.clone();
+                            move |r| {
+                                let (label, badge, depth, is_expanded) = r.read(row_meta)?.clone();
+                                let disabled = row_disabled || r.read_prop(&disabled_prop)?;
+                                Ok(TreeRowRenderState {
+                                    id: row_id.clone(),
+                                    label,
+                                    badge,
+                                    depth,
+                                    is_branch,
+                                    is_expanded,
+                                    is_selected: *r.read(is_selected)?,
+                                    is_active: *r.read(is_active)?,
+                                    is_hovered: !disabled && *r.read(row_hovered)?,
+                                    disabled,
+                                    checked: *r.read(row_checked)?,
+                                })
+                            }
+                        })
+                        .expect("tree row render state");
+
+                    let row_ctx = TreeRowContext {
+                        id: row_id.clone(),
+                        state: row_render_state,
+                    };
+
                     let chevron_fg = cx
                         .derived(move |r| Ok(r.read(row_visual)?.chevron_fg))
                         .expect("tree chevron fg");
@@ -1704,8 +1795,9 @@ impl Render for TreeView {
                         .derived(move |r| Ok(r.read(row_visual)?.icon_fg))
                         .expect("tree icon fg");
 
+                    let slot_width = indent_width.max(px(MIN_CHEVRON_SLOT_WIDTH_PX));
                     let mut chevron_slot = div()
-                        .w(px(CHEVRON_SLOT_WIDTH_PX))
+                        .w(slot_width)
                         .h_full()
                         .flex_shrink(0.0)
                         .flex()
@@ -1749,7 +1841,20 @@ impl Render for TreeView {
                         }
                     }
 
+                    let row_border_color = cx
+                        .derived(move |r| {
+                            if *r.read(row_drop)? == Some(TreeDropPosition::Inside) {
+                                Ok(r.read(root_visual)?.drop_border_color)
+                            } else if *r.read(row_focus_visible)? {
+                                Ok(r.read(row_visual)?.focus_ring_color)
+                            } else {
+                                Ok(Rgba::new(0, 0, 0, 0))
+                            }
+                        })
+                        .expect("tree row border color");
+
                     let mut row = div()
+                        .relative()
                         .w_full()
                         .h(row_height)
                         .min_h(Property::from_signal(row_visual, |v| v.min_height))
@@ -1760,11 +1865,9 @@ impl Render for TreeView {
                         .bg(Property::from_signal(row_visual, |v| {
                             Background::Fixed(v.bg.clone())
                         }))
-                        .border(Property::from_signal(row_focus_visible, |&vis| {
-                            if vis { px(1.5).into() } else { px(0.0).into() }
-                        }))
+                        .border(px(1.5))
                         .border_solid()
-                        .border_color(Property::from_signal(row_visual, |v| v.focus_ring_color))
+                        .border_color(Property::from_signal(row_border_color, |&c| c))
                         .opacity(Property::from_signal(row_visual, |v| v.opacity))
                         .cursor(Property::from_signal(row_visual, |v| v.cursor))
                         .flex()
@@ -1775,143 +1878,484 @@ impl Render for TreeView {
                         .level(initial_row.depth + 1)
                         .selected(Property::from_signal(is_selected, |&s| s))
                         .disabled(row_disabled)
-                        .children(render_indent_container(
-                            initial_row.depth,
-                            indent_width,
-                            indent_guides,
-                            root_visual,
-                        ))
-                        .child(chevron_slot);
+                        .child(
+                            append_indent_slots(
+                                div()
+                                    .h_full()
+                                    .flex_shrink(0.0)
+                                    .flex()
+                                    .flex_row()
+                                    .items_center(),
+                                initial_row.depth,
+                                slot_width,
+                                indent_guides,
+                                root_visual,
+                            )
+                            .child(chevron_slot),
+                        );
 
                     if is_branch {
                         row = row.expanded(Property::from_signal(is_expanded_sig, |&e| e));
                     }
-
-                    if let Some(icon) = &initial_row.icon {
-                        let collapsed_el = icon.render(
+                    if controller.check_mode.is_some() {
+                        row = row.checked(Property::from_signal(checkbox_checked_sig, |&c| c));
+                        let cb_visual = cx
+                            .derived({
+                                let cfg = Rc::clone(&cfg);
+                                let disabled_prop = controller.disabled_prop.clone();
+                                move |r| {
+                                    compute_checkbox_visual(
+                                        r,
+                                        &cfg,
+                                        row_disabled,
+                                        &disabled_prop,
+                                        checkbox_hovered,
+                                        checkbox_checked_sig,
+                                    )
+                                }
+                            })
+                            .expect("tree checkbox visual signal");
+                        let cb_fg = cx
+                            .derived(move |r| Ok(r.read(cb_visual)?.fg))
+                            .expect("tree checkbox fg");
+                        let check_icon_el = check_glyph.render(
                             &IconContext {
-                                size: Property::from_signal(row_visual, |v| v.icon_size),
-                                color: icon_fg,
+                                size: Property::from_signal(cb_visual, |_| Length::from(px(11.0))),
+                                color: cb_fg,
                             },
                             cx,
                         );
-                        if let Some(exp_icon) = &initial_row.expanded_icon {
-                            let expanded_el = exp_icon.render(
+                        let minus_icon_el = minus_glyph.render(
+                            &IconContext {
+                                size: Property::from_signal(cb_visual, |_| Length::from(px(11.0))),
+                                color: cb_fg,
+                            },
+                            cx,
+                        );
+                        let mut cb_box = div()
+                            .w(Property::from_signal(cb_visual, |v| v.width))
+                            .h(Property::from_signal(cb_visual, |v| v.height))
+                            .rounded(Property::from_signal(cb_visual, |v| v.radius))
+                            .border(Property::from_signal(cb_visual, |v| v.border_width))
+                            .border_style(Property::from_signal(cb_visual, |v| v.border_style))
+                            .border_color(Property::from_signal(cb_visual, |v| v.border_color))
+                            .bg(Property::from_signal(cb_visual, |v| {
+                                Background::Fixed(v.bg.clone())
+                            }))
+                            .opacity(Property::from_signal(cb_visual, |v| v.opacity))
+                            .flex_shrink(0.0)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .display(Property::from_signal(checkbox_checked_sig, |&c| {
+                                        if c == Checked::Checked {
+                                            Display::Flex
+                                        } else {
+                                            Display::None
+                                        }
+                                    }))
+                                    .items_center()
+                                    .justify_center()
+                                    .child(check_icon_el),
+                            )
+                            .child(
+                                div()
+                                    .display(Property::from_signal(checkbox_checked_sig, |&c| {
+                                        if c == Checked::Mixed {
+                                            Display::Flex
+                                        } else {
+                                            Display::None
+                                        }
+                                    }))
+                                    .items_center()
+                                    .justify_center()
+                                    .child(minus_icon_el),
+                            );
+                        if !row_disabled {
+                            let controller = Rc::clone(&controller);
+                            let row_id = row_id.clone();
+                            cb_box = cb_box
+                                .on_hover(move |entered, cx| cx.set(checkbox_hovered, entered))
+                                .on_pointer_down(move |event, cx| {
+                                    if !event.is_primary_action()
+                                        || controller.disabled_prop.read_in(cx)?
+                                    {
+                                        return Ok(());
+                                    }
+                                    cx.focus(controller.tree_focus)?;
+                                    cx.set(controller.active_id, Some(row_id.clone()))?;
+                                    controller.toggle_check_id(&row_id, cx)
+                                });
+                        }
+                        row = row.child(cb_box);
+                    }
+
+                    if is_editing_row && !row_disabled {
+                        let edit_state = cx.signal({
+                            let mut s = TextInputState::new(initial_row.label.as_str());
+                            s.select_all();
+                            s
+                        });
+                        let settled = Rc::new(Cell::new(false));
+                        let editor = TextInput::new(edit_state)
+                            .size(ControlSize::Sm)
+                            .full_width(true)
+                            .auto_focus(true)
+                            .on_submit({
+                                let controller = Rc::clone(&controller);
+                                let row_id = row_id.clone();
+                                let settled = Rc::clone(&settled);
+                                move |text_val, cx| {
+                                    if settled.replace(true) {
+                                        return Ok(());
+                                    }
+                                    controller.finish_rename(row_id.clone(), text_val, true, cx)
+                                }
+                            })
+                            .on_blur({
+                                let controller = Rc::clone(&controller);
+                                let row_id = row_id.clone();
+                                let settled = Rc::clone(&settled);
+                                move |cx| {
+                                    if settled.replace(true) {
+                                        return Ok(());
+                                    }
+                                    let text_val = cx.read(edit_state)?.text().to_owned();
+                                    controller.finish_rename(row_id.clone(), &text_val, false, cx)
+                                }
+                            });
+                        let editor_wrap = div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .on_pointer_down(|_, _| Ok(()))
+                            .on_key_down({
+                                let controller = Rc::clone(&controller);
+                                let row_id = row_id.clone();
+                                let settled = Rc::clone(&settled);
+                                move |event, cx| {
+                                    if event.key == Key::Named(NamedKey::Escape) {
+                                        if !settled.replace(true) {
+                                            controller.cancel_rename(row_id.clone(), true, cx)?;
+                                        }
+                                        cx.prevent_default();
+                                    }
+                                    Ok(())
+                                }
+                            })
+                            .child(editor);
+                        row = row.child(editor_wrap);
+                    } else if let Some(custom_row) = &render_row_custom {
+                        row = row.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .child(custom_row(&row_ctx, cx)),
+                        );
+                    } else {
+                        if let Some(icon) = &initial_row.icon {
+                            let collapsed_el = icon.render(
                                 &IconContext {
                                     size: Property::from_signal(row_visual, |v| v.icon_size),
                                     color: icon_fg,
                                 },
                                 cx,
                             );
-                            row = row
-                                .child(
-                                    div()
-                                        .flex_shrink(0.0)
-                                        .display(Property::from_signal(is_expanded_sig, |&e| {
-                                            if e { Display::None } else { Display::Flex }
-                                        }))
-                                        .items_center()
-                                        .child(collapsed_el),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink(0.0)
-                                        .display(Property::from_signal(is_expanded_sig, |&e| {
-                                            if e { Display::Flex } else { Display::None }
-                                        }))
-                                        .items_center()
-                                        .child(expanded_el),
+                            if let Some(exp_icon) = &initial_row.expanded_icon {
+                                let expanded_el = exp_icon.render(
+                                    &IconContext {
+                                        size: Property::from_signal(row_visual, |v| v.icon_size),
+                                        color: icon_fg,
+                                    },
+                                    cx,
                                 );
-                        } else {
+                                row = row
+                                    .child(
+                                        div()
+                                            .flex_shrink(0.0)
+                                            .display(Property::from_signal(is_expanded_sig, |&e| {
+                                                if e { Display::None } else { Display::Flex }
+                                            }))
+                                            .items_center()
+                                            .child(collapsed_el),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink(0.0)
+                                            .display(Property::from_signal(is_expanded_sig, |&e| {
+                                                if e { Display::Flex } else { Display::None }
+                                            }))
+                                            .items_center()
+                                            .child(expanded_el),
+                                    );
+                            } else {
+                                row = row.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .flex_shrink(0.0)
+                                        .child(collapsed_el),
+                                );
+                            }
+                        }
+
+                        row = row.child(
+                            div().flex_1().min_w(px(0.0)).child(
+                                text(Property::from_signal(row_meta, |m| m.0.clone()))
+                                    .text_size(Property::from_signal(row_visual, |v| v.font_size))
+                                    .font_weight(Property::from_signal(row_visual, |v| {
+                                        v.font_weight
+                                    }))
+                                    .text_color(Property::from_signal(row_visual, |v| v.label_fg))
+                                    .truncate(),
+                            ),
+                        );
+
+                        if initial_row.badge.is_some() {
                             row = row.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .flex_shrink(0.0)
-                                    .child(collapsed_el),
+                                text(Property::from_signal(row_meta, |m| {
+                                    m.1.clone().unwrap_or_else(|| SharedString::from_static(""))
+                                }))
+                                .text_size(Property::from_signal(row_visual, |v| v.badge_size))
+                                .font_weight(Property::from_signal(row_visual, |v| v.badge_weight))
+                                .text_color(Property::from_signal(row_visual, |v| v.badge_fg))
+                                .flex_shrink(0.0),
                             );
                         }
                     }
 
-                    row = row.child(
-                        div().flex_1().min_w(px(0.0)).child(
-                            text(Property::from_signal(row_meta, |m| m.0.clone()))
-                                .text_size(Property::from_signal(row_visual, |v| v.font_size))
-                                .font_weight(Property::from_signal(row_visual, |v| v.font_weight))
-                                .text_color(Property::from_signal(row_visual, |v| v.label_fg))
-                                .truncate(),
-                        ),
-                    );
-
-                    if initial_row.badge.is_some() {
+                    if !is_editing_row && let Some(custom_trailing) = &render_trailing_custom {
                         row = row.child(
-                            text(Property::from_signal(row_meta, |m| {
-                                m.1.clone().unwrap_or_else(|| SharedString::from_static(""))
-                            }))
-                            .text_size(Property::from_signal(row_visual, |v| v.badge_size))
-                            .font_weight(Property::from_signal(row_visual, |v| v.badge_weight))
-                            .text_color(Property::from_signal(row_visual, |v| v.badge_fg))
-                            .flex_shrink(0.0),
+                            div()
+                                .flex_shrink(0.0)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .child(custom_trailing(&row_ctx, cx)),
                         );
                     }
+
+                    // Drop insertion line overlays (`Before` top bar / `After` bottom bar).
+                    row = row
+                        .child(
+                            div()
+                                .position(Position::Absolute)
+                                .left(px(0.0))
+                                .right(px(0.0))
+                                .top(px(0.0))
+                                .h(Property::from_signal(root_visual, |v| v.drop_height))
+                                .bg(Property::from_signal(root_visual, |v| {
+                                    Background::Fixed(v.drop_bg.clone())
+                                }))
+                                .display(Property::from_signal(row_drop, |&drop| {
+                                    if drop == Some(TreeDropPosition::Before) {
+                                        Display::Flex
+                                    } else {
+                                        Display::None
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .position(Position::Absolute)
+                                .left(px(0.0))
+                                .right(px(0.0))
+                                .bottom(px(0.0))
+                                .h(Property::from_signal(root_visual, |v| v.drop_height))
+                                .bg(Property::from_signal(root_visual, |v| {
+                                    Background::Fixed(v.drop_bg.clone())
+                                }))
+                                .display(Property::from_signal(row_drop, |&drop| {
+                                    if drop == Some(TreeDropPosition::After) {
+                                        Display::Flex
+                                    } else {
+                                        Display::None
+                                    }
+                                })),
+                        );
 
                     if !row_disabled {
                         row = row.on_hover(move |entered, cx| cx.set(row_hovered, entered));
 
-                        let controller_ptr = Rc::clone(&controller);
-                        let row_id_ptr = row_id.clone();
-                        row = row.on_pointer_down(move |event, cx| {
-                            if !event.is_primary_action()
-                                || controller_ptr.disabled_prop.read_in(cx)?
-                            {
-                                return Ok(());
-                            }
-                            cx.focus(controller_ptr.tree_focus)?;
-                            let flat = controller_ptr.flatten_now(cx)?;
-                            let Some(&row_idx) = flat.index_by_id.get(&row_id_ptr) else {
-                                return Ok(());
-                            };
-                            let mods = event.sample.modifiers;
-                            let toggle_multi = mods.is_secondary_shortcut();
-                            let range_multi = mods.shift;
-                            controller_ptr.select_row_at(
-                                row_idx,
-                                &flat,
-                                toggle_multi,
-                                range_multi,
-                                cx,
-                            )?;
+                        if controller.on_context_menu.is_some() {
+                            let controller_cm = Rc::clone(&controller);
+                            let row_id_cm = row_id.clone();
+                            row = row.on_context_menu(move |event, cx| {
+                                if controller_cm.disabled_prop.read_in(cx)? {
+                                    return Ok(());
+                                }
+                                controller_cm.open_context_menu(
+                                    row_id_cm.clone(),
+                                    event.sample.position,
+                                    cx,
+                                )
+                            });
+                        }
 
-                            let now = Instant::now();
-                            let is_double = !toggle_multi
-                                && !range_multi
-                                && controller_ptr.last_click.borrow().as_ref().is_some_and(
-                                    |(prev_at, prev_id)| {
-                                        *prev_id == row_id_ptr
-                                            && now.saturating_duration_since(*prev_at)
-                                                <= DOUBLE_CLICK_MAX_INTERVAL
-                                    },
-                                );
-                            if is_double {
-                                *controller_ptr.last_click.borrow_mut() = None;
-                                if is_branch {
-                                    if !controller_ptr.toggle_on_click {
+                        if !is_editing_row {
+                            let controller_ptr = Rc::clone(&controller);
+                            let row_id_ptr = row_id.clone();
+                            row = row.on_pointer_down(move |event, cx| {
+                                if !event.is_primary_action()
+                                    || controller_ptr.disabled_prop.read_in(cx)?
+                                {
+                                    return Ok(());
+                                }
+                                cx.focus(controller_ptr.tree_focus)?;
+                                let flat = controller_ptr.flatten_now(cx)?;
+                                let Some(&row_idx) = flat.index_by_id.get(&row_id_ptr) else {
+                                    return Ok(());
+                                };
+                                let mods = event.sample.modifiers;
+                                let toggle_multi = mods.is_secondary_shortcut();
+                                let range_multi = mods.shift;
+                                controller_ptr.select_row_at(
+                                    row_idx,
+                                    &flat,
+                                    toggle_multi,
+                                    range_multi,
+                                    cx,
+                                )?;
+
+                                if controller_ptr.draggable && !toggle_multi && !range_multi {
+                                    let scroll_offset = controller_ptr
+                                        .scroll_handle
+                                        .position()
+                                        .map_or(0.0, |p| p.offset_px as f32);
+                                    let viewport_top_y = event.bounds().origin.y.get()
+                                        + scroll_offset
+                                        - (row_idx as f32 * controller_ptr.row_height_px);
+                                    let source_ids = controller_ptr.collect_drag_sources(
+                                        &row_id_ptr,
+                                        &flat,
+                                        cx,
+                                    )?;
+                                    cx.capture_pointer();
+                                    *controller_ptr.drag_session.borrow_mut() = Some(DragSession {
+                                        primary_id: row_id_ptr.clone(),
+                                        source_ids,
+                                        start_view: event.sample.position,
+                                        viewport_top_y,
+                                        active: false,
+                                    });
+                                }
+
+                                let now = Instant::now();
+                                let is_double = !toggle_multi
+                                    && !range_multi
+                                    && controller_ptr.last_click.borrow().as_ref().is_some_and(
+                                        |(prev_at, prev_id)| {
+                                            *prev_id == row_id_ptr
+                                                && now.saturating_duration_since(*prev_at)
+                                                    <= DOUBLE_CLICK_MAX_INTERVAL
+                                        },
+                                    );
+                                if is_double {
+                                    *controller_ptr.last_click.borrow_mut() = None;
+                                    if is_branch {
+                                        if !controller_ptr.toggle_on_click {
+                                            controller_ptr
+                                                .toggle_branch_by_id(row_id_ptr.clone(), cx)?;
+                                        }
+                                    } else if let Some(cb) = &controller_ptr.on_activate {
+                                        cb(row_id_ptr.clone(), cx)?;
+                                    }
+                                } else {
+                                    *controller_ptr.last_click.borrow_mut() =
+                                        Some((now, row_id_ptr.clone()));
+                                    if is_branch && controller_ptr.toggle_on_click {
                                         controller_ptr
                                             .toggle_branch_by_id(row_id_ptr.clone(), cx)?;
                                     }
-                                } else if let Some(cb) = &controller_ptr.on_activate {
-                                    cb(row_id_ptr.clone(), cx)?;
                                 }
-                            } else {
-                                *controller_ptr.last_click.borrow_mut() =
-                                    Some((now, row_id_ptr.clone()));
-                                if is_branch && controller_ptr.toggle_on_click {
-                                    controller_ptr.toggle_branch_by_id(row_id_ptr.clone(), cx)?;
-                                }
+                                Ok(())
+                            });
+
+                            if controller.draggable {
+                                let controller_mv = Rc::clone(&controller);
+                                let row_id_mv = row_id.clone();
+                                row = row.on_pointer_move(move |event, cx| {
+                                    let mut session =
+                                        match controller_mv.drag_session.borrow().clone() {
+                                            Some(s) if s.primary_id == row_id_mv => s,
+                                            _ => return Ok(()),
+                                        };
+                                    if controller_mv.disabled_prop.read_in(cx)? {
+                                        return controller_mv.clear_drag(cx);
+                                    }
+                                    let dx = (event.sample.position.x - session.start_view.x).get();
+                                    let dy = (event.sample.position.y - session.start_view.y).get();
+                                    if !session.active && dx.hypot(dy) < DRAG_START_THRESHOLD_PX {
+                                        return Ok(());
+                                    }
+                                    if !session.active {
+                                        session.active = true;
+                                        if let Some(slot) =
+                                            controller_mv.drag_session.borrow_mut().as_mut()
+                                        {
+                                            slot.active = true;
+                                        }
+                                    }
+                                    let roots = controller_mv.nodes_source.read_in(cx)?;
+                                    let flat = controller_mv.flatten_now(cx)?;
+                                    let scroll_offset = controller_mv
+                                        .scroll_handle
+                                        .position()
+                                        .map_or(0.0, |p| p.offset_px as f32);
+                                    let content_y = (event.sample.position.y.get()
+                                        - session.viewport_top_y)
+                                        + scroll_offset;
+                                    let target = resolve_drop_target(
+                                        &roots,
+                                        &flat,
+                                        &session.source_ids,
+                                        content_y,
+                                        controller_mv.row_height_px,
+                                    );
+                                    if *cx.read(controller_mv.active_drop)? != target {
+                                        cx.set(controller_mv.active_drop, target)?;
+                                    }
+                                    Ok(())
+                                });
+
+                                let controller_up = Rc::clone(&controller);
+                                let row_id_up = row_id.clone();
+                                row = row.on_pointer_up(move |_, cx| {
+                                    let session = match controller_up.drag_session.borrow().clone()
+                                    {
+                                        Some(s) if s.primary_id == row_id_up => s,
+                                        _ => return Ok(()),
+                                    };
+                                    let drop_target = cx.read(controller_up.active_drop)?.clone();
+                                    controller_up.clear_drag(cx)?;
+                                    if session.active
+                                        && let Some((target_id, position)) = drop_target
+                                        && let Some(cb) = &controller_up.on_drop
+                                    {
+                                        cb(
+                                            TreeDropEvent {
+                                                source_ids: session.source_ids,
+                                                target_id,
+                                                position,
+                                            },
+                                            cx,
+                                        )?;
+                                    }
+                                    Ok(())
+                                });
+
+                                let controller_cancel = Rc::clone(&controller);
+                                row = row.on_pointer_cancel(move |_, cx| {
+                                    controller_cancel.clear_drag(cx)
+                                });
                             }
-                            Ok(())
-                        });
+                        }
 
                         let mut actions = vec![SemanticActionKind::Click];
                         if is_branch {
@@ -1963,29 +2407,42 @@ impl Render for TreeView {
         })
         .anchor_to_item()
         .scroll_handle(&scroll_handle)
-        .w_full()
         .flex_1()
-        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .h_full()
         .role(Role::Tree)
         .label(self.accessible_label);
 
-        let list_section = div()
-            .relative()
-            .w_full()
-            .flex_1()
-            .min_h(px(0.0))
-            .display(Property::from_signal(has_rows, |&show| {
-                if show { Display::Flex } else { Display::None }
-            }))
-            .flex_col()
+        let mut scrollbar_slot = div()
+            .h_full()
+            .py(px(2.0))
+            .flex_shrink(0.0)
+            .flex()
+            .flex_row()
             .items_stretch()
-            .child(list)
             .child(
                 ThemedScrollbar::for_list(&scroll_handle)
                     .variant("thin")
-                    .theme(cfg.runtime)
-                    .overlay_vertical(px(2.0), px(2.0), px(2.0)),
+                    .theme(cfg.runtime),
             );
+        if let Some(overflow_sig) = has_overflow {
+            scrollbar_slot = scrollbar_slot.display(Property::from_signal(overflow_sig, |&show| {
+                if show { Display::Flex } else { Display::None }
+            }));
+        }
+
+        let list_section = div()
+            .w_full()
+            .flex_1()
+            .min_h(px(0.0))
+            .gap(px(4.0))
+            .display(Property::from_signal(has_rows, |&show| {
+                if show { Display::Flex } else { Display::None }
+            }))
+            .flex_row()
+            .items_stretch()
+            .child(list)
+            .child(scrollbar_slot);
 
         let empty_section = div()
             .w_full()
@@ -2006,6 +2463,8 @@ impl Render for TreeView {
             );
 
         let key_bindings: Rc<[(Shortcut, TreeViewAction)]> = Rc::from(self.key_bindings);
+        let shift_f10 = Key::F10.with(Modifier::Shift);
+        let menu_key = Shortcut::from(Key::Named(NamedKey::ContextMenu));
 
         div()
             .w(Property::from_signal(root_visual, |v| v.width))
@@ -2038,7 +2497,16 @@ impl Render for TreeView {
             .on_focus_visible(move |visible, cx| cx.set(tree_focus_visible, visible))
             .on_blur(move |cx| cx.set(tree_focus_visible, false))
             .on_key_down(move |event, cx| {
-                if controller.disabled_prop.read_in(cx)? {
+                if controller.disabled_prop.read_in(cx)?
+                    || cx.read(controller.editing_id_sig)?.is_some()
+                {
+                    return Ok(());
+                }
+                if event.key == Key::Named(NamedKey::Escape)
+                    && controller.drag_session.borrow().is_some()
+                {
+                    controller.clear_drag(cx)?;
+                    cx.prevent_default();
                     return Ok(());
                 }
                 let matched = key_bindings
@@ -2048,6 +2516,20 @@ impl Render for TreeView {
                     .map(|(_, action)| *action);
                 let action = match matched {
                     Some(action) => action,
+                    None if controller.on_context_menu.is_some()
+                        && (shift_f10.matches(event) || menu_key.matches(event)) =>
+                    {
+                        let flat = controller.flatten_now(cx)?;
+                        if let Some(idx) = controller.resolve_active_index(&flat, cx)? {
+                            controller.open_context_menu(
+                                flat.rows[idx].id.clone(),
+                                Origin::default(),
+                                cx,
+                            )?;
+                            cx.prevent_default();
+                        }
+                        return Ok(());
+                    }
                     None if controller.selection_mode == TreeSelectionMode::Multiple
                         && event.modifiers.shift
                         && !event.modifiers.control
@@ -2175,89 +2657,26 @@ impl Render for TreeView {
                             cx.prevent_default();
                         }
                     }
+                    TreeViewAction::ToggleCheck => {
+                        if controller.check_mode.is_some() {
+                            if let Some(idx) = cur {
+                                controller.toggle_check_id(&flat.rows[idx].id, cx)?;
+                            }
+                            cx.prevent_default();
+                        }
+                    }
+                    TreeViewAction::Rename => {
+                        if controller.renamable {
+                            if let Some(idx) = cur {
+                                controller.start_rename_id(flat.rows[idx].id.clone(), cx)?;
+                            }
+                            cx.prevent_default();
+                        }
+                    }
                 }
                 Ok(())
             })
             .child(list_section)
             .child(empty_section)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_nodes() -> Vec<TreeNode> {
-        vec![
-            TreeNode::new("src", "src").children([
-                TreeNode::new("main", "main.rs"),
-                TreeNode::new("locked", "locked.rs").disabled(true),
-                TreeNode::new("widgets", "widgets").children([
-                    TreeNode::new("tree", "tree_view.rs"),
-                    TreeNode::new("btn", "button.rs"),
-                ]),
-            ]),
-            TreeNode::new("disabled-dir", "target")
-                .disabled(true)
-                .children([TreeNode::new("debug", "debug")]),
-            TreeNode::new("cargo", "Cargo.toml"),
-            TreeNode::new("lazy", "Remote").has_children(true),
-        ]
-    }
-
-    #[test]
-    fn flatten_tree_respects_expanded_branches_depths_and_duplicate_ids() {
-        let mut nodes = sample_nodes();
-        nodes.push(TreeNode::new("cargo", "Duplicate Cargo"));
-
-        let expanded = BTreeSet::from([SharedString::from("src")]);
-        let flat = flatten_tree(&nodes, &expanded);
-
-        let summary: Vec<(&str, usize, bool, bool)> = flat
-            .rows
-            .iter()
-            .map(|r| (r.id.as_str(), r.depth, r.is_branch, r.is_expanded))
-            .collect();
-        assert_eq!(
-            summary,
-            vec![
-                ("src", 0, true, true),
-                ("main", 1, false, false),
-                ("locked", 1, false, false),
-                ("widgets", 1, true, false),
-                ("disabled-dir", 0, true, false),
-                ("cargo", 0, false, false),
-                ("lazy", 0, true, false),
-            ]
-        );
-        assert_eq!(flat.enabled_indices, vec![0, 1, 3, 5, 6]);
-        assert_eq!(
-            flat.rows[3].parent_id.as_ref().map(SharedString::as_str),
-            Some("src")
-        );
-    }
-
-    #[test]
-    fn step_and_tree_traversal_skip_disabled_rows_and_find_ancestors() {
-        let expanded = BTreeSet::from([SharedString::from("src"), SharedString::from("widgets")]);
-        let flat = flatten_tree(&sample_nodes(), &expanded);
-        // Visible rows: 0:src, 1:main, 2:locked(disabled), 3:widgets, 4:tree, 5:btn, 6:disabled-dir(disabled), 7:cargo, 8:lazy
-        assert_eq!(step_visible_enabled(&flat, Some(1), 1), Some(3));
-        assert_eq!(step_visible_enabled(&flat, Some(3), -1), Some(1));
-        assert_eq!(step_visible_enabled(&flat, Some(5), 1), Some(7));
-        assert_eq!(step_visible_enabled(&flat, Some(0), -1), Some(0));
-        assert_eq!(step_visible_enabled(&flat, Some(8), 1), Some(8));
-
-        assert_eq!(find_first_enabled_child(&flat, 0), Some(1));
-        assert_eq!(find_nearest_enabled_ancestor(&flat, 4), Some(3));
-        assert_eq!(find_nearest_enabled_ancestor(&flat, 3), Some(0));
-        assert_eq!(find_nearest_enabled_ancestor(&flat, 0), None);
-
-        let mut all_branches = BTreeSet::new();
-        collect_all_branch_ids(&sample_nodes(), &mut all_branches);
-        assert!(all_branches.contains(&SharedString::from("src")));
-        assert!(all_branches.contains(&SharedString::from("widgets")));
-        assert!(all_branches.contains(&SharedString::from("lazy")));
-        assert!(!all_branches.contains(&SharedString::from("cargo")));
     }
 }

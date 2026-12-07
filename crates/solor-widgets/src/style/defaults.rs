@@ -2273,6 +2273,33 @@ fn tree_view_recipe() -> Recipe {
         .part(PartName("indent_guide".into()), |s| {
             s.w(px(1.0)).bg(color("edge_subtle"))
         })
+        .part(PartName("checkbox".into()), |s| {
+            s.w(px(15.0))
+                .h(px(15.0))
+                .rounded(px(4.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_strong"))
+                .bg(color("surface"))
+                .text_color(color("on_primary"))
+                .hover(|h| h.border_color(color("primary")))
+                .selected_style(|st| {
+                    st.bg(color("primary"))
+                        .border_color(color("primary"))
+                        .text_color(color("on_primary"))
+                })
+                .indeterminate_style(|ind| {
+                    ind.bg(color("primary"))
+                        .border_color(color("primary"))
+                        .text_color(color("on_primary"))
+                })
+                .disabled_style(|d| d.opacity(0.55))
+        })
+        .part(PartName("drop_indicator".into()), |s| {
+            s.h(px(2.0))
+                .bg(color("primary"))
+                .border_color(color("primary"))
+        })
         .part(PartName("empty".into()), |s| {
             s.px(px(12.0))
                 .py(px(20.0))
@@ -2323,6 +2350,8 @@ fn tree_view_recipe() -> Recipe {
             "label".into(),
             "badge".into(),
             "indent_guide".into(),
+            "checkbox".into(),
+            "drop_indicator".into(),
             "empty".into(),
         ]),
         base,

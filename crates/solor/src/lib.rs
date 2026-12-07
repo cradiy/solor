@@ -1240,16 +1240,16 @@ impl Instance {
     ) {
         let restore = std::mem::take(&mut self.pending_focus_restore);
         let auto_focus = self.pending_auto_focus.take();
-        if self.focused.is_none() {
-            if !restore.is_empty() {
-                self.restore_focus_if_needed(&restore, state, engine, tasks);
-            }
-            if self.focused.is_none()
-                && let Some(target) = auto_focus
-                && self.bodies.get(&target).is_some_and(MountedNode::can_focus)
-            {
-                self.set_focus(Some(target), false, state, engine, tasks);
-            }
+        if self.focused.is_none() && !restore.is_empty() {
+            self.restore_focus_if_needed(&restore, state, engine, tasks);
+        }
+        if let Some(target) = auto_focus
+            && self.bodies.get(&target).is_some_and(MountedNode::can_focus)
+            && self
+                .focused
+                .is_none_or(|cur| cur != target && self.is_descendant_or_self(target, cur))
+        {
+            self.set_focus(Some(target), false, state, engine, tasks);
         }
     }
 

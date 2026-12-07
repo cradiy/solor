@@ -1,19 +1,21 @@
-//! Interactive TreeView Studio showcasing hierarchical file trees with indent guides,
-//! multi-selection, custom Ctrl+J/K/L/H bindings, virtualized 200-node scrolling, and theme modes.
+//! Interactive TreeView Studio showcasing custom trailing actions, context menu events,
+//! tri-state cascade checkboxes, inline rename (F2), drag-and-drop reparenting,
+//! Ctrl+J/K/L/H bindings, and 200+ node virtualization.
 use std::collections::BTreeSet;
 
 use anyhow::Result;
 use solor::{
-    Rgba, SharedString, Styled, component, div,
+    IntoElement, Rgba, SharedString, Styled, component, div,
     keyboard::{Key, Modifier},
     px,
-    style::{Background, Property},
+    style::{Background, Display, Property},
     text,
 };
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     BuiltinIcon, Button, ControlSize, ResolveContext, ScrollArea, ThemeRuntime, ThemeStore, Token,
-    TreeNode, TreeSelectionMode, TreeView, TreeViewAction, default_theme, provide_theme,
+    TreeCheckMode, TreeNode, TreeRowContext, TreeSelectionMode, TreeView, TreeViewAction,
+    WidgetStyled, apply_tree_drop, default_theme, provide_theme,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -88,19 +90,31 @@ fn workspace_nodes() -> Vec<TreeNode> {
                 TreeNode::new("uniform", "uniform_list.rs"),
             ]),
             TreeNode::new("widgets", "solor-widgets")
-                .badge("4")
-                .children([
-                    TreeNode::new("mod", "components/mod.rs"),
-                    TreeNode::new("tree", "components/tree_view.rs").icon(BuiltinIcon::Check),
-                    TreeNode::new("combo", "components/combobox.rs"),
-                    TreeNode::new("palette", "components/command_palette.rs"),
-                ]),
+                .badge("2")
+                .children([TreeNode::new("components", "components")
+                    .badge("4")
+                    .children([
+                        TreeNode::new("mod", "mod.rs"),
+                        TreeNode::new("tree", "tree_view.rs").icon(BuiltinIcon::Check),
+                        TreeNode::new("combo", "combobox.rs"),
+                        TreeNode::new("palette", "command_palette.rs"),
+                    ])]),
         ]),
         TreeNode::new("target", "target (ignored)")
             .disabled(true)
             .children([TreeNode::new("debug", "debug")]),
         TreeNode::new("cargo", "Cargo.toml").badge("root"),
     ]
+}
+
+fn rename_node_label(nodes: &mut [TreeNode], target_id: &SharedString, new_label: &SharedString) {
+    for node in nodes {
+        if &node.id == target_id {
+            node.label = new_label.clone();
+            return;
+        }
+        rename_node_label(&mut node.children, target_id, new_label);
+    }
 }
 
 fn large_nodes() -> Vec<TreeNode> {
@@ -124,7 +138,7 @@ fn large_nodes() -> Vec<TreeNode> {
 fn main() -> Result<()> {
     let ui = solor::Ui::new();
     run_window(
-        WindowOptions::new("Solor TreeView Studio").size(px(940.0), px(740.0)),
+        WindowOptions::new("Solor TreeView Studio").size(px(980.0), px(780.0)),
         ui,
         component(|cx| {
             let store = ThemeStore::new(default_theme(), "light").expect("default theme");
@@ -133,13 +147,18 @@ fn main() -> Result<()> {
             let studio = cx.signal(StudioState::default());
             let disabled_prop = Property::from_signal(studio, |s| s.disabled);
 
+            let explorer_nodes = cx.signal(workspace_nodes());
             let active_file = cx.signal(Some(SharedString::from("tree")));
+            let checked_ids = cx.signal(BTreeSet::from([
+                SharedString::from("lib"),
+                SharedString::from("tree"),
+            ]));
             let multi_ids = cx.signal(BTreeSet::from([
                 SharedString::from("mod"),
                 SharedString::from("tree"),
             ]));
             let last_event = cx.signal(SharedString::from(
-                "Navigate with Arrows or Ctrl+J/K/L/H, Space to select, Enter to open",
+                "Arrows or Ctrl+J/K/L/H to move, F2 to rename, drag rows to reorder, right-click for menu event",
             ));
 
             let canvas_bg = token_color(runtime, "canvas", cx);
@@ -200,7 +219,7 @@ fn main() -> Result<()> {
                                         .font_weight(600),
                                 )
                                 .child(
-                                    text("Virtualized hierarchical tree with indent guides, single/multi selection, and Ctrl+J/K/L/H navigation")
+                                    text("Explorer with drag-and-drop, inline rename (F2), tri-state checks, trailing slots, and context menu events")
                                         .text_size(px(13.0))
                                         .text_color(Property::from_signal(muted_col, |&c| c)),
                                 ),
@@ -218,7 +237,7 @@ fn main() -> Result<()> {
                 .child(
                     card(
                         "Activity",
-                        "Selection, expand/collapse, and activation feedback",
+                        "Selection, context menu, check, rename, and drop events",
                         surface_bg,
                         border_col,
                         muted_col,
@@ -233,18 +252,57 @@ fn main() -> Result<()> {
                         .gap(px(16.0))
                         .child(
                             card(
-                                "Workspace Explorer (Single)",
-                                "Indent guides, disabled subtrees, Ctrl+J/K/L/H",
+                                "Interactive Explorer",
+                                "Drag-drop, F2 rename, right-click, hover Pin",
                                 surface_bg,
                                 border_col,
                                 muted_col,
                             )
                             .child(
                                 with_vim_bindings(
-                                    TreeView::new(workspace_nodes())
-                                        .default_expanded(["crates", "widgets"])
+                                    TreeView::new(explorer_nodes)
+                                        .w(px(300.0))
+                                        .default_expanded(["crates", "widgets", "components"])
                                         .selected(active_file)
+                                        .renamable(true)
+                                        .draggable(true)
                                         .disabled(disabled_prop.clone())
+                                        .render_trailing(move |ctx: &TreeRowContext, cx| {
+                                            let row_id = ctx.id.clone();
+                                            let show = cx
+                                                .derived({
+                                                    let state = ctx.state;
+                                                    move |r| {
+                                                        let s = r.read(state)?;
+                                                        Ok(!s.disabled && s.is_hovered)
+                                                    }
+                                                })
+                                                .expect("trailing visibility");
+                                            div()
+                                                .display(Property::from_signal(show, |&v| {
+                                                    if v { Display::Flex } else { Display::None }
+                                                }))
+                                                .child(
+                                                    Button::new("Pin")
+                                                        .variant("text")
+                                                        .size(ControlSize::Sm)
+                                                        .h(px(20.0))
+                                                        .min_h(px(20.0))
+                                                        .px(px(6.0))
+                                                        .py(px(0.0))
+                                                        .rounded(px(4.0))
+                                                        .text_size(px(11.5))
+                                                        .on_press(move |cx| {
+                                                            cx.set(
+                                                                last_event,
+                                                                SharedString::from(format!(
+                                                                    "Pinned {row_id}"
+                                                                )),
+                                                            )
+                                                        }),
+                                                )
+                                                .into_element()
+                                        })
                                         .on_select(move |id, cx| {
                                             cx.set(active_file, Some(id.clone()))?;
                                             cx.set(
@@ -257,6 +315,71 @@ fn main() -> Result<()> {
                                                 last_event,
                                                 SharedString::from(format!("Opened: {id}")),
                                             )
+                                        })
+                                        .on_rename(move |id, new_label, cx| {
+                                            cx.update_in_place(explorer_nodes, |list| {
+                                                rename_node_label(list, &id, &new_label);
+                                            })?;
+                                            cx.set(
+                                                last_event,
+                                                SharedString::from(format!(
+                                                    "Renamed {id} -> {new_label}"
+                                                )),
+                                            )
+                                        })
+                                        .on_drop(move |ev, cx| {
+                                            cx.update_in_place(explorer_nodes, |list| {
+                                                apply_tree_drop(list, &ev);
+                                            })?;
+                                            cx.set(
+                                                last_event,
+                                                SharedString::from(format!(
+                                                    "Dropped {:?} {:?} {}",
+                                                    ev.source_ids, ev.position, ev.target_id
+                                                )),
+                                            )
+                                        })
+                                        .on_context_menu(move |ev, cx| {
+                                            cx.set(
+                                                last_event,
+                                                SharedString::from(format!(
+                                                    "Context menu on {} at ({:.0}, {:.0})",
+                                                    ev.id,
+                                                    ev.position.x.get(),
+                                                    ev.position.y.get()
+                                                )),
+                                            )
+                                        }),
+                                ),
+                            ),
+                        )
+                        .child(
+                            card(
+                                "Checkable Cascade Tree",
+                                "Tri-state checkboxes + Ctrl+Space toggle",
+                                surface_bg,
+                                border_col,
+                                muted_col,
+                            )
+                            .child(
+                                with_vim_bindings(
+                                    TreeView::new(workspace_nodes())
+                                        .default_expand_all(true)
+                                        .checkable(TreeCheckMode::Cascade)
+                                        .checked_ids(checked_ids)
+                                        .key_binding(
+                                            Key::Space.with(Modifier::Ctrl),
+                                            TreeViewAction::ToggleCheck,
+                                        )
+                                        .disabled(disabled_prop.clone())
+                                        .on_check_change(move |ids, cx| {
+                                            cx.set(
+                                                last_event,
+                                                SharedString::from(format!(
+                                                    "Checked count: {}",
+                                                    ids.len()
+                                                )),
+                                            )
                                         }),
                                 ),
                             ),
@@ -264,7 +387,7 @@ fn main() -> Result<()> {
                         .child(
                             card(
                                 "Compact Multi-Select",
-                                "Ctrl/Cmd+Click, Shift+Click, Space, Secondary+A",
+                                "Ctrl/Cmd+Click, Shift+Click, Ctrl/Cmd+A",
                                 surface_bg,
                                 border_col,
                                 muted_col,
