@@ -14,9 +14,9 @@ use solor::{
 };
 
 use super::shared::{
-    build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
-    resolve_material_mode, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-    validate_component_style,
+    PatchValidationCache, StyleLayers, build_resolve_context, build_state_selector, focus_ring,
+    read_dynamic_style, resolve_material_mode, resolved_color, resolved_opacity, resolved_px,
+    resolved_shadows,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
@@ -117,6 +117,7 @@ struct ComponentStyleConfig {
     variant: Option<String>,
     size_layer: Option<StylePatch>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
 }
@@ -125,8 +126,7 @@ struct StyleResolveContext<'a> {
     recipe: &'a Recipe,
     variant: Option<&'a str>,
     material_mode: MaterialMode,
-    extra_layers: &'a [&'a StylePatch],
-    top_layer: &'a StylePatch,
+    layers: &'a StyleLayers<'a>,
     context: &'a ResolveContext<'a>,
 }
 
@@ -136,11 +136,10 @@ impl<'a> StyleResolveContext<'a> {
         states: &crate::style::StateSelector,
         part: Option<&str>,
     ) -> Result<ComputedStyle, StyleError> {
-        self.recipe.resolve(
+        self.layers.resolve(
+            self.recipe,
             self.variant,
             self.material_mode,
-            self.extra_layers,
-            self.top_layer,
             self.context,
             states,
             part,
@@ -452,36 +451,28 @@ fn with_component_resolve<T>(
         }
 
         let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        validate_component_style(
-            &context,
-            &state.styles,
-            recipe_name,
-            part_names,
-            &[],
-            &cfg.instance_patch,
-            cfg.variant.as_deref(),
-        )?;
-        if let Some(dynamic) = &dynamic_style {
+        if let Some(variant) = cfg.variant.as_deref()
+            && !recipe.variants.contains_key(variant)
+        {
+            return Err(StyleError::new(
+                format!("variants.{variant}"),
+                "unknown variant",
+            ));
+        }
+        cfg.validation_cache
+            .validate(state.revision, &cfg.instance_patch, &context, part_names)?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, part_names)?;
         }
 
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = &cfg.size_layer {
-            extra_layers.push(size);
-        }
-        let top_layer = if let Some(dynamic) = &dynamic_style {
-            extra_layers.push(&cfg.instance_patch);
-            dynamic
-        } else {
-            &cfg.instance_patch
-        };
+        let layers =
+            StyleLayers::from_parts(cfg.size_layer.as_ref(), &cfg.instance_patch, dynamic_style);
 
         let resolver = StyleResolveContext {
             recipe,
             variant: cfg.variant.as_deref(),
             material_mode,
-            extra_layers: &extra_layers,
-            top_layer,
+            layers: &layers,
             context: &context,
         };
         build(&resolver, state.reduced_motion)
@@ -1156,6 +1147,7 @@ impl Render for Disclosure {
             variant: self.variant,
             size_layer: self.size.and_then(disclosure_size_patch),
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
         });
@@ -1633,6 +1625,7 @@ impl Render for Accordion {
             variant: self.variant,
             size_layer: self.size.and_then(accordion_size_patch),
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
         });

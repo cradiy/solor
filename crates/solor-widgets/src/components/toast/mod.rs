@@ -23,8 +23,9 @@ use solor::{
 use state::{DEFAULT_ESTIMATED_CARD_HEIGHT, Entry, Motion, ShiftMotion};
 
 use super::shared::{
-    build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
-    resolve_material_mode, resolved_color, resolved_px, resolved_shadows, validate_component_style,
+    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
+    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color, resolved_px,
+    resolved_shadows, validate_component_style,
 };
 use crate::{
     StyleError,
@@ -1032,6 +1033,7 @@ struct ToastStyleContext {
     variant: Option<String>,
     size_layer: Option<StylePatch>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
 }
@@ -1048,21 +1050,15 @@ fn compute_toast_visual(
         let recipe = state.styles.recipe("toast")?;
         let context =
             build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx.instance_patch.validate(&context, TOAST_PARTS)?;
-        if let Some(dynamic) = &dynamic_style {
+        style_cx.validation_cache.validate(
+            state.revision,
+            &style_cx.instance_patch,
+            &context,
+            TOAST_PARTS,
+        )?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, TOAST_PARTS)?;
         }
-
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = &style_cx.size_layer {
-            extra_layers.push(size);
-        }
-        let (top_layer, extra_slice) = if let Some(dynamic) = dynamic_style {
-            extra_layers.push(&style_cx.instance_patch);
-            (dynamic, extra_layers)
-        } else {
-            (style_cx.instance_patch.clone(), extra_layers)
-        };
 
         let resting = StateSelector::default();
         let hover_sel = build_state_selector(false, true, false, false, false, false);
@@ -1073,11 +1069,13 @@ fn compute_toast_visual(
         for kind in ToastKind::ALL {
             let variant = Some(style_cx.variant.as_deref().unwrap_or(kind.name()));
             let resolve = |part, sel: &StateSelector| {
-                recipe.resolve(
+                resolve_with_layers(
+                    recipe,
                     variant,
                     material_mode,
-                    &extra_slice,
-                    &top_layer,
+                    style_cx.size_layer.as_ref(),
+                    &style_cx.instance_patch,
+                    dynamic_style,
                     &context,
                     sel,
                     part,
@@ -1317,6 +1315,7 @@ impl IntoElement for ToastHost {
                 variant: self.variant,
                 size_layer: toast_size_layer(self.size),
                 instance_patch: self.style,
+                validation_cache: PatchValidationCache::default(),
                 dynamic_patch: self.dynamic_style,
                 material_pref: self.material,
             });

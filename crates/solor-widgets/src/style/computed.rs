@@ -170,6 +170,18 @@ macro_rules! declarations {
                 }
                 Ok(())
             }
+
+            /// Returns `true` when every declaration on this layer is unset.
+            pub fn is_empty(&self) -> bool {
+                self.background_gradient.is_none()
+                    && self.border_gradient.is_none()
+                    && self.border_motion.is_none()
+                    && self.border_style.is_none()
+                    && self.material.is_none()
+                    && self.font_weight.is_none()
+                    && matches!(self.shadows, ShadowOverride::Unset)
+                    $(&& self.$field.is_unset())*
+            }
         }
     };
 }

@@ -1,5 +1,5 @@
 //! Shared style resolution helpers for form selection components.
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use solor::{
     Pixels, ReadContext, Rgba, SharedString, Signal,
@@ -159,14 +159,169 @@ pub(crate) fn focus_ring(
     }
 }
 
-pub(crate) fn read_dynamic_style(
-    r: &ReadContext<'_>,
+pub(crate) fn read_dynamic_style<'a>(
+    r: &'a ReadContext<'_>,
     dynamic_patch: Option<Signal<StylePatch>>,
-) -> anyhow::Result<Option<StylePatch>> {
+) -> anyhow::Result<Option<&'a StylePatch>> {
     Ok(match dynamic_patch {
-        Some(sig) => Some(r.read(sig)?.clone()),
+        Some(sig) => Some(r.read(sig)?),
         None => None,
     })
+}
+
+/// Stack-allocated overlay sequence of extra [`StylePatch`] references (size -> instance -> dynamic).
+pub(crate) struct StyleLayers<'a> {
+    buf: [Option<&'a StylePatch>; 4],
+    len: usize,
+}
+
+impl<'a> StyleLayers<'a> {
+    const EMPTY: &'a StylePatch = &StylePatch {
+        properties: crate::style::Declarations {
+            background_gradient: None,
+            border_gradient: None,
+            border_motion: None,
+            border_style: None,
+            material: None,
+            font_weight: None,
+            shadows: crate::style::ShadowOverride::Unset,
+            width: crate::style::StyleProperty::Unset,
+            height: crate::style::StyleProperty::Unset,
+            min_width: crate::style::StyleProperty::Unset,
+            min_height: crate::style::StyleProperty::Unset,
+            font_size: crate::style::StyleProperty::Unset,
+            padding_top: crate::style::StyleProperty::Unset,
+            padding_right: crate::style::StyleProperty::Unset,
+            padding_bottom: crate::style::StyleProperty::Unset,
+            padding_left: crate::style::StyleProperty::Unset,
+            gap: crate::style::StyleProperty::Unset,
+            radius: crate::style::StyleProperty::Unset,
+            border_width: crate::style::StyleProperty::Unset,
+            background: crate::style::StyleProperty::Unset,
+            foreground: crate::style::StyleProperty::Unset,
+            border_color: crate::style::StyleProperty::Unset,
+            focus_ring_color: crate::style::StyleProperty::Unset,
+            opacity: crate::style::StyleProperty::Unset,
+            scale: crate::style::StyleProperty::Unset,
+        },
+        states: Vec::new(),
+        parts: std::collections::BTreeMap::new(),
+    };
+
+    pub(crate) fn from_parts(
+        size: Option<&'a StylePatch>,
+        instance: &'a StylePatch,
+        dynamic: Option<&'a StylePatch>,
+    ) -> Self {
+        let mut layers = Self {
+            buf: [None; 4],
+            len: 0,
+        };
+        if let Some(size) = size {
+            layers.push(size);
+        }
+        layers.push(instance);
+        if let Some(dynamic) = dynamic {
+            layers.push(dynamic);
+        }
+        layers
+    }
+
+    pub(crate) fn push(&mut self, patch: &'a StylePatch) {
+        if !patch.is_empty() && self.len < self.buf.len() {
+            self.buf[self.len] = Some(patch);
+            self.len += 1;
+        }
+    }
+
+    pub(crate) fn fill_slice<'b>(&self, out: &'b mut [&'a StylePatch; 4]) -> &'b [&'a StylePatch] {
+        let mut count = 0usize;
+        for slot in &self.buf[..self.len] {
+            if let Some(patch) = *slot {
+                out[count] = patch;
+                count += 1;
+            }
+        }
+        &out[..count]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolve(
+        &self,
+        recipe: &crate::style::Recipe,
+        variant: Option<&str>,
+        material: MaterialMode,
+        context: &ResolveContext<'_>,
+        states: &StateSelector,
+        part: Option<&str>,
+    ) -> Result<crate::style::ComputedStyle, StyleError> {
+        let mut buf = [Self::EMPTY; 4];
+        recipe.resolve_layers(
+            variant,
+            material,
+            self.fill_slice(&mut buf),
+            context,
+            states,
+            part,
+        )
+    }
+}
+
+type CachedValidation = (u64, Result<(), StyleError>);
+
+/// Caches static [`StylePatch::validate`] outcomes per theme runtime `revision`.
+///
+/// Cloning shares the underlying cache cell across derived visual signals on the same widget instance.
+#[derive(Clone, Default)]
+pub(crate) struct PatchValidationCache {
+    cached: Rc<RefCell<Option<CachedValidation>>>,
+}
+
+impl PatchValidationCache {
+    pub(crate) fn validate(
+        &self,
+        revision: u64,
+        patch: &StylePatch,
+        context: &ResolveContext<'_>,
+        parts: &[&str],
+    ) -> Result<(), StyleError> {
+        if patch.is_empty() {
+            return Ok(());
+        }
+        if let Some((cached_rev, cached_res)) = self.cached.borrow().as_ref()
+            && *cached_rev == revision
+        {
+            return cached_res.clone();
+        }
+        let res = patch.validate(context, parts);
+        *self.cached.borrow_mut() = Some((revision, res.clone()));
+        res
+    }
+}
+
+/// Resolves a component recipe cleanly across `(size, instance, dynamic)` layers without cloning patches.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_with_layers(
+    recipe: &crate::style::Recipe,
+    variant: Option<&str>,
+    material: MaterialMode,
+    size_layer: Option<&StylePatch>,
+    instance: &StylePatch,
+    dynamic: Option<&StylePatch>,
+    context: &ResolveContext<'_>,
+    states: &StateSelector,
+    part: Option<&str>,
+) -> Result<crate::style::ComputedStyle, StyleError> {
+    let layers = StyleLayers::from_parts(size_layer, instance, dynamic);
+    let mut buf = [StyleLayers::EMPTY; 4];
+    recipe.resolve_layers(
+        variant,
+        material,
+        layers.fill_slice(&mut buf),
+        context,
+        states,
+        part,
+    )
 }
 
 pub(crate) fn circle_points(
@@ -282,5 +437,53 @@ impl IntoSelectionValue for Signal<SharedString> {
 impl IntoSelectionValue for Property<SharedString> {
     fn into_selection_value(self) -> SelectionValue {
         SelectionValue(SelectionSource::ValueProperty(self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use solor::rgb;
+
+    use super::*;
+    use crate::{
+        style::{MaterialMode, StyleValue, Token, WidgetStyled},
+        theme::{ModeValues, StyleSet, Theme, TokenDefinition},
+    };
+
+    #[test]
+    fn patch_validation_cache_hits_same_revision_and_revalidates_on_bump() {
+        let mut tokens_a = BTreeMap::new();
+        tokens_a.insert(
+            "only_a".into(),
+            TokenDefinition::Color(ModeValues::empty().mode("a", rgb(0x112233))),
+        );
+        let theme = Theme {
+            material: MaterialMode::Plain,
+            modes: BTreeSet::from(["a".into(), "b".into()]),
+            style_sets: BTreeMap::from([(
+                "base".into(),
+                StyleSet {
+                    extends: None,
+                    tokens: tokens_a,
+                },
+            )]),
+        };
+
+        let ctx_a = ResolveContext::new(&theme, "a", "base").unwrap();
+        let ctx_b = ResolveContext::new(&theme, "b", "base").unwrap();
+        let patch = StylePatch::default().text_color(StyleValue::from(Token::new("only_a")));
+
+        let cache = PatchValidationCache::default();
+        let cloned = cache.clone();
+
+        // Revision 0 validates against mode "a" and populates cache shared with clones.
+        assert!(cache.validate(0, &patch, &ctx_a, &[]).is_ok());
+        // Same revision 0 reuses cached result rather than re-evaluating against `ctx_b`.
+        assert!(cloned.validate(0, &patch, &ctx_b, &[]).is_ok());
+
+        // Bumping revision invalidates the cached outcome and re-validates against `ctx_b`.
+        assert!(cloned.validate(1, &patch, &ctx_b, &[]).is_err());
     }
 }

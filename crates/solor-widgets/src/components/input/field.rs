@@ -38,6 +38,10 @@ use super::{
     history::{EditKind, HistorySnapshot, InputHistory},
     resize::{ResizeLimits, ResizeTracker, ResizedSize, TextAreaResize},
 };
+use crate::components::shared::{
+    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_material_mode,
+    resolve_with_layers,
+};
 
 type ChangeCallback = Rc<dyn Fn(&str, &mut Context<'_>) -> Result<()>>;
 type SubmitCallback = Rc<dyn Fn(&str, &mut Context<'_>) -> Result<()>>;
@@ -244,6 +248,7 @@ struct VisualSpec {
     variant: Option<String>,
     size_layer: Option<StylePatch>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
     disabled_prop: Property<bool>,
@@ -274,19 +279,8 @@ fn compute_input_visual(
         spec.variant.as_deref()
     };
 
-    let material_mode = match spec.material_pref {
-        MaterialPreference::Fixed(mode) => mode,
-        MaterialPreference::Follow => *r.read(runtime.material_signal())?,
-        MaterialPreference::Dynamic(sig) => match *r.read(sig)? {
-            Some(mode) => mode,
-            None => *r.read(runtime.material_signal())?,
-        },
-    };
-
-    let dynamic_style = match spec.dynamic_patch {
-        Some(sig) => Some(r.read(sig)?.clone()),
-        None => None,
-    };
+    let material_mode = resolve_material_mode(r, runtime, spec.material_pref)?;
+    let dynamic_style = read_dynamic_style(r, spec.dynamic_patch)?;
 
     let build = || -> Result<InputVisual, StyleError> {
         let recipe = state.styles.recipe(spec.recipe_name)?;
@@ -310,17 +304,14 @@ fn compute_input_visual(
             ));
         }
 
-        let mut context =
-            ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        for scope in spec.ancestor_scopes.iter() {
-            context = context.scoped(scope)?;
-        }
-        for scope in &spec.instance_scopes {
-            context = context.scoped(scope)?;
-        }
-
-        spec.instance_patch.validate(&context, expected_parts)?;
-        if let Some(dynamic) = &dynamic_style {
+        let context = build_resolve_context(state, &spec.ancestor_scopes, &spec.instance_scopes)?;
+        spec.validation_cache.validate(
+            state.revision,
+            &spec.instance_patch,
+            &context,
+            expected_parts,
+        )?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, expected_parts)?;
         }
 
@@ -336,74 +327,28 @@ fn compute_input_visual(
             }
         }
 
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = &spec.size_layer {
-            extra_layers.push(size);
-        }
-        let (layer_top, extra_slice): (StylePatch, Vec<&StylePatch>) =
-            if let Some(dynamic) = dynamic_style {
-                extra_layers.push(&spec.instance_patch);
-                (dynamic, extra_layers)
-            } else {
-                (spec.instance_patch.clone(), extra_layers)
-            };
+        let resolve_part = |part: Option<&str>, sel: &StateSelector| {
+            resolve_with_layers(
+                recipe,
+                effective_variant,
+                material_mode,
+                spec.size_layer.as_ref(),
+                &spec.instance_patch,
+                dynamic_style,
+                &context,
+                sel,
+                part,
+            )
+        };
 
-        let root = recipe.resolve(
-            effective_variant,
-            material_mode,
-            &extra_slice,
-            &layer_top,
-            &context,
-            &states,
-            None,
-        )?;
-        let placeholder = recipe.resolve(
-            effective_variant,
-            material_mode,
-            &extra_slice,
-            &layer_top,
-            &context,
-            &states,
-            Some("placeholder"),
-        )?;
-        let caret = recipe.resolve(
-            effective_variant,
-            material_mode,
-            &extra_slice,
-            &layer_top,
-            &context,
-            &states,
-            Some("caret"),
-        )?;
-        let selection = recipe.resolve(
-            effective_variant,
-            material_mode,
-            &extra_slice,
-            &layer_top,
-            &context,
-            &states,
-            Some("selection"),
-        )?;
-        let action_resting = recipe.resolve(
-            effective_variant,
-            material_mode,
-            &extra_slice,
-            &layer_top,
-            &context,
-            &StateSelector::default(),
-            Some("action_button"),
-        )?;
+        let root = resolve_part(None, &states)?;
+        let placeholder = resolve_part(Some("placeholder"), &states)?;
+        let caret = resolve_part(Some("caret"), &states)?;
+        let selection = resolve_part(Some("selection"), &states)?;
+        let action_resting = resolve_part(Some("action_button"), &StateSelector::default())?;
         let mut hover_states = StateSelector::default();
         hover_states.0.insert(State::Hovered);
-        let action_hovered = recipe.resolve(
-            effective_variant,
-            material_mode,
-            &extra_slice,
-            &layer_top,
-            &context,
-            &hover_states,
-            Some("action_button"),
-        )?;
+        let action_hovered = resolve_part(Some("action_button"), &hover_states)?;
 
         let (
             resize_fg,
@@ -413,53 +358,13 @@ fn compute_input_visual(
             scrollbar_thumb_drag,
             scrollbar_track_hover,
         ) = if spec.multiline {
-            let resize_rest = recipe.resolve(
-                effective_variant,
-                material_mode,
-                &extra_slice,
-                &layer_top,
-                &context,
-                &StateSelector::default(),
-                Some("resize_handle"),
-            )?;
-            let resize_hover = recipe.resolve(
-                effective_variant,
-                material_mode,
-                &extra_slice,
-                &layer_top,
-                &context,
-                &hover_states,
-                Some("resize_handle"),
-            )?;
+            let resize_rest = resolve_part(Some("resize_handle"), &StateSelector::default())?;
+            let resize_hover = resolve_part(Some("resize_handle"), &hover_states)?;
             let mut pressed_states = StateSelector::default();
             pressed_states.0.insert(State::Pressed);
-            let sb_rest = recipe.resolve(
-                effective_variant,
-                material_mode,
-                &extra_slice,
-                &layer_top,
-                &context,
-                &StateSelector::default(),
-                Some("scrollbar"),
-            )?;
-            let sb_hover = recipe.resolve(
-                effective_variant,
-                material_mode,
-                &extra_slice,
-                &layer_top,
-                &context,
-                &hover_states,
-                Some("scrollbar"),
-            )?;
-            let sb_pressed = recipe.resolve(
-                effective_variant,
-                material_mode,
-                &extra_slice,
-                &layer_top,
-                &context,
-                &pressed_states,
-                Some("scrollbar"),
-            )?;
+            let sb_rest = resolve_part(Some("scrollbar"), &StateSelector::default())?;
+            let sb_hover = resolve_part(Some("scrollbar"), &hover_states)?;
+            let sb_pressed = resolve_part(Some("scrollbar"), &pressed_states)?;
             let rest_fg = resolved_color(&resize_rest.foreground, rgb(0x626c7b));
             let sb_thumb = resolved_color(&sb_rest.foreground, Rgba::new(120, 128, 140, 115));
             let sb_thumb_hover = resolved_color(&sb_hover.foreground, sb_thumb);
@@ -1851,6 +1756,7 @@ impl Render for TextInput {
             variant: self.variant,
             size_layer: self.size.map(ControlSize::style_patch),
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
             disabled_prop: self.disabled.clone(),
@@ -2231,6 +2137,7 @@ impl Render for TextArea {
             variant: self.variant,
             size_layer: self.size.map(ControlSize::style_patch),
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
             disabled_prop: self.disabled.clone(),

@@ -23,8 +23,8 @@ use solor::{
 use motion::{DragState, Vec2};
 
 use super::shared::{
-    build_resolve_context, read_dynamic_style, resolve_material_mode, resolved_color, resolved_px,
-    validate_component_style,
+    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_material_mode,
+    resolve_with_layers, resolved_color, resolved_px, validate_component_style,
 };
 use crate::{
     style::{MaterialMode, Part, PartName, StateSelector, StylePatch, WidgetStyled},
@@ -385,6 +385,7 @@ struct BadgeStyleContext {
     variant: Option<String>,
     size: Option<ControlSize>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
 }
@@ -398,39 +399,37 @@ fn compute_badge_visual(r: &ReadContext<'_>, style_cx: &BadgeStyleContext) -> Re
         let recipe = state.styles.recipe("badge")?;
         let context =
             build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx.instance_patch.validate(&context, BADGE_PARTS)?;
-        if let Some(dynamic) = &dynamic_style {
+        style_cx.validation_cache.validate(
+            state.revision,
+            &style_cx.instance_patch,
+            &context,
+            BADGE_PARTS,
+        )?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, BADGE_PARTS)?;
         }
 
         let size_layer = badge_size_layer(style_cx.size);
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = &size_layer {
-            extra_layers.push(size);
-        }
-        let (layer_top, extra_slice) = if let Some(dynamic) = dynamic_style {
-            extra_layers.push(&style_cx.instance_patch);
-            (dynamic, extra_layers)
-        } else {
-            (style_cx.instance_patch.clone(), extra_layers)
-        };
-
         let variant = style_cx.variant.as_deref();
         let states = StateSelector::default();
-        let root = recipe.resolve(
+        let root = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_slice,
-            &layer_top,
+            size_layer.as_ref(),
+            &style_cx.instance_patch,
+            dynamic_style,
             &context,
             &states,
             None,
         )?;
-        let label = recipe.resolve(
+        let label = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_slice,
-            &layer_top,
+            size_layer.as_ref(),
+            &style_cx.instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("label"),
@@ -677,6 +676,7 @@ impl IntoElement for Badge {
                 variant: self.variant,
                 size: self.size,
                 instance_patch: self.style,
+                validation_cache: PatchValidationCache::default(),
                 dynamic_patch: self.dynamic_style,
                 material_pref: self.material,
             });

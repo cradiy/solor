@@ -285,8 +285,16 @@ impl WidgetStyled for StylePatch {
 }
 
 impl StylePatch {
+    /// Returns `true` when this patch contains no property declarations, state rules, or part overrides.
+    pub fn is_empty(&self) -> bool {
+        self.properties.is_empty() && self.states.is_empty() && self.parts.is_empty()
+    }
+
     /// Checks every branch — including currently inactive state rules and parts — against `context`.
     pub fn validate(&self, context: &ResolveContext<'_>, parts: &[&str]) -> Result<(), StyleError> {
+        if self.is_empty() {
+            return Ok(());
+        }
         self.validate_inner(context, parts, 0)
     }
 
@@ -299,9 +307,11 @@ impl StylePatch {
         if depth >= 64 {
             return Err(StyleError::new("style", "style nesting limit exceeded"));
         }
-        let mut computed = ComputedStyle::default();
-        self.properties.apply(context, &mut computed)?;
-        computed.validate()?;
+        if !self.properties.is_empty() {
+            let mut computed = ComputedStyle::default();
+            self.properties.apply(context, &mut computed)?;
+            computed.validate()?;
+        }
         for (index, rule) in self.states.iter().enumerate() {
             if rule.when.is_empty() {
                 return Err(StyleError::new(
@@ -335,6 +345,9 @@ impl StylePatch {
         target: &mut ComputedStyle,
         depth: usize,
     ) -> Result<(), StyleError> {
+        if self.is_empty() {
+            return Ok(());
+        }
         if depth >= 64 {
             return Err(StyleError::new("style", "style nesting limit exceeded"));
         }
@@ -342,7 +355,7 @@ impl StylePatch {
             if let Some(style) = self.parts.get(part) {
                 style.apply(context, states, None, target, depth + 1)?;
             }
-        } else {
+        } else if !self.properties.is_empty() {
             self.properties.apply(context, target)?;
         }
         for (index, rule) in self.states.iter().enumerate() {
@@ -406,14 +419,12 @@ impl Recipe {
         Ok(())
     }
 
-    /// Resolves `base` -> `variant` -> `material` -> `extra_layers` -> `instance` for root or `part`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn resolve(
+    /// Resolves `base` -> `variant` -> `material` -> `extra_layers` for root or `part` without heap allocations.
+    pub fn resolve_layers(
         &self,
         variant: Option<&str>,
         material: MaterialMode,
         extra_layers: &[&StylePatch],
-        instance: &StylePatch,
         context: &ResolveContext<'_>,
         states: &StateSelector,
         part: Option<&str>,
@@ -426,22 +437,103 @@ impl Recipe {
                 "unknown component part",
             ));
         }
-        let mut layers: Vec<&StylePatch> = Vec::with_capacity(4 + extra_layers.len());
-        layers.push(&self.base);
-        if let Some(name) = variant {
-            let patch = self
-                .variants
-                .get(name)
-                .ok_or_else(|| StyleError::new(format!("variants.{name}"), "unknown variant"))?;
-            layers.push(patch);
+        const STACK_LAYERS: usize = 8;
+        let max_needed = 3 + extra_layers.len();
+        let variant_patch =
+            match variant {
+                Some(name) => Some(self.variants.get(name).ok_or_else(|| {
+                    StyleError::new(format!("variants.{name}"), "unknown variant")
+                })?),
+                None => None,
+            };
+        let material_patch = if material != MaterialMode::Plain {
+            self.materials.get(&material)
+        } else {
+            None
+        };
+
+        if max_needed <= STACK_LAYERS {
+            let mut stack: [&StylePatch; STACK_LAYERS] = [&self.base; STACK_LAYERS];
+            let mut len = 0usize;
+            if !self.base.is_empty() {
+                stack[len] = &self.base;
+                len += 1;
+            }
+            if let Some(patch) = variant_patch
+                && !patch.is_empty()
+            {
+                stack[len] = patch;
+                len += 1;
+            }
+            if let Some(patch) = material_patch
+                && !patch.is_empty()
+            {
+                stack[len] = patch;
+                len += 1;
+            }
+            for &layer in extra_layers {
+                if !layer.is_empty() {
+                    stack[len] = layer;
+                    len += 1;
+                }
+            }
+            resolve_style(&stack[..len], context, states, part)
+        } else {
+            let mut layers: Vec<&StylePatch> = Vec::with_capacity(max_needed);
+            if !self.base.is_empty() {
+                layers.push(&self.base);
+            }
+            if let Some(patch) = variant_patch
+                && !patch.is_empty()
+            {
+                layers.push(patch);
+            }
+            if let Some(patch) = material_patch
+                && !patch.is_empty()
+            {
+                layers.push(patch);
+            }
+            for &layer in extra_layers {
+                if !layer.is_empty() {
+                    layers.push(layer);
+                }
+            }
+            resolve_style(&layers, context, states, part)
         }
-        if material != MaterialMode::Plain
-            && let Some(patch) = self.materials.get(&material)
-        {
-            layers.push(patch);
+    }
+
+    /// Resolves `base` -> `variant` -> `material` -> `extra_layers` -> `instance` for root or `part`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve(
+        &self,
+        variant: Option<&str>,
+        material: MaterialMode,
+        extra_layers: &[&StylePatch],
+        instance: &StylePatch,
+        context: &ResolveContext<'_>,
+        states: &StateSelector,
+        part: Option<&str>,
+    ) -> Result<ComputedStyle, StyleError> {
+        const STACK_EXTRA: usize = 5;
+        if extra_layers.len() < STACK_EXTRA {
+            let mut combined = [instance; STACK_EXTRA];
+            for (dst, src) in combined.iter_mut().zip(extra_layers.iter()) {
+                *dst = *src;
+            }
+            combined[extra_layers.len()] = instance;
+            self.resolve_layers(
+                variant,
+                material,
+                &combined[..extra_layers.len() + 1],
+                context,
+                states,
+                part,
+            )
+        } else {
+            let mut combined = Vec::with_capacity(extra_layers.len() + 1);
+            combined.extend_from_slice(extra_layers);
+            combined.push(instance);
+            self.resolve_layers(variant, material, &combined, context, states, part)
         }
-        layers.extend_from_slice(extra_layers);
-        layers.push(instance);
-        resolve_style(&layers, context, states, part)
     }
 }

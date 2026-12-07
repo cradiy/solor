@@ -17,8 +17,9 @@ use solor::{
 };
 
 use super::shared::{
-    build_resolve_context, build_state_selector, read_dynamic_style, resolve_material_mode,
-    resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
+    resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+    validate_component_style,
 };
 use crate::{
     style::{Part, StylePatch, WidgetStyled},
@@ -133,6 +134,7 @@ struct SplitPaneStyleContext {
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
 }
@@ -144,12 +146,6 @@ fn compute_split_pane_visual(
     let state = r.read(style_cx.runtime.state_signal())?;
     let material = resolve_material_mode(r, style_cx.runtime, style_cx.material_pref)?;
     let dyn_patch = read_dynamic_style(r, style_cx.dynamic_patch)?;
-    let top_layer = dyn_patch.as_ref().unwrap_or(&style_cx.instance_patch);
-    let extra_layers: Vec<&StylePatch> = if dyn_patch.is_some() {
-        vec![&style_cx.instance_patch]
-    } else {
-        Vec::new()
-    };
 
     let build = || -> Result<SplitPaneVisual, StyleError> {
         let context =
@@ -166,8 +162,13 @@ fn compute_split_pane_visual(
                 format!("unknown variant '{name}'"),
             ));
         }
-        recipe.validate(&context)?;
-        if let Some(patch) = dyn_patch.as_ref() {
+        style_cx.validation_cache.validate(
+            state.revision,
+            &style_cx.instance_patch,
+            &context,
+            SPLIT_PANE_PARTS,
+        )?;
+        if let Some(patch) = dyn_patch {
             patch.validate(&context, SPLIT_PANE_PARTS)?;
         }
 
@@ -178,11 +179,13 @@ fn compute_split_pane_visual(
         let disabled_sel = build_state_selector(true, false, false, false, false, false);
 
         let resolve_part = |part_name: Option<&str>, selector: &crate::style::StateSelector| {
-            recipe.resolve(
+            resolve_with_layers(
+                recipe,
                 variant,
                 material,
-                &extra_layers,
-                top_layer,
+                None,
+                &style_cx.instance_patch,
+                dyn_patch,
                 &context,
                 selector,
                 part_name,
@@ -735,6 +738,7 @@ impl Render for SplitPane {
             instance_scopes: self.scopes,
             variant: self.variant,
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
         });

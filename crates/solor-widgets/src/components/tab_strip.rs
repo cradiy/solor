@@ -30,8 +30,9 @@ use solor::{
 };
 
 use super::shared::{
-    SelectionValue, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_material_mode, resolved_color, resolved_px, resolved_shadows, validate_component_style,
+    PatchValidationCache, SelectionValue, build_resolve_context, build_state_selector,
+    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color, resolved_px,
+    resolved_shadows, validate_component_style,
 };
 use crate::{
     BuiltinIcon, IntoSelectionValue, WidgetIcons,
@@ -856,6 +857,7 @@ struct TabStripStyleContext {
     variant: Option<String>,
     size_layer: Option<StylePatch>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
 }
@@ -906,23 +908,15 @@ fn compute_tab_strip_visual(
 
         let context =
             build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx
-            .instance_patch
-            .validate(&context, TAB_STRIP_PARTS)?;
-        if let Some(dynamic) = &dynamic_style {
+        style_cx.validation_cache.validate(
+            state.revision,
+            &style_cx.instance_patch,
+            &context,
+            TAB_STRIP_PARTS,
+        )?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, TAB_STRIP_PARTS)?;
         }
-
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = &style_cx.size_layer {
-            extra_layers.push(size);
-        }
-        let top_layer = if let Some(dynamic) = &dynamic_style {
-            extra_layers.push(&style_cx.instance_patch);
-            dynamic
-        } else {
-            &style_cx.instance_patch
-        };
 
         let variant = style_cx.variant.as_deref();
         let rest_sel = build_state_selector(false, false, false, false, false, false);
@@ -932,11 +926,13 @@ fn compute_tab_strip_visual(
         let disabled_sel = build_state_selector(true, false, false, false, false, false);
 
         let resolve_part = |part_name: Option<&str>, selector: &crate::style::StateSelector| {
-            recipe.resolve(
+            resolve_with_layers(
+                recipe,
                 variant,
                 material_mode,
-                &extra_layers,
-                top_layer,
+                style_cx.size_layer.as_ref(),
+                &style_cx.instance_patch,
+                dynamic_style,
                 &context,
                 selector,
                 part_name,
@@ -1571,6 +1567,7 @@ impl Render for TabStrip {
             variant: self.variant,
             size_layer: tab_strip_size_patch(self.size),
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
         });

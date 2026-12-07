@@ -14,9 +14,9 @@ use solor::{
 };
 
 use super::shared::{
-    build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
-    resolve_material_mode, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-    validate_component_style,
+    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
+    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+    resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
@@ -183,6 +183,7 @@ fn compute_checkbox_visual(
     variant: Option<&str>,
     size_layer: Option<&StylePatch>,
     instance_patch: &StylePatch,
+    validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
     disabled_prop: &Property<bool>,
@@ -215,8 +216,8 @@ fn compute_checkbox_visual(
         }
 
         let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        instance_patch.validate(&context, &part_names)?;
-        if let Some(dynamic) = &dynamic_style {
+        validation_cache.validate(state.revision, instance_patch, &context, &part_names)?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, &part_names)?;
         }
 
@@ -229,49 +230,46 @@ fn compute_checkbox_visual(
             matches!(checked, Checked::Mixed),
         );
 
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = size_layer {
-            extra_layers.push(size);
-        }
-        let top_layer = if let Some(dynamic) = &dynamic_style {
-            extra_layers.push(instance_patch);
-            dynamic
-        } else {
-            instance_patch
-        };
-
-        let root = recipe.resolve(
+        let root = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            instance_patch,
+            dynamic_style,
             &context,
             &states,
             None,
         )?;
-        let indicator = recipe.resolve(
+        let indicator = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("indicator"),
         )?;
-        let mark = recipe.resolve(
+        let mark = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("mark"),
         )?;
-        let label = recipe.resolve(
+        let label = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("label"),
@@ -573,6 +571,7 @@ impl Render for Checkbox {
             })
             .expect("checkbox disabled signal");
         let transition_duration = self.transition_duration;
+        let validation_cache = PatchValidationCache::default();
 
         let visual = cx
             .derived({
@@ -586,6 +585,7 @@ impl Render for Checkbox {
                         variant.as_deref(),
                         size_layer.as_ref(),
                         &instance_patch,
+                        &validation_cache,
                         dynamic_patch,
                         material_pref,
                         &disabled_prop,

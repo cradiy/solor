@@ -287,8 +287,7 @@ impl Theme {
                 }
 
                 for token in &inherited_tokens {
-                    let definitions = context.definitions(name, token, false)?;
-                    let definition = definitions[0];
+                    let definition = context.first_definition(name, token)?;
                     match definition {
                         TokenDefinition::Color(_) => {
                             context.resolve(&StyleValue::<Rgba>::from(
@@ -368,38 +367,29 @@ impl<'a> ResolveContext<'a> {
             self.style_set = name;
         }
         for (token, definition) in &scope.tokens {
-            let modes: Vec<_> = match definition {
-                TokenDefinition::Color(v) => v.modes.keys().collect(),
-                TokenDefinition::Length(v) => v.modes.keys().collect(),
-                TokenDefinition::Number(v) => v.modes.keys().collect(),
-            };
-            for mode in modes {
-                if !self.theme.modes.contains(mode) {
-                    return Err(StyleError::new(
-                        format!("scope.{token}.{mode}"),
-                        "unknown mode",
-                    ));
+            let unknown_mode = match definition {
+                TokenDefinition::Color(v) => {
+                    v.modes.keys().find(|m| !self.theme.modes.contains(*m))
                 }
+                TokenDefinition::Length(v) => {
+                    v.modes.keys().find(|m| !self.theme.modes.contains(*m))
+                }
+                TokenDefinition::Number(v) => {
+                    v.modes.keys().find(|m| !self.theme.modes.contains(*m))
+                }
+            };
+            if let Some(mode) = unknown_mode {
+                return Err(StyleError::new(
+                    format!("scope.{token}.{mode}"),
+                    "unknown mode",
+                ));
             }
         }
         self.scopes.push(scope);
         Ok(self)
     }
 
-    fn definitions(
-        &self,
-        style: &str,
-        token: &str,
-        qualified: bool,
-    ) -> Result<Vec<&TokenDefinition>, StyleError> {
-        let mut definitions = Vec::new();
-        if !qualified {
-            for scope in self.scopes.iter().rev() {
-                if let Some(value) = scope.tokens.get(token) {
-                    definitions.push(value);
-                }
-            }
-        }
+    fn first_definition(&self, style: &str, token: &str) -> Result<&TokenDefinition, StyleError> {
         let mut current = Some(style);
         let mut visited = BTreeSet::new();
         while let Some(name) = current {
@@ -411,33 +401,106 @@ impl<'a> ResolveContext<'a> {
                 .style_sets
                 .get(name)
                 .ok_or_else(|| StyleError::new(name, "unknown style set"))?;
-            if let Some(value) = set.tokens.get(token) {
-                definitions.push(value);
+            if let Some(definition) = set.tokens.get(token) {
+                return Ok(definition);
             }
             current = set.extends.as_deref();
         }
-        if definitions.is_empty() {
-            return Err(StyleError::new(format!("{style}.{token}"), "unknown token"));
+        Err(StyleError::new(format!("{style}.{token}"), "unknown token"))
+    }
+
+    fn find_token_expression<'b, T: StyleType>(
+        &'b self,
+        style: &'b str,
+        token: &'b str,
+        qualified: bool,
+        frame: &ResolveFrame<'b>,
+    ) -> Result<&'b StyleValue<T>, StyleError> {
+        let mut found_any = false;
+
+        if !qualified {
+            for scope in self.scopes.iter().rev() {
+                if let Some(definition) = scope.tokens.get(token) {
+                    found_any = true;
+                    let values = T::definition(definition).ok_or_else(|| {
+                        StyleError::new(format_frame_key(frame), "token type mismatch")
+                    })?;
+                    if let Some(expr) = values.modes.get(self.mode).or(values.default.as_ref()) {
+                        return Ok(expr);
+                    }
+                }
+            }
         }
-        Ok(definitions)
+
+        const STACK_VISITED: usize = 16;
+        let mut visited_arr: [&str; STACK_VISITED] = [""; STACK_VISITED];
+        let mut visited_len = 0usize;
+        let mut overflow_visited: Option<BTreeSet<&str>> = None;
+
+        let mut current = Some(style);
+        while let Some(name) = current {
+            let is_new = if let Some(set) = overflow_visited.as_mut() {
+                set.insert(name)
+            } else if visited_arr[..visited_len].contains(&name) {
+                false
+            } else if visited_len < STACK_VISITED {
+                visited_arr[visited_len] = name;
+                visited_len += 1;
+                true
+            } else {
+                let mut set: BTreeSet<&str> = visited_arr.into_iter().collect();
+                let inserted = set.insert(name);
+                overflow_visited = Some(set);
+                inserted
+            };
+            if !is_new {
+                return Err(StyleError::new(name, "style inheritance cycle"));
+            }
+
+            let set = self
+                .theme
+                .style_sets
+                .get(name)
+                .ok_or_else(|| StyleError::new(name, "unknown style set"))?;
+            if let Some(definition) = set.tokens.get(token) {
+                found_any = true;
+                let values = T::definition(definition).ok_or_else(|| {
+                    StyleError::new(format_frame_key(frame), "token type mismatch")
+                })?;
+                if let Some(expr) = values.modes.get(self.mode).or(values.default.as_ref()) {
+                    return Ok(expr);
+                }
+            }
+            current = set.extends.as_deref();
+        }
+
+        if found_any {
+            Err(StyleError::new(
+                format_frame_key(frame),
+                "no value for mode and no default",
+            ))
+        } else {
+            Err(StyleError::new(format!("{style}.{token}"), "unknown token"))
+        }
     }
 
     /// Resolves a symbolic [`StyleValue`] to a validated concrete value.
     pub fn resolve<T: StyleType>(&self, value: &StyleValue<T>) -> Result<T, StyleError> {
-        self.resolve_inner(value, self.style_set, false, &mut Vec::new(), 0)
+        let mut frames = [const { None }; MAX_RESOLVE_DEPTH];
+        self.resolve_inner(value, self.style_set, false, &mut frames, 0)
     }
 
-    fn resolve_inner<T: StyleType>(
-        &self,
-        value: &StyleValue<T>,
-        style: &str,
+    fn resolve_inner<'b, T: StyleType>(
+        &'b self,
+        value: &'b StyleValue<T>,
+        style: &'b str,
         qualified: bool,
-        stack: &mut Vec<String>,
+        frames: &mut [Option<ResolveFrame<'b>>; MAX_RESOLVE_DEPTH],
         depth: usize,
     ) -> Result<T, StyleError> {
-        if depth >= 64 {
+        if depth >= MAX_RESOLVE_DEPTH {
             return Err(StyleError::new(
-                stack.join(" -> "),
+                format_trace(&frames[..depth]),
                 "style expression exceeds nesting limit",
             ));
         }
@@ -446,56 +509,92 @@ impl<'a> ResolveContext<'a> {
             StyleValue::Mix { from, to, weight } => {
                 if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
                     return Err(StyleError::new(
-                        stack.join(" -> "),
+                        format_trace(&frames[..depth]),
                         "mix weight must be in 0..=1",
                     ));
                 }
-                self.resolve_inner(from, style, qualified, stack, depth + 1)?
+                self.resolve_inner(from, style, qualified, frames, depth + 1)?
                     .mix(
-                        self.resolve_inner(to, style, qualified, stack, depth + 1)?,
+                        self.resolve_inner(to, style, qualified, frames, depth + 1)?,
                         *weight,
                     )
             }
             StyleValue::Derived { source, transform } => self
-                .resolve_inner(source, style, qualified, stack, depth + 1)?
+                .resolve_inner(source, style, qualified, frames, depth + 1)?
                 .transform(transform)
-                .ok_or_else(|| StyleError::new(stack.join(" -> "), "invalid transformation"))?,
+                .ok_or_else(|| {
+                    StyleError::new(format_trace(&frames[..depth]), "invalid transformation")
+                })?,
             StyleValue::Token { token } => {
                 let selected = token.style_set.as_deref().unwrap_or(style);
                 let qualified = qualified || token.style_set.is_some();
-                let key = format!(
-                    "{selected}.{}.{}@{}",
-                    token.name,
-                    self.mode,
-                    if qualified { "theme" } else { "scope" }
-                );
-                if stack.contains(&key) {
-                    return Err(StyleError::new(key, "token reference cycle"));
+                let frame = ResolveFrame {
+                    style: selected,
+                    token: &token.name,
+                    mode: self.mode,
+                    qualified,
+                };
+                if frames[..depth].iter().flatten().any(|f| {
+                    f.style == frame.style
+                        && f.token == frame.token
+                        && f.qualified == frame.qualified
+                }) {
+                    return Err(StyleError::new(
+                        format_frame_key(&frame),
+                        "token reference cycle",
+                    ));
                 }
-                let mut expression = None;
-                for definition in self.definitions(selected, &token.name, qualified)? {
-                    let values = T::definition(definition)
-                        .ok_or_else(|| StyleError::new(&key, "token type mismatch"))?;
-                    expression = values.modes.get(self.mode).or(values.default.as_ref());
-                    if expression.is_some() {
-                        break;
-                    }
-                }
-                let expression = expression
-                    .ok_or_else(|| StyleError::new(&key, "no value for mode and no default"))?;
-                stack.push(key.clone());
+                let expression =
+                    self.find_token_expression::<T>(selected, &token.name, qualified, &frame)?;
+                frames[depth] = Some(frame);
                 let resolved = self
-                    .resolve_inner(expression, selected, qualified, stack, depth + 1)
-                    .map_err(|e| StyleError::new(key, e.to_string()));
-                stack.pop();
+                    .resolve_inner(expression, selected, qualified, frames, depth + 1)
+                    .map_err(|e| StyleError::new(format_frame_key(&frame), e.to_string()));
+                frames[depth] = None;
                 resolved?
             }
         };
         if !result.validate() {
-            return Err(StyleError::new(stack.join(" -> "), "invalid style value"));
+            return Err(StyleError::new(
+                format_trace(&frames[..depth]),
+                "invalid style value",
+            ));
         }
         Ok(result)
     }
+}
+
+const MAX_RESOLVE_DEPTH: usize = 64;
+
+#[derive(Clone, Copy)]
+struct ResolveFrame<'a> {
+    style: &'a str,
+    token: &'a str,
+    mode: &'a str,
+    qualified: bool,
+}
+
+#[cold]
+fn format_frame_key(frame: &ResolveFrame<'_>) -> String {
+    format!(
+        "{}.{}.{}@{}",
+        frame.style,
+        frame.token,
+        frame.mode,
+        if frame.qualified { "theme" } else { "scope" }
+    )
+}
+
+#[cold]
+fn format_trace(frames: &[Option<ResolveFrame<'_>>]) -> String {
+    let mut out = String::new();
+    for frame in frames.iter().flatten() {
+        if !out.is_empty() {
+            out.push_str(" -> ");
+        }
+        out.push_str(&format_frame_key(frame));
+    }
+    out
 }
 
 /// Validated theme state with atomic replacement and monotonic revision tracking.

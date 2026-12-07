@@ -17,9 +17,9 @@ use solor::{
 use super::{
     Button, ThemedScrollbar,
     shared::{
-        build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
-        resolve_material_mode, resolved_color, resolved_px, resolved_shadows,
-        validate_component_style,
+        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
+        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+        resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
@@ -118,6 +118,7 @@ struct PopoverStyleContext {
     variant: Option<String>,
     size_layer: Option<StylePatch>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
     transition_duration: Duration,
@@ -146,30 +147,26 @@ impl PopoverStyleContext {
 
             let context =
                 build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.instance_patch.validate(&context, POPOVER_PARTS)?;
-            if let Some(dynamic) = &dynamic_style {
+            self.validation_cache.validate(
+                state.revision,
+                &self.instance_patch,
+                &context,
+                POPOVER_PARTS,
+            )?;
+            if let Some(dynamic) = dynamic_style {
                 dynamic.validate(&context, POPOVER_PARTS)?;
             }
-
-            let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-            if let Some(size) = &self.size_layer {
-                extra_layers.push(size);
-            }
-            let top_layer = if let Some(dynamic) = &dynamic_style {
-                extra_layers.push(&self.instance_patch);
-                dynamic
-            } else {
-                &self.instance_patch
-            };
 
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part_name in parts {
-                resolved.push(recipe.resolve(
+                resolved.push(resolve_with_layers(
+                    recipe,
                     variant,
                     material_mode,
-                    &extra_layers,
-                    top_layer,
+                    self.size_layer.as_ref(),
+                    &self.instance_patch,
+                    dynamic_style,
                     &context,
                     states,
                     Some(*part_name),
@@ -699,6 +696,7 @@ impl Render for Popover {
             variant: self.variant,
             size_layer: popover_size_patch(self.size),
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
             transition_duration: self.transition_duration,

@@ -19,8 +19,9 @@ use solor::{
 };
 
 use super::shared::{
-    build_resolve_context, read_dynamic_style, resolve_material_mode, resolved_color,
-    resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_material_mode,
+    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
+    validate_component_style,
 };
 use crate::{
     style::{MaterialMode, Part, StateSelector, StylePatch, WidgetStyled},
@@ -315,6 +316,7 @@ struct TooltipStyleContext {
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
 }
@@ -331,34 +333,36 @@ fn compute_tooltip_visual(
         let recipe = state.styles.recipe("tooltip")?;
         let context =
             build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx.instance_patch.validate(&context, TOOLTIP_PARTS)?;
-        if let Some(dynamic) = &dynamic_style {
+        style_cx.validation_cache.validate(
+            state.revision,
+            &style_cx.instance_patch,
+            &context,
+            TOOLTIP_PARTS,
+        )?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, TOOLTIP_PARTS)?;
         }
 
-        let (layer_top, extra_slice): (StylePatch, Vec<&StylePatch>) =
-            if let Some(dynamic) = dynamic_style {
-                (dynamic, vec![&style_cx.instance_patch])
-            } else {
-                (style_cx.instance_patch.clone(), Vec::new())
-            };
-
         let variant = style_cx.variant.as_deref();
         let states = StateSelector::default();
-        let root = recipe.resolve(
+        let root = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_slice,
-            &layer_top,
+            None,
+            &style_cx.instance_patch,
+            dynamic_style,
             &context,
             &states,
             None,
         )?;
-        let shortcut = recipe.resolve(
+        let shortcut = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_slice,
-            &layer_top,
+            None,
+            &style_cx.instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("shortcut"),
@@ -605,6 +609,7 @@ impl IntoElement for Tooltip {
                 instance_scopes: self.scopes,
                 variant: self.variant,
                 instance_patch: self.style,
+                validation_cache: PatchValidationCache::default(),
                 dynamic_patch: self.dynamic_style,
                 material_pref: self.material,
             });

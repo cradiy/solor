@@ -13,8 +13,9 @@ use solor::{
 };
 
 use super::shared::{
-    build_resolve_context, build_state_selector, circle_points, read_dynamic_style,
-    resolve_material_mode, resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    PatchValidationCache, build_resolve_context, build_state_selector, circle_points,
+    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+    resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
     style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
@@ -236,6 +237,7 @@ fn compute_slider_visual(
     variant: Option<&str>,
     size_layer: Option<&StylePatch>,
     instance_patch: &StylePatch,
+    validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
     disabled_sig: Signal<bool>,
@@ -264,8 +266,8 @@ fn compute_slider_visual(
         }
 
         let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        instance_patch.validate(&context, &part_names)?;
-        if let Some(dynamic) = &dynamic_style {
+        validation_cache.validate(state.revision, instance_patch, &context, &part_names)?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, &part_names)?;
         }
 
@@ -278,49 +280,46 @@ fn compute_slider_visual(
             false,
         );
 
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = size_layer {
-            extra_layers.push(size);
-        }
-        let top_layer = if let Some(dynamic) = &dynamic_style {
-            extra_layers.push(instance_patch);
-            dynamic
-        } else {
-            instance_patch
-        };
-
-        let root = recipe.resolve(
+        let root = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            instance_patch,
+            dynamic_style,
             &context,
             &states,
             None,
         )?;
-        let track = recipe.resolve(
+        let track = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("track"),
         )?;
-        let fill = recipe.resolve(
+        let fill = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("fill"),
         )?;
-        let thumb = recipe.resolve(
+        let thumb = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("thumb"),
@@ -585,6 +584,7 @@ impl Render for Slider {
         let dynamic_patch = self.dynamic_style;
         let material_pref = self.material;
         let transition_duration = self.transition_duration;
+        let validation_cache = PatchValidationCache::default();
 
         let visual = cx
             .derived(move |r| {
@@ -596,6 +596,7 @@ impl Render for Slider {
                     variant.as_deref(),
                     size_layer.as_ref(),
                     &instance_patch,
+                    &validation_cache,
                     dynamic_patch,
                     material_pref,
                     is_disabled,

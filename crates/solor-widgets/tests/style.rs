@@ -451,3 +451,108 @@ fn default_theme_and_default_button_recipe_validate_across_all_modes_and_variant
     assert!(!changes.layout);
     assert!(changes.paint);
 }
+
+#[test]
+fn style_patch_is_empty_and_resolve_layers_matches_resolve() {
+    use solor_widgets::style::{Declarations, PartName};
+
+    assert!(Declarations::default().is_empty());
+    assert!(StylePatch::default().is_empty());
+
+    let non_empty_prop = StylePatch::default().w(px(12.0));
+    assert!(!non_empty_prop.is_empty());
+    let non_empty_state = StylePatch::default().hover(|s| s.opacity(0.8));
+    assert!(!non_empty_state.is_empty());
+    let non_empty_part =
+        StylePatch::default().part(PartName("label".into()), |s| s.font_weight(600));
+    assert!(!non_empty_part.is_empty());
+
+    let theme = default_theme();
+    let styles = default_styles();
+    let context = ResolveContext::new(&theme, "light", "neutral").unwrap();
+    let button_recipe = styles.recipe("button").unwrap();
+
+    let empty = StylePatch::default();
+    let extra = StylePatch::default().h(px(36.0)).px(px(14.0));
+    let instance = StylePatch::default()
+        .hover(|s| s.bg(Token::new("fill_hover")))
+        .part(PartName("label".into()), |s| s.font_weight(700));
+
+    for variant in [None, Some("primary"), Some("text")] {
+        for sel in [StateSelector::default(), State::Hovered.into()] {
+            for part in [None, Some("label"), Some("icon")] {
+                let via_resolve = button_recipe
+                    .resolve(
+                        variant,
+                        MaterialMode::Plain,
+                        &[&extra],
+                        &instance,
+                        &context,
+                        &sel,
+                        part,
+                    )
+                    .unwrap();
+                let via_layers = button_recipe
+                    .resolve_layers(
+                        variant,
+                        MaterialMode::Plain,
+                        &[&empty, &extra, &instance, &empty],
+                        &context,
+                        &sel,
+                        part,
+                    )
+                    .unwrap();
+                assert_eq!(via_resolve, via_layers);
+            }
+        }
+    }
+}
+
+#[test]
+fn resolve_context_deep_inheritance_and_cycle_errors() {
+    let mut theme = test_theme();
+    // Chain 18 style sets (> STACK_VISITED = 16) to exercise the overflow visited-set path.
+    let mut prev = "base".to_string();
+    for i in 0..18 {
+        let name = format!("layer_{i}");
+        let mut tokens = BTreeMap::new();
+        if i == 0 {
+            tokens.insert(
+                "deep_color".into(),
+                TokenDefinition::Color(ModeValues::constant(rgb(0x123456))),
+            );
+        }
+        theme.style_sets.insert(
+            name.clone(),
+            StyleSet {
+                extends: Some(prev),
+                tokens,
+            },
+        );
+        prev = name;
+    }
+    theme.validate().unwrap();
+
+    let ctx = ResolveContext::new(&theme, "a", &prev).unwrap();
+    let resolved = StyleValue::from(Token::<Rgba>::new("deep_color"))
+        .resolve(&ctx)
+        .unwrap();
+    assert_eq!(resolved, rgb(0x123456));
+
+    // Reference cycle in tokens must still be detected without String stack allocations.
+    let mut cyclic_theme = test_theme();
+    let base_tokens = &mut cyclic_theme.style_sets.get_mut("base").unwrap().tokens;
+    base_tokens.insert(
+        "cycle_a".into(),
+        TokenDefinition::Number(ModeValues::constant(Token::<f32>::new("cycle_b"))),
+    );
+    base_tokens.insert(
+        "cycle_b".into(),
+        TokenDefinition::Number(ModeValues::constant(Token::<f32>::new("cycle_a"))),
+    );
+    let cyc_ctx = ResolveContext::new(&cyclic_theme, "a", "base").unwrap();
+    let err = StyleValue::from(Token::<f32>::new("cycle_a"))
+        .resolve(&cyc_ctx)
+        .unwrap_err();
+    assert!(err.to_string().contains("token reference cycle"), "{err}");
+}

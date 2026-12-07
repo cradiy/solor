@@ -24,8 +24,9 @@ use solor::{
 };
 
 use super::shared::{
-    build_resolve_context, build_state_selector, read_dynamic_style, resolve_material_mode,
-    resolved_color, resolved_px, validate_component_style,
+    PatchValidationCache, StyleLayers, build_resolve_context, build_state_selector,
+    read_dynamic_style, resolve_material_mode, resolved_color, resolved_px,
+    validate_component_style,
 };
 use crate::{
     BuiltinIcon, WidgetIcons,
@@ -168,6 +169,7 @@ struct TitleBarStyleContext {
     size_layer: Option<StylePatch>,
     platform_layer: Option<StylePatch>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
     platform: TitleBarPlatform,
@@ -361,26 +363,31 @@ fn compute_title_bar_visual(
         }
         let context =
             build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx
-            .instance_patch
-            .validate(&context, TITLE_BAR_PARTS)?;
-        if let Some(dynamic) = &dynamic_style {
+        style_cx.validation_cache.validate(
+            state.revision,
+            &style_cx.instance_patch,
+            &context,
+            TITLE_BAR_PARTS,
+        )?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, TITLE_BAR_PARTS)?;
         }
 
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(3);
-        if let Some(size) = &style_cx.size_layer {
-            extra_layers.push(size);
-        }
-        if let Some(plat) = &style_cx.platform_layer {
-            extra_layers.push(plat);
-        }
-        let top_layer = if let Some(dynamic) = &dynamic_style {
-            extra_layers.push(&style_cx.instance_patch);
-            dynamic
-        } else {
-            &style_cx.instance_patch
+        let mut layers = match &style_cx.platform_layer {
+            Some(plat) => StyleLayers::from_parts(
+                style_cx.size_layer.as_ref(),
+                plat,
+                Some(&style_cx.instance_patch),
+            ),
+            None => StyleLayers::from_parts(
+                style_cx.size_layer.as_ref(),
+                &style_cx.instance_patch,
+                None,
+            ),
         };
+        if let Some(dynamic) = dynamic_style {
+            layers.push(dynamic);
+        }
 
         let variant = style_cx.variant.as_deref();
         let rest_state = build_state_selector(false, false, false, false, false, false);
@@ -388,11 +395,10 @@ fn compute_title_bar_visual(
         let press_state = build_state_selector(false, true, true, false, false, false);
 
         let resolve_part = |part_name: Option<&str>, selector: &crate::style::StateSelector| {
-            recipe.resolve(
+            layers.resolve(
+                recipe,
                 variant,
                 material_mode,
-                &extra_layers,
-                top_layer,
                 &context,
                 selector,
                 part_name,
@@ -431,7 +437,7 @@ fn compute_title_bar_visual(
 
             let height = if is_win
                 && !has_part_height_override(Some(&style_cx.instance_patch), part_key)
-                && !has_part_height_override(dynamic_style.as_ref(), part_key)
+                && !has_part_height_override(dynamic_style, part_key)
             {
                 Length::from(inner_height_px)
             } else {
@@ -951,6 +957,7 @@ impl Render for TitleBar {
             size_layer: title_bar_size_patch(self.size),
             platform_layer: title_bar_platform_patch(resolved_platform),
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
             platform: resolved_platform,

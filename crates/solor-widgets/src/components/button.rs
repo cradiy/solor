@@ -12,6 +12,9 @@ use solor::{
     text,
 };
 
+use super::shared::{
+    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
+};
 use crate::{
     icon::{IconContext, IconSource},
     style::{
@@ -169,6 +172,7 @@ fn compute_button_visual(
     variant: Option<&str>,
     size_layer: Option<&StylePatch>,
     instance_patch: &StylePatch,
+    validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
     disabled_prop: &Property<bool>,
@@ -200,10 +204,7 @@ fn compute_button_visual(
         }
     };
 
-    let dynamic_style = match dynamic_patch {
-        Some(sig) => Some(r.read(sig)?.clone()),
-        None => None,
-    };
+    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> Result<ButtonVisual, StyleError> {
         let recipe = state.styles.recipe("button")?;
@@ -215,18 +216,10 @@ fn compute_button_visual(
             return Err(StyleError::new("button.parts", "unsupported button part"));
         }
 
-        let mut context =
-            ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        for scope in ancestor_scopes {
-            context = context.scoped(scope)?;
-        }
-        for scope in instance_scopes {
-            context = context.scoped(scope)?;
-        }
-
+        let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
         let part_names = ["label", "icon"];
-        instance_patch.validate(&context, &part_names)?;
-        if let Some(dynamic) = &dynamic_style {
+        validation_cache.validate(state.revision, instance_patch, &context, &part_names)?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, &part_names)?;
         }
 
@@ -248,76 +241,35 @@ fn compute_button_visual(
             states.0.insert(State::Selected);
         }
 
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = size_layer {
-            extra_layers.push(size);
-        }
-        if let Some(dynamic) = &dynamic_style {
-            // Merge into instance order after static instance patch by stacking below.
-            extra_layers.push(instance_patch);
-            let root = recipe.resolve(
-                variant,
-                material_mode,
-                &extra_layers,
-                dynamic,
-                &context,
-                &states,
-                None,
-            )?;
-            let label = recipe.resolve(
-                variant,
-                material_mode,
-                &extra_layers,
-                dynamic,
-                &context,
-                &states,
-                Some("label"),
-            )?;
-            let icon = recipe.resolve(
-                variant,
-                material_mode,
-                &extra_layers,
-                dynamic,
-                &context,
-                &states,
-                Some("icon"),
-            )?;
-            return Ok(materialize_visual(
-                &root,
-                &label,
-                &icon,
-                disabled,
-                is_focus_visible,
-                full_width,
-                state.reduced_motion,
-                state.touch_min_target,
-                transition_duration,
-            ));
-        }
-
-        let root = recipe.resolve(
+        let root = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
+            size_layer,
             instance_patch,
+            dynamic_style,
             &context,
             &states,
             None,
         )?;
-        let label = recipe.resolve(
+        let label = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
+            size_layer,
             instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("label"),
         )?;
-        let icon = recipe.resolve(
+        let icon = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
+            size_layer,
             instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("icon"),
@@ -732,6 +684,7 @@ impl Render for Button {
         let selected_prop = self.selected;
         let full_width = self.full_width;
         let transition_duration = self.transition_duration;
+        let validation_cache = PatchValidationCache::default();
 
         let visual = cx
             .derived({
@@ -746,6 +699,7 @@ impl Render for Button {
                         variant.as_deref(),
                         size_layer.as_ref(),
                         &instance_patch,
+                        &validation_cache,
                         dynamic_patch,
                         material_pref,
                         &disabled_prop,

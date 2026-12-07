@@ -14,9 +14,9 @@ use solor::{
 };
 
 use super::shared::{
-    build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
-    resolve_material_mode, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-    validate_component_style,
+    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
+    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+    resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
     style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
@@ -187,6 +187,7 @@ struct RadioStyleConfig {
     variant: Option<String>,
     size_layer: Option<StylePatch>,
     instance_patch: StylePatch,
+    validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
 }
@@ -286,21 +287,13 @@ fn compute_group_gap(
         let recipe = state.styles.recipe("radio")?;
         let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
         let states = build_state_selector(group_disabled, false, false, false, false, false);
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = &cfg.size_layer {
-            extra_layers.push(size);
-        }
-        let top_layer = if let Some(dynamic) = &dynamic_style {
-            extra_layers.push(&cfg.instance_patch);
-            dynamic
-        } else {
-            &cfg.instance_patch
-        };
-        let root = recipe.resolve(
+        let root = resolve_with_layers(
+            recipe,
             cfg.variant.as_deref(),
             material_mode,
-            &extra_layers,
-            top_layer,
+            cfg.size_layer.as_ref(),
+            &cfg.instance_patch,
+            dynamic_style,
             &context,
             &states,
             None,
@@ -341,8 +334,13 @@ fn compute_radio_item_visual(
         }
 
         let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        cfg.instance_patch.validate(&context, &part_names)?;
-        if let Some(dynamic) = &dynamic_style {
+        cfg.validation_cache.validate(
+            state.revision,
+            &cfg.instance_patch,
+            &context,
+            &part_names,
+        )?;
+        if let Some(dynamic) = dynamic_style {
             dynamic.validate(&context, &part_names)?;
         }
 
@@ -355,59 +353,59 @@ fn compute_radio_item_visual(
             false,
         );
 
-        let mut extra_layers: Vec<&StylePatch> = Vec::with_capacity(2);
-        if let Some(size) = &cfg.size_layer {
-            extra_layers.push(size);
-        }
-        let top_layer = if let Some(dynamic) = &dynamic_style {
-            extra_layers.push(&cfg.instance_patch);
-            dynamic
-        } else {
-            &cfg.instance_patch
-        };
-
         let variant = cfg.variant.as_deref();
-        let root = recipe.resolve(
+        let size_layer = cfg.size_layer.as_ref();
+        let root = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            &cfg.instance_patch,
+            dynamic_style,
             &context,
             &states,
             None,
         )?;
-        let item = recipe.resolve(
+        let item = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            &cfg.instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("item"),
         )?;
-        let indicator = recipe.resolve(
+        let indicator = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            &cfg.instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("indicator"),
         )?;
-        let dot = recipe.resolve(
+        let dot = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            &cfg.instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("dot"),
         )?;
-        let label = recipe.resolve(
+        let label = resolve_with_layers(
+            recipe,
             variant,
             material_mode,
-            &extra_layers,
-            top_layer,
+            size_layer,
+            &cfg.instance_patch,
+            dynamic_style,
             &context,
             &states,
             Some("label"),
@@ -647,6 +645,7 @@ impl Render for RadioGroup {
             variant: self.variant,
             size_layer: self.size.and_then(radio_size_patch),
             instance_patch: self.style,
+            validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
             material_pref: self.material,
         });
