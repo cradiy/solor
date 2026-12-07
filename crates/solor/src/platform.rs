@@ -1125,9 +1125,14 @@ pub trait WindowHandler<T: Presentation> {
         None
     }
 
-    /// Queries the focused editor for committed context within the host's byte budget.
-    fn surrounding_text(&mut self, _max_bytes: usize) -> Option<crate::text::SurroundingText<'_>> {
+    /// Borrows the focused editor when its contents may be shared with the input method.
+    fn input_method_state(&mut self) -> Option<&crate::text::TextInputState> {
         None
+    }
+
+    /// Queries the focused editor for committed context within the host's byte budget.
+    fn surrounding_text(&mut self, max_bytes: usize) -> Option<crate::text::SurroundingText<'_>> {
+        self.input_method_state()?.surrounding_text(max_bytes)
     }
 
     /// Informs the view whether native resize controls are available before the first frame.

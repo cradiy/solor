@@ -9,6 +9,7 @@ use crate::{
         pointer_button_from_number, pointer_sample_from_event_in_view, scroll_delta_from_raw,
         view_point_to_solor,
     },
+    ime::Document,
     life::WindowLife,
     wake::{MacWake, invoke_main_tick},
 };
@@ -56,7 +57,6 @@ use std::{
     time::Instant,
 };
 
-const MAX_SURROUNDING_BYTES: usize = 4000;
 const MAX_CPU_SURFACE_PIXELS: u64 = 16 * 1024 * 1024;
 const DEFAULT_INTEGRATED_TITLEBAR_HEIGHT: f64 = 52.0;
 const DEFAULT_TRAFFIC_LIGHT_LEFT_INSET: f64 = 16.0;
@@ -146,10 +146,6 @@ impl WindowView {
         dispatch_view_ref!(self, h => h.caret_bounds())
     }
 
-    fn surrounding_text(&mut self, max_bytes: usize) -> Option<solor::text::SurroundingText<'_>> {
-        dispatch_view_mut!(self, h => h.surrounding_text(max_bytes))
-    }
-
     fn event(&mut self, event: WindowEvent) -> Result<EventResponse> {
         dispatch_view_mut!(self, h => h.event(event))
     }
@@ -198,8 +194,7 @@ pub(crate) struct WindowRecord {
     last_key_equivalent: Option<solor::keyboard::KeyEvent>,
     ime_active_dispatch: bool,
     ime_consumed: bool,
-    has_marked_text: bool,
-    marked_utf16_len: usize,
+    marked_input: Option<(u64, Preedit)>,
     resize_drag: Option<ResizeDrag>,
     traffic_light_frames: Option<TrafficLightFrames>,
     blur_rects: Vec<SurfaceRect>,
@@ -600,7 +595,7 @@ define_class!(
                 .record
                 .borrow()
                 .upgrade()
-                .is_some_and(|record| record.borrow().has_marked_text)
+                .is_some_and(|record| record.borrow_mut().has_marked_text())
         }
 
         #[unsafe(method(markedRange))]
@@ -609,13 +604,9 @@ define_class!(
                 return NSRange::new(NSNotFound as usize, 0);
             };
             let mut rec = record.borrow_mut();
-            if !rec.has_marked_text {
-                return NSRange::new(NSNotFound as usize, 0);
-            }
-            let base = rec
-                .surrounding_utf16_selection()
-                .map_or(0, |(start, _)| start);
-            NSRange::new(base, rec.marked_utf16_len)
+            rec.with_ime_document(|doc| doc.marked_range())
+                .flatten()
+                .map_or(NSRange::new(NSNotFound as usize, 0), |r| NSRange::new(r.start, r.len()))
         }
 
         #[unsafe(method(selectedRange))]
@@ -624,10 +615,8 @@ define_class!(
                 return NSRange::new(NSNotFound as usize, 0);
             };
             let mut rec = record.borrow_mut();
-            match rec.surrounding_utf16_selection() {
-                Some((start, len)) => NSRange::new(start, len),
-                None => NSRange::new(NSNotFound as usize, 0),
-            }
+            rec.with_ime_document(|doc| doc.selected_range())
+                .map_or(NSRange::new(NSNotFound as usize, 0), |r| NSRange::new(r.start, r.len()))
         }
 
         #[unsafe(method_id(validAttributesForMarkedText))]
@@ -691,8 +680,7 @@ define_class!(
                 if rec.ime_active_dispatch {
                     rec.ime_consumed = true;
                 }
-                rec.has_marked_text = false;
-                rec.marked_utf16_len = 0;
+                rec.marked_input = None;
             }
             WindowRecord::dispatch_event(&record, WindowEvent::TextInput(TextInputEvent::Commit(text)));
             invoke_main_tick();
@@ -709,22 +697,26 @@ define_class!(
                 return;
             };
             let text = extract_ns_text(string);
-            let utf16_len = text.encode_utf16().count();
+            let selection = utf16_range_to_bytes(&text, selected_range).map(|(anchor, head)| {
+                TextSelection { anchor, head }
+            });
+            let preedit = Preedit { text, selection };
             {
                 let mut rec = record.borrow_mut();
                 if rec.ime_active_dispatch {
                     rec.ime_consumed = true;
                 }
-                rec.has_marked_text = !text.is_empty();
-                rec.marked_utf16_len = utf16_len;
+                rec.marked_input = rec.view.as_mut().and_then(|view| {
+                    dispatch_view_mut!(view, handler => {
+                        let session = handler.text_input_session()?;
+                        if preedit.text.is_empty() || handler.input_method_state().is_some() {
+                            return None;
+                        }
+                        Some((session, Preedit { text: preedit.text.clone(), selection }))
+                    })
+                });
             }
-            let selection = utf16_range_to_bytes(&text, selected_range).map(|(anchor, head)| {
-                TextSelection { anchor, head }
-            });
-            WindowRecord::dispatch_event(
-                &record,
-                WindowEvent::TextInput(TextInputEvent::Preedit(Preedit { text, selection })),
-            );
+            WindowRecord::dispatch_event(&record, WindowEvent::TextInput(TextInputEvent::Preedit(preedit)));
             invoke_main_tick();
         }
 
@@ -735,8 +727,9 @@ define_class!(
             };
             let was_marked = {
                 let mut rec = record.borrow_mut();
-                rec.marked_utf16_len = 0;
-                std::mem::replace(&mut rec.has_marked_text, false)
+                let active = rec.has_marked_text();
+                rec.marked_input = None;
+                active
             };
             if was_marked {
                 WindowRecord::dispatch_event(
@@ -802,21 +795,20 @@ impl SolorView {
     ) -> Option<Retained<NSAttributedString>> {
         let record = self.ivars().record.borrow().upgrade()?;
         let mut rec = record.borrow_mut();
-        let handler = rec.view.as_mut()?;
-        let surrounding = handler.surrounding_text(MAX_SURROUNDING_BYTES)?;
-        let text = surrounding.text();
-        let (utf16, byte_start, byte_end) = slice_utf16_range(text, range)?;
+        let end = range.location.checked_add(range.length)?;
+        if range.location == NSNotFound as usize {
+            return None;
+        }
+        let (text, actual) = rec.with_ime_document(|doc| doc.substring(range.location..end))??;
         if !actual_range.is_null() {
-            let actual_loc = text[..byte_start].encode_utf16().count();
-            let actual_len = text[byte_start..byte_end].encode_utf16().count();
             // SAFETY: Caller passed a non-null `NSRangePointer` per `NSTextInputClient`.
             unsafe {
-                actual_range.write(NSRange::new(actual_loc, actual_len));
+                actual_range.write(NSRange::new(actual.start, actual.len()));
             }
         }
         Some(NSAttributedString::initWithString(
             NSAttributedString::alloc(),
-            &NSString::from_str(&utf16),
+            &NSString::from_str(&text),
         ))
     }
 
@@ -906,13 +898,13 @@ impl SolorView {
         }
 
         let (has_text_session, has_marked) = {
-            let rec = record.borrow();
+            let mut rec = record.borrow_mut();
             (
                 rec.view
                     .as_ref()
                     .and_then(WindowView::text_input_session)
                     .is_some(),
-                rec.has_marked_text,
+                rec.has_marked_text(),
             )
         };
         let printable_for_ime = !key_event.modifiers.control
@@ -1196,8 +1188,7 @@ impl WindowRecord {
             last_key_equivalent: None,
             ime_active_dispatch: false,
             ime_consumed: false,
-            has_marked_text: false,
-            marked_utf16_len: 0,
+            marked_input: None,
             resize_drag: None,
             traffic_light_frames: None,
             blur_rects: Vec::new(),
@@ -1856,14 +1847,46 @@ impl WindowRecord {
         }
     }
 
-    fn surrounding_utf16_selection(&mut self) -> Option<(usize, usize)> {
-        let handler = self.view.as_mut()?;
-        let surrounding = handler.surrounding_text(MAX_SURROUNDING_BYTES)?;
-        let text = surrounding.text();
-        let range = surrounding.selection().range();
-        let start = text[..range.start].encode_utf16().count();
-        let len = text[range].encode_utf16().count();
-        Some((start, len))
+    fn has_marked_text(&mut self) -> bool {
+        let Some(view) = self.view.as_mut() else {
+            return false;
+        };
+        dispatch_view_mut!(view, handler => {
+            if let Some(input) = handler.input_method_state() {
+                input.preedit().is_some()
+            } else {
+                self.marked_input.as_ref().is_some_and(|(session, _)| {
+                    handler.text_input_session() == Some(*session)
+                })
+            }
+        })
+    }
+
+    fn with_ime_document<T>(&mut self, read: impl FnOnce(Document<'_>) -> T) -> Option<T> {
+        let view = self.view.as_mut()?;
+        dispatch_view_mut!(view, handler => {
+            if let Some(input) = handler.input_method_state() {
+                let parts = input.display_segments();
+                let selection = input.display_selection().unwrap_or_else(|| {
+                    TextSelection::caret(parts[0].len() + parts[1].len())
+                });
+                Some(read(Document { parts, selection: selection.range() }))
+            } else {
+                let session = handler.text_input_session()?;
+                let context = handler.surrounding_text(usize::MAX)?;
+                let range = context.selection().range();
+                let text = context.text();
+                if let Some((_, preedit)) = self.marked_input.as_ref().filter(|(id, _)| *id == session) {
+                    let selected = preedit.selection.unwrap_or_else(|| TextSelection::caret(preedit.text.len())).range();
+                    Some(read(Document {
+                        parts: [&text[..range.start], &preedit.text, &text[range.end..]],
+                        selection: range.start + selected.start..range.start + selected.end,
+                    }))
+                } else {
+                    Some(read(Document { parts: [text, "", ""], selection: range }))
+                }
+            }
+        })
     }
 
     fn record_failure(&mut self, error: anyhow::Error) {
@@ -2191,30 +2214,6 @@ fn extract_ns_text(object: &AnyObject) -> String {
     } else {
         String::new()
     }
-}
-
-fn slice_utf16_range(text: &str, range: NSRange) -> Option<(String, usize, usize)> {
-    if range.location == NSNotFound as usize {
-        return None;
-    }
-    let start_u16 = range.location;
-    let end_u16 = start_u16.saturating_add(range.length);
-    let mut u16_pos = 0usize;
-    let mut byte_start = None;
-    let mut byte_end = None;
-    for (idx, ch) in text.char_indices() {
-        if u16_pos >= start_u16 && byte_start.is_none() {
-            byte_start = Some(idx);
-        }
-        u16_pos += ch.len_utf16();
-        if u16_pos >= end_u16 {
-            byte_end = Some(idx + ch.len_utf8());
-            break;
-        }
-    }
-    let start = byte_start.unwrap_or(text.len());
-    let end = byte_end.unwrap_or(text.len()).max(start);
-    Some((text[start..end].to_owned(), start, end))
 }
 
 fn utf16_range_to_bytes(text: &str, range: NSRange) -> Option<(usize, usize)> {

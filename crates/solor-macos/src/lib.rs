@@ -13,6 +13,7 @@ mod font;
 pub use file_picker::{select_directories, select_files, select_save_path};
 #[cfg(feature = "gpu")]
 mod gpu;
+mod ime;
 mod life;
 mod motion;
 mod wake;

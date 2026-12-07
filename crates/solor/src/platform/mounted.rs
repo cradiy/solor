@@ -260,7 +260,7 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
             .head
     }
 
-    fn surrounding_text(&mut self, max_bytes: usize) -> Option<crate::text::SurroundingText<'_>> {
+    fn input_method_state(&mut self) -> Option<&crate::text::TextInputState> {
         if self.text_input_mode() == crate::text::TextInputMode::Password
             || !self.text_input_ime_enabled()
         {
@@ -268,8 +268,8 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         }
         self.ui
             .focused_text_input(self.view)
-            .expect("mounted window view")?
-            .surrounding_text(max_bytes)
+            .expect("mounted window view")
+            .filter(|input| !input.is_masked())
     }
 
     fn set_window_resizable(&mut self, resizable: bool) -> Result<()> {
