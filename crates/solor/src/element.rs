@@ -143,7 +143,7 @@ impl Element for Text {
     fn paint(&self, cx: &mut PaintContext) -> Result<()> {
         let paragraph = self.resolve(Query::Exact(cx.size.width))?;
         if let Some(input) = &self.input {
-            let position = cx.state.read(input.source)?.label_position();
+            let position = cx.state.read(input.source)?.reveal_offset();
             if let Some(scroll) = self.scroll_for_caret(&paragraph, cx.size.width, position) {
                 return cx.with_clip(Origin::default(), cx.size, |cx| {
                     cx.origin.x = cx.origin.x - scroll.offset;
@@ -175,7 +175,7 @@ impl Element for Text {
         let paragraph = self.resolve(Query::Exact(content_size.width))?;
         let input_state = cx.read(input.source)?;
         let h_scroll = self
-            .scroll_for_caret(&paragraph, content_size.width, input_state.label_position())
+            .scroll_for_caret(&paragraph, content_size.width, input_state.reveal_offset())
             .map_or(px(0.0), |s| s.offset);
         let content_origin = cx.content_origin();
         for (line_index, line) in paragraph.lines.iter().enumerate() {
@@ -1766,7 +1766,6 @@ impl AnyElement {
                 .as_deref()
                 .and_then(|handlers| handlers.tooltip.as_ref())
             {
-                Text::validate_content(tip.text.as_str())?;
                 tip.resolve(&crate::TooltipStyle::default()).validate()?;
             }
             node.body.prepare_content(style)?;
@@ -2241,7 +2240,7 @@ pub enum TextContent {
     Bound(Signal<SharedString>),
     /// Text updated from a fixed or derived property at flush.
     Property(crate::style::Property<SharedString>),
-    /// Displays the editing buffer including preedit, within the text leaf's byte budget around the caret.
+    /// Displays the editing buffer including the current preedit.
     Input(Signal<crate::text::TextInputState>),
 }
 
@@ -2367,7 +2366,7 @@ impl IntoElement for Label {
                     (initial, watch)
                 }
                 TextContent::Input(signal) => (
-                    cx.read(signal)?.label_content(),
+                    SharedString::from(cx.read(signal)?.label_content().as_ref()),
                     Some(content_watch(
                         signal,
                         crate::ContentUpdate::InputText(signal),

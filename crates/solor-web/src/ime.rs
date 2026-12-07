@@ -1,7 +1,7 @@
 use super::{BrowserResult, Listener, State, dispatch};
 use solor::{
     platform::{WindowEvent, WindowHandler},
-    text::{CaretBounds, MAX_TEXT_BYTES, Preedit, TextInputEvent, TextInputPurpose, TextSelection},
+    text::{CaretBounds, Preedit, TextInputEvent, TextInputPurpose, TextSelection},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -248,20 +248,18 @@ impl State {
             }
             "compositionupdate" if self.ime.composition == Some(session) => {
                 let text = event.data().unwrap_or_default();
-                if self.edit_fits(&text) {
-                    let selection = Some(TextSelection::caret(text.len()));
-                    self.input_event(WindowEvent::TextInput(TextInputEvent::Preedit(Preedit {
-                        text,
-                        selection,
-                    })))?;
-                }
+                let selection = Some(TextSelection::caret(text.len()));
+                self.input_event(WindowEvent::TextInput(TextInputEvent::Preedit(Preedit {
+                    text,
+                    selection,
+                })))?;
                 Ok(())
             }
             "compositionend" if self.ime.composition == Some(session) => {
                 self.ime.composition = None;
                 self.ime.element.set_value("");
                 let text = event.data().unwrap_or_default();
-                let edit = if !text.is_empty() && self.edit_fits(&text) {
+                let edit = if !text.is_empty() {
                     TextInputEvent::Commit(text)
                 } else {
                     TextInputEvent::Preedit(Preedit {
@@ -290,19 +288,9 @@ impl State {
         if self.ime.session.is_some()
             && self.mounted.text_input_session() == self.ime.session
             && !text.is_empty()
-            && self.edit_fits(&text)
         {
             self.input_event(WindowEvent::TextInput(TextInputEvent::Commit(text)))?;
         }
         Ok(())
-    }
-
-    fn edit_fits(&mut self, text: &str) -> bool {
-        self.mounted
-            .surrounding_text(MAX_TEXT_BYTES)
-            .is_some_and(|surrounding| {
-                let retained = surrounding.text().len() - surrounding.selection().range().len();
-                text.len() <= MAX_TEXT_BYTES - retained
-            })
     }
 }

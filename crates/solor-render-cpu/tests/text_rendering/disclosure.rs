@@ -10,9 +10,8 @@ use crate::{
     disclosure_layout::DisclosureLayout,
     frame::Frame,
     input::{Point, PointerEvent},
-    layout::{LayoutError, Result, Size},
+    layout::{Result, Size},
 };
-use solor::text::MAX_TEXT_BYTES;
 
 pub const DETAIL_COLOR: [u8; 4] = [27, 85, 148, 255];
 
@@ -68,9 +67,6 @@ impl Disclosure {
 
     /// Change the detail inputs. A visible subscriber needs a frame when its value changes.
     pub fn set_detail(&mut self, text: &str, color: [u8; 4]) -> Result<bool> {
-        if text.len() > MAX_TEXT_BYTES {
-            return Err(LayoutError::InvalidSize);
-        }
         let old = self.labels.read(self.detail_label).expect("owned signal");
         let text = if old.text.as_ref() == text {
             if old.color == color {

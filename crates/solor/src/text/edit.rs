@@ -1,5 +1,6 @@
 use anyhow::{Result, ensure};
 use std::{
+    borrow::Cow,
     num::NonZeroU64,
     ops::Range,
     sync::atomic::{AtomicU64, Ordering},
@@ -93,12 +94,6 @@ impl Default for TextInputState {
 fn next_text_revision() -> NonZeroU64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NonZeroU64::new(NEXT.fetch_add(1, Ordering::Relaxed)).expect("text revisions start at one")
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InputLabelPosition {
-    pub(crate) start: usize,
-    pub(crate) reveal: usize,
 }
 
 impl TextInputState {
@@ -238,52 +233,25 @@ impl TextInputState {
         self.commit("");
     }
 
-    fn label_window(&self, segments: [&str; 3]) -> (InputLabelPosition, usize) {
-        let reveal = self
-            .display_selection()
-            .map_or(segments[0].len() + segments[1].len(), |s| {
-                if self.reveal_anchor { s.anchor } else { s.head }
-            });
-        let total = segments.iter().map(|s| s.len()).sum::<usize>();
-        let mut start = reveal
-            .saturating_sub(super::MAX_TEXT_BYTES / 2)
-            .min(total.saturating_sub(super::MAX_TEXT_BYTES));
-        let end = start.saturating_add(super::MAX_TEXT_BYTES);
-        let mut skipped = 0;
-        for segment in segments {
-            skipped += segment.ceil_char_boundary(start.min(segment.len()));
-            start = start.saturating_sub(segment.len());
-        }
-        (
-            InputLabelPosition {
-                start: skipped,
-                reveal,
+    pub(crate) fn reveal_offset(&self) -> usize {
+        self.display_selection().map_or_else(
+            || {
+                let [prefix, preedit, _] = self.display_segments();
+                prefix.len() + preedit.len()
             },
-            end,
+            |s| if self.reveal_anchor { s.anchor } else { s.head },
         )
     }
 
-    pub(crate) fn label_position(&self) -> InputLabelPosition {
-        self.label_window(self.display_segments()).0
-    }
-
-    pub(crate) fn label_content(&self) -> crate::SharedString {
+    pub(crate) fn label_content(&self) -> Cow<'_, str> {
         let segments = self.display_segments();
-        let (position, end) = self.label_window(segments);
-        let start = position.start;
-        let mut pos = 0;
-        let slices = segments.map(|s| {
-            let from = s.ceil_char_boundary(start.saturating_sub(pos).min(s.len()));
-            let to = s.floor_char_boundary(end.saturating_sub(pos).min(s.len()));
-            pos += s.len();
-            &s[from..to]
-        });
-        if slices[1].is_empty() && slices[2].is_empty() {
-            slices[0].into()
+        if segments[1].is_empty() && segments[2].is_empty() {
+            Cow::Borrowed(segments[0])
         } else {
-            slices.concat().into()
+            Cow::Owned(segments.concat())
         }
     }
+
     /// Creates a buffer with the caret at the end of the initial text.
     pub fn new(text: impl Into<String>) -> Self {
         let text = text.into();

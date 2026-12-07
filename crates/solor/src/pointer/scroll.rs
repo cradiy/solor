@@ -507,7 +507,7 @@ fn advance(offset: Origin, limit: Size, delta: ScrollDelta) -> (Origin, ScrollDe
 pub(crate) struct CaretScrollKey {
     node: NodeId,
     text_revision: std::num::NonZeroU64,
-    label_position: crate::text::InputLabelPosition,
+    reveal_offset: usize,
     display_selection: Option<crate::text::TextSelection>,
     preedit_len: usize,
 }
@@ -619,7 +619,7 @@ impl Instance {
         let key = CaretScrollKey {
             node: owner,
             text_revision: input.text_revision(),
-            label_position: input.label_position(),
+            reveal_offset: input.reveal_offset(),
             display_selection: input.display_selection(),
             preedit_len: input.preedit().map_or(0, |p| p.text.len()),
         };
@@ -674,14 +674,8 @@ impl Instance {
         if self.focused_caret_scroll == Some(key) {
             return Ok(());
         }
-        let label_position = input.label_position();
-        let head = input
-            .display_selection()
-            .map_or(label_position.reveal, |s| s.head);
-        let Some(offset) = head.checked_sub(label_position.start) else {
-            self.focused_caret_scroll = Some(key);
-            return Ok(());
-        };
+        let reveal_offset = input.reveal_offset();
+        let offset = input.display_selection().map_or(reveal_offset, |s| s.head);
 
         let mut stack = vec![owner];
         let mut target_label = None;
@@ -721,7 +715,7 @@ impl Instance {
             };
             let h_scroll = body
                 .content
-                .scroll_for_caret(&paragraph, content_size.width, label_position)
+                .scroll_for_caret(&paragraph, content_size.width, reveal_offset)
                 .map_or(px(0.0), |s| s.offset);
             (
                 content_origin,

@@ -295,10 +295,10 @@ fn failed_subtree_attachment_releases_partial_nodes_handlers_and_bindings_then_r
                         .flex_col()
                         .on_click(|_| Ok(()))
                         .child_when(open, || text("Nested"))
-                        .child(text(if invalid.get() {
-                            "X".repeat(crate::text::MAX_TEXT_BYTES + 1)
+                        .child(text("Details").text_size(if invalid.get() {
+                            px(0.)
                         } else {
-                            "Valid".into()
+                            px(16.)
                         }))
                 }
             })

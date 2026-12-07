@@ -391,14 +391,14 @@ fn manual_scroll_after_focus_is_preserved_until_caret_or_text_changes() -> Resul
 }
 
 #[test]
-fn horizontal_text_scroll_keeps_the_moving_anchor_across_render_windows() -> Result<()> {
+fn horizontal_text_scroll_keeps_the_moving_anchor_in_long_text() -> Result<()> {
     use solor::style::{TextOverflow, WhiteSpace};
-    use solor::text::{CaretMove, MAX_TEXT_BYTES, TextInputState, TextSelection};
+    use solor::text::{CaretMove, TextInputState, TextSelection};
 
     let mut window = CpuWindow::mount(
         Ui::new(),
         component(|cx| {
-            let input = cx.signal(TextInputState::new("éø".repeat(MAX_TEXT_BYTES / 2)));
+            let input = cx.signal(TextInputState::new("éø".repeat(2400)));
             div().h(px(28.)).overflow_hidden().text_input(input).child(
                 solor::text(input)
                     .white_space(WhiteSpace::Pre)
@@ -446,7 +446,7 @@ fn horizontal_text_scroll_keeps_the_moving_anchor_across_render_windows() -> Res
     assert!(geometry.anchor.is_some() && geometry.head.is_none());
     window.edit_text_input(session, |state| {
         state.select_revealing_anchor(TextSelection {
-            anchor: MAX_TEXT_BYTES - 8,
+            anchor: 4800,
             head: 0,
         })?;
         Ok(true)
@@ -487,7 +487,7 @@ fn horizontal_text_scroll_keeps_the_moving_anchor_across_render_windows() -> Res
         offset = next;
     }
     render(&mut window)?;
-    assert!(offset > MAX_TEXT_BYTES && offset > initial);
+    assert!(offset > initial);
     assert_eq!(
         window.text_input_state(session)?.unwrap().selection(),
         TextSelection {

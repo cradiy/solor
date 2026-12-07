@@ -702,11 +702,9 @@ impl Ui {
         {
             let input = state.read(source)?;
             if input.preedit().is_none()
-                && body.content.scroll_input_horizontally(
-                    presented,
-                    input.label_position(),
-                    delta.x,
-                )
+                && body
+                    .content
+                    .scroll_input_horizontally(presented, input.reveal_offset(), delta.x)
             {
                 instance.repaints.borrow_mut().invalidate(label);
                 instance.acknowledge_focused_caret_scroll(label, state);

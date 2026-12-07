@@ -122,6 +122,44 @@ fn caret_color_and_caret_width_apply_to_focused_caret_draw_command() -> Result<(
 }
 
 #[test]
+fn composing_after_a_long_prefix_keeps_the_entire_label_and_document_offsets() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let prefix = "中文 ".repeat(800);
+    let mut state = TextInputState::new(format!("{prefix}ABC"));
+    state.select(TextSelection {
+        anchor: prefix.len() + 2,
+        head: prefix.len(),
+    })?;
+    let input = ui.context().signal(state);
+    let view = ui.mount(component(move |_| {
+        div().text_input(input).auto_focus().child(text(input))
+    }))?;
+    ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "ni".into(),
+            selection: Some(TextSelection::caret(2)),
+        }),
+    )?;
+    accept(&mut ui, view, 240.0, 80.0)?;
+    let frame = ui.record_frame(view)?;
+    let displayed = frame.draws().iter().find_map(|draw| match draw {
+        Draw::Text { paragraph, .. } => Some(paragraph.text.as_str()),
+        _ => None,
+    });
+    assert_eq!(displayed, Some(format!("{prefix}niC").as_str()));
+    ui.dispatch_text_input(view, TextInputEvent::Commit("你".into()))?;
+    let cx = ui.context();
+    let state = cx.read(input)?;
+    assert_eq!(state.text(), format!("{prefix}你C"));
+    assert_eq!(
+        state.selection(),
+        TextSelection::caret(prefix.len() + "你".len())
+    );
+    Ok(())
+}
+
+#[test]
 fn password_masking_preserves_utf8_text_pointer_hit_and_unmasked_preedit() -> Result<()> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
     let mut initial = TextInputState::new("a😀b");

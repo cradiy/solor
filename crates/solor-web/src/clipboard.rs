@@ -5,7 +5,7 @@ use solor::{
     clipboard::{ClipboardRead, ClipboardWrite, PlatformClipboard},
     keyboard::{Key, KeyEvent, KeyState},
     platform::{WindowEvent, WindowHandler},
-    text::{MAX_TEXT_BYTES, TextInputEvent},
+    text::{TextInputEvent, TextInputMode},
 };
 use std::{cell::RefCell, io, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -125,28 +125,34 @@ impl State {
         let Some(data) = event.clipboard_data() else {
             return Ok(());
         };
-        let Some(surrounding) = self.mounted.surrounding_text(MAX_TEXT_BYTES) else {
+        let Some(session) = self.mounted.text_input_session() else {
             return Ok(());
         };
-        let selection = surrounding.selection().range();
+        if !self.keyboard_focused {
+            return Ok(());
+        }
         if name == "paste" {
             let Ok(text) = data.get_data(PLAIN_TEXT) else {
                 return Ok(());
             };
-            let retained = surrounding.text().len() - selection.len();
-            if !text.is_empty() && text.len() <= MAX_TEXT_BYTES - retained {
+            if !text.is_empty() {
                 event.prevent_default();
                 self.input_event(WindowEvent::TextInput(TextInputEvent::Commit(text)))?;
             }
-        } else if !selection.is_empty() {
-            let selected = &surrounding.text()[selection];
-            if data.set_data(PLAIN_TEXT, selected).is_ok() {
-                event.prevent_default();
-                if name == "cut" {
-                    self.input_event(WindowEvent::TextInput(
-                        TextInputEvent::Commit(String::new()),
-                    ))?;
-                }
+        } else if self.mounted.text_input_mode() != TextInputMode::Password
+            && let Some(input) = self
+                .mounted
+                .text_input_state(session)
+                .map_err(super::js_error)?
+            && !input.is_masked()
+            && !input.selected_text().is_empty()
+            && data.set_data(PLAIN_TEXT, input.selected_text()).is_ok()
+        {
+            event.prevent_default();
+            if name == "cut" {
+                self.input_event(WindowEvent::TextInput(
+                    TextInputEvent::Commit(String::new()),
+                ))?;
             }
         }
         Ok(())

@@ -119,25 +119,22 @@ pub(super) struct TextInputScrollTarget {
 struct TextHit {
     paragraph: Rc<crate::text::Paragraph>,
     origin: Origin,
-    start: Option<usize>,
+    composing: bool,
     horizontal: Option<InputHorizontalScroll>,
 }
 
 impl TextHit {
     fn offset(&self, input: &crate::text::TextInputState, point: Origin) -> Option<usize> {
-        let start = self.start?;
-        let visible = input.display_segments()[0];
-        if input.preedit().is_some()
-            || visible.get(start..start + self.paragraph.text.len())
-                != Some(self.paragraph.text.as_str())
+        if self.composing
+            || input.preedit().is_some()
+            || input.display_segments()[0] != self.paragraph.text.as_str()
         {
             return None;
         }
-        let display_byte = start
-            + self.paragraph.closest_caret(Origin {
-                x: point.x - self.origin.x,
-                y: point.y - self.origin.y,
-            })?;
+        let display_byte = self.paragraph.closest_caret(Origin {
+            x: point.x - self.origin.x,
+            y: point.y - self.origin.y,
+        })?;
         input.display_offset_to_text_offset(display_byte)
     }
 }
@@ -375,25 +372,17 @@ impl PointerFrame {
         let Some(hit) = self.text_hits.as_ref().and_then(|hits| hits.get(&owner)) else {
             return Ok(None);
         };
-        let Some(start) = hit.start else {
-            return Ok(None);
-        };
-        let visible = input.display_segments()[0];
-        if visible.get(start..start + hit.paragraph.text.len()) != Some(hit.paragraph.text.as_str())
-        {
+        if hit.composing || input.display_segments()[0] != hit.paragraph.text.as_str() {
             return Ok(None);
         }
         let display_head = input.text_offset_to_display_offset(input.selection().head);
-        let Some(local_head) = display_head.checked_sub(start) else {
-            return Ok(None);
-        };
         let Some((local_target, kept_x)) =
             hit.paragraph
-                .vertical_caret(local_head, delta_lines, preferred_x)
+                .vertical_caret(display_head, delta_lines, preferred_x)
         else {
             return Ok(None);
         };
-        let Some(next_head) = input.display_offset_to_text_offset(start + local_target) else {
+        let Some(next_head) = input.display_offset_to_text_offset(local_target) else {
             return Ok(None);
         };
         let selection = if extend {
@@ -788,7 +777,7 @@ impl Ui {
                     .content
                     .resolve(crate::layout::Query::Exact(size.width))?;
                 let input = state.read(field.source)?;
-                let position = input.label_position();
+                let position = input.reveal_offset();
                 let horizontal = body
                     .content
                     .scroll_for_caret(&paragraph, size.width, position);
@@ -802,7 +791,7 @@ impl Ui {
                 Ok(TextHit {
                     paragraph,
                     origin,
-                    start: input.preedit().is_none().then_some(position.start),
+                    composing: input.preedit().is_some(),
                     horizontal,
                 })
             })();

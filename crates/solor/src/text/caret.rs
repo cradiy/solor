@@ -214,8 +214,8 @@ impl Paragraph {
 
 pub(crate) struct FrameCaret {
     label: NodeId,
-    head: Option<usize>,
-    anchor: Option<usize>,
+    head: usize,
+    anchor: usize,
     visible: bool,
     selected: Range<usize>,
     selection_color: crate::Rgba,
@@ -232,20 +232,17 @@ impl FrameCaret {
         caret_color: Option<crate::Rgba>,
         caret_width: Option<Pixels>,
     ) -> Self {
-        let label_position = input.label_position();
         let selection = input.display_selection();
-        let head = selection.map_or(label_position.reveal, |s| s.head);
+        let head = selection.map_or_else(|| input.reveal_offset(), |s| s.head);
         let anchor = selection.map_or(head, |s| s.anchor);
-        let start = label_position.start;
         Self {
-            selected: head.min(anchor).saturating_sub(start)
-                ..head.max(anchor).saturating_sub(start),
+            selected: head.min(anchor)..head.max(anchor),
             selection_color,
             caret_color,
             caret_width: caret_width.unwrap_or(px(1.)).max(px(0.5)),
             label,
-            head: head.checked_sub(start),
-            anchor: anchor.checked_sub(start),
+            head,
+            anchor,
             visible: selection.is_some(),
             bounds: TextSelectionBounds::default(),
         }
@@ -338,15 +335,13 @@ impl FrameCaret {
                 CaretBounds::clipped(x, line, *origin, *size, clip.as_deref(), width)
             })
         };
-        let caret = self.head.and_then(bounds_at);
+        let caret = bounds_at(self.head);
         self.bounds = TextSelectionBounds {
-            anchor: self.anchor.and_then(|anchor| {
-                if Some(anchor) == self.head {
-                    caret
-                } else {
-                    bounds_at(anchor)
-                }
-            }),
+            anchor: if self.anchor == self.head {
+                caret
+            } else {
+                bounds_at(self.anchor)
+            },
             head: caret,
         };
         let caret_fill = self

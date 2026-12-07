@@ -346,8 +346,15 @@ fn conditional_label_inherits_style_and_keeps_identity_when_it_wraps() -> Result
     ui.collect_repaints(view, &mut ready)?;
     assert!(ready.is_empty());
 
-    ui.context().set(name, "x".repeat(4097).into())?;
-    assert!(ui.flush().is_err());
+    let long = "音频输出设备 ".repeat(400);
+    ui.context().set(name, long.clone().into())?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    commands.clear();
+    ui.paint(view, label, &mut commands)?;
+    assert!(
+        matches!(&commands[..], [Draw::Text { paragraph, .. }] if paragraph.text.as_str() == long)
+    );
     ui.context().set(open, false)?;
     ui.flush()?;
     assert!(ui.geometry(view, label).is_none());

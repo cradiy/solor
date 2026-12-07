@@ -192,13 +192,9 @@ fn nested_render_state_retires_on_failure_close_and_remount() -> Result<()> {
             component(move |cx| {
                 let local = cx.signal(false);
                 handle.set(Some(local));
-                let title = if fail.get() {
-                    "x".repeat(crate::text::MAX_TEXT_BYTES + 1)
-                } else {
-                    "Details".to_owned()
-                };
+                let size = if fail.get() { px(0.) } else { px(16.) };
                 div()
-                    .child(text(title))
+                    .child(text("Details").text_size(size))
                     .on_click(move |cx| cx.set(local, true))
             })
         })

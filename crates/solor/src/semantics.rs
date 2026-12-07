@@ -1395,18 +1395,14 @@ impl Instance {
             .content
             .resolve(Query::Exact(content_size.width))?;
         let input_state = state.read(input_signal)?;
-        let label_position = input_state.label_position();
+        let reveal_offset = input_state.reveal_offset();
         let selection = input_state.display_selection();
-        let head = selection
-            .map_or(label_position.reveal, |s| s.head)
-            .checked_sub(label_position.start);
-        let anchor = selection
-            .map_or(label_position.reveal, |s| s.anchor)
-            .checked_sub(label_position.start);
+        let head = selection.map_or(reveal_offset, |s| s.head);
+        let anchor = selection.map_or(reveal_offset, |s| s.anchor);
         let scroll =
             styled_text
                 .content
-                .scroll_for_caret(&paragraph, content_size.width, label_position);
+                .scroll_for_caret(&paragraph, content_size.width, reveal_offset);
         let (draw_origin, draw_size, clip) = if let Some(scroll) = scroll {
             (
                 Origin {
@@ -1437,14 +1433,12 @@ impl Instance {
                 CaretBounds::clipped(x, line, draw_origin, draw_size, clip.as_ref(), caret_width)
             })
         };
-        let head_bounds = head.and_then(bounds_at);
-        let anchor_bounds = anchor.and_then(|offset| {
-            if Some(offset) == head {
-                head_bounds
-            } else {
-                bounds_at(offset)
-            }
-        });
+        let head_bounds = bounds_at(head);
+        let anchor_bounds = if anchor == head {
+            head_bounds
+        } else {
+            bounds_at(anchor)
+        };
         Ok(Some(TextSelectionBounds {
             anchor: anchor_bounds,
             head: head_bounds,

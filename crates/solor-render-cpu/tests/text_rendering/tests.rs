@@ -4,7 +4,7 @@ use std::rc::Rc;
 use crate::font_fixture::fixture_engine;
 use crate::layout::{LayoutError, Query, Scene, Size};
 use crate::workload::{CHANGED, SAMPLE, STYLE};
-use solor::text::{CACHE_SLOTS, MAX_TEXT_BYTES, Text, TextStyle};
+use solor::text::{CACHE_SLOTS, Text, TextStyle};
 
 #[test]
 fn fixed_font_has_real_variable_advances_cjk_wrap_and_line_baselines() {
@@ -146,10 +146,6 @@ fn rejected_input_preserves_text_and_cached_result() {
             size: solor::px(0.0),
             line_height: solor::px(24.0)
         }),
-        Err(LayoutError::InvalidSize)
-    );
-    assert_eq!(
-        text.set_content("a".repeat(MAX_TEXT_BYTES + 1)),
         Err(LayoutError::InvalidSize)
     );
     assert!(matches!(

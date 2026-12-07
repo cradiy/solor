@@ -11,7 +11,6 @@ mod platform;
 mod surrounding;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
-pub(crate) use edit::InputLabelPosition;
 pub use edit::{CaretMove, Preedit, TextInputState, TextSelection};
 use family::FamilyPreferences;
 pub use family::{FontFamily, GenericFontFamily};
@@ -45,8 +44,6 @@ use crate::layout::{
 
 /// Maximum number of shaped widths retained by one text node.
 pub const CACHE_SLOTS: usize = 3;
-/// Maximum UTF-8 source size accepted by one text node.
-pub const MAX_TEXT_BYTES: usize = 4096;
 const MAX_WIDTH: Pixels = px((1 << 20) as f32);
 
 /// Font metrics used to shape a paragraph.
@@ -796,7 +793,7 @@ pub(crate) struct InputLabel {
     pub(crate) caret_color: Option<crate::Rgba>,
     pub(crate) caret_width: Option<Pixels>,
     scroll: std::cell::Cell<Pixels>,
-    scrolled_position: std::cell::Cell<Option<(InputLabelPosition, Pixels)>>,
+    scrolled_position: std::cell::Cell<Option<(usize, Pixels)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -804,7 +801,6 @@ pub(crate) struct InputHorizontalScroll {
     pub(crate) offset: Pixels,
     pub(crate) limit: Pixels,
     pub(crate) width: Pixels,
-    pub(crate) position: InputLabelPosition,
 }
 
 impl Text {
@@ -823,7 +819,7 @@ impl Text {
         &self,
         paragraph: &Paragraph,
         width: Pixels,
-        position: InputLabelPosition,
+        position: usize,
     ) -> Option<InputHorizontalScroll> {
         let input = self.input.as_ref()?;
         if self.paragraph.white_space != WhiteSpace::Pre
@@ -837,7 +833,7 @@ impl Text {
         if input.scrolled_position.get() != Some((position, width)) {
             input.scrolled_position.set(None);
             if limit > px(0.)
-                && let Some((x, _)) = paragraph.caret_position(position.reveal - position.start)
+                && let Some((x, _)) = paragraph.caret_position(position)
             {
                 left = left.min(px(x)).max(px(x) - visible).max(px(0.)).min(limit);
             }
@@ -847,14 +843,13 @@ impl Text {
             offset: left,
             limit,
             width,
-            position,
         })
     }
 
     pub(crate) fn scroll_input_horizontally(
         &self,
         presented: InputHorizontalScroll,
-        current: InputLabelPosition,
+        current: usize,
         delta: Pixels,
     ) -> bool {
         let Some(input) = &self.input else {
@@ -864,20 +859,14 @@ impl Text {
         if next == presented.offset {
             return false;
         }
-        // A new slice must reveal its endpoint using the new paragraph layout.
-        let position = if current.start == presented.position.start {
-            current
-        } else {
-            presented.position
-        };
         input
             .scrolled_position
-            .set(Some((position, presented.width)));
+            .set(Some((current, presented.width)));
         input.scroll.set(next);
         true
     }
 
-    /// Validates the source and metrics and creates a text leaf.
+    /// Creates a text leaf with the given font metrics.
     pub fn new(
         engine: SharedEngine,
         content: impl AsRef<str> + Into<SharedString>,
@@ -885,7 +874,6 @@ impl Text {
         cache_enabled: bool,
     ) -> Result<Self> {
         style.validate()?;
-        Self::validate_content(content.as_ref())?;
         Ok(Self {
             input: None,
             engine,
@@ -905,16 +893,8 @@ impl Text {
 
     /// Replaces changed source text and releases its cached paragraphs.
     pub fn set_content(&mut self, content: impl AsRef<str> + Into<SharedString>) -> Result<()> {
-        Self::validate_content(content.as_ref())?;
         if self.content() != content.as_ref() {
             self.replace_content(content.into());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn validate_content(content: &str) -> Result<()> {
-        if content.len() > MAX_TEXT_BYTES {
-            return Err(LayoutError::InvalidSize);
         }
         Ok(())
     }

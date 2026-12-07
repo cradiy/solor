@@ -1253,11 +1253,14 @@ impl Instance {
         }
     }
 
-    fn update_label(&mut self, node: NodeId, value: &SharedString) -> Result<()> {
-        if self.scene.body::<StyledBody<Text>>(node)?.content.content() != value.as_str() {
-            Text::validate_content(value)?;
+    fn update_label(
+        &mut self,
+        node: NodeId,
+        value: impl AsRef<str> + Into<SharedString>,
+    ) -> Result<()> {
+        if self.scene.body::<StyledBody<Text>>(node)?.content.content() != value.as_ref() {
             self.scene.edit_layout::<StyledBody<Text>>(node, |body| {
-                body.content.replace_content(value.clone())
+                body.content.replace_content(value.into())
             })?;
             if self.bodies[&node].visible {
                 self.repaints.borrow_mut().invalidate(node);
@@ -2220,7 +2223,7 @@ impl Ui {
                     if instance.bodies[&id].visible {
                         instance.repaints.borrow_mut().invalidate(id);
                     }
-                    instance.update_label(id, &input.label_content())
+                    instance.update_label(id, input.label_content().as_ref())
                 }),
                 ContentUpdate::Text(source) => state
                     .read(*source)
