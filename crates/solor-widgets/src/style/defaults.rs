@@ -59,7 +59,8 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
 /// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
 /// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, `"tooltip"`,
-/// `"command_palette"`, and `"combobox"`.
+/// `"command_palette"`, `"combobox"`, `"tree_view"`, `"divider"`, `"tag"`,
+/// `"breadcrumb"`, and `"number_input"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -235,6 +236,10 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("command_palette", command_palette_recipe());
     styles.insert("combobox", combobox_recipe());
     styles.insert("tree_view", tree_view_recipe());
+    styles.insert("divider", divider_recipe());
+    styles.insert("tag", tag_recipe());
+    styles.insert("breadcrumb", breadcrumb_recipe());
+    styles.insert("number_input", number_input_recipe());
     styles
 }
 
@@ -2353,6 +2358,337 @@ fn tree_view_recipe() -> Recipe {
             "checkbox".into(),
             "drop_indicator".into(),
             "empty".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn divider_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+
+    let base = StylePatch::default()
+        .gap(px(12.0))
+        .part(PartName("line".into()), |s| {
+            s.w(px(1.0))
+                .h(px(1.0))
+                .border_solid()
+                .border_color(color("divider"))
+                .bg(color("divider"))
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_size(px(12.0))
+                .font_weight(500)
+                .text_color(color("foreground_muted"))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "subtle".into(),
+            StylePatch::default().part(PartName("line".into()), |s| {
+                s.border_color(color("edge_subtle"))
+                    .bg(color("edge_subtle"))
+            }),
+        ),
+        (
+            "strong".into(),
+            StylePatch::default().part(PartName("line".into()), |s| {
+                s.border_color(color("edge")).bg(color("edge"))
+            }),
+        ),
+        (
+            "dashed".into(),
+            StylePatch::default().part(PartName("line".into()), |s| s.border_dashed()),
+        ),
+        (
+            "dotted".into(),
+            StylePatch::default().part(PartName("line".into()), |s| s.border_dotted()),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from(["line".into(), "label".into()]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn tag_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .h(px(26.0))
+        .px(px(9.0))
+        .gap(px(5.0))
+        .rounded(px(6.0))
+        .border(px(1.0))
+        .border_solid()
+        .bg(color("muted_surface"))
+        .border_color(color("edge_subtle"))
+        .text_color(color("foreground"))
+        .text_size(px(12.5))
+        .font_weight(500)
+        .hover(|s| s.bg(color("fill_hover")).border_color(color("edge")))
+        .pressed(|s| {
+            s.bg(color("fill_pressed"))
+                .border_color(color("edge_strong"))
+        })
+        .selected_style(|s| {
+            s.bg(color("selection"))
+                .border_color(color("selection_edge"))
+                .text_color(color("on_selection"))
+        })
+        .focus_visible(|s| s.focus_ring_color(color("focus")))
+        .disabled_style(|s| s.opacity(0.45))
+        .part(PartName("label".into()), |s| {
+            s.text_size(px(12.5)).font_weight(500)
+        })
+        .part(PartName("icon".into()), |s| s.w(px(13.0)).h(px(13.0)))
+        .part(PartName("close_button".into()), |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .rounded(px(4.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        });
+
+    let mut variants = BTreeMap::from([
+        ("neutral".into(), StylePatch::default()),
+        (
+            "outline".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border_color(color("edge"))
+                .text_color(color("foreground"))
+                .hover(|s| s.bg(color("fill_hover")).border_color(color("edge_strong"))),
+        ),
+    ]);
+
+    for (name, bg_tok, fg_tok, edge_tok) in [
+        (
+            "primary",
+            "primary_subtle",
+            "primary_foreground",
+            "primary_edge",
+        ),
+        (
+            "accent",
+            "accent_subtle",
+            "accent_foreground",
+            "accent_edge",
+        ),
+        (
+            "success",
+            "success_subtle",
+            "success_foreground",
+            "success_edge",
+        ),
+        (
+            "warning",
+            "warning_subtle",
+            "warning_foreground",
+            "warning_edge",
+        ),
+        ("error", "error_subtle", "error_foreground", "error_edge"),
+        ("info", "info_subtle", "info_foreground", "info_edge"),
+    ] {
+        variants.insert(
+            name.into(),
+            StylePatch::default()
+                .bg(color(bg_tok))
+                .border_color(color(edge_tok))
+                .text_color(color(fg_tok))
+                .part(PartName("close_button".into()), move |s| {
+                    s.text_color(color(fg_tok)).hover(move |h| {
+                        h.bg(color(edge_tok).opacity(0.35))
+                            .text_color(color(fg_tok))
+                    })
+                }),
+        );
+    }
+
+    Recipe {
+        parts: BTreeSet::from(["label".into(), "icon".into(), "close_button".into()]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn breadcrumb_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .gap(px(4.0))
+        .text_size(px(13.5))
+        .part(PartName("item".into()), |s| {
+            s.h(px(26.0))
+                .px(px(6.0))
+                .gap(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(13.5))
+                .font_weight(400)
+                .text_color(color("foreground_secondary"))
+                .bg(transparent)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.6))
+        })
+        .part(PartName("current".into()), |s| {
+            s.h(px(26.0))
+                .px(px(6.0))
+                .gap(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(13.5))
+                .font_weight(600)
+                .text_color(color("foreground"))
+        })
+        .part(PartName("separator".into()), |s| {
+            s.text_size(px(12.0)).text_color(color("foreground_muted"))
+        })
+        .part(PartName("icon".into()), |s| s.w(px(14.0)).h(px(14.0)))
+        .part(PartName("ellipsis".into()), |s| {
+            s.h(px(26.0))
+                .min_w(px(26.0))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(13.0))
+                .font_weight(500)
+                .text_color(color("foreground_secondary"))
+                .bg(transparent)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "subtle".into(),
+            StylePatch::default().part(PartName("item".into()), |s| {
+                s.text_color(color("foreground_muted"))
+            }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "item".into(),
+            "current".into(),
+            "separator".into(),
+            "icon".into(),
+            "ellipsis".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn number_input_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(160.0))
+        .min_w(px(88.0))
+        .h(length("control_height"))
+        .text_size(length("font_body"))
+        .font_weight(400)
+        .rounded(length("radius_control"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .text_color(color("foreground"))
+        .bg(color("surface"))
+        .hover(|s| s.border_color(color("edge_strong")))
+        .focus_visible(|s| {
+            s.border_color(color("primary"))
+                .focus_ring_color(color("focus"))
+        })
+        .disabled_style(|s| {
+            s.bg(color("surface_disabled"))
+                .text_color(color("foreground_disabled"))
+                .border_color(color("edge_subtle"))
+                .opacity(0.65)
+        })
+        .part(PartName("input".into()), |s| {
+            s.px(px(10.0))
+                .text_size(length("font_body"))
+                .text_color(color("foreground"))
+        })
+        .part(PartName("placeholder".into()), |s| {
+            s.text_color(color("placeholder"))
+        })
+        .part(PartName("caret".into()), |s| {
+            s.text_color(color("primary")).w(px(1.5))
+        })
+        .part(PartName("selection".into()), |s| s.bg(color("selection")))
+        .part(PartName("prefix".into()), |s| {
+            s.px(px(8.0))
+                .text_size(px(12.5))
+                .font_weight(500)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.text_color(color("foreground")))
+        })
+        .part(PartName("suffix".into()), |s| {
+            s.pr(px(8.0))
+                .text_size(px(12.5))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+        })
+        .part(PartName("stepper".into()), |s| {
+            s.w(px(24.0))
+                .border_color(color("edge_subtle"))
+                .bg(color("surface"))
+        })
+        .part(PartName("stepper_button".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .bg(transparent)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.45))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "invalid".into(),
+            StylePatch::default()
+                .border_color(color("error"))
+                .hover(|s| s.border_color(color("error_hover")))
+                .focus_visible(|s| {
+                    s.border_color(color("error"))
+                        .focus_ring_color(color("error").opacity(0.35))
+                }),
+        ),
+        (
+            "filled".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+                .hover(|s| s.bg(color("fill_hover")).border_color(color("edge_strong"))),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "input".into(),
+            "placeholder".into(),
+            "caret".into(),
+            "selection".into(),
+            "prefix".into(),
+            "suffix".into(),
+            "stepper".into(),
+            "stepper_button".into(),
         ]),
         base,
         variants,

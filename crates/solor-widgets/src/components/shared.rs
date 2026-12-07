@@ -42,6 +42,28 @@ pub(crate) fn resolved_opacity(prop: &Resolved<f32>, default: f32) -> f32 {
     }
 }
 
+pub(crate) fn resolved_background(
+    style: &crate::style::ComputedStyle,
+    default: Rgba,
+) -> solor::Fill {
+    if let Some(gradient) = &style.background_gradient {
+        solor::Fill::Gradient(gradient.to_solor(0.0))
+    } else {
+        solor::Fill::Solid(resolved_color(&style.background, default))
+    }
+}
+
+pub(crate) fn resolved_border_fill(
+    style: &crate::style::ComputedStyle,
+    default: Rgba,
+) -> solor::Fill {
+    if let Some(gradient) = &style.border_gradient {
+        solor::Fill::Gradient(gradient.to_solor(0.0))
+    } else {
+        solor::Fill::Solid(resolved_color(&style.border_color, default))
+    }
+}
+
 pub(crate) fn resolved_shadows(prop: &Resolved<Rc<[BoxShadow]>>) -> Rc<[BoxShadow]> {
     match prop {
         Resolved::Value(shadows) => shadows.clone(),
@@ -631,6 +653,8 @@ pub mod key_context {
     pub const COMBOBOX: &str = "Combobox";
     /// Context attached to [`crate::TreeView`] hierarchical lists.
     pub const TREE_VIEW: &str = "TreeView";
+    /// Context attached to [`crate::NumberInput`] numeric spin inputs.
+    pub const NUMBER_INPUT: &str = "NumberInput";
 }
 
 /// Display-only keyboard shortcut hint accepting either static/reactive text or a platform-formatted [`Shortcut`].

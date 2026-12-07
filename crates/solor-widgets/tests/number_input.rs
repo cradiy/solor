@@ -1,0 +1,740 @@
+//! Integration tests for [`NumberInput`] numeric spin behavior, scrubbing, text editing,
+//! keyboard bindings, and accessibility semantics.
+use std::time::Duration;
+
+use anyhow::Result;
+use solor::{
+    NodeId, Styled, Ui, ViewId, component, div,
+    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    layout::Size,
+    pointer::{
+        PointerButton::Primary,
+        PointerId,
+        PointerInput::{Down, Move, Scroll, Up},
+        PointerKind, PointerSample, ScrollDelta,
+    },
+    px,
+    semantics::{Role, SemanticAction, SemanticNodeId},
+    style::Cursor,
+};
+use solor_widgets::{
+    Button, ControlSize, NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle,
+    ResolveContext, ThemeRuntime, ThemeStore, WidgetStyled, default_styles, default_theme,
+    provide_theme,
+};
+
+fn mouse_sample(id: u64, x: f32, y: f32, modifiers: Modifiers) -> PointerSample {
+    PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Mouse,
+        position: solor::layout::Origin { x: px(x), y: px(y) },
+        modifiers,
+    }
+}
+
+fn key_down_with(key: Key, modifiers: Modifiers) -> KeyEvent {
+    KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key,
+        modifiers,
+    }
+}
+
+fn key_down(key: Key) -> KeyEvent {
+    key_down_with(key, Modifiers::default())
+}
+
+fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(width),
+            height: px(height),
+        },
+    )?;
+    let frame = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(frame)
+}
+
+fn find_nodes_by_role(ui: &Ui, view: ViewId, role: Role) -> Result<Vec<NodeId>> {
+    let tree = ui.semantic_tree(view)?;
+    let mut out = Vec::new();
+    let mut stack = vec![tree.root];
+    while let Some(id) = stack.pop() {
+        let Some(sem) = tree.nodes.get(&id) else {
+            continue;
+        };
+        if sem.role == role
+            && let SemanticNodeId::Element(node) = id
+        {
+            out.push(node);
+        }
+        for &child in sem.children.iter().rev() {
+            stack.push(child);
+        }
+    }
+    Ok(out)
+}
+
+fn find_button_by_label(ui: &Ui, view: ViewId, label: &str) -> Result<NodeId> {
+    let tree = ui.semantic_tree(view)?;
+    find_nodes_by_role(ui, view, Role::Button)?
+        .into_iter()
+        .find(|&id| {
+            tree.get(SemanticNodeId::Element(id))
+                .and_then(|n| n.label.as_deref())
+                == Some(label)
+        })
+        .ok_or_else(|| anyhow::anyhow!("missing button labeled {label:?}"))
+}
+
+#[test]
+fn number_input_recipe_validates_variants_parts_and_modes() -> Result<()> {
+    let theme = default_theme();
+    let styles = default_styles();
+    styles.validate(&theme)?;
+
+    for mode in ["light", "dark"] {
+        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
+        for variant in ["default", "invalid", "filled"] {
+            let widget = NumberInput::new()
+                .variant(variant)
+                .size(ControlSize::Sm)
+                .part(NumberInputPart::Input, |s| s.px(px(8.0)))
+                .part(NumberInputPart::Placeholder, |s| s.text_size(px(12.0)))
+                .part(NumberInputPart::Caret, |s| s.w(px(2.0)))
+                .part(NumberInputPart::Selection, |s| s.opacity(0.9))
+                .part(NumberInputPart::Prefix, |s| s.px(px(6.0)))
+                .part(NumberInputPart::Suffix, |s| s.pr(px(6.0)))
+                .part(NumberInputPart::Stepper, |s| s.w(px(22.0)))
+                .part(NumberInputPart::StepperButton, |s| s.opacity(0.85));
+            widget.validate(&ctx, &styles)?;
+        }
+        assert!(
+            NumberInput::new()
+                .variant("unknown")
+                .validate(&ctx, &styles)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn uncontrolled_and_controlled_initial_formatting_and_spinbutton_semantics() -> Result<()> {
+    let mut ui = Ui::new();
+    let controlled = ui.context().signal(12.5_f64);
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+
+        provide_theme(
+            runtime,
+            div()
+                .w(px(480.0))
+                .h(px(220.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    NumberInput::new()
+                        .default_value(25.0)
+                        .range(0.0, 100.0)
+                        .step(5.0)
+                        .precision(1)
+                        .accessible_label("Opacity"),
+                )
+                .child(
+                    NumberInput::new()
+                        .value(controlled)
+                        .precision(2)
+                        .stepper(NumberStepperStyle::Split)
+                        .accessible_label("Price"),
+                ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 480.0, 220.0)?;
+    let spins = find_nodes_by_role(&ui, view, Role::SpinButton)?;
+    assert_eq!(spins.len(), 2);
+
+    let tree = ui.semantic_tree(view)?;
+    let first = tree
+        .get(SemanticNodeId::Element(spins[0]))
+        .expect("first spin");
+    assert_eq!(first.label.as_deref(), Some("Opacity"));
+    assert_eq!(first.numeric_value, Some(25.0));
+    assert_eq!(first.min_value, Some(0.0));
+    assert_eq!(first.max_value, Some(100.0));
+    assert_eq!(first.step_value, Some(5.0));
+
+    let inputs = find_nodes_by_role(&ui, view, Role::TextInput)?;
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(
+        tree.get(SemanticNodeId::Element(inputs[0]))
+            .and_then(|n| n.value.as_deref()),
+        Some("25.0")
+    );
+    assert_eq!(
+        tree.get(SemanticNodeId::Element(inputs[1]))
+            .and_then(|n| n.value.as_deref()),
+        Some("12.50")
+    );
+    Ok(())
+}
+
+#[test]
+fn stepper_buttons_increment_decrement_clamp_and_wrap() -> Result<()> {
+    let mut ui = Ui::new();
+    let clamped_changes = ui.context().signal(Vec::<f64>::new());
+    let wrapped_val = ui.context().signal(12.0_f64);
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+
+        provide_theme(
+            runtime,
+            div()
+                .w(px(500.0))
+                .h(px(220.0))
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .child(
+                    NumberInput::new()
+                        .default_value(9.0)
+                        .range(0.0, 10.0)
+                        .step(1.0)
+                        .accessible_label("Clamped")
+                        .on_change(move |v, cx| {
+                            cx.update_in_place(clamped_changes, |list| list.push(v))
+                        }),
+                )
+                .child(
+                    NumberInput::new()
+                        .value(wrapped_val)
+                        .range(1.0, 12.0)
+                        .step(1.0)
+                        .wrap(true)
+                        .stepper(NumberStepperStyle::Split)
+                        .accessible_label("Month")
+                        .on_change(move |v, cx| cx.set(wrapped_val, v)),
+                ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 500.0, 220.0)?;
+
+    let inc_buttons = find_nodes_by_role(&ui, view, Role::Button)?
+        .into_iter()
+        .filter(|&id| {
+            ui.semantic_tree(view)
+                .ok()
+                .and_then(|t| {
+                    t.get(SemanticNodeId::Element(id))
+                        .and_then(|n| n.label.clone())
+                })
+                .as_deref()
+                == Some("Increment")
+        })
+        .collect::<Vec<_>>();
+    let dec_buttons = find_nodes_by_role(&ui, view, Role::Button)?
+        .into_iter()
+        .filter(|&id| {
+            ui.semantic_tree(view)
+                .ok()
+                .and_then(|t| {
+                    t.get(SemanticNodeId::Element(id))
+                        .and_then(|n| n.label.clone())
+                })
+                .as_deref()
+                == Some("Decrement")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(inc_buttons.len(), 2);
+    assert_eq!(dec_buttons.len(), 2);
+
+    // Click first Increment: 9 -> 10 (clamped ceiling), then Increment becomes disabled.
+    assert!(ui.click(view, inc_buttons[0])?);
+    accept(&mut ui, view, 500.0, 220.0)?;
+    assert_eq!(*ui.context().read(clamped_changes)?, vec![10.0]);
+    let tree = ui.semantic_tree(view)?;
+    assert!(
+        tree.get(SemanticNodeId::Element(inc_buttons[0]))
+            .expect("inc btn")
+            .disabled
+    );
+    assert!(!ui.click(view, inc_buttons[0])?);
+    accept(&mut ui, view, 500.0, 220.0)?;
+    assert_eq!(*ui.context().read(clamped_changes)?, vec![10.0]);
+
+    // Click second Increment (Split, wrap=true): 12 -> 1, then Decrement: 1 -> 12.
+    assert!(ui.click(view, inc_buttons[1])?);
+    accept(&mut ui, view, 500.0, 220.0)?;
+    assert_eq!(*ui.context().read(wrapped_val)?, 1.0);
+
+    assert!(ui.click(view, dec_buttons[1])?);
+    accept(&mut ui, view, 500.0, 220.0)?;
+    assert_eq!(*ui.context().read(wrapped_val)?, 12.0);
+    Ok(())
+}
+
+#[test]
+fn keyboard_stepping_commit_revert_and_custom_key_bindings() -> Result<()> {
+    let mut ui = Ui::new();
+    let value = ui.context().signal(10.0_f64);
+    let committed = ui.context().signal(Vec::<f64>::new());
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+
+        provide_theme(
+            runtime,
+            div().w(px(420.0)).h(px(160.0)).p(px(16.0)).child(
+                NumberInput::new()
+                    .value(value)
+                    .range(0.0, 100.0)
+                    .step(1.0)
+                    .large_step(10.0)
+                    .key_binding(Key::F5, NumberInputAction::IncrementLarge)
+                    .on_change(move |v, cx| cx.set(value, v))
+                    .on_commit(move |v, cx| cx.update_in_place(committed, |list| list.push(v))),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 160.0)?;
+    let input_node = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+
+    // ArrowUp (+1 -> 11), Shift+ArrowUp (+10 -> 21), PageDown (-10 -> 11), F5 (+10 -> 21).
+    assert!(ui.dispatch_key(view, &key_down(Key::ArrowUp))?);
+    assert_eq!(*ui.context().read(value)?, 11.0);
+    assert!(ui.dispatch_key(
+        view,
+        &key_down_with(
+            Key::ArrowUp,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            }
+        )
+    )?);
+    assert_eq!(*ui.context().read(value)?, 21.0);
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::PageDown)))?);
+    assert_eq!(*ui.context().read(value)?, 11.0);
+    assert!(ui.dispatch_key(view, &key_down(Key::F5))?);
+    assert_eq!(*ui.context().read(value)?, 21.0);
+
+    // Clear text, type "77", press Escape -> reverts back to "21".
+    assert!(ui.dispatch_key(
+        view,
+        &key_down_with(
+            Key::Character('a'),
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        )
+    )?);
+    for ch in ['7', '7'] {
+        assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
+    }
+    assert!(ui.dispatch_key(view, &key_down(Key::Escape))?);
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(value)?, 21.0);
+    let tree = ui.semantic_tree(view)?;
+    assert_eq!(
+        tree.get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("21")
+    );
+
+    // Type "45" and press Enter -> commits 45.0.
+    assert!(ui.dispatch_key(
+        view,
+        &key_down_with(
+            Key::Character('a'),
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        )
+    )?);
+    for ch in ['4', '5'] {
+        assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
+    }
+    assert!(ui.dispatch_key(view, &key_down(Key::Enter))?);
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(value)?, 45.0);
+    assert_eq!(*ui.context().read(committed)?, vec![45.0]);
+    Ok(())
+}
+
+#[test]
+fn text_editing_commit_blur_clamping_and_invalid_revert() -> Result<()> {
+    let mut ui = Ui::new();
+    let value = ui.context().signal(0.1_f64);
+    let commits = ui.context().signal(Vec::<f64>::new());
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+
+        provide_theme(
+            runtime,
+            div()
+                .w(px(480.0))
+                .h(px(160.0))
+                .p(px(16.0))
+                .flex()
+                .flex_row()
+                .gap(px(16.0))
+                .child(
+                    NumberInput::new()
+                        .value(value)
+                        .range(0.0, 1.0)
+                        .step(0.2)
+                        .on_change(move |v, cx| cx.set(value, v))
+                        .on_commit(move |v, cx| cx.update_in_place(commits, |list| list.push(v))),
+                )
+                .child(Button::new("Other")),
+        )
+    }))?;
+
+    accept(&mut ui, view, 480.0, 160.0)?;
+    let input_node = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+    let other_btn = find_button_by_label(&ui, view, "Other")?;
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 480.0, 160.0)?;
+
+    // ArrowUp on 0.1 with step 0.2 -> clean 0.3 (no 0.30000000000000004 float drift).
+    assert!(ui.dispatch_key(view, &key_down(Key::ArrowUp))?);
+    accept(&mut ui, view, 480.0, 160.0)?;
+    assert_eq!(*ui.context().read(value)?, 0.3);
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("0.3")
+    );
+
+    // Type "9.5" (above max 1.0) and blur -> clamps to 1.0 and commits.
+    let select_all = KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key: Key::A,
+        modifiers: Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    };
+    let select_all = KeyEvent {
+        key: Key::Character('a'),
+        ..select_all
+    };
+    assert!(ui.dispatch_key(view, &select_all)?);
+    for ch in ['9', '.', '5'] {
+        assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
+    }
+    ui.focus(view, other_btn)?;
+    accept(&mut ui, view, 480.0, 160.0)?;
+    assert_eq!(*ui.context().read(value)?, 1.0);
+    assert_eq!(*ui.context().read(commits)?, vec![1.0]);
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("1")
+    );
+
+    // Focus again, type invalid "abc", blur -> reverts to "1" without adding a commit.
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 480.0, 160.0)?;
+    assert!(ui.dispatch_key(view, &select_all)?);
+    for ch in ['a', 'b', 'c'] {
+        assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
+    }
+    ui.focus(view, other_btn)?;
+    accept(&mut ui, view, 480.0, 160.0)?;
+    assert_eq!(*ui.context().read(value)?, 1.0);
+    assert_eq!(*ui.context().read(commits)?, vec![1.0]);
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("1")
+    );
+    Ok(())
+}
+
+#[test]
+fn external_controlled_signal_updates_spinbutton_without_clobbering_active_edit() -> Result<()> {
+    let mut ui = Ui::new();
+    let value = ui.context().signal(5.0_f64);
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+
+        provide_theme(
+            runtime,
+            div().w(px(420.0)).h(px(160.0)).p(px(16.0)).child(
+                NumberInput::new()
+                    .value(value)
+                    .precision(1)
+                    .on_change(move |v, cx| cx.set(value, v)),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 160.0)?;
+    let input_node = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+    let spin_node = find_nodes_by_role(&ui, view, Role::SpinButton)?[0];
+
+    // External update syncs displayed text via on_frame_when while not actively editing.
+    ui.context().set(value, 42.0)?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    ui.dispatch_frame(view, Duration::from_millis(16))?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+
+    let tree = ui.semantic_tree(view)?;
+    assert_eq!(
+        tree.get(SemanticNodeId::Element(spin_node))
+            .and_then(|n| n.numeric_value),
+        Some(42.0)
+    );
+    assert_eq!(
+        tree.get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("42.0")
+    );
+
+    // Focus and type draft "99" (active edit): external signal change must NOT clobber draft.
+    ui.focus(view, input_node)?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert!(ui.dispatch_key(
+        view,
+        &key_down_with(
+            Key::Character('a'),
+            Modifiers {
+                control: true,
+                ..Default::default()
+            }
+        )
+    )?);
+    for ch in ['9', '9'] {
+        assert!(ui.dispatch_key(view, &key_down(Key::Character(ch)))?);
+    }
+    ui.context().set(value, 7.0)?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    ui.dispatch_frame(view, Duration::from_millis(16))?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(
+        ui.semantic_tree(view)?
+            .get(SemanticNodeId::Element(input_node))
+            .and_then(|n| n.value.as_deref()),
+        Some("99")
+    );
+    Ok(())
+}
+
+#[test]
+fn prefix_pointer_scrub_adjusts_value_and_click_focuses_input() -> Result<()> {
+    let mut ui = Ui::new();
+    let value = ui.context().signal(10.0_f64);
+    let commits = ui.context().signal(Vec::<f64>::new());
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+
+        provide_theme(
+            runtime,
+            div().w(px(420.0)).h(px(160.0)).p(px(16.0)).child(
+                NumberInput::new()
+                    .value(value)
+                    .prefix("X")
+                    .suffix("px")
+                    .step(1.0)
+                    .large_step(10.0)
+                    .scrub_sensitivity(5.0)
+                    .on_change(move |v, cx| cx.set(value, v))
+                    .on_commit(move |v, cx| cx.update_in_place(commits, |list| list.push(v))),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 420.0, 160.0)?;
+    let tree = ui.semantic_tree(view)?;
+    let spin_node = find_nodes_by_role(&ui, view, Role::SpinButton)?[0];
+    let input_node = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
+    let rect = tree
+        .get(SemanticNodeId::Element(spin_node))
+        .and_then(|n| n.bounds)
+        .expect("spin bounds");
+
+    // Prefix sits on the left edge inside the spin button bounds.
+    let px_start = rect.origin.x.get() + 10.0;
+    let py = rect.origin.y.get() + rect.size.height.get() * 0.5;
+
+    // Click without dragging -> focuses the embedded TextInput without changing value.
+    assert!(ui.focused(view)?.is_none());
+    ui.dispatch_pointer(
+        view,
+        Down(mouse_sample(1, px_start, py, Modifiers::default()), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        Up(mouse_sample(1, px_start, py, Modifiers::default()), Primary),
+    )?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(ui.focused(view)?, Some(input_node));
+    assert_eq!(*ui.context().read(value)?, 10.0);
+    assert!(ui.context().read(commits)?.is_empty());
+
+    // Drag right by +20px at sensitivity 5px/step -> +4 steps (10 -> 14), then Shift +10px -> +2*10 (10 + 20 = 30).
+    ui.dispatch_pointer(
+        view,
+        Down(mouse_sample(2, px_start, py, Modifiers::default()), Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        Move(mouse_sample(2, px_start + 20.0, py, Modifiers::default())),
+    )?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(*ui.context().read(value)?, 14.0);
+    assert_eq!(ui.pointer_cursor(view, PointerId(2)), Cursor::EwResize);
+
+    // Dragging beyond the TextInput bounds onto empty canvas still keeps EwResize while captured.
+    ui.dispatch_pointer(
+        view,
+        Move(mouse_sample(2, px_start + 200.0, py, Modifiers::default())),
+    )?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(2)), Cursor::EwResize);
+
+    ui.dispatch_pointer(
+        view,
+        Move(mouse_sample(
+            2,
+            px_start + 10.0,
+            py,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        )),
+    )?;
+    let release_sample = mouse_sample(
+        2,
+        px_start + 200.0,
+        py,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    ui.dispatch_pointer(view, Up(release_sample, Primary))?;
+    accept(&mut ui, view, 420.0, 160.0)?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(2)), Cursor::Default);
+    assert_eq!(*ui.context().read(value)?, 30.0);
+    assert_eq!(*ui.context().read(commits)?, vec![30.0]);
+    Ok(())
+}
+
+#[test]
+fn semantic_actions_disabled_read_only_and_wheel_adjustment() -> Result<()> {
+    let mut ui = Ui::new();
+    let active_val = ui.context().signal(20.0_f64);
+    let ro_val = ui.context().signal(50.0_f64);
+    let dis_val = ui.context().signal(80.0_f64);
+
+    let view = ui.mount(component(move |cx| {
+        let store = ThemeStore::new(default_theme(), "light").expect("theme");
+        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+
+        provide_theme(
+            runtime,
+            div()
+                .w(px(480.0))
+                .h(px(260.0))
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    NumberInput::new()
+                        .value(active_val)
+                        .range(0.0, 100.0)
+                        .step(5.0)
+                        .wheel(true)
+                        .on_change(move |v, cx| cx.set(active_val, v)),
+                )
+                .child(
+                    NumberInput::new()
+                        .value(ro_val)
+                        .read_only(true)
+                        .on_change(move |v, cx| cx.set(ro_val, v)),
+                )
+                .child(
+                    NumberInput::new()
+                        .value(dis_val)
+                        .disabled(true)
+                        .on_change(move |v, cx| cx.set(dis_val, v)),
+                ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 480.0, 260.0)?;
+    let spins = find_nodes_by_role(&ui, view, Role::SpinButton)?;
+    let inputs = find_nodes_by_role(&ui, view, Role::TextInput)?;
+    assert_eq!(spins.len(), 3);
+
+    assert!(ui.dispatch_semantic_action(view, spins[0], SemanticAction::Increment)?);
+    assert_eq!(*ui.context().read(active_val)?, 25.0);
+    assert!(ui.dispatch_semantic_action(view, spins[0], SemanticAction::Decrement)?);
+    assert_eq!(*ui.context().read(active_val)?, 20.0);
+    assert!(ui.dispatch_semantic_action(view, spins[0], SemanticAction::SetNumericValue(65.0))?);
+    assert_eq!(*ui.context().read(active_val)?, 65.0);
+
+    // Wheel up (negative delta.y) while focused increments by step (65 -> 70).
+    ui.focus(view, inputs[0])?;
+    accept(&mut ui, view, 480.0, 260.0)?;
+    let rect = ui
+        .semantic_tree(view)?
+        .get(SemanticNodeId::Element(spins[0]))
+        .and_then(|n| n.bounds)
+        .expect("spin bounds");
+    ui.dispatch_pointer(
+        view,
+        Scroll(
+            mouse_sample(
+                1,
+                rect.origin.x.get() + 20.0,
+                rect.origin.y.get() + rect.size.height.get() * 0.5,
+                Modifiers::default(),
+            ),
+            ScrollDelta {
+                x: px(0.0),
+                y: px(-24.0),
+            },
+        ),
+    )?;
+    accept(&mut ui, view, 480.0, 260.0)?;
+    assert_eq!(*ui.context().read(active_val)?, 70.0);
+
+    // Read-only and disabled inputs reject semantic value mutations.
+    assert!(ui.dispatch_semantic_action(view, spins[1], SemanticAction::Increment)?);
+    assert_eq!(*ui.context().read(ro_val)?, 50.0);
+    assert!(!ui.dispatch_semantic_action(view, spins[2], SemanticAction::Increment)?);
+    assert_eq!(*ui.context().read(dis_val)?, 80.0);
+    Ok(())
+}

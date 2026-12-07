@@ -574,6 +574,15 @@ impl PointerFrame {
         std::iter::successors(owner, |id| self.geometry.hover_parents[id])
     }
 
+    pub(super) fn node_cursor(&self, node: NodeId) -> Option<crate::style::Cursor> {
+        let box_entry = self.geometry.interactive.get(&node)?;
+        self.geometry
+            .entries
+            .get(box_entry.entry)?
+            .recipients
+            .cursor
+    }
+
     pub(super) fn scroll_viewport(&self, owner: NodeId) -> Option<ScrollViewport> {
         self.geometry.scroll_viewports.get(&owner).copied()
     }

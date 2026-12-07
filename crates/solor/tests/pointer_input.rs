@@ -1169,6 +1169,57 @@ fn fixed_window_keeps_element_cursor_styles_and_click_handlers() -> Result<()> {
 }
 
 #[test]
+fn captured_pointer_keeps_owner_cursor_while_dragging_over_other_elements() -> Result<()> {
+    use solor::style::Cursor;
+
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|_| {
+        div()
+            .flex()
+            .flex_row()
+            .child(
+                div()
+                    .size(px(10.0))
+                    .cursor(Cursor::EwResize)
+                    .on_pointer_down(|event, cx| {
+                        if event.is_primary_action() {
+                            cx.capture_pointer();
+                        }
+                        Ok(())
+                    }),
+            )
+            .child(div().size(px(10.0)).cursor(Cursor::Text))
+    }))?;
+    accept(&mut ui, view, 80.0)?;
+
+    let over_a = sample(1, 5.0, 5.0);
+    let over_b = sample(1, 15.0, 5.0);
+    let over_empty = sample(1, 50.0, 5.0);
+
+    ui.dispatch_pointer(view, Move(over_a))?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::EwResize);
+
+    ui.dispatch_pointer(view, Down(over_a, Primary))?;
+    ui.dispatch_pointer(view, Move(over_b))?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::EwResize);
+
+    ui.dispatch_pointer(view, Move(over_empty))?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::EwResize);
+
+    ui.dispatch_pointer(view, Move(over_b))?;
+    ui.dispatch_pointer(view, Up(over_b, Primary))?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Text);
+
+    // Cancel also releases capture and restores the underlying hover cursor.
+    ui.dispatch_pointer(view, Down(over_a, Primary))?;
+    ui.dispatch_pointer(view, Move(over_empty))?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::EwResize);
+    ui.dispatch_pointer(view, Cancel(PointerId(1)))?;
+    assert_eq!(ui.pointer_cursor(view, PointerId(1)), Cursor::Default);
+    Ok(())
+}
+
+#[test]
 fn tooltip_defaults_update_pending_and_visible_hints_and_preserve_local_overrides() -> Result<()> {
     use solor::{
         Draw, Edges, Fill, Tooltip, TooltipAlignment, TooltipPlacement, TooltipStyle, rgb,

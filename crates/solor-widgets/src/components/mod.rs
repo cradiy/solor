@@ -2,14 +2,17 @@
 
 pub mod accordion;
 pub mod badge;
+pub mod breadcrumb;
 pub mod button;
 pub mod checkbox;
 pub mod combobox;
 pub mod command_palette;
 pub mod dialog;
+pub mod divider;
 pub mod drawer;
 pub mod input;
 pub mod menu;
+pub mod number_input;
 pub(crate) mod picker;
 pub mod popover;
 pub mod progress;
@@ -23,6 +26,7 @@ pub mod split_pane;
 pub mod switch;
 pub mod tab_strip;
 pub mod tabs;
+pub mod tag;
 pub mod title_bar;
 pub mod toast;
 pub mod tooltip;
@@ -36,6 +40,10 @@ pub use badge::{
     Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, IntoBadgeContent,
     IntoBadgeCount, format_badge_content,
 };
+pub use breadcrumb::{
+    Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbPart, BreadcrumbSeparator,
+    IntoBreadcrumbItems,
+};
 pub use button::{Button, ButtonPart};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
 pub use combobox::{
@@ -45,12 +53,14 @@ pub use command_palette::{
     CommandItem, CommandPalette, CommandPaletteAction, CommandPalettePart, IntoCommandItems,
 };
 pub use dialog::{AlertDialog, Dialog, DialogPart};
+pub use divider::{Divider, DividerLabelAlign, DividerOrientation, DividerPart};
 pub use drawer::{Drawer, DrawerPart, DrawerSide};
 pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
 pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
+pub use number_input::{NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle};
 pub use popover::{Popover, PopoverPart, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
@@ -68,6 +78,7 @@ pub use tab_strip::{
     TabStripHandle, TabStripPart, TabStripRenderState,
 };
 pub use tabs::{Tab, Tabs, TabsPart};
+pub use tag::{Tag, TagPart};
 pub use title_bar::{
     TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
 };

@@ -869,12 +869,33 @@ impl Ui {
     }
 
     /// Returns the cursor for this mouse in the accepted view, or the default arrow outside it.
+    /// While a mounted element holds pointer capture, its effective cursor takes precedence.
     pub fn pointer_cursor(&self, view: ViewId, pointer: PointerId) -> crate::style::Cursor {
-        self.instances
-            .get(&view)
-            .map_or(crate::style::Cursor::Default, |instance| {
-                instance.pointer.hover.cursor(pointer)
-            })
+        let Some(instance) = self.instances.get(&view) else {
+            return crate::style::Cursor::Default;
+        };
+        if let Some(owner) = instance.pointer.capture(pointer)
+            && instance.bodies.contains_key(&owner)
+        {
+            let captured_cursor = instance
+                .pointer
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.node_cursor(owner))
+                .or_else(|| {
+                    let handlers = instance.bodies.get(&owner)?.handlers.as_deref()?;
+                    match handlers.window_control(instance.pointer.fixed_size) {
+                        Some(WindowControl::Resize(edge)) => {
+                            Some(crate::style::Cursor::Resize(edge))
+                        }
+                        _ => None,
+                    }
+                });
+            if let Some(cursor) = captured_cursor {
+                return cursor;
+            }
+        }
+        instance.pointer.hover.cursor(pointer)
     }
 
     /// Earliest time an idle host should record this view for pending updates or pointer feedback.
