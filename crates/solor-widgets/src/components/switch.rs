@@ -19,7 +19,7 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
+    PatchValidationCache, ValueTransition, build_resolve_context, build_state_selector, focus_ring,
     read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
     resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
@@ -110,13 +110,6 @@ struct SwitchDrag {
     base_pos: f32,
     travel: f32,
     dragged: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct SlideAnim {
-    from: f32,
-    target: f32,
-    start: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -788,11 +781,7 @@ impl Render for Switch {
         let on_change = self.on_change;
         let drag_state: Rc<RefCell<Option<SwitchDrag>>> = Rc::new(RefCell::new(None));
         let space_pressed = Rc::new(Cell::new(false));
-        let slide_state = Rc::new(RefCell::new(SlideAnim {
-            from: initial_pos,
-            target: initial_pos,
-            start: None,
-        }));
+        let slide_state = Rc::new(RefCell::new(ValueTransition::new(initial_pos)));
 
         let a11y_label = self
             .accessible_label
@@ -1017,28 +1006,10 @@ impl Render for Switch {
                     0.0_f32
                 };
                 let current = *cx.read(anim_pos)?;
-                let mut slide = slide_state.borrow_mut();
-                if (slide.target - target).abs() > 1e-4 || slide.start.is_none() {
-                    slide.from = current;
-                    slide.target = target;
-                    slide.start = Some(now);
-                }
-                let start = slide.start.unwrap_or(now);
-                let duration_secs = timing_duration.as_secs_f32();
-                if duration_secs <= 0.0 {
-                    slide.start = None;
-                    return cx.set(anim_pos, target);
-                }
-                let raw_t =
-                    (now.saturating_sub(start).as_secs_f32() / duration_secs).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - raw_t) * (1.0 - raw_t);
-                let next = slide.from + (target - slide.from) * eased;
-                if raw_t >= 1.0 {
-                    slide.start = None;
-                    cx.set(anim_pos, target)
-                } else {
-                    cx.set(anim_pos, next)
-                }
+                let next = slide_state
+                    .borrow_mut()
+                    .step(now, current, target, timing_duration);
+                cx.set(anim_pos, next)
             })
             .child(track);
 

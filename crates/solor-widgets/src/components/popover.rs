@@ -17,9 +17,10 @@ use solor::{
 use super::{
     Button, ThemedScrollbar,
     shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_px, resolved_shadows, validate_component_style,
+        EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
+        focus_ring, placement_entrance_transform, read_dynamic_style, resolve_material_mode,
+        resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
+        validate_component_style,
     },
 };
 use crate::{
@@ -729,6 +730,7 @@ impl Render for Popover {
         let max_width = self.max_width;
         let max_height = self.max_height;
         let transition_duration = self.transition_duration;
+        let placement = self.placement;
         let content_factory = self.content;
 
         let default_label: Property<SharedString> = match &self.trigger {
@@ -770,6 +772,7 @@ impl Render for Popover {
                     } else {
                         Duration::ZERO
                     };
+                    let entrance = EntranceMotion::new(cx, initial.animations_enabled, timing);
 
                     let scroll_handle = ScrollHandle::new();
 
@@ -790,6 +793,14 @@ impl Render for Popover {
                         .outline_width(Property::from_signal(visual, |v| v.outline_width))
                         .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
                         .outline_color(Property::from_signal(visual, |v| v.outline_color))
+                        .opacity(Property::from_signal(entrance.progress(), |&p| p))
+                        .transform(Property::from_signal(entrance.progress(), move |&p| {
+                            placement_entrance_transform(placement, p, 6.0)
+                        }))
+                        .on_frame_when(entrance.active(), {
+                            let entrance = entrance.clone();
+                            move |now, cx| entrance.step(now, cx)
+                        })
                         .flex()
                         .flex_col()
                         .items_stretch()

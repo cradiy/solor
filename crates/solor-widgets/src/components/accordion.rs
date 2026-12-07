@@ -14,9 +14,9 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, StyleLayers, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolved_color, resolved_opacity, resolved_px,
-    resolved_shadows,
+    PatchValidationCache, StyleLayers, ValueTransition, build_resolve_context,
+    build_state_selector, focus_ring, read_dynamic_style, resolve_material_mode, resolved_color,
+    resolved_opacity, resolved_px, resolved_shadows,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
@@ -349,13 +349,6 @@ impl AccordionItemVisual {
             animations_enabled: false,
         }
     }
-}
-
-#[derive(Clone, Copy, Default)]
-struct ChevronAnimState {
-    from: f32,
-    target: f32,
-    start: Option<Duration>,
 }
 
 fn fill_from_computed(style: &ComputedStyle, fallback: Rgba) -> Fill {
@@ -758,33 +751,14 @@ fn step_chevron_frame(
     now: Duration,
     is_open: bool,
     anim_pos: Signal<f32>,
-    anim_state: &RefCell<ChevronAnimState>,
+    anim_state: &RefCell<ValueTransition>,
     duration: Duration,
     cx: &mut Context<'_>,
 ) -> Result<()> {
     let target = if is_open { 1.0_f32 } else { 0.0_f32 };
     let current = *cx.read(anim_pos)?;
-    let mut state = anim_state.borrow_mut();
-    if (state.target - target).abs() > 1e-4 || state.start.is_none() {
-        state.from = current;
-        state.target = target;
-        state.start = Some(now);
-    }
-    let start = state.start.unwrap_or(now);
-    let duration_secs = duration.as_secs_f32();
-    if duration_secs <= 0.0 {
-        state.start = None;
-        return cx.set(anim_pos, target);
-    }
-    let raw_t = (now.saturating_sub(start).as_secs_f32() / duration_secs).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - raw_t) * (1.0 - raw_t);
-    let next = state.from + (target - state.from) * eased;
-    if raw_t >= 1.0 {
-        state.start = None;
-        cx.set(anim_pos, target)
-    } else {
-        cx.set(anim_pos, next)
-    }
+    let next = anim_state.borrow_mut().step(now, current, target, duration);
+    cx.set(anim_pos, next)
 }
 
 fn render_chevron_badge(
@@ -797,8 +771,9 @@ fn render_chevron_badge(
     cx: &mut Context<'_>,
 ) -> solor::Div {
     let initially_open = *cx.read(is_open).unwrap_or(&false);
-    let anim_pos = cx.signal(if initially_open { 1.0_f32 } else { 0.0_f32 });
-    let anim_state = Rc::new(RefCell::new(ChevronAnimState::default()));
+    let initial_pos = if initially_open { 1.0_f32 } else { 0.0_f32 };
+    let anim_pos = cx.signal(initial_pos);
+    let anim_state = Rc::new(RefCell::new(ValueTransition::new(initial_pos)));
 
     let anim_needs_tick = cx
         .derived(move |r| {

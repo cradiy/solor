@@ -1,7 +1,9 @@
 //! Integration tests for [`Dialog`], [`AlertDialog`], and [`Popover`].
+use std::time::Duration;
+
 use anyhow::Result;
 use solor::{
-    NodeId, OverlayPlacement, Styled, Ui, ViewId, component, div,
+    Draw, NodeId, OverlayPlacement, Styled, Transform2D, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Size,
     platform::SurfaceRect,
@@ -1104,6 +1106,172 @@ fn app_auto_focus_prioritizes_inputs_and_buttons_inside_overlays() -> Result<()>
     accept(&mut pop_ui, p_view, 640.0, 420.0)?;
     let p_input = find_nodes_by_role(&pop_ui, p_view, Role::TextInput)?[0];
     assert_eq!(pop_ui.focused(p_view)?, Some(p_input));
+
+    Ok(())
+}
+
+fn collect_group_layers(draws: &[Draw], out: &mut Vec<(Option<Transform2D>, u8)>) {
+    for draw in draws {
+        if let Draw::Group {
+            transform,
+            alpha,
+            draws,
+            ..
+        } = draw
+        {
+            out.push((*transform, *alpha));
+            collect_group_layers(draws, out);
+        }
+    }
+}
+
+#[test]
+fn dialog_and_popover_entrance_animations_advance_immediately_and_settle() -> Result<()> {
+    // 1. Dialog entrance starts at partial opacity + offset on first paint and settles cleanly.
+    {
+        let mut ui = Ui::new();
+        let open = ui.context().signal(false);
+        let view = ui.mount(component(move |_| {
+            div().w(px(640.0)).h(px(480.0)).child(
+                Dialog::new(open)
+                    .title("Animated Dialog")
+                    .transition_duration(Duration::from_millis(120))
+                    .body(|| div().h(px(40.0)).child(text("Dialog content"))),
+            )
+        }))?;
+
+        accept(&mut ui, view, 640.0, 480.0)?;
+        ui.context().set(open, true)?;
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(640.0),
+                height: px(480.0),
+            },
+        )?;
+
+        let frame1 = ui.record_frame(view)?;
+        assert!(frame1.requests_animation_frame());
+        let (draws1, ptr1) = frame1.into_parts();
+        ui.accept_pointer_frame(ptr1)?;
+
+        let mut layers1 = Vec::new();
+        collect_group_layers(&draws1, &mut layers1);
+        assert!(
+            layers1
+                .iter()
+                .any(|(t, a)| *a > 0 && *a < 255 && t.is_some_and(|m| m.ty > 0.0)),
+            "expected Dialog entrance first frame to paint partial alpha with positive Y offset, got {layers1:?}"
+        );
+
+        std::thread::sleep(Duration::from_millis(140));
+        ui.dispatch_frame(view, Duration::from_millis(140))?;
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(640.0),
+                height: px(480.0),
+            },
+        )?;
+        let frame2 = ui.record_frame(view)?;
+        assert!(!frame2.requests_animation_frame());
+        let (draws2, ptr2) = frame2.into_parts();
+        ui.accept_pointer_frame(ptr2)?;
+
+        let mut layers2 = Vec::new();
+        collect_group_layers(&draws2, &mut layers2);
+        assert!(
+            !layers2.iter().any(|(_, a)| *a < 255),
+            "settled Dialog should have full opacity, got {layers2:?}"
+        );
+    }
+
+    // 2. Popover entrance animates immediately along placement direction and settles cleanly.
+    {
+        let mut ui = Ui::new();
+        let open = ui.context().signal(false);
+        let view = ui.mount(component(move |_| {
+            div()
+                .w(px(640.0))
+                .h(px(480.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Popover::custom(
+                        |_| div().w(px(80.0)).h(px(32.0)),
+                        |_| div().w(px(120.0)).h(px(40.0)),
+                    )
+                    .placement(OverlayPlacement::Below)
+                    .transition_duration(Duration::from_millis(120))
+                    .open(open),
+                )
+        }))?;
+
+        accept(&mut ui, view, 640.0, 480.0)?;
+        ui.context().set(open, true)?;
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(640.0),
+                height: px(480.0),
+            },
+        )?;
+        let frame1 = ui.record_frame(view)?;
+        assert!(frame1.requests_animation_frame());
+        let (draws1, ptr1) = frame1.into_parts();
+        ui.accept_pointer_frame(ptr1)?;
+
+        let mut layers1 = Vec::new();
+        collect_group_layers(&draws1, &mut layers1);
+        assert!(
+            layers1
+                .iter()
+                .any(|(t, a)| *a > 0 && *a < 255 && t.is_some_and(|m| m.ty < 0.0)),
+            "expected Popover Below entrance to slide downward from negative Y, got {layers1:?}"
+        );
+
+        std::thread::sleep(Duration::from_millis(140));
+        ui.dispatch_frame(view, Duration::from_millis(140))?;
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(640.0),
+                height: px(480.0),
+            },
+        )?;
+        let frame2 = ui.record_frame(view)?;
+        assert!(!frame2.requests_animation_frame());
+    }
+
+    // 3. Zero transition_duration disables entrance animation and emits no partial-alpha frames.
+    {
+        let mut ui = Ui::new();
+        let open = ui.context().signal(true);
+        let view = ui.mount(component(move |_| {
+            div().w(px(640.0)).h(px(480.0)).child(
+                Dialog::new(open)
+                    .title("Instant Dialog")
+                    .transition_duration(Duration::ZERO)
+                    .body(|| div().h(px(20.0))),
+            )
+        }))?;
+
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(640.0),
+                height: px(480.0),
+            },
+        )?;
+        let frame = ui.record_frame(view)?;
+        assert!(!frame.requests_animation_frame());
+    }
 
     Ok(())
 }

@@ -22,10 +22,10 @@ use solor::{
 use super::{
     ThemedScrollbar,
     shared::{
-        IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-        build_state_selector, focus_ring, read_dynamic_style, resolve_material_mode,
-        resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-        validate_component_style,
+        EntranceMotion, IntoSelectionValue, PatchValidationCache, SelectionValue,
+        build_resolve_context, build_state_selector, focus_ring, placement_entrance_transform,
+        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
@@ -303,6 +303,7 @@ struct SelectPopupVisual {
     empty_font_size: AbsoluteLength,
     row_stride_plain: f32,
     row_stride_desc: f32,
+    animations_enabled: bool,
 }
 
 impl SelectPopupVisual {
@@ -327,6 +328,7 @@ impl SelectPopupVisual {
             empty_font_size: px(13.0).into(),
             row_stride_plain: 34.0,
             row_stride_desc: 48.0,
+            animations_enabled: false,
         }
     }
 
@@ -562,7 +564,7 @@ fn compute_popup_visual(r: &ReadContext<'_>, cfg: &SelectStyleConfig) -> Result<
     )?;
 
     Ok(match resolved {
-        Ok((parts, _, _)) => {
+        Ok((parts, animations_enabled, _)) => {
             let [popup, option, desc, empty] = parts.try_into().expect("4 parts");
             let opt_min_h = resolved_px(&option.min_height, 32.0).get();
             let opt_py = resolved_px(&option.padding_top, 6.0).get()
@@ -595,6 +597,7 @@ fn compute_popup_visual(r: &ReadContext<'_>, cfg: &SelectStyleConfig) -> Result<
                 empty_font_size: resolved_px(&empty.font_size, 13.0).into(),
                 row_stride_plain: row_plain,
                 row_stride_desc: row_desc,
+                animations_enabled,
             }
         }
         Err(err) => {
@@ -1318,6 +1321,8 @@ impl Render for Select {
                 let empty_label = empty_label.clone();
                 component(move |cx| {
                     let pv = cx.read(popup_visual).expect("popup visual").clone();
+                    let entrance =
+                        EntranceMotion::new(cx, pv.animations_enabled, cfg.transition_duration);
                     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
 
                     let popup_shell = div()
@@ -1335,7 +1340,15 @@ impl Render for Select {
                         .border(Property::from_signal(popup_visual, |v| v.border_width))
                         .border_style(Property::from_signal(popup_visual, |v| v.border_style))
                         .border_color(Property::from_signal(popup_visual, |v| v.border_color))
-                        .shadow(pv.shadows.clone());
+                        .shadow(Property::from_signal(popup_visual, |v| v.shadows.clone()))
+                        .opacity(Property::from_signal(entrance.progress(), |&p| p))
+                        .transform(Property::from_signal(entrance.progress(), move |&p| {
+                            placement_entrance_transform(overlay_placement, p, 6.0)
+                        }))
+                        .on_frame_when(entrance.active(), {
+                            let entrance = entrance.clone();
+                            move |now, cx| entrance.step(now, cx)
+                        });
 
                     let mut list = div()
                         .w_full()

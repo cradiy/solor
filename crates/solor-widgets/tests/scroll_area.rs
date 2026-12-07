@@ -51,17 +51,12 @@ fn is_thumb_draw(draw: &Draw, color: Rgba) -> Option<(Origin, Size)> {
 }
 
 fn has_thin_vertical_thumb(draws: &[Draw]) -> bool {
-    draws.iter().any(|d| {
-        matches!(
-            d,
-            Draw::Fill {
-                size,
-                corner_radii,
-                ..
-            } if size.width == px(3.0)
-                && size.height >= px(20.0)
-                && corner_radii.top_left == px(1.5)
-        )
+    draws.iter().any(|d| match d {
+        Draw::Fill {
+            size, corner_radii, ..
+        } => size.width == px(3.0) && size.height >= px(20.0) && corner_radii.top_left == px(1.5),
+        Draw::Group { draws, .. } => has_thin_vertical_thumb(draws),
+        _ => false,
     })
 }
 

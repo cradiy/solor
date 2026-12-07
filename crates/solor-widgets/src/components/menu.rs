@@ -21,9 +21,10 @@ use solor::{
 use super::{
     Button, ThemedScrollbar,
     shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
+        focus_ring, placement_entrance_transform, read_dynamic_style, resolve_material_mode,
+        resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
+        validate_component_style,
     },
 };
 use crate::{
@@ -420,6 +421,7 @@ struct MenuPanelVisual {
     section_font_weight: u16,
     section_fg: Rgba,
     item_min_height: AbsoluteLength,
+    animations_enabled: bool,
     error: Option<StyleError>,
 }
 
@@ -453,6 +455,7 @@ impl MenuPanelVisual {
             section_font_weight: 600,
             section_fg: rgb(0x64748b),
             item_min_height: px(30.0).into(),
+            animations_enabled: false,
             error: Some(error),
         }
     }
@@ -636,10 +639,11 @@ fn compute_panel_visual(
 ) -> anyhow::Result<MenuPanelVisual> {
     let is_focus_visible = *r.read(focus_visible)?;
     let states = build_state_selector(false, false, false, is_focus_visible, false, false);
-    let resolved = match style_cx.resolve(r, states, &["popup", "separator", "section", "item"])? {
-        Ok((parts, _, _)) => parts,
-        Err(err) => return Ok(MenuPanelVisual::fallback(err)),
-    };
+    let (resolved, animations_enabled) =
+        match style_cx.resolve(r, states, &["popup", "separator", "section", "item"])? {
+            Ok((parts, anim, _)) => (parts, anim),
+            Err(err) => return Ok(MenuPanelVisual::fallback(err)),
+        };
     let [popup, separator, section, item] =
         resolved.try_into().expect("resolved four menu panel parts");
 
@@ -678,6 +682,7 @@ fn compute_panel_visual(
         section_font_weight: section.font_weight.unwrap_or(600),
         section_fg: resolved_color(&section.foreground, rgb(0x64748b)),
         item_min_height: resolved_px(&item.min_height, 30.0).into(),
+        animations_enabled,
         error: None,
     })
 }
@@ -967,6 +972,7 @@ fn render_menu_panel(
     resolved_icons: WidgetIcons,
     max_height: Pixels,
     panel_label: Property<SharedString>,
+    placement: OverlayPlacement,
     is_submenu: bool,
     close_self: ActionCallback,
     close_all: ActionCallback,
@@ -1045,6 +1051,12 @@ fn render_menu_panel(
 
     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
     let chevron_right = resolved_icons.resolve(BuiltinIcon::ChevronRight);
+    let initial_panel = cx.read(panel_visual).expect("menu panel visual");
+    let entrance = EntranceMotion::new(
+        cx,
+        initial_panel.animations_enabled,
+        style_cx.transition_duration,
+    );
 
     let panel_shell = div()
         .min_w(Property::from_signal(panel_visual, |v| v.min_width))
@@ -1065,6 +1077,14 @@ fn render_menu_panel(
         .outline_width(Property::from_signal(panel_visual, |v| v.outline_width))
         .outline_offset(Property::from_signal(panel_visual, |v| v.outline_offset))
         .outline_color(Property::from_signal(panel_visual, |v| v.outline_color))
+        .opacity(Property::from_signal(entrance.progress(), |&p| p))
+        .transform(Property::from_signal(entrance.progress(), move |&p| {
+            placement_entrance_transform(placement, p, 6.0)
+        }))
+        .on_frame_when(entrance.active(), {
+            let entrance = entrance.clone();
+            move |now, cx| entrance.step(now, cx)
+        })
         .focusable()
         .auto_focus()
         .role(Role::Menu)
@@ -1318,6 +1338,7 @@ fn render_menu_panel(
                                     resolved_icons.clone(),
                                     max_height,
                                     sub_label.clone(),
+                                    OverlayPlacement::Right,
                                     true,
                                     Rc::clone(&close_sub),
                                     Rc::clone(&close_all),
@@ -1739,6 +1760,7 @@ impl Render for DropdownMenu {
             DropdownTriggerKind::Custom(_) => SharedString::from("Menu").into(),
         };
         let panel_label = self.config.accessible_label.unwrap_or(default_label);
+        let placement = self.placement;
 
         let popup_overlay = Overlay::new(Property::from_signal(effective_open, |&v| v), {
             let items = Rc::clone(&items);
@@ -1763,6 +1785,7 @@ impl Render for DropdownMenu {
                         resolved_icons.clone(),
                         max_height,
                         panel_label.clone(),
+                        placement,
                         false,
                         Rc::clone(&close_root),
                         close_root,
@@ -2039,6 +2062,7 @@ impl Render for ContextMenu {
                         resolved_icons.clone(),
                         max_height,
                         panel_label.clone(),
+                        OverlayPlacement::Below,
                         false,
                         Rc::clone(&close_root),
                         close_root,

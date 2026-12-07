@@ -8,15 +8,15 @@ use solor::{
     Signal, Styled, Transition, TransitionProperty, component, div, percent, provide_context, px,
     rgb,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property},
+    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property, Transform},
     text,
 };
 
 use super::{
     Button, ThemedScrollbar,
     shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+        EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
+        focus_ring, read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
         resolved_px, resolved_shadows, validate_component_style,
     },
 };
@@ -784,6 +784,22 @@ impl Render for Dialog {
                     } else {
                         Duration::ZERO
                     };
+                    let entrance = EntranceMotion::new(cx, initial.animations_enabled, timing);
+                    let entrance_progress = entrance.progress();
+                    let backdrop_fill = cx
+                        .derived(move |r| {
+                            let p = *r.read(entrance_progress)?;
+                            let fill = &r.read(dialog_visual)?.backdrop_bg;
+                            Ok(match fill {
+                                Fill::Solid(c) => {
+                                    let alpha =
+                                        ((c.alpha as f32) * p).round().clamp(0.0, 255.0) as u8;
+                                    Fill::Solid(Rgba::new(c.red, c.green, c.blue, alpha))
+                                }
+                                other => other.clone(),
+                            })
+                        })
+                        .expect("dialog backdrop fill");
 
                     let has_header = title.is_some() || description.is_some() || show_close_button;
                     let has_body = body.is_some();
@@ -853,6 +869,21 @@ impl Render for Dialog {
                         .outline_color(Property::from_signal(dialog_visual, |v| {
                             v.surface_outline_color
                         }))
+                        .opacity(Property::from_signal(entrance_progress, |&p| p))
+                        .transform(Property::from_signal(entrance_progress, |&p| {
+                            if p >= 1.0 - 1e-4 {
+                                Rc::from([])
+                            } else {
+                                Rc::from([Transform::Translate(
+                                    px(0.0).into(),
+                                    px(12.0 * (1.0 - p)).into(),
+                                )])
+                            }
+                        }))
+                        .on_frame_when(entrance.active(), {
+                            let entrance = entrance.clone();
+                            move |now, cx| entrance.step(now, cx)
+                        })
                         .flex()
                         .flex_col()
                         .items_stretch()
@@ -1081,8 +1112,8 @@ impl Render for Dialog {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(Property::from_signal(dialog_visual, |v| {
-                            Background::Fixed(v.backdrop_bg.clone())
+                        .bg(Property::from_signal(backdrop_fill, |fill| {
+                            Background::Fixed(fill.clone())
                         }))
                         .on_pointer_down({
                             let close_dialog = Rc::clone(&close_dialog);

@@ -1,9 +1,5 @@
 //! Delayed hover and keyboard-focus hint bubble ([`Tooltip`]) anchored via viewport overlay.
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
@@ -19,9 +15,9 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_material_mode,
-    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-    validate_component_style,
+    EntranceMotion, PatchValidationCache, build_resolve_context, read_dynamic_style,
+    resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+    resolved_shadows, validate_component_style,
 };
 use crate::{
     style::{MaterialMode, Part, StateSelector, StylePatch, WidgetStyled},
@@ -32,7 +28,6 @@ use crate::{
 };
 
 const TOOLTIP_PARTS: &[&str] = &["shortcut"];
-const FIRST_FRAME_LEAD: Duration = Duration::from_millis(16);
 
 /// Preferred side of the target element on which a [`Tooltip`] opens.
 ///
@@ -405,38 +400,6 @@ fn compute_tooltip_visual(
     }
 }
 
-fn eased_fade(elapsed: Duration, duration: Duration) -> f32 {
-    let duration_secs = duration.as_secs_f32();
-    if duration_secs <= 0.0 {
-        return 1.0;
-    }
-    let raw_t = (elapsed.as_secs_f32() / duration_secs).clamp(0.0, 1.0);
-    if raw_t >= 1.0 {
-        1.0
-    } else {
-        1.0 - (1.0 - raw_t).powi(3)
-    }
-}
-
-fn step_fade_frame(
-    now: Duration,
-    start_instant: Instant,
-    start_time: &Cell<Option<Duration>>,
-    duration: Duration,
-    fade: Signal<f32>,
-    cx: &mut Context<'_>,
-) -> Result<()> {
-    let frame_elapsed = match start_time.get() {
-        Some(t) => now.saturating_sub(t).saturating_add(FIRST_FRAME_LEAD),
-        None => {
-            start_time.set(Some(now));
-            FIRST_FRAME_LEAD
-        }
-    };
-    let wall_elapsed = start_instant.elapsed().saturating_add(FIRST_FRAME_LEAD);
-    cx.set(fade, eased_fade(frame_elapsed.max(wall_elapsed), duration))
-}
-
 /// Hover and keyboard-focus hint bubble wrapping an existing UI element.
 pub struct Tooltip {
     target: AnyElement,
@@ -669,18 +632,12 @@ impl IntoElement for Tooltip {
                             .expect("tooltip visual");
 
                         let initial = cx.read(visual).expect("tooltip visual");
-                        let animate = initial.animations_enabled && !transition_duration.is_zero();
-                        let initial_fade = if animate {
-                            eased_fade(FIRST_FRAME_LEAD, transition_duration)
-                        } else {
-                            1.0
-                        };
-                        let fade = cx.signal(initial_fade);
-                        let fade_active = cx
-                            .derived(move |r| Ok(animate && *r.read(fade)? < 1.0))
-                            .expect("tooltip fade active");
-                        let start_instant = Instant::now();
-                        let fade_start = Rc::new(Cell::new(None));
+                        let entrance = EntranceMotion::new(
+                            cx,
+                            initial.animations_enabled,
+                            transition_duration,
+                        );
+                        let fade = entrance.progress();
 
                         let effective_opacity = cx
                             .derived(move |r| {
@@ -711,18 +668,9 @@ impl IntoElement for Tooltip {
                             .border_color(Property::from_signal(visual, |v| v.border_color))
                             .shadow(Property::from_signal(visual, |v| v.shadows.clone()))
                             .opacity(Property::from_signal(effective_opacity, |&o| o))
-                            .on_frame_when(fade_active, {
-                                let fade_start = Rc::clone(&fade_start);
-                                move |now, cx| {
-                                    step_fade_frame(
-                                        now,
-                                        start_instant,
-                                        &fade_start,
-                                        transition_duration,
-                                        fade,
-                                        cx,
-                                    )
-                                }
+                            .on_frame_when(entrance.active(), {
+                                let entrance = entrance.clone();
+                                move |now, cx| entrance.step(now, cx)
                             })
                             .on_hover({
                                 let state = Rc::clone(&state);

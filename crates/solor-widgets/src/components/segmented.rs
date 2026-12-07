@@ -14,9 +14,10 @@ use solor::{
 };
 
 use super::shared::{
-    IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-    build_state_selector, focus_ring, read_dynamic_style, resolve_material_mode,
-    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    IntoSelectionValue, PatchValidationCache, SelectionValue, ValueTransition,
+    build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
+    resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+    validate_component_style,
 };
 use crate::{
     icon::{IconContext, IconSource},
@@ -184,13 +185,6 @@ impl SegmentItemVisual {
             touch_min_target: px(44.0),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct SlideAnim {
-    from: f32,
-    target: f32,
-    start: Option<Duration>,
 }
 
 fn segmented_size_patch(size: ControlSize) -> Option<StylePatch> {
@@ -716,11 +710,7 @@ impl Render for Segmented {
         .loop_navigation(true)
         .home_end(true);
 
-        let slide_state = Rc::new(RefCell::new(SlideAnim {
-            from: initial_index,
-            target: initial_index,
-            start: None,
-        }));
+        let slide_state = Rc::new(RefCell::new(ValueTransition::new(initial_index)));
         let count = self.segments.len();
 
         let mut container = div()
@@ -748,28 +738,10 @@ impl Render for Segmented {
                 };
                 let target = target_idx as f32;
                 let current = *cx.read(anim_index)?;
-                let mut slide = slide_state.borrow_mut();
-                if (slide.target - target).abs() > 1e-4 || slide.start.is_none() {
-                    slide.from = current;
-                    slide.target = target;
-                    slide.start = Some(now);
-                }
-                let start = slide.start.unwrap_or(now);
-                let duration_secs = timing_duration.as_secs_f32();
-                if duration_secs <= 0.0 {
-                    slide.start = None;
-                    return cx.set(anim_index, target);
-                }
-                let raw_t =
-                    (now.saturating_sub(start).as_secs_f32() / duration_secs).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - raw_t) * (1.0 - raw_t);
-                let next = slide.from + (target - slide.from) * eased;
-                if raw_t >= 1.0 {
-                    slide.start = None;
-                    cx.set(anim_index, target)
-                } else {
-                    cx.set(anim_index, next)
-                }
+                let next = slide_state
+                    .borrow_mut()
+                    .step(now, current, target, timing_duration);
+                cx.set(anim_index, next)
             })
             .paint(move |paint_cx| {
                 if count == 0 {

@@ -1,9 +1,13 @@
-//! Shared style resolution helpers for form selection components.
-use std::{cell::RefCell, rc::Rc};
+//! Shared style resolution and unified motion helpers for `solor-widgets` components.
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use solor::{
-    Pixels, ReadContext, Rgba, SharedString, Signal,
-    style::{BorderStyle, BoxShadow, Property},
+    Context, OverlayPlacement, Pixels, ReadContext, Rgba, SharedString, Signal, px,
+    style::{BorderStyle, BoxShadow, Property, Transform},
 };
 
 use crate::{
@@ -324,6 +328,155 @@ pub(crate) fn resolve_with_layers(
     )
 }
 
+pub(crate) const FIRST_FRAME_LEAD: Duration = Duration::from_millis(16);
+
+#[inline]
+pub(crate) fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 {
+        1.0
+    } else {
+        1.0 - (1.0 - t).powi(3)
+    }
+}
+
+#[inline]
+pub(crate) fn eased_progress(elapsed: Duration, duration: Duration) -> f32 {
+    let duration_secs = duration.as_secs_f32();
+    if duration_secs <= 0.0 {
+        return 1.0;
+    }
+    ease_out_cubic(elapsed.as_secs_f32() / duration_secs)
+}
+
+/// Scalar transition state with immediate first-frame lead and cubic ease-out settling.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ValueTransition {
+    from: f32,
+    target: f32,
+    start: Option<Duration>,
+}
+
+impl ValueTransition {
+    pub(crate) fn new(initial: f32) -> Self {
+        Self {
+            from: initial,
+            target: initial,
+            start: None,
+        }
+    }
+
+    /// Advances the scalar transition at frame timestamp `now` and returns the next interpolated value.
+    pub(crate) fn step(
+        &mut self,
+        now: Duration,
+        current: f32,
+        target: f32,
+        duration: Duration,
+    ) -> f32 {
+        let duration_secs = duration.as_secs_f32();
+        if duration_secs <= 0.0 {
+            self.start = None;
+            self.from = target;
+            self.target = target;
+            return target;
+        }
+        if (self.target - target).abs() > 1e-4 || self.start.is_none() {
+            self.from = current;
+            self.target = target;
+            self.start = Some(now);
+        }
+        let start = self.start.unwrap_or(now);
+        let elapsed = now.saturating_sub(start).saturating_add(FIRST_FRAME_LEAD);
+        let raw_t = (elapsed.as_secs_f32() / duration_secs).clamp(0.0, 1.0);
+        if raw_t >= 1.0 {
+            self.start = None;
+            self.from = target;
+            target
+        } else {
+            self.from + (target - self.from) * ease_out_cubic(raw_t)
+        }
+    }
+}
+
+/// Signal-isolated one-shot entrance driver for mounted overlay surfaces.
+///
+/// Advances via cubic ease-out starting at `FIRST_FRAME_LEAD` on the initial mount paint and
+/// stops requesting frames as soon as progress reaches `1.0`.
+#[derive(Clone)]
+pub(crate) struct EntranceMotion {
+    progress: Signal<f32>,
+    active: Signal<bool>,
+    duration: Duration,
+    start_instant: Instant,
+    start_frame: Rc<Cell<Option<Duration>>>,
+}
+
+impl EntranceMotion {
+    pub(crate) fn new(cx: &mut Context<'_>, enabled: bool, duration: Duration) -> Self {
+        let animate = enabled && !duration.is_zero();
+        let initial = if animate {
+            eased_progress(FIRST_FRAME_LEAD, duration)
+        } else {
+            1.0
+        };
+        let progress = cx.signal(initial);
+        let active = cx
+            .derived(move |r| Ok(animate && *r.read(progress)? < 1.0))
+            .expect("entrance motion active signal");
+        Self {
+            progress,
+            active,
+            duration,
+            start_instant: Instant::now(),
+            start_frame: Rc::new(Cell::new(None)),
+        }
+    }
+
+    pub(crate) fn progress(&self) -> Signal<f32> {
+        self.progress
+    }
+
+    pub(crate) fn active(&self) -> Signal<bool> {
+        self.active
+    }
+
+    pub(crate) fn step(&self, now: Duration, cx: &mut Context<'_>) -> anyhow::Result<()> {
+        let frame_elapsed = match self.start_frame.get() {
+            Some(t) => now.saturating_sub(t).saturating_add(FIRST_FRAME_LEAD),
+            None => {
+                self.start_frame.set(Some(now));
+                FIRST_FRAME_LEAD
+            }
+        };
+        let wall_elapsed = self
+            .start_instant
+            .elapsed()
+            .saturating_add(FIRST_FRAME_LEAD);
+        let next = eased_progress(frame_elapsed.max(wall_elapsed), self.duration);
+        cx.set(self.progress, next)
+    }
+}
+
+/// Computes a lightweight directional entrance translation for an anchored overlay, returning an empty slice at rest.
+pub(crate) fn placement_entrance_transform(
+    placement: OverlayPlacement,
+    progress: f32,
+    distance_px: f32,
+) -> Rc<[Transform]> {
+    if progress >= 1.0 - 1e-4 || distance_px <= 0.0 {
+        return Rc::from([]);
+    }
+    let shift = distance_px * (1.0 - progress.clamp(0.0, 1.0));
+    let (tx, ty) = match placement {
+        OverlayPlacement::Below => (0.0, -shift),
+        OverlayPlacement::Above => (0.0, shift),
+        OverlayPlacement::Right => (-shift, 0.0),
+        OverlayPlacement::Left => (shift, 0.0),
+    };
+    Rc::from([Transform::Translate(px(tx).into(), px(ty).into())])
+}
+
 pub(crate) fn circle_points(
     cx: f32,
     cy: f32,
@@ -485,5 +638,44 @@ mod tests {
 
         // Bumping revision invalidates the cached outcome and re-validates against `ctx_b`.
         assert!(cloned.validate(1, &patch, &ctx_b, &[]).is_err());
+    }
+
+    #[test]
+    fn value_transition_advances_first_frame_retargets_and_settles() {
+        let duration = Duration::from_millis(100);
+        let mut tr = ValueTransition::new(0.0);
+
+        // First frame immediately steps forward due to FIRST_FRAME_LEAD rather than stalling at 0.0.
+        let v1 = tr.step(Duration::from_millis(50), 0.0, 1.0, duration);
+        assert!(
+            v1 > 0.3 && v1 < 1.0,
+            "expected immediate first-frame lead, got {v1}"
+        );
+
+        // Mid-flight retarget preserves current position and reverses cleanly toward 0.0.
+        let v2 = tr.step(Duration::from_millis(70), v1, 0.0, duration);
+        assert!(
+            v2 < v1 && v2 > 0.0,
+            "expected retarget toward 0.0, got {v2} (from {v1})"
+        );
+
+        // Reaching duration settles strictly at exact target.
+        let settled = tr.step(Duration::from_millis(200), v2, 0.0, duration);
+        assert_eq!(settled, 0.0);
+
+        // Zero duration snaps immediately.
+        assert_eq!(tr.step(Duration::ZERO, 0.25, 1.0, Duration::ZERO), 1.0);
+    }
+
+    #[test]
+    fn placement_entrance_transform_clears_at_rest_and_slides_by_side() {
+        assert!(placement_entrance_transform(OverlayPlacement::Below, 1.0, 6.0).is_empty());
+        assert!(placement_entrance_transform(OverlayPlacement::Below, 0.5, 0.0).is_empty());
+
+        let below = placement_entrance_transform(OverlayPlacement::Below, 0.0, 6.0);
+        assert_eq!(below.len(), 1);
+        let above = placement_entrance_transform(OverlayPlacement::Above, 0.0, 6.0);
+        assert_eq!(above.len(), 1);
+        assert_ne!(below, above);
     }
 }
