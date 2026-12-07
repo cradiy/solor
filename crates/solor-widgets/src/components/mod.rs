@@ -7,6 +7,7 @@ pub mod badge;
 pub mod breadcrumb;
 pub mod button;
 pub mod checkbox;
+pub mod color_picker;
 pub mod combobox;
 pub mod command_palette;
 pub mod dialog;
@@ -54,6 +55,11 @@ pub use breadcrumb::{
 };
 pub use button::{Button, ButtonPart};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
+pub use color_picker::{
+    AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerPart, ColorPickerState,
+    ColorPickerTrigger, Hsva, format_hex_color, format_hsl_color, format_hsv_color,
+    format_rgb_color, parse_hex_color,
+};
 pub use combobox::{
     Combobox, ComboboxAction, ComboboxOption, ComboboxOptions, ComboboxPart, IntoComboboxOptions,
 };

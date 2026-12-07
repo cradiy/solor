@@ -61,7 +61,7 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, `"tooltip"`,
 /// `"command_palette"`, `"combobox"`, `"tree_view"`, `"divider"`, `"tag"`,
 /// `"breadcrumb"`, `"number_input"`, `"table"`, `"pagination"`, `"alert"`,
-/// `"empty_state"`, `"skeleton"`, and `"avatar"`.
+/// `"empty_state"`, `"skeleton"`, `"avatar"`, and `"color_picker"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -247,6 +247,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("empty_state", empty_state_recipe());
     styles.insert("skeleton", skeleton_recipe());
     styles.insert("avatar", avatar_recipe());
+    styles.insert("color_picker", color_picker_recipe());
     styles
 }
 
@@ -3308,6 +3309,102 @@ fn avatar_recipe() -> Recipe {
             "image".into(),
             "status".into(),
             "overflow".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn color_picker_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(296.0))
+        .p(px(14.0))
+        .gap(px(12.0))
+        .rounded(px(12.0))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .bg(color("surface"))
+        .text_color(color("foreground"))
+        .disabled_style(|d| d.opacity(0.55))
+        .part(PartName("area".into()), |s| {
+            s.h(px(220.0))
+                .rounded(px(8.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("hue_track".into()), |s| {
+            s.w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(12.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("marker".into()), |s| {
+            s.w(px(16.0)).h(px(16.0)).border_color(solor::rgb(0xffffff))
+        })
+        .part(PartName("alpha_track".into()), |s| {
+            s.h(px(18.0))
+                .rounded(px(9.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("trigger".into()), |s| {
+            s.h(px(36.0))
+                .px(px(6.0))
+                .gap(px(8.0))
+                .rounded(px(8.0))
+                .bg(color("surface"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge"))
+                .text_size(px(13.5))
+                .font_weight(500)
+                .text_color(color("foreground"))
+                .hover(|h| h.border_color(color("edge_strong")))
+                .selected_style(|sel| sel.border_color(color("primary")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .disabled_style(|d| d.opacity(0.5))
+        })
+        .part(PartName("swatch".into()), |s| {
+            s.w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default()
+                .p(px(0.0))
+                .rounded(px(0.0))
+                .bg(transparent)
+                .border_color(transparent),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "area".into(),
+            "hue_track".into(),
+            "marker".into(),
+            "alpha_track".into(),
+            "trigger".into(),
+            "swatch".into(),
         ]),
         base,
         variants,

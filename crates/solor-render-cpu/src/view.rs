@@ -59,6 +59,7 @@ enum Brush<'a, F> {
 
 enum GradientSpan<'a> {
     Vertical,
+    Horizontal { left: i64, row: Vec<solor::Rgba> },
     Opaque(OpaqueLinearGradient<'a>),
     Sampled,
 }
@@ -103,11 +104,17 @@ impl<F: SampleGradient> Brush<'_, F> {
             Self::Checkerboard(pattern) => {
                 pattern.blend_span(std::slice::from_mut(pixel), x, y, coverage)
             }
-            Self::Gradient(sample, _) => blend(
-                pixel,
-                sample(dx as f32, dy as f32).map_err(Error::other)?,
-                coverage,
-            ),
+            Self::Gradient(sample, span) => {
+                let c = match span {
+                    GradientSpan::Horizontal { left, row }
+                        if x >= *left && ((x - *left) as usize) < row.len() =>
+                    {
+                        row[(x - *left) as usize]
+                    }
+                    _ => sample(dx as f32, dy as f32).map_err(Error::other)?,
+                };
+                blend(pixel, c, coverage);
+            }
             Self::Image(image) => image.blend(pixel, dx, dy, coverage),
             Self::Region(image) => image.blend(pixel, x, y, scale, coverage),
         }
@@ -118,6 +125,10 @@ impl<F: SampleGradient> Brush<'_, F> {
 pub(super) fn is_vertical_gradient(gradient: &solor::Gradient) -> bool {
     gradient.kind() == solor::GradientKind::Linear
         && matches!(gradient.angle_degrees(), 0.0 | 180.0 | 360.0)
+}
+
+pub(super) fn is_horizontal_gradient(gradient: &solor::Gradient) -> bool {
+    gradient.kind() == solor::GradientKind::Linear && gradient.angle_degrees() == 90.0
 }
 
 fn brush(
@@ -160,16 +171,31 @@ fn brush(
             Brush::Image(sampler)
         }
         Fill::Gradient(gradient) => {
+            let mut sampler = gradient.sampler(size).map_err(Error::other)?;
             let spans = if is_vertical_gradient(gradient) {
                 GradientSpan::Vertical
-            } else if gradient.stops().len() <= (clip.right - clip.left) as usize {
-                OpaqueLinearGradient::new(gradient, origin, size, scale)
-                    .map_or(GradientSpan::Sampled, GradientSpan::Opaque)
+            } else if let Some(linear) = OpaqueLinearGradient::new(gradient, origin, size, scale)
+                .filter(|_| gradient.stops().len() <= (clip.right - clip.left) as usize)
+            {
+                GradientSpan::Opaque(linear)
+            } else if is_horizontal_gradient(gradient)
+                && clip.bottom - clip.top >= 2
+                && (1..=8192).contains(&(clip.right - clip.left))
+            {
+                let mut row = Vec::with_capacity((clip.right - clip.left) as usize);
+                for x in clip.left..clip.right {
+                    let local_x = ((x as f64 - left + 0.5) / scale.0) as f32;
+                    row.push(sampler(local_x, 0.0).map_err(Error::other)?);
+                }
+                GradientSpan::Horizontal {
+                    left: clip.left,
+                    row,
+                }
             } else {
                 // Tiny damage on a dense ramp should not scan the complete stop list.
                 GradientSpan::Sampled
             };
-            Brush::Gradient(gradient.sampler(size).map_err(Error::other)?, spans)
+            Brush::Gradient(sampler, spans)
         }
         _ => {
             return Err(Error::new(
@@ -670,6 +696,23 @@ impl Surface {
                 Brush::Gradient(_, GradientSpan::Opaque(linear)) => linear
                     .write_span(from as u32, y as u32, middle)
                     .map_err(Error::other)?,
+                Brush::Gradient(
+                    _,
+                    GradientSpan::Horizontal {
+                        left: row_left,
+                        row,
+                    },
+                ) => {
+                    let offset = (from - *row_left) as usize;
+                    let end = offset + middle.len();
+                    for (pixel, &c) in middle.iter_mut().zip(&row[offset..end]) {
+                        if c.alpha == 255 {
+                            *pixel = [c.red, c.green, c.blue, 255];
+                        } else {
+                            blend(pixel, c, 255);
+                        }
+                    }
+                }
                 Brush::Gradient(sample, _) => {
                     for (x, pixel) in (from..to).zip(middle) {
                         let c = sample(local_x(x), local_y).map_err(Error::other)?;
