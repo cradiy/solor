@@ -6,7 +6,7 @@ use solor::{
     percent, px,
     raster::RasterScale,
     rem, rgb, rgba,
-    style::ObjectFit,
+    style::{ObjectFit, Property, Transform},
     svg,
 };
 use solor_render_cpu::pixels::Surface;
@@ -339,5 +339,76 @@ fn bound_artwork_updates_pixels_and_only_remeasures_for_a_new_viewport() -> Resu
     for id in nodes {
         assert_eq!(ui.geometry(view, id).unwrap().metrics.size.width, px(16.));
     }
+    Ok(())
+}
+
+#[test]
+fn transformed_svg_direct_blit_matches_zoom_and_pan() -> Result<()> {
+    let split = SvgAsset::from_bytes(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <rect x="0" y="0" width="8" height="16" fill="#ff0000"/>
+  <rect x="8" y="0" width="8" height="16" fill="#0000ff"/>
+</svg>"##,
+    )?;
+    let mut ui = Ui::new();
+    let xform_state = ui.context().signal((1.0_f32, 0.0_f32));
+    let view = ui.mount(component(move |_| {
+        let xf = Property::from_signal(xform_state, |&(z, px_x)| {
+            std::rc::Rc::from([
+                Transform::Translate(px(px_x).into(), px(0.0).into()),
+                Transform::Scale(z, z),
+            ])
+        });
+        div()
+            .w(px(32.0))
+            .h(px(32.0))
+            .p(px(8.0))
+            .overflow_hidden()
+            .child(
+                div().w(px(16.0)).h(px(16.0)).transform(xf).child(
+                    div()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .overflow_hidden()
+                        .child(svg(split.clone()).preserve_colors().w(px(16.0)).h(px(16.0))),
+                ),
+            )
+    }))?;
+
+    let viewport = Size {
+        width: px(32.0),
+        height: px(32.0),
+    };
+    let scale = RasterScale::ONE;
+    let buf = scale.buffer_size(viewport)?;
+
+    // 1x centered fit: SVG sits at [8..24, 8..24]; left half red, right half blue.
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let frame_1x = ui.record_frame(view)?;
+    let surf_1x = Surface::draw_view(&frame_1x, buf, scale)?;
+    assert_eq!(pixel(&surf_1x, 10, 16), [255, 0, 0, 255]);
+    assert_eq!(pixel(&surf_1x, 21, 16), [0, 0, 255, 255]);
+
+    // 2x centered zoom: SVG expands to [0..32, 0..32]; red [0..16), blue [16..32).
+    ui.context().set(xform_state, (2.0, 0.0))?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let frame_2x = ui.record_frame(view)?;
+    let surf_2x = Surface::draw_view(&frame_2x, buf, scale)?;
+    assert_eq!(pixel(&surf_2x, 2, 16), [255, 0, 0, 255]);
+    assert_eq!(pixel(&surf_2x, 20, 16), [0, 0, 255, 255]);
+
+    // 2x zoom + +8px pan right: red moves to [8..24), blue [24..32).
+    ui.context().set(xform_state, (2.0, 8.0))?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let frame_pan = ui.record_frame(view)?;
+    let surf_pan = Surface::draw_view(&frame_pan, buf, scale)?;
+    assert_eq!(pixel(&surf_pan, 2, 16), [255, 255, 255, 255]);
+    assert_eq!(pixel(&surf_pan, 10, 16), [255, 0, 0, 255]);
+    assert_eq!(pixel(&surf_pan, 20, 16), [255, 0, 0, 255]);
+    assert_eq!(pixel(&surf_pan, 28, 16), [0, 0, 255, 255]);
+
     Ok(())
 }

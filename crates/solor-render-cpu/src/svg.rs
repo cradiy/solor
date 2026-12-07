@@ -25,6 +25,8 @@ pub(super) struct SvgCache {
     bytes: usize,
 }
 
+const SVG_CACHE_BUDGET: usize = 16 * 1024 * 1024;
+
 impl SvgCache {
     fn resolve(&mut self, region: SvgRaster, monochrome: bool) -> Result<Rc<Vec<u8>>> {
         if let Some(entry) = self
@@ -39,10 +41,9 @@ impl SvgCache {
         } else {
             region.rgba()?
         });
-        const BUDGET: usize = 8 * 1024 * 1024;
         let bytes = pixels.capacity();
-        if bytes <= BUDGET {
-            while self.entries.len() >= 128 || self.bytes + bytes > BUDGET {
+        if bytes <= SVG_CACHE_BUDGET {
+            while self.entries.len() >= 128 || self.bytes + bytes > SVG_CACHE_BUDGET {
                 let oldest = self.entries.pop_front().expect("nonempty SVG cache");
                 self.bytes -= oldest.pixels.capacity();
             }
@@ -54,6 +55,32 @@ impl SvgCache {
             self.bytes += bytes;
         }
         Ok(pixels)
+    }
+
+    pub(super) fn resolve_full(
+        &mut self,
+        asset: &SvgAsset,
+        viewport: Clip,
+        monochrome: bool,
+    ) -> Result<Option<Rc<Vec<u8>>>> {
+        if viewport.empty() {
+            return Ok(None);
+        }
+        let width = usize::try_from(viewport.right.abs_diff(viewport.left)).ok();
+        let height = usize::try_from(viewport.bottom.abs_diff(viewport.top)).ok();
+        let pixel_bytes = if monochrome { 1 } else { 4 };
+        let Some(bytes) = width
+            .zip(height)
+            .and_then(|(w, h)| w.checked_mul(h))
+            .and_then(|px| px.checked_mul(pixel_bytes))
+        else {
+            return Ok(None);
+        };
+        if bytes > SVG_CACHE_BUDGET {
+            return Ok(None);
+        }
+        let region = SvgRaster::new(asset, viewport, viewport)?;
+        self.resolve(region, monochrome).map(Some)
     }
 
     pub(super) fn draw(
@@ -69,15 +96,27 @@ impl SvgCache {
             visible,
             corners,
         } = viewport;
-        let region = SvgRaster::new(asset, viewport, visible)?;
-        let stride = region.size().width as usize;
-        let pixels = self.resolve(region, tint.is_some())?;
+        let monochrome = tint.is_some();
+        let (pixels, raster_origin, stride) =
+            if let Some(full) = self.resolve_full(asset, viewport, monochrome)? {
+                (
+                    full,
+                    (viewport.left, viewport.top),
+                    (viewport.right - viewport.left) as usize,
+                )
+            } else {
+                let region = SvgRaster::new(asset, viewport, visible)?;
+                let stride = region.size().width as usize;
+                let pixels = self.resolve(region, monochrome)?;
+                (pixels, (visible.left, visible.top), stride)
+            };
         let width = (damage.right - damage.left) as usize;
         let mut masked = Vec::new();
         for y in damage.top..damage.bottom {
             let dest = (y as usize * surface.size.width as usize + damage.left as usize) * 4;
             let row = surface.rgba[dest..dest + width * 4].as_chunks_mut::<4>().0;
-            let start = (y - visible.top) as usize * stride + (damage.left - visible.left) as usize;
+            let start =
+                (y - raster_origin.1) as usize * stride + (damage.left - raster_origin.0) as usize;
             let full = damage.left..damage.right;
             let inner = corners
                 .as_ref()

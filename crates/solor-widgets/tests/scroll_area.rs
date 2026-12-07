@@ -130,6 +130,7 @@ fn scroll_area_overlay_paints_drags_pages_and_passes_clicks_when_fit() -> Result
                 ),
         )
         .scroll_handle(&tracked)
+        .mode(ScrollbarMode::Overlay)
         .w_full()
         .h_full()
         .part(ScrollAreaPart::Thumb, move |s| {
@@ -290,6 +291,7 @@ fn scroll_area_both_axes_and_gutter_mode_geometry() -> Result<()> {
             .child(
                 ScrollArea::new(div().min_w(px(400.0)).min_h(px(400.0)))
                     .axis(ScrollAreaAxis::Both)
+                    .mode(ScrollbarMode::Overlay)
                     .scroll_handle(&bh)
                     .w_full()
                     .h_full()

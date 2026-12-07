@@ -549,6 +549,55 @@ impl Surface {
                 return Ok(());
             }
         }
+        let is_axis_scale_translate =
+            transform.b == 0.0 && transform.c == 0.0 && transform.a > 0.0 && transform.d > 0.0;
+        if is_axis_scale_translate
+            && gradient_map.is_none()
+            && let Some(direct) = extract_direct_svg(draws)
+        {
+            let svg_viewport = scale.bounds(direct.origin, direct.size);
+            if !svg_viewport.empty()
+                && let Some(pixels) = replay
+                    .svgs
+                    .resolve_full(direct.asset, svg_viewport, false)?
+            {
+                let src_w = svg_viewport.right - svg_viewport.left;
+                let src_h = svg_viewport.bottom - svg_viewport.top;
+                let clipped = direct.clips.into_iter().fold(svg_viewport, |acc, clip| {
+                    clip_to_content(acc, Some(clip), scale)
+                });
+                let allowed = Clip {
+                    left: (clipped.left - svg_viewport.left).clamp(0, src_w),
+                    top: (clipped.top - svg_viewport.top).clamp(0, src_h),
+                    right: (clipped.right - svg_viewport.left).clamp(0, src_w),
+                    bottom: (clipped.bottom - svg_viewport.top).clamp(0, src_h),
+                };
+                if allowed.empty() {
+                    return Ok(());
+                }
+                let step_x = 1.0 / f64::from(transform.a);
+                let step_y = 1.0 / f64::from(transform.d);
+                let off_x =
+                    (-f64::from(transform.tx) * scale.0) * step_x - svg_viewport.left as f64 - 0.5;
+                let off_y =
+                    (-f64::from(transform.ty) * scale.0) * step_y - svg_viewport.top as f64 - 0.5;
+                blit_axis_scaled_premultiplied(
+                    &mut self.rgba,
+                    self.size.width as usize,
+                    bounds,
+                    &pixels,
+                    src_w,
+                    src_h,
+                    allowed,
+                    step_x,
+                    step_y,
+                    off_x,
+                    off_y,
+                    alpha,
+                );
+                return Ok(());
+            }
+        }
         let Some(inv) = transform.inverse() else {
             return Ok(());
         };
@@ -596,6 +645,32 @@ impl Surface {
 
         let dx_dev = f64::from(shift_x) * scale.0;
         let dy_dev = f64::from(shift_y) * scale.0;
+        if is_axis_scale_translate && gradient_map.is_none() {
+            let step_x = 1.0 / f64::from(transform.a);
+            let step_y = 1.0 / f64::from(transform.d);
+            let off_x = (-f64::from(transform.tx) * scale.0) * step_x + dx_dev - 0.5;
+            let off_y = (-f64::from(transform.ty) * scale.0) * step_y + dy_dev - 0.5;
+            blit_axis_scaled_premultiplied(
+                &mut self.rgba,
+                self.size.width as usize,
+                bounds,
+                &offscreen.rgba,
+                ow,
+                oh,
+                Clip {
+                    left: 0,
+                    top: 0,
+                    right: ow,
+                    bottom: oh,
+                },
+                step_x,
+                step_y,
+                off_x,
+                off_y,
+                alpha,
+            );
+            return Ok(());
+        }
         let dst_w = (bounds.right - bounds.left) as usize;
         let stride = self.size.width as usize * 4;
         let mut row_buf = vec![[0_u8; 4]; dst_w];
@@ -1221,6 +1296,291 @@ fn sample_bilinear_premultiplied(rgba: &[u8], w: i64, h: i64, fx: f64, fy: f64) 
             + f64::from(p11[c]) * w11;
         sum.round().clamp(0.0, 255.0) as u8
     })
+}
+
+struct DirectSvg<'a> {
+    origin: Origin,
+    size: Size,
+    asset: &'a solor::SvgAsset,
+    clips: Vec<&'a solor::ContentClip>,
+}
+
+fn extract_direct_svg<'a>(draws: &'a [Draw]) -> Option<DirectSvg<'a>> {
+    let mut current = draws;
+    let mut clips = Vec::new();
+    while let [
+        Draw::Group {
+            clip,
+            transform: None,
+            alpha: 255,
+            gradient_map: None,
+            draws: inner,
+        },
+    ] = current
+    {
+        if let Some(clip) = clip {
+            if clip.rounded.is_some() {
+                return None;
+            }
+            clips.push(clip.as_ref());
+        }
+        current = inner;
+    }
+    let [
+        Draw::Svg {
+            clip,
+            origin,
+            size,
+            asset,
+            tint: None,
+            rounded_clip: None,
+        },
+    ] = current
+    else {
+        return None;
+    };
+    if let Some(clip) = clip {
+        if clip.rounded.is_some() {
+            return None;
+        }
+        clips.push(clip.as_ref());
+    }
+    Some(DirectSvg {
+        origin: *origin,
+        size: *size,
+        asset,
+        clips,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct SampleCol {
+    x0: i64,
+    wx_q: u32,
+    interior: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_axis_scaled_premultiplied(
+    dst_rgba: &mut [u8],
+    dst_stride_px: usize,
+    bounds: Clip,
+    src_rgba: &[u8],
+    src_w: i64,
+    src_h: i64,
+    allowed: Clip,
+    step_x: f64,
+    step_y: f64,
+    off_x: f64,
+    off_y: f64,
+    alpha: u8,
+) {
+    let dst_w = (bounds.right - bounds.left) as usize;
+    if dst_w == 0 || bounds.bottom <= bounds.top || allowed.empty() {
+        return;
+    }
+    let mut cols = Vec::with_capacity(dst_w);
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    for x in bounds.left..bounds.right {
+        let fx = (x as f64 + 0.5) * step_x + off_x;
+        min_x = min_x.min(fx);
+        max_x = max_x.max(fx);
+        if fx <= allowed.left as f64 - 1.0 || fx >= allowed.right as f64 {
+            cols.push(SampleCol {
+                x0: -2,
+                wx_q: 0,
+                interior: false,
+            });
+        } else {
+            let x0 = fx.floor() as i64;
+            let wx_q = ((fx - x0 as f64) * 256.0).round().clamp(0.0, 256.0) as u32;
+            let interior = x0 >= allowed.left && x0 + 1 < allowed.right;
+            cols.push(SampleCol { x0, wx_q, interior });
+        }
+    }
+    if max_x <= allowed.left as f64 - 1.0 || min_x >= allowed.right as f64 {
+        return;
+    }
+
+    let first_interior = cols.iter().position(|c| c.interior).unwrap_or(dst_w);
+    let last_interior = cols
+        .iter()
+        .rposition(|c| c.interior)
+        .map_or(first_interior, |i| i + 1)
+        .max(first_interior);
+    let src_stride_px = src_w as usize;
+    let dst_stride_bytes = dst_stride_px * 4;
+
+    #[inline]
+    fn write_pixel(dst_pixel: &mut [u8; 4], px_rgba: [u8; 4], alpha: u8) {
+        if px_rgba[3] == 0 {
+            return;
+        }
+        if alpha == 255 && px_rgba[3] == 255 {
+            *dst_pixel = px_rgba;
+        } else {
+            let alpha16 = u16::from(alpha);
+            let layer = if alpha == 255 {
+                px_rgba
+            } else {
+                px_rgba.map(|v| ((u16::from(v) * alpha16 + 127) / 255) as u8)
+            };
+            crate::pixels::blend_premultiplied(dst_pixel, layer);
+        }
+    }
+
+    #[inline]
+    fn sample_checked(
+        src: &[u8],
+        src_stride_px: usize,
+        allowed: Clip,
+        tx: i64,
+        ty: i64,
+    ) -> [u8; 4] {
+        if tx < allowed.left || ty < allowed.top || tx >= allowed.right || ty >= allowed.bottom {
+            return [0, 0, 0, 0];
+        }
+        let idx = (ty as usize * src_stride_px + tx as usize) * 4;
+        [src[idx], src[idx + 1], src[idx + 2], src[idx + 3]]
+    }
+
+    #[inline]
+    fn bilerp_q8(
+        p00: [u8; 4],
+        p10: [u8; 4],
+        p01: [u8; 4],
+        p11: [u8; 4],
+        wx: u32,
+        wy: u32,
+    ) -> [u8; 4] {
+        let ix = 256 - wx;
+        let iy = 256 - wy;
+        let w00 = ix * iy;
+        let w10 = wx * iy;
+        let w01 = ix * wy;
+        let w11 = wx * wy;
+        [
+            ((u32::from(p00[0]) * w00
+                + u32::from(p10[0]) * w10
+                + u32::from(p01[0]) * w01
+                + u32::from(p11[0]) * w11
+                + 32768)
+                >> 16) as u8,
+            ((u32::from(p00[1]) * w00
+                + u32::from(p10[1]) * w10
+                + u32::from(p01[1]) * w01
+                + u32::from(p11[1]) * w11
+                + 32768)
+                >> 16) as u8,
+            ((u32::from(p00[2]) * w00
+                + u32::from(p10[2]) * w10
+                + u32::from(p01[2]) * w01
+                + u32::from(p11[2]) * w11
+                + 32768)
+                >> 16) as u8,
+            ((u32::from(p00[3]) * w00
+                + u32::from(p10[3]) * w10
+                + u32::from(p01[3]) * w01
+                + u32::from(p11[3]) * w11
+                + 32768)
+                >> 16) as u8,
+        ]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn blend_checked_span(
+        dst_pixels: &mut [[u8; 4]],
+        cols: &[SampleCol],
+        src_rgba: &[u8],
+        src_stride_px: usize,
+        allowed: Clip,
+        y0: i64,
+        wy_q: u32,
+        alpha: u8,
+    ) {
+        for (dst_pixel, &col) in dst_pixels.iter_mut().zip(cols) {
+            if col.x0 < allowed.left - 1 {
+                continue;
+            }
+            let p00 = sample_checked(src_rgba, src_stride_px, allowed, col.x0, y0);
+            let p10 = sample_checked(src_rgba, src_stride_px, allowed, col.x0 + 1, y0);
+            let p01 = sample_checked(src_rgba, src_stride_px, allowed, col.x0, y0 + 1);
+            let p11 = sample_checked(src_rgba, src_stride_px, allowed, col.x0 + 1, y0 + 1);
+            write_pixel(
+                dst_pixel,
+                bilerp_q8(p00, p10, p01, p11, col.wx_q, wy_q),
+                alpha,
+            );
+        }
+    }
+
+    for y in bounds.top..bounds.bottom {
+        let fy = (y as f64 + 0.5) * step_y + off_y;
+        if fy <= allowed.top as f64 - 1.0 || fy >= allowed.bottom as f64 {
+            continue;
+        }
+        let y0 = fy.floor() as i64;
+        let wy_q = ((fy - y0 as f64) * 256.0).round().clamp(0.0, 256.0) as u32;
+        let row_interior = y0 >= allowed.top && y0 + 1 < allowed.bottom && y0 + 1 < src_h;
+        let start = y as usize * dst_stride_bytes + bounds.left as usize * 4;
+        let dst_pixels = dst_rgba[start..start + dst_w * 4].as_chunks_mut::<4>().0;
+
+        if row_interior {
+            let row0 = &src_rgba[y0 as usize * src_stride_px * 4..];
+            let row1 = &src_rgba[(y0 + 1) as usize * src_stride_px * 4..];
+
+            blend_checked_span(
+                &mut dst_pixels[..first_interior],
+                &cols[..first_interior],
+                src_rgba,
+                src_stride_px,
+                allowed,
+                y0,
+                wy_q,
+                alpha,
+            );
+
+            for (dst_pixel, &col) in dst_pixels[first_interior..last_interior]
+                .iter_mut()
+                .zip(&cols[first_interior..last_interior])
+            {
+                let i0 = col.x0 as usize * 4;
+                let p00 = [row0[i0], row0[i0 + 1], row0[i0 + 2], row0[i0 + 3]];
+                let p10 = [row0[i0 + 4], row0[i0 + 5], row0[i0 + 6], row0[i0 + 7]];
+                let p01 = [row1[i0], row1[i0 + 1], row1[i0 + 2], row1[i0 + 3]];
+                let p11 = [row1[i0 + 4], row1[i0 + 5], row1[i0 + 6], row1[i0 + 7]];
+                write_pixel(
+                    dst_pixel,
+                    bilerp_q8(p00, p10, p01, p11, col.wx_q, wy_q),
+                    alpha,
+                );
+            }
+
+            blend_checked_span(
+                &mut dst_pixels[last_interior..],
+                &cols[last_interior..],
+                src_rgba,
+                src_stride_px,
+                allowed,
+                y0,
+                wy_q,
+                alpha,
+            );
+        } else {
+            blend_checked_span(
+                dst_pixels,
+                &cols,
+                src_rgba,
+                src_stride_px,
+                allowed,
+                y0,
+                wy_q,
+                alpha,
+            );
+        }
+    }
 }
 
 fn rectangle_coverage(x: f64, width: f64, row_height: f64) -> u8 {

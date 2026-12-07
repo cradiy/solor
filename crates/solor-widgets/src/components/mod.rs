@@ -22,6 +22,7 @@ pub(crate) mod picker;
 pub mod popover;
 pub mod progress;
 pub mod radio;
+pub mod reorderable_list;
 pub mod scroll_area;
 pub mod segmented;
 pub mod select;
@@ -38,6 +39,7 @@ pub mod title_bar;
 pub mod toast;
 pub mod tooltip;
 pub mod tree_view;
+pub mod zoom_view;
 
 pub use accordion::{
     Accordion, AccordionItem, AccordionMode, AccordionPart, ChevronPlacement, Disclosure,
@@ -80,6 +82,10 @@ pub use pagination::{Pagination, PaginationBinding, PaginationPart, PaginationSu
 pub use popover::{Popover, PopoverPart, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
+pub use reorderable_list::{
+    ReorderEvent, ReorderHandle, ReorderRowContext, ReorderState, ReorderableList,
+    ReorderableListPart, apply_reorder,
+};
 pub use scroll_area::{
     ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
 };
@@ -111,3 +117,4 @@ pub use tree_view::{
     TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeView, TreeViewAction,
     TreeViewPart, apply_tree_drop,
 };
+pub use zoom_view::{ZoomSnapshot, ZoomState, ZoomView, ZoomViewPart};

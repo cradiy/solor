@@ -61,7 +61,8 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, `"tooltip"`,
 /// `"command_palette"`, `"combobox"`, `"tree_view"`, `"divider"`, `"tag"`,
 /// `"breadcrumb"`, `"number_input"`, `"table"`, `"pagination"`, `"alert"`,
-/// `"empty_state"`, `"skeleton"`, `"avatar"`, and `"color_picker"`.
+/// `"empty_state"`, `"skeleton"`, `"avatar"`, `"color_picker"`, `"zoom_view"`, and
+/// `"reorderable_list"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -248,6 +249,8 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("skeleton", skeleton_recipe());
     styles.insert("avatar", avatar_recipe());
     styles.insert("color_picker", color_picker_recipe());
+    styles.insert("zoom_view", zoom_view_recipe());
+    styles.insert("reorderable_list", reorderable_list_recipe());
     styles
 }
 
@@ -3405,6 +3408,119 @@ fn color_picker_recipe() -> Recipe {
             "alpha_track".into(),
             "trigger".into(),
             "swatch".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn zoom_view_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .rounded(px(12.0))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .bg(color("muted_surface"))
+        .focus_visible(|f| f.focus_ring_color(color("focus")))
+        .part(PartName("viewport".into()), |s| {
+            s.rounded(px(12.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge"))
+                .bg(color("muted_surface"))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("content".into()), |s| {
+            s.bg(transparent).border_color(transparent)
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default()
+                .rounded(px(0.0))
+                .border(px(0.0))
+                .border_color(transparent)
+                .bg(transparent)
+                .part(PartName("viewport".into()), |s| {
+                    s.rounded(px(0.0))
+                        .border(px(0.0))
+                        .border_color(transparent)
+                        .bg(transparent)
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from(["viewport".into(), "content".into()]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn reorderable_list_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .p(px(4.0))
+        .gap(px(8.0))
+        .rounded(px(10.0))
+        .bg(transparent)
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(color("foreground"))
+        .part(PartName("viewport".into()), |s| {
+            s.p(px(4.0)).gap(px(8.0)).rounded(px(10.0)).bg(transparent)
+        })
+        .part(PartName("row".into()), |s| {
+            s.rounded(px(10.0))
+                .bg(color("surface"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge"))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+                .selected_style(|sel| {
+                    sel.border_color(color("primary"))
+                        .bg(color("accent_subtle"))
+                        .shadow(shadow_handle())
+                })
+        })
+        .part(PartName("handle".into()), |s| {
+            s.p(px(6.0))
+                .rounded(px(6.0))
+                .text_color(color("foreground_secondary"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.h(px(2.0)).rounded(px(1.0)).bg(color("primary"))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default().part(PartName("row".into()), |s| {
+                s.bg(transparent)
+                    .border(px(0.0))
+                    .border_color(transparent)
+                    .rounded(px(8.0))
+            }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "viewport".into(),
+            "row".into(),
+            "handle".into(),
+            "indicator".into(),
         ]),
         base,
         variants,

@@ -454,7 +454,7 @@ fn build_themed_scrollbar(
         let (thickness, origin, size) = match state.axis {
             ScrollAxis::Vertical => {
                 let thickness = target_thickness.min(paint_cx.size.width);
-                let x = (paint_cx.size.width - thickness - px(1.0)).max(px(0.0));
+                let x = ((paint_cx.size.width - thickness) * 0.5).max(px(0.0));
                 (
                     thickness,
                     Origin {
@@ -469,7 +469,7 @@ fn build_themed_scrollbar(
             }
             ScrollAxis::Horizontal => {
                 let thickness = target_thickness.min(paint_cx.size.height);
-                let y = (paint_cx.size.height - thickness - px(1.0)).max(px(0.0));
+                let y = ((paint_cx.size.height - thickness) * 0.5).max(px(0.0));
                 (
                     thickness,
                     Origin {
@@ -674,13 +674,13 @@ pub struct ScrollArea {
 }
 
 impl ScrollArea {
-    /// Creates a vertically scrolling container using overlay scrollbars by default.
+    /// Creates a vertically scrolling container using gutter scrollbars by default.
     pub fn new(content: impl IntoElement) -> Self {
         Self {
             content: content.into_element(),
             axis: ScrollAreaAxis::Vertical,
             visibility: ScrollbarVisibility::Always,
-            mode: ScrollbarMode::Overlay,
+            mode: ScrollbarMode::Gutter,
             handle: None,
             outer_style: StyleRefinement::default(),
             theme: None,
