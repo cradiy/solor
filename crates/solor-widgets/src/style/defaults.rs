@@ -58,7 +58,8 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"button"`, `"input"`, `"textarea"`, `"checkbox"`, `"switch"`, `"radio"`,
 /// `"slider"`, `"progress"`, `"segmented"`, `"tabs"`, `"select"`, `"menu"`, `"dialog"`,
 /// `"popover"`, `"scroll_area"`, `"title_bar"`, `"tab_strip"`, `"split_pane"`,
-/// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, and `"tooltip"`.
+/// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, `"tooltip"`,
+/// `"command_palette"`, and `"combobox"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -231,6 +232,8 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("badge", badge_recipe());
     styles.insert("toast", toast_recipe());
     styles.insert("tooltip", tooltip_recipe());
+    styles.insert("command_palette", command_palette_recipe());
+    styles.insert("combobox", combobox_recipe());
     styles
 }
 
@@ -1930,6 +1933,275 @@ fn tooltip_recipe() -> Recipe {
         parts: BTreeSet::from(["shortcut".into()]),
         base,
         variants: BTreeMap::new(),
+        materials: HashMap::new(),
+    }
+}
+
+fn command_palette_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+
+    let base = StylePatch::default()
+        .w(px(560.0))
+        .min_w(px(320.0))
+        .rounded(px(12.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge_subtle"))
+        .shadow(shadow_modal())
+        .focus_visible(|s| s.focus_ring_color(color("focus")))
+        .part(PartName("backdrop".into()), |s| s.bg(color("scrim")))
+        .part(PartName("surface".into()), |s| {
+            s.w(px(560.0))
+                .min_w(px(320.0))
+                .rounded(px(12.0))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .shadow(shadow_modal())
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("search".into()), |s| {
+            s.h(px(46.0))
+                .px(px(14.0))
+                .text_size(px(14.5))
+                .text_color(color("foreground"))
+        })
+        .part(PartName("separator".into()), |s| {
+            s.h(px(1.0)).bg(color("edge_subtle"))
+        })
+        .part(PartName("group".into()), |s| {
+            s.min_h(px(26.0))
+                .px(px(14.0))
+                .pt(px(8.0))
+                .pb(px(4.0))
+                .text_size(px(11.5))
+                .font_weight(600)
+                .text_color(color("foreground_muted"))
+        })
+        .part(PartName("item".into()), |s| {
+            s.min_h(px(36.0))
+                .px(px(10.0))
+                .py(px(7.0))
+                .gap(px(10.0))
+                .rounded(px(8.0))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .text_color(color("foreground"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .selected_style(|st| st.bg(color("selection")).text_color(color("on_selection")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.5))
+        })
+        .part(PartName("description".into()), |s| {
+            s.text_size(px(12.0))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+                .selected_style(|st| st.text_color(color("on_selection")).opacity(0.8))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("shortcut".into()), |s| {
+            s.px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(5.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge"))
+                .bg(color("surface"))
+                .text_size(px(11.5))
+                .font_weight(500)
+                .text_color(color("foreground_muted"))
+                .selected_style(|st| {
+                    st.bg(color("selection"))
+                        .border_color(color("selection_edge"))
+                        .text_color(color("on_selection"))
+                })
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .text_color(color("foreground_muted"))
+                .selected_style(|st| st.text_color(color("on_selection")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("empty".into()), |s| {
+            s.min_h(px(88.0))
+                .px(px(16.0))
+                .py(px(24.0))
+                .text_size(length("font_body"))
+                .text_color(color("foreground_muted"))
+        })
+        .part(PartName("footer".into()), |s| {
+            s.px(px(14.0))
+                .py(px(8.0))
+                .gap(px(12.0))
+                .bg(color("surface"))
+                .text_size(px(11.5))
+                .text_color(color("foreground_muted"))
+        });
+
+    let compact = StylePatch::default()
+        .w(px(480.0))
+        .part(PartName("surface".into()), |s| s.w(px(480.0)))
+        .part(PartName("search".into()), |s| s.h(px(40.0)).px(px(12.0)))
+        .part(PartName("item".into()), |s| {
+            s.min_h(px(30.0)).px(px(8.0)).py(px(5.0)).gap(px(8.0))
+        })
+        .part(PartName("group".into()), |s| {
+            s.min_h(px(22.0)).px(px(12.0)).pt(px(6.0)).pb(px(3.0))
+        });
+
+    let wide = StylePatch::default()
+        .w(px(680.0))
+        .part(PartName("surface".into()), |s| s.w(px(680.0)));
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("compact".into(), compact),
+        ("wide".into(), wide),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "backdrop".into(),
+            "surface".into(),
+            "search".into(),
+            "separator".into(),
+            "group".into(),
+            "item".into(),
+            "description".into(),
+            "shortcut".into(),
+            "icon".into(),
+            "empty".into(),
+            "footer".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn combobox_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(240.0))
+        .min_w(px(140.0))
+        .part(PartName("popup".into()), |s| {
+            s.p(px(4.0))
+                .rounded(length("radius_control"))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .shadow(shadow_popover())
+        })
+        .part(PartName("group".into()), |s| {
+            s.min_h(px(24.0))
+                .px(px(10.0))
+                .pt(px(6.0))
+                .pb(px(3.0))
+                .text_size(px(11.5))
+                .font_weight(600)
+                .text_color(color("foreground_muted"))
+        })
+        .part(PartName("option".into()), |s| {
+            s.min_h(px(32.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .gap(px(8.0))
+                .rounded(px(6.0))
+                .text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .selected_style(|st| {
+                    st.bg(color("selection"))
+                        .text_color(color("on_selection"))
+                        .font_weight(500)
+                })
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.55))
+        })
+        .part(PartName("option_description".into()), |s| {
+            s.text_size(px(12.0))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("check".into()), |s| {
+            s.w(px(14.0))
+                .h(px(14.0))
+                .text_color(color("on_selection"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.w(px(15.0))
+                .h(px(15.0))
+                .text_color(color("foreground_secondary"))
+                .selected_style(|st| st.text_color(color("on_selection")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("chevron".into()), |s| {
+            s.w(px(14.0))
+                .h(px(14.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.text_color(color("foreground")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("empty".into()), |s| {
+            s.px(px(12.0))
+                .py(px(14.0))
+                .text_size(px(13.0))
+                .text_color(color("foreground_muted"))
+        });
+
+    let variants = BTreeMap::from([
+        ("outline".into(), StylePatch::default()),
+        (
+            "filled".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+                .hover(|s| s.bg(color("fill_hover")).border_color(color("edge_strong")))
+                .selected_style(|s| s.bg(color("surface")).border_color(color("primary"))),
+        ),
+        (
+            "subtle".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border_color(transparent)
+                .hover(|s| s.bg(color("fill_hover")).border_color(transparent))
+                .selected_style(|s| s.bg(color("fill_hover")).border_color(color("edge"))),
+        ),
+        (
+            "invalid".into(),
+            StylePatch::default()
+                .border_color(color("error"))
+                .hover(|s| s.border_color(color("error_hover")))
+                .selected_style(|s| s.border_color(color("error")))
+                .focus_visible(|s| {
+                    s.border_color(color("error"))
+                        .focus_ring_color(color("error").opacity(0.35))
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "popup".into(),
+            "group".into(),
+            "option".into(),
+            "option_description".into(),
+            "check".into(),
+            "icon".into(),
+            "chevron".into(),
+            "empty".into(),
+        ]),
+        base,
+        variants,
         materials: HashMap::new(),
     }
 }

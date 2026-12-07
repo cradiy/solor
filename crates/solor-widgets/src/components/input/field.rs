@@ -1098,6 +1098,8 @@ pub struct TextInput {
     focus_handle: Option<FocusHandle>,
     on_change: Option<ChangeCallback>,
     on_submit: Option<SubmitCallback>,
+    on_focus: Option<PressCallback>,
+    on_blur: Option<PressCallback>,
     icons: WidgetIcons,
     leading: Vec<InputAdornment>,
     trailing: Vec<InputAdornment>,
@@ -1131,6 +1133,8 @@ pub struct TextArea {
     focus_handle: Option<FocusHandle>,
     on_change: Option<ChangeCallback>,
     on_submit: Option<SubmitCallback>,
+    on_focus: Option<PressCallback>,
+    on_blur: Option<PressCallback>,
     icons: WidgetIcons,
     leading: Vec<InputAdornment>,
     trailing: Vec<InputAdornment>,
@@ -1224,12 +1228,30 @@ macro_rules! impl_common_input_methods {
                 self
             }
 
-            /// Registers a callback invoked on `Enter` ([`TextInput`]) or `Ctrl/Cmd+Enter` ([`TextArea`]).
+            /// Registers a callback on `Enter` ([`TextInput`]) or `Ctrl/Cmd+Enter` ([`TextArea`]).
             pub fn on_submit(
                 mut self,
                 handler: impl Fn(&str, &mut Context<'_>) -> Result<()> + 'static,
             ) -> Self {
                 self.on_submit = Some(Rc::new(handler));
+                self
+            }
+
+            /// Registers a callback invoked when the editable field receives keyboard focus.
+            pub fn on_focus(
+                mut self,
+                handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+            ) -> Self {
+                self.on_focus = Some(Rc::new(handler));
+                self
+            }
+
+            /// Registers a callback invoked when the editable field loses keyboard focus.
+            pub fn on_blur(
+                mut self,
+                handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+            ) -> Self {
+                self.on_blur = Some(Rc::new(handler));
                 self
             }
 
@@ -1401,6 +1423,8 @@ impl TextInput {
             focus_handle: None,
             on_change: None,
             on_submit: None,
+            on_focus: None,
+            on_blur: None,
             icons: WidgetIcons::default(),
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -1529,6 +1553,8 @@ impl TextArea {
             focus_handle: None,
             on_change: None,
             on_submit: None,
+            on_focus: None,
+            on_blur: None,
             icons: WidgetIcons::default(),
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -1861,14 +1887,26 @@ impl Render for TextInput {
             editable_bound = editable_bound.auto_focus();
         }
 
+        let on_focus_cb = self.on_focus;
+        let on_blur_cb = self.on_blur;
         let mut editable = editable_bound
             .key_context(key_context::TEXT_INPUT)
             .text_input_ime(ime_enabled)
-            .on_focus(move |cx| cx.set(focused, true))
+            .on_focus(move |cx| {
+                cx.set(focused, true)?;
+                if let Some(cb) = &on_focus_cb {
+                    cb(cx)?;
+                }
+                Ok(())
+            })
             .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
             .on_blur(move |cx| {
                 let _ = cx.set(focused, false);
-                cx.set(focus_visible, false)
+                cx.set(focus_visible, false)?;
+                if let Some(cb) = &on_blur_cb {
+                    cb(cx)?;
+                }
+                Ok(())
             })
             .on_key_down(move |event, cx| handle_key_down(event, cx, &key_cfg))
             .child(
@@ -2261,15 +2299,27 @@ impl Render for TextArea {
         if self.auto_focus {
             editable = editable.auto_focus();
         }
+        let on_focus_cb = self.on_focus;
+        let on_blur_cb = self.on_blur;
         let mut editable = editable
             .key_context(key_context::TEXT_AREA)
             .multiline_text_input(state_sig)
             .text_input_ime(Property::from_signal(edit_blocked, |blocked| !*blocked))
-            .on_focus(move |cx| cx.set(focused, true))
+            .on_focus(move |cx| {
+                cx.set(focused, true)?;
+                if let Some(cb) = &on_focus_cb {
+                    cb(cx)?;
+                }
+                Ok(())
+            })
             .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
             .on_blur(move |cx| {
                 let _ = cx.set(focused, false);
-                cx.set(focus_visible, false)
+                cx.set(focus_visible, false)?;
+                if let Some(cb) = &on_blur_cb {
+                    cb(cx)?;
+                }
+                Ok(())
             })
             .on_key_down(move |event, cx| handle_key_down(event, cx, &key_cfg))
             .child(

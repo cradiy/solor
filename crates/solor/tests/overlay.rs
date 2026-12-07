@@ -630,3 +630,47 @@ fn non_modal_overlay_auto_focus_transfers_and_restores_focus() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn overlay_ignore_declarer_on_outside_pointer_keeps_open_on_anchor_click() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let anchor = AnchorHandle::new();
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(320.0))
+            .h(px(240.0))
+            .flex()
+            .flex_col()
+            .child(
+                div().w(px(200.0)).h(px(40.0)).track_anchor(anchor).overlay(
+                    Overlay::new(open, move || div().w(px(200.0)).h(px(80.0)))
+                        .anchored(anchor, AnchorOptions::new())
+                        .dismiss_on_outside_pointer(true)
+                        .ignore_declarer_on_outside_pointer(true)
+                        .on_dismiss(move |cx| cx.set(open, false)),
+                ),
+            )
+            .child(div().w(px(200.0)).h(px(80.0)))
+    }))?;
+
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(*ui.context().read(open)?);
+
+    // Click inside declarer (top-left 200x40 anchor) -> stays open.
+    let inside_declarer = pointer_sample(1, 50.0, 20.0);
+    ui.dispatch_pointer(view, Down(inside_declarer, Primary))?;
+    ui.dispatch_pointer(view, Up(inside_declarer, Primary))?;
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(*ui.context().read(open)?);
+
+    // Click outside both overlay (below anchor at y=40..120) and declarer -> dismisses.
+    let outside_all = pointer_sample(1, 50.0, 180.0);
+    ui.dispatch_pointer(view, Down(outside_all, Primary))?;
+    ui.dispatch_pointer(view, Up(outside_all, Primary))?;
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(!*ui.context().read(open)?);
+
+    Ok(())
+}

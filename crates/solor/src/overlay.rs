@@ -170,6 +170,7 @@ pub struct Overlay {
     pub(crate) dismiss_on_escape: bool,
     pub(crate) dismiss_on_outside_pointer: bool,
     pub(crate) consume_outside_pointer: Option<bool>,
+    pub(crate) ignore_declarer_on_outside_pointer: bool,
     pub(crate) on_dismiss: Option<DismissHandler>,
     pub(crate) on_enter: Option<EnterHandler>,
 }
@@ -190,6 +191,7 @@ impl Overlay {
             dismiss_on_escape: true,
             dismiss_on_outside_pointer: true,
             consume_outside_pointer: None,
+            ignore_declarer_on_outside_pointer: false,
             on_dismiss: None,
             on_enter: None,
         }
@@ -245,6 +247,12 @@ impl Overlay {
     /// Modal overlays always consume outside pointer events.
     pub fn consume_outside_pointer(mut self, consume: bool) -> Self {
         self.consume_outside_pointer = Some(consume);
+        self
+    }
+
+    /// Keeps the overlay open when an outside pointer press lands inside the declaring subtree.
+    pub fn ignore_declarer_on_outside_pointer(mut self, ignore: bool) -> Self {
+        self.ignore_declarer_on_outside_pointer = ignore;
         self
     }
 

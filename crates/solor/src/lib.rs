@@ -439,6 +439,7 @@ struct OverlayRegistration {
     dismiss_on_escape: bool,
     dismiss_on_outside_pointer: bool,
     consume_outside_pointer: bool,
+    ignore_declarer_on_outside_pointer: bool,
     on_dismiss: Option<overlay::DismissHandler>,
     on_enter: Option<overlay::EnterHandler>,
 }
@@ -454,6 +455,7 @@ struct MountedOverlay {
     dismiss_on_escape: bool,
     dismiss_on_outside_pointer: bool,
     consume_outside_pointer: bool,
+    ignore_declarer_on_outside_pointer: bool,
     on_dismiss: Option<overlay::DismissHandler>,
     on_enter: Option<overlay::EnterHandler>,
 }
@@ -854,6 +856,12 @@ impl Instance {
         for idx in (0..count).rev() {
             let slot_node = self.active_overlays[idx].slot_node;
             if hit_leaf.is_some_and(|leaf| self.is_descendant_or_self(leaf, slot_node)) {
+                return Ok(false);
+            }
+            let declarer = self.active_overlays[idx].declarer;
+            if self.active_overlays[idx].ignore_declarer_on_outside_pointer
+                && hit_leaf.is_some_and(|leaf| self.is_descendant_or_self(leaf, declarer))
+            {
                 return Ok(false);
             }
             if self.active_overlays[idx].dismiss_on_outside_pointer {
@@ -1456,6 +1464,8 @@ impl Instance {
                             dismiss_on_escape: overlay.dismiss_on_escape,
                             dismiss_on_outside_pointer: overlay.dismiss_on_outside_pointer,
                             consume_outside_pointer,
+                            ignore_declarer_on_outside_pointer: overlay
+                                .ignore_declarer_on_outside_pointer,
                             on_dismiss: overlay.on_dismiss,
                             on_enter: overlay.on_enter,
                         },
@@ -1698,6 +1708,7 @@ impl Instance {
         let dismiss_on_escape = reg.dismiss_on_escape;
         let dismiss_on_outside_pointer = reg.dismiss_on_outside_pointer;
         let consume_outside_pointer = reg.consume_outside_pointer;
+        let ignore_declarer_on_outside_pointer = reg.ignore_declarer_on_outside_pointer;
         let on_dismiss = reg.on_dismiss.clone();
         let on_enter = reg.on_enter.clone();
         let element = (reg.make)();
@@ -1763,6 +1774,7 @@ impl Instance {
             dismiss_on_escape,
             dismiss_on_outside_pointer,
             consume_outside_pointer,
+            ignore_declarer_on_outside_pointer,
             on_dismiss,
             on_enter,
         });

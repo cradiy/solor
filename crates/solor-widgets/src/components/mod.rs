@@ -4,10 +4,13 @@ pub mod accordion;
 pub mod badge;
 pub mod button;
 pub mod checkbox;
+pub mod combobox;
+pub mod command_palette;
 pub mod dialog;
 pub mod drawer;
 pub mod input;
 pub mod menu;
+pub(crate) mod picker;
 pub mod popover;
 pub mod progress;
 pub mod radio;
@@ -34,6 +37,12 @@ pub use badge::{
 };
 pub use button::{Button, ButtonPart};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
+pub use combobox::{
+    Combobox, ComboboxAction, ComboboxOption, ComboboxOptions, ComboboxPart, IntoComboboxOptions,
+};
+pub use command_palette::{
+    CommandItem, CommandPalette, CommandPaletteAction, CommandPalettePart, IntoCommandItems,
+};
 pub use dialog::{AlertDialog, Dialog, DialogPart};
 pub use drawer::{Drawer, DrawerPart, DrawerSide};
 pub use input::{

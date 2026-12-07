@@ -519,6 +519,16 @@ impl SelectionValue {
             SelectionSource::ValueProperty(prop) => Ok(Some(r.read_prop(prop)?)),
         }
     }
+
+    pub(crate) fn read_in(&self, cx: &Context<'_>) -> anyhow::Result<Option<SharedString>> {
+        match &self.0 {
+            SelectionSource::Fixed(value) => Ok(value.clone()),
+            SelectionSource::Signal(sig) => Ok(cx.read(*sig)?.clone()),
+            SelectionSource::Property(prop) => prop.read_in(cx),
+            SelectionSource::ValueSignal(sig) => Ok(Some(cx.read(*sig)?.clone())),
+            SelectionSource::ValueProperty(prop) => prop.read_in(cx).map(Some),
+        }
+    }
 }
 
 /// Conversions into a reactive [`SelectionValue`].
@@ -615,6 +625,10 @@ pub mod key_context {
     pub const TABS: &str = "Tabs";
     /// Context attached to [`crate::TabStrip`] containers.
     pub const TAB_STRIP: &str = "TabStrip";
+    /// Context attached to [`crate::CommandPalette`] surfaces.
+    pub const COMMAND_PALETTE: &str = "CommandPalette";
+    /// Context attached to [`crate::Combobox`] inputs and popups.
+    pub const COMBOBOX: &str = "Combobox";
 }
 
 /// Display-only keyboard shortcut hint accepting either static/reactive text or a platform-formatted [`Shortcut`].
