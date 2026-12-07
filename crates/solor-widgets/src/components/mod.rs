@@ -40,7 +40,7 @@ pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
-pub use menu::{ContextMenu, DropdownMenu, MenuItem, MenuPart, MenuTrigger};
+pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
 pub use popover::{Popover, PopoverPart, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
@@ -48,8 +48,8 @@ pub use scroll_area::{
     ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
 };
 pub use segmented::{Segment, Segmented, SegmentedPart};
-pub use select::{Select, SelectOption, SelectPart};
-pub use shared::{IntoSelectionValue, SelectionValue};
+pub use select::{Select, SelectAction, SelectOption, SelectPart};
+pub use shared::{IntoSelectionValue, SelectionValue, ShortcutHint, key_context};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use split_pane::{SplitAxis, SplitPane, SplitPanePart, SplitSizing};
 pub use switch::{Switch, SwitchContent, SwitchPart};

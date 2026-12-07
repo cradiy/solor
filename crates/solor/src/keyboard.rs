@@ -12,7 +12,7 @@ pub(crate) use focus::CallbackFocus;
 pub use focus::FocusHandle;
 mod shortcut;
 pub use binding::KeyBinding;
-pub(crate) use binding::{ActionHandler, BoundAction};
+pub(crate) use binding::{ActionHandler, BoundAction, ShortcutHandler};
 pub use keyboard_types::{KeyState, NamedKey};
 pub use shortcut::{
     Key, Modifier, Shortcut, set_uses_command_modifier, uses_command_modifier,
@@ -497,103 +497,121 @@ impl Ui {
         }
         let mut delivered = false;
         let mut request = None;
-        if let Some(node) = instance
+        if let Some(focused_id) = instance
             .focused
-            .and_then(|id| instance.bodies.get_mut(&id))
-            .filter(|node| node.can_focus())
-            && let Some(handlers) = node.handlers.as_deref()
+            .filter(|id| instance.bodies.get(id).is_some_and(|node| node.can_focus()))
         {
-            let mut context = Context {
-                focus: Some(
-                    instance
-                        .pointer
-                        .callback_focus(instance.focused, &mut request),
-                ),
-                tasks: &self.tasks,
-                state: self.state.get_mut(),
-                engine: &self.engine,
-                owned: Some(&mut node.owned),
-            };
-            match event.state {
-                KeyState::Down => {
-                    if let Some(handler) = &handlers.key_down {
-                        let mut cx = KeyDownContext {
-                            context,
-                            prevented: false,
-                            focus: &instance.focus_generation,
-                        };
-                        handler(event, &mut cx)?;
-                        if cx.prevented {
-                            instance.apply_focus_request(
-                                request,
-                                self.state.get_mut(),
-                                &self.engine,
-                                &self.tasks,
-                            );
-                            return Ok(KeyDispatch::Consumed);
+            let mut target = Some(focused_id);
+            while let Some(id) = target {
+                if instance.blocked_by_modal(id) {
+                    break;
+                }
+                let node = instance
+                    .bodies
+                    .get_mut(&id)
+                    .ok_or(TreeError::InvalidNode(id))?;
+                if node.inert || node.disabled {
+                    break;
+                }
+                if let Some(handlers) = node.handlers.as_deref() {
+                    let mut context = Context {
+                        focus: Some(
+                            instance
+                                .pointer
+                                .callback_focus(instance.focused, &mut request),
+                        ),
+                        tasks: &self.tasks,
+                        state: self.state.get_mut(),
+                        engine: &self.engine,
+                        owned: Some(&mut node.owned),
+                    };
+                    match event.state {
+                        KeyState::Down => {
+                            if let Some(handler) = &handlers.key_down {
+                                let mut cx = KeyDownContext {
+                                    context,
+                                    prevented: false,
+                                    focus: &instance.focus_generation,
+                                };
+                                handler(event, &mut cx)?;
+                                if cx.prevented {
+                                    instance.apply_focus_request(
+                                        request,
+                                        self.state.get_mut(),
+                                        &self.engine,
+                                        &self.tasks,
+                                    );
+                                    return Ok(KeyDispatch::Consumed);
+                                }
+                                delivered = true;
+                            }
                         }
-                        delivered = true;
+                        KeyState::Up => {
+                            if let Some(handler) = &handlers.key_up {
+                                handler(event, &mut context)?;
+                                delivered = true;
+                            }
+                        }
                     }
                 }
-                KeyState::Up => {
-                    if let Some(handler) = &handlers.key_up {
-                        handler(event, &mut context)?;
-                        delivered = true;
-                    }
-                }
+                target = instance.logical_key_parent(id)?;
             }
         }
-        if event.state == KeyState::Down && !self.keymap.is_empty() {
-            let exact = self
-                .keymap
-                .get(&Shortcut::from_event(event))
-                .map(Vec::as_slice);
-            let secondary = Shortcut::from_event_secondary(event)
-                .and_then(|s| self.keymap.get(&s))
-                .map(Vec::as_slice);
-            if exact.is_some() || secondary.is_some() {
-                let exact_contexts = exact
-                    .map(|actions| instance.key_contexts(actions))
-                    .transpose()?
-                    .unwrap_or_default();
-                let secondary_contexts = secondary
-                    .map(|actions| instance.key_contexts(actions))
-                    .transpose()?
-                    .unwrap_or_default();
-                if instance.route_action(
-                    &self.tasks,
-                    &self.engine,
-                    self.state.get_mut(),
-                    &mut request,
-                    |handlers| {
-                        let exact_match = exact.and_then(|actions| {
-                            ActionHandler::find(handlers, actions, &exact_contexts)
-                        });
-                        let secondary_match = secondary.and_then(|actions| {
-                            ActionHandler::find(handlers, actions, &secondary_contexts)
-                        });
-                        let best = match (exact_match, secondary_match) {
-                            (Some(a), Some(b)) => {
-                                if b.1.sequence >= a.1.sequence {
-                                    Some(b)
-                                } else {
-                                    Some(a)
-                                }
+        if event.state == KeyState::Down {
+            let (exact, secondary) = if self.keymap.is_empty() {
+                (None, None)
+            } else {
+                (
+                    self.keymap
+                        .get(&Shortcut::from_event(event))
+                        .map(Vec::as_slice),
+                    Shortcut::from_event_secondary(event)
+                        .and_then(|s| self.keymap.get(&s))
+                        .map(Vec::as_slice),
+                )
+            };
+            let exact_contexts = exact
+                .map(|actions| instance.key_contexts(actions))
+                .transpose()?
+                .unwrap_or_default();
+            let secondary_contexts = secondary
+                .map(|actions| instance.key_contexts(actions))
+                .transpose()?
+                .unwrap_or_default();
+            if instance.route_key_shortcut_or_action(
+                event,
+                &self.tasks,
+                &self.engine,
+                self.state.get_mut(),
+                &mut request,
+                |handlers| {
+                    let exact_match = exact.and_then(|actions| {
+                        ActionHandler::find(handlers, actions, &exact_contexts)
+                    });
+                    let secondary_match = secondary.and_then(|actions| {
+                        ActionHandler::find(handlers, actions, &secondary_contexts)
+                    });
+                    let best = match (exact_match, secondary_match) {
+                        (Some(a), Some(b)) => {
+                            if b.1.sequence >= a.1.sequence {
+                                Some(b)
+                            } else {
+                                Some(a)
                             }
-                            (Some(a), None) | (None, Some(a)) => Some(a),
-                            (None, None) => None,
-                        };
-                        best.map(|(handler, binding)| (handler, binding.value.as_ref()))
-                    },
-                )? {
-                    instance.apply_focus_request(
-                        request,
-                        self.state.get_mut(),
-                        &self.engine,
-                        &self.tasks,
-                    );
-                    return Ok(KeyDispatch::Consumed);
-                }
+                        }
+                        (Some(a), None) | (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    };
+                    best.map(|(handler, binding)| (handler, binding.value.as_ref()))
+                },
+            )? {
+                instance.apply_focus_request(
+                    request,
+                    self.state.get_mut(),
+                    &self.engine,
+                    &self.tasks,
+                );
+                return Ok(KeyDispatch::Consumed);
             }
         }
         if instance.apply_focus_request(request, self.state.get_mut(), &self.engine, &self.tasks) {

@@ -15,7 +15,7 @@ use solor::{
 };
 
 use super::shared::{
-    EntranceMotion, PatchValidationCache, build_resolve_context, read_dynamic_style,
+    EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context, read_dynamic_style,
     resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
     resolved_shadows, validate_component_style,
 };
@@ -404,7 +404,7 @@ fn compute_tooltip_visual(
 pub struct Tooltip {
     target: AnyElement,
     text: Property<SharedString>,
-    shortcut: Option<Property<SharedString>>,
+    shortcut: Option<ShortcutHint>,
     side: TooltipSide,
     gap: Pixels,
     max_width: Pixels,
@@ -445,8 +445,8 @@ impl Tooltip {
         }
     }
 
-    /// Appends an optional trailing shortcut hint (such as `"Ctrl+S"`).
-    pub fn shortcut(mut self, shortcut: impl Into<Property<SharedString>>) -> Self {
+    /// Appends an optional trailing shortcut hint (such as `"Ctrl+S"` or `Key::S.with(Modifier::Secondary)`).
+    pub fn shortcut(mut self, shortcut: impl Into<ShortcutHint>) -> Self {
         self.shortcut = Some(shortcut.into());
         self
     }
@@ -612,7 +612,7 @@ impl IntoElement for Tooltip {
             let max_width = self.max_width;
             let transition_duration = self.transition_duration;
             let text_prop = self.text;
-            let shortcut_prop = self.shortcut;
+            let shortcut_hint = self.shortcut;
 
             let popup_overlay = Overlay::new(Property::from_signal(overlay_open, |&open| open), {
                 let state = Rc::clone(&state);
@@ -621,7 +621,7 @@ impl IntoElement for Tooltip {
                     let state = Rc::clone(&state);
                     let style_cx = Rc::clone(&style_cx);
                     let text_prop = text_prop.clone();
-                    let shortcut_prop = shortcut_prop.clone();
+                    let shortcut_prop = shortcut_hint.as_ref().map(ShortcutHint::to_property);
 
                     component(move |cx| {
                         let visual = cx

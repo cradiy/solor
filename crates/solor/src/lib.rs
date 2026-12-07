@@ -446,6 +446,7 @@ struct OverlayRegistration {
 struct MountedOverlay {
     path: Path,
     slot_path: Path,
+    declarer: NodeId,
     slot_node: NodeId,
     content_node: NodeId,
     position: OverlayPosition,
@@ -773,6 +774,19 @@ impl Instance {
         !self.active_overlays[modal_index..]
             .iter()
             .any(|ov| self.is_descendant_or_self(node, ov.slot_node))
+    }
+
+    pub(crate) fn logical_key_parent(&self, id: NodeId) -> Result<Option<NodeId>> {
+        if let Some(ov) = self.active_overlays.iter().find(|ov| ov.slot_node == id) {
+            if ov.modal {
+                return Ok(None);
+            }
+            return Ok(self
+                .bodies
+                .contains_key(&ov.declarer)
+                .then_some(ov.declarer));
+        }
+        Ok(self.scene.parent(id)?)
     }
 
     pub(crate) fn dismiss_top_overlay_on_escape(
@@ -1741,6 +1755,7 @@ impl Instance {
         self.active_overlays.push(MountedOverlay {
             path: path.clone(),
             slot_path,
+            declarer,
             slot_node,
             content_node,
             position,

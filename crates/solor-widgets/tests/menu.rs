@@ -2,7 +2,9 @@
 use anyhow::Result;
 use solor::{
     NodeId, Styled, Ui, ViewId, component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{
+        Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, NamedKey, with_command_modifier,
+    },
     layout::Size,
     platform::SurfaceRect,
     pointer::{
@@ -15,9 +17,9 @@ use solor::{
     semantics::{Role, SemanticAction, SemanticNodeId},
 };
 use solor_widgets::{
-    BuiltinIcon, Button, ContextMenu, ControlSize, DropdownMenu, MenuItem, MenuPart,
+    BuiltinIcon, Button, ContextMenu, ControlSize, DropdownMenu, MenuAction, MenuItem, MenuPart,
     ResolveContext, ThemeRuntime, ThemeStore, Token, WidgetIcons, WidgetStyled, default_styles,
-    default_theme, provide_icons, provide_theme,
+    default_theme, key_context, provide_icons, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -638,6 +640,180 @@ fn menu_semantics_controlled_open_custom_trigger_and_custom_icons() -> Result<()
     assert_eq!(*ui.context().read(icon_renders)?, 1);
     assert!(!*ui.context().read(open)?);
     assert_eq!(*ui.context().read(open_events)?, vec![true, false]);
+
+    Ok(())
+}
+
+#[test]
+fn menu_key_bindings_context_scopes_platform_shortcuts_and_keyboard_context_trigger() -> Result<()>
+{
+    struct CustomMenuCmd;
+
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+
+    // 1. DropdownMenu::key_binding + MenuPart::Shortcut runtime platform formatting + key_context::MENU.
+    with_command_modifier(true, || -> Result<()> {
+        let mut ui = Ui::new();
+        let selected = ui.context().signal("");
+        let action_hits = ui.context().signal(0u8);
+        ui.bind_keys([KeyBinding::new(Key::B.with(Modifier::Ctrl), CustomMenuCmd)
+            .in_context(key_context::MENU)]);
+
+        let view = ui.mount(component(move |_| {
+            div()
+                .w(px(420.0))
+                .h(px(300.0))
+                .on_action(move |_: &CustomMenuCmd, cx| cx.update(action_hits, |n| *n += 1))
+                .child(
+                    DropdownMenu::new(
+                        "Actions",
+                        vec![
+                            MenuItem::action("First", move |cx| cx.set(selected, "first"))
+                                .shortcut(Key::K.with(Modifier::Secondary)),
+                            MenuItem::action("Second", move |cx| cx.set(selected, "second")),
+                        ],
+                    )
+                    .key_binding(Key::J.with(Modifier::Ctrl), MenuAction::Next)
+                    .key_binding(Key::K.with(Modifier::Ctrl), MenuAction::Previous)
+                    .key_binding(Key::Enter.with(Modifier::Ctrl), MenuAction::Confirm),
+                )
+        }))?;
+
+        accept(&mut ui, view, 420.0, 300.0)?;
+        let trigger = find_nodes_by_role(&ui, view, Role::Button)?[0];
+        ui.focus(view, trigger)?;
+        // Outside menu, Menu-scoped KeyBinding does not fire.
+        ui.dispatch_key(
+            view,
+            &KeyEvent {
+                state: KeyState::Down,
+                repeat: false,
+                key: Key::B,
+                modifiers: ctrl,
+            },
+        )?;
+        assert_eq!(*ui.context().read(action_hits)?, 0);
+
+        // Open menu: MenuItem::shortcut resolves Secondary to "Cmd+K" on Apple host policy.
+        ui.dispatch_key(view, &key_down(Key::Named(NamedKey::ArrowDown)))?;
+        accept(&mut ui, view, 420.0, 300.0)?;
+        let tree = ui.semantic_tree(view)?;
+        assert!(
+            tree.nodes
+                .values()
+                .any(|n| n.label.as_deref() == Some("Cmd+K"))
+        );
+
+        // Scoped Menu context handles KeyBinding::in_context(key_context::MENU).
+        assert!(ui.dispatch_key(
+            view,
+            &KeyEvent {
+                state: KeyState::Down,
+                repeat: false,
+                key: Key::B,
+                modifiers: ctrl,
+            }
+        )?);
+        assert_eq!(*ui.context().read(action_hits)?, 1);
+
+        // Custom DropdownMenu::key_binding navigates down twice (Ctrl+J -> First -> Second) and confirms (Ctrl+Enter).
+        ui.dispatch_key(
+            view,
+            &KeyEvent {
+                state: KeyState::Down,
+                repeat: false,
+                key: Key::J,
+                modifiers: ctrl,
+            },
+        )?;
+        ui.dispatch_key(
+            view,
+            &KeyEvent {
+                state: KeyState::Down,
+                repeat: false,
+                key: Key::J,
+                modifiers: ctrl,
+            },
+        )?;
+        ui.dispatch_key(
+            view,
+            &KeyEvent {
+                state: KeyState::Down,
+                repeat: false,
+                key: Key::Named(NamedKey::Enter),
+                modifiers: ctrl,
+            },
+        )?;
+        accept(&mut ui, view, 420.0, 300.0)?;
+        assert_eq!(*ui.context().read(selected)?, "second");
+        assert!(find_semantic_ids_by_role(&ui, view, Role::Menu)?.is_empty());
+        Ok(())
+    })?;
+
+    // 2. ContextMenu opens via Shift+F10 and NamedKey::ContextMenu, innermost-wins, disabled inner bubbles.
+    {
+        let mut ui = Ui::new();
+        let inner_disabled = ui.context().signal(false);
+        let picked = ui.context().signal("");
+
+        let view = ui.mount(component(move |_| {
+            let inner = ContextMenu::new(
+                Button::new("Inner Trigger"),
+                vec![MenuItem::action("Inner Command", move |cx| {
+                    cx.set(picked, "inner")
+                })],
+            )
+            .disabled(inner_disabled);
+
+            ContextMenu::new(
+                div().w(px(300.0)).h(px(200.0)).p(px(16.0)).child(inner),
+                vec![MenuItem::action("Outer Command", move |cx| {
+                    cx.set(picked, "outer")
+                })],
+            )
+        }))?;
+
+        accept(&mut ui, view, 400.0, 300.0)?;
+        let inner_btn = find_nodes_by_role(&ui, view, Role::Button)?[0];
+        ui.focus(view, inner_btn)?;
+
+        // Shift+F10 on focused inner button opens inner ContextMenu cleanly.
+        assert!(ui.dispatch_key(
+            view,
+            &KeyEvent {
+                state: KeyState::Down,
+                repeat: false,
+                key: Key::Named(NamedKey::F10),
+                modifiers: shift,
+            }
+        )?);
+        accept(&mut ui, view, 400.0, 300.0)?;
+        assert!(
+            ui.semantic_tree(view)?.nodes.values().any(|n| {
+                n.role == Role::MenuItem && n.label.as_deref() == Some("Inner Command")
+            })
+        );
+
+        // Escape closes, disabling inner lets ContextMenu key bubble to outer ContextMenu.
+        ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Escape)))?;
+        ui.context().set(inner_disabled, true)?;
+        accept(&mut ui, view, 400.0, 300.0)?;
+        ui.focus(view, inner_btn)?;
+        assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::ContextMenu)))?);
+        accept(&mut ui, view, 400.0, 300.0)?;
+        assert!(
+            ui.semantic_tree(view)?.nodes.values().any(|n| {
+                n.role == Role::MenuItem && n.label.as_deref() == Some("Outer Command")
+            })
+        );
+    }
 
     Ok(())
 }

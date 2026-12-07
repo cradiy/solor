@@ -221,6 +221,11 @@ impl Shortcut {
         modifiers
     }
 
+    /// Returns `true` when `event` matches this shortcut's logical key and resolved modifiers.
+    pub fn matches(&self, event: &KeyEvent) -> bool {
+        event.key.shortcut_key() == self.key && event.modifiers == self.resolved_modifiers()
+    }
+
     pub(super) fn from_event(event: &KeyEvent) -> Self {
         Self {
             key: event.key.shortcut_key(),

@@ -1,7 +1,7 @@
 //! Typed shortcuts dispatch application actions through the focused view.
 use anyhow::Result;
 use solor::{
-    Ui, component, div,
+    Overlay, OverlayPosition, ParentElement, Ui, component, div,
     keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, with_command_modifier},
 };
 
@@ -253,5 +253,179 @@ fn secondary_modifier_adapts_at_runtime_and_ignores_opposite_modifier() -> Resul
         assert_eq!(*ui.context().read(count)?, 2);
         Ok(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn shortcut_matches_handles_case_and_runtime_secondary_modifier() {
+    let shortcut = Key::S.with(Modifier::Secondary).with(Modifier::Shift);
+    let upper_ctrl = KeyEvent {
+        key: Key::Character('S'),
+        modifiers: Modifiers {
+            control: true,
+            shift: true,
+            ..Default::default()
+        },
+        state: KeyState::Down,
+        repeat: false,
+    };
+    let lower_meta = KeyEvent {
+        key: Key::Character('s'),
+        modifiers: Modifiers {
+            meta: true,
+            shift: true,
+            ..Default::default()
+        },
+        state: KeyState::Down,
+        repeat: false,
+    };
+
+    with_command_modifier(false, || {
+        assert!(shortcut.matches(&upper_ctrl));
+        assert!(!shortcut.matches(&lower_meta));
+    });
+    with_command_modifier(true, || {
+        assert!(!shortcut.matches(&upper_ctrl));
+        assert!(shortcut.matches(&lower_meta));
+    });
+}
+
+#[test]
+fn key_down_and_key_up_bubble_along_focus_path_until_prevent_default() -> Result<()> {
+    let mut ui = Ui::new();
+    let log = ui.context().signal(Vec::<&'static str>::new());
+    let stop_at_child = ui.context().signal(false);
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .on_key_down(move |_, cx| cx.update_in_place(log, |v| v.push("parent:down")))
+            .on_key_up(move |_, cx| cx.update_in_place(log, |v| v.push("parent:up")))
+            .child(
+                div()
+                    .focusable()
+                    .on_key_down(move |_, cx| {
+                        cx.update_in_place(log, |v| v.push("child:down"))?;
+                        if *cx.read(stop_at_child)? {
+                            cx.prevent_default();
+                        }
+                        Ok(())
+                    })
+                    .on_key_up(move |_, cx| cx.update_in_place(log, |v| v.push("child:up"))),
+            )
+    }))?;
+
+    ui.focus_next(view)?;
+    let key_a_down = KeyEvent {
+        key: Key::A,
+        modifiers: Modifiers::default(),
+        state: KeyState::Down,
+        repeat: false,
+    };
+    let key_a_up = KeyEvent {
+        state: KeyState::Up,
+        ..key_a_down.clone()
+    };
+
+    assert!(ui.dispatch_key(view, &key_a_down)?);
+    assert!(ui.dispatch_key(view, &key_a_up)?);
+    assert_eq!(
+        ui.context().read(log)?.as_slice(),
+        &["child:down", "parent:down", "child:up", "parent:up"]
+    );
+
+    ui.context().set(stop_at_child, true)?;
+    ui.context().update_in_place(log, Vec::clear)?;
+    assert!(ui.dispatch_key(view, &key_a_down)?);
+    assert_eq!(ui.context().read(log)?.as_slice(), &["child:down"]);
+
+    Ok(())
+}
+
+#[test]
+fn node_on_shortcut_scopes_to_focus_path_yields_to_same_node_keymap_and_isolates_modals()
+-> Result<()> {
+    struct OverrideSave;
+
+    let mut ui = Ui::new();
+    let modal_open = ui.context().signal(true);
+    let log = ui.context().signal(Vec::<&'static str>::new());
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .on_action(move |_: &OverrideSave, cx| cx.update_in_place(log, |v| v.push("bg:action")))
+            .on_shortcut(Key::K.with(Modifier::Ctrl), move |cx| {
+                cx.update_in_place(log, |v| v.push("bg:shortcut"))
+            })
+            .on_key_down(move |event, cx| {
+                if event.key == Key::Character('x') {
+                    cx.update_in_place(log, |v| v.push("bg:keydown"))?;
+                }
+                Ok(())
+            })
+            .child(div().focusable())
+            .overlay(
+                Overlay::new(modal_open, move || {
+                    div()
+                        .focusable()
+                        .auto_focus()
+                        .on_shortcut(Key::J.with(Modifier::Ctrl), move |cx| {
+                            cx.update_in_place(log, |v| v.push("modal:shortcut"))
+                        })
+                })
+                .position(OverlayPosition::Centered)
+                .modal(true),
+            )
+    }))?;
+
+    let ctrl_k = KeyEvent {
+        key: Key::K,
+        modifiers: Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        state: KeyState::Down,
+        repeat: false,
+    };
+    let ctrl_j = KeyEvent {
+        key: Key::J,
+        modifiers: Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        state: KeyState::Down,
+        repeat: false,
+    };
+    let plain_x = KeyEvent {
+        key: Key::Character('x'),
+        modifiers: Modifiers::default(),
+        state: KeyState::Down,
+        repeat: false,
+    };
+
+    ui.flush()?;
+    // While modal is open and focused, modal shortcut fires while background handlers are isolated.
+    assert!(!ui.dispatch_key(view, &ctrl_k)?);
+    assert!(!ui.dispatch_key(view, &plain_x)?);
+    assert!(ui.dispatch_key(view, &ctrl_j)?);
+    assert_eq!(ui.context().read(log)?.as_slice(), &["modal:shortcut"]);
+
+    // Close modal: background shortcuts and bubbling resume, and same-node KeyBinding overrides on_shortcut.
+    ui.context().set(modal_open, false)?;
+    ui.flush()?;
+    ui.focus_next(view)?;
+    assert!(ui.dispatch_key(view, &ctrl_k)?);
+    assert!(ui.dispatch_key(view, &plain_x)?);
+    assert_eq!(
+        ui.context().read(log)?.as_slice(),
+        &["modal:shortcut", "bg:shortcut", "bg:keydown"]
+    );
+
+    ui.bind_keys([KeyBinding::new(Key::K.with(Modifier::Ctrl), OverrideSave)]);
+    assert!(ui.dispatch_key(view, &ctrl_k)?);
+    assert_eq!(
+        ui.context().read(log)?.as_slice(),
+        &["modal:shortcut", "bg:shortcut", "bg:keydown", "bg:action"]
+    );
+
     Ok(())
 }

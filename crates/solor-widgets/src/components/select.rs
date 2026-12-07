@@ -11,7 +11,7 @@ use solor::{
     Overlay, OverlayPlacement, ParentElement, Pixels, Pressable, ReadContext, Render, Rgba,
     ScrollHandle, SemanticHandle, SharedString, Signal, Styled, Transition, TransitionProperty,
     component, div,
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, NamedKey, Shortcut},
     layout::{Origin, Size},
     percent, px, rgb,
     semantics::Role,
@@ -23,9 +23,10 @@ use super::{
     ThemedScrollbar,
     shared::{
         EntranceMotion, IntoSelectionValue, PatchValidationCache, SelectionValue,
-        build_resolve_context, build_state_selector, focus_ring, placement_entrance_transform,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        build_resolve_context, build_state_selector, focus_ring, key_context,
+        placement_entrance_transform, read_dynamic_style, resolve_material_mode,
+        resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
+        validate_component_style,
     },
 };
 use crate::{
@@ -55,6 +56,35 @@ const SELECT_PARTS: &[&str] = &[
 ];
 
 const TYPEAHEAD_TIMEOUT: Duration = Duration::from_millis(600);
+
+/// Keyboard navigation and selection actions supported by [`Select`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SelectAction {
+    /// Highlight the previous enabled option (or open highlighting the current/last option).
+    Previous,
+    /// Highlight the next enabled option (or open the popup).
+    Next,
+    /// Highlight the first enabled option when open.
+    First,
+    /// Highlight the last enabled option when open.
+    Last,
+    /// Open the popup when closed, or commit the highlighted option when open.
+    Confirm,
+    /// Close the popup without changing selection.
+    Dismiss,
+}
+
+fn default_select_bindings() -> Vec<(Shortcut, SelectAction)> {
+    vec![
+        (Key::ArrowUp.into(), SelectAction::Previous),
+        (Key::ArrowDown.into(), SelectAction::Next),
+        (Key::Home.into(), SelectAction::First),
+        (Key::End.into(), SelectAction::Last),
+        (Key::Enter.into(), SelectAction::Confirm),
+        (Key::Space.into(), SelectAction::Confirm),
+        (Key::Escape.into(), SelectAction::Dismiss),
+    ]
+}
 
 /// One selectable item inside a [`Select`] dropdown.
 #[derive(Clone, Debug)]
@@ -784,6 +814,7 @@ pub struct Select {
     icons: WidgetIcons,
     accessible_label: Option<Property<SharedString>>,
     focus_handle: Option<FocusHandle>,
+    key_bindings: Vec<(Shortcut, SelectAction)>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     material: MaterialPreference,
@@ -813,6 +844,7 @@ impl Select {
             icons: WidgetIcons::default(),
             accessible_label: None,
             focus_handle: None,
+            key_bindings: default_select_bindings(),
             scopes: Vec::new(),
             theme: None,
             material: MaterialPreference::Follow,
@@ -961,6 +993,12 @@ impl Select {
     /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
     pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
         self.dynamic_style = Some(patch);
+        self
+    }
+
+    /// Binds a custom keyboard `shortcut` to a [`SelectAction`], taking precedence over earlier bindings for the same shortcut.
+    pub fn key_binding(mut self, shortcut: impl Into<Shortcut>, action: SelectAction) -> Self {
+        self.key_bindings.push((shortcut.into(), action));
         self
     }
 
@@ -1597,6 +1635,7 @@ impl Render for Select {
             .disabled(disabled_prop.clone())
             .controls(listbox_sem)
             .track_focus(trigger_focus)
+            .key_context(key_context::SELECT)
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
             .on_blur(move |cx| cx.set(focus_visible, false))
@@ -1619,97 +1658,106 @@ impl Render for Select {
             let set_open = Rc::clone(&set_open);
             let commit = Rc::clone(&commit_index);
             let typeahead = Rc::clone(&typeahead);
+            let key_bindings: Rc<[(Shortcut, SelectAction)]> = Rc::from(self.key_bindings);
             move |event, cx| {
                 if disabled_prop.read_in(cx)? {
                     return Ok(());
                 }
                 let is_open = *cx.read(effective_open)?;
-                match &event.key {
-                    Key::Named(NamedKey::Escape) if is_open => {
-                        set_open(false, cx)?;
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::Tab) if is_open => {
+                if event.key == Key::Named(NamedKey::Tab) {
+                    if is_open {
                         set_open(false, cx)?;
                     }
-                    Key::Named(NamedKey::Enter) | Key::Character(' ') => {
-                        if !is_open {
-                            set_open(true, cx)?;
-                        } else if let Some(idx) = *cx.read(highlighted)? {
-                            commit(idx, cx)?;
-                        } else {
+                    return Ok(());
+                }
+                if let Some((_, action)) = key_bindings.iter().rev().find(|(s, _)| s.matches(event))
+                {
+                    match action {
+                        SelectAction::Dismiss if is_open => {
                             set_open(false, cx)?;
+                            cx.prevent_default();
                         }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::ArrowDown) => {
-                        if !is_open {
-                            set_open(true, cx)?;
-                        } else {
-                            let cur = *cx.read(highlighted)?;
-                            if let Some(next) = step_enabled(&options, cur, 1) {
-                                cx.set(highlighted, Some(next))?;
-                                reveal_index(next, cx)?;
+                        SelectAction::Confirm => {
+                            if !is_open {
+                                set_open(true, cx)?;
+                            } else if let Some(idx) = *cx.read(highlighted)? {
+                                commit(idx, cx)?;
+                            } else {
+                                set_open(false, cx)?;
                             }
+                            cx.prevent_default();
                         }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::ArrowUp) => {
-                        if !is_open {
-                            let initial_hl = cx
-                                .read(selected_option)?
-                                .and_then(|idx| (!options[idx].disabled).then_some(idx))
-                                .or_else(|| {
-                                    (!options.is_empty())
-                                        .then(|| find_enabled(&options, options.len() - 1, false))
-                                        .flatten()
-                                });
-                            set_open(true, cx)?;
-                            if let Some(idx) = initial_hl {
-                                cx.set(highlighted, Some(idx))?;
-                                reveal_index(idx, cx)?;
+                        SelectAction::Next => {
+                            if !is_open {
+                                set_open(true, cx)?;
+                            } else {
+                                let cur = *cx.read(highlighted)?;
+                                if let Some(next) = step_enabled(&options, cur, 1) {
+                                    cx.set(highlighted, Some(next))?;
+                                    reveal_index(next, cx)?;
+                                }
                             }
-                        } else {
-                            let cur = *cx.read(highlighted)?;
-                            if let Some(next) = step_enabled(&options, cur, -1) {
-                                cx.set(highlighted, Some(next))?;
-                                reveal_index(next, cx)?;
+                            cx.prevent_default();
+                        }
+                        SelectAction::Previous => {
+                            if !is_open {
+                                let initial_hl = cx
+                                    .read(selected_option)?
+                                    .and_then(|idx| (!options[idx].disabled).then_some(idx))
+                                    .or_else(|| {
+                                        (!options.is_empty())
+                                            .then(|| {
+                                                find_enabled(&options, options.len() - 1, false)
+                                            })
+                                            .flatten()
+                                    });
+                                set_open(true, cx)?;
+                                if let Some(idx) = initial_hl {
+                                    cx.set(highlighted, Some(idx))?;
+                                    reveal_index(idx, cx)?;
+                                }
+                            } else {
+                                let cur = *cx.read(highlighted)?;
+                                if let Some(next) = step_enabled(&options, cur, -1) {
+                                    cx.set(highlighted, Some(next))?;
+                                    reveal_index(next, cx)?;
+                                }
                             }
+                            cx.prevent_default();
                         }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::Home) if is_open => {
-                        if let Some(first) = find_enabled(&options, 0, true) {
-                            cx.set(highlighted, Some(first))?;
-                            reveal_index(first, cx)?;
+                        SelectAction::First if is_open => {
+                            if let Some(first) = find_enabled(&options, 0, true) {
+                                cx.set(highlighted, Some(first))?;
+                                reveal_index(first, cx)?;
+                            }
+                            cx.prevent_default();
                         }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::End) if is_open => {
-                        if !options.is_empty()
-                            && let Some(last) = find_enabled(&options, options.len() - 1, false)
-                        {
-                            cx.set(highlighted, Some(last))?;
-                            reveal_index(last, cx)?;
+                        SelectAction::Last if is_open => {
+                            if !options.is_empty()
+                                && let Some(last) = find_enabled(&options, options.len() - 1, false)
+                            {
+                                cx.set(highlighted, Some(last))?;
+                                reveal_index(last, cx)?;
+                            }
+                            cx.prevent_default();
                         }
-                        cx.prevent_default();
+                        SelectAction::Dismiss | SelectAction::First | SelectAction::Last => {}
                     }
-                    &Key::Character(ch)
-                        if is_open
-                            && !event.modifiers.control
-                            && !event.modifiers.alt
-                            && !event.modifiers.meta
-                            && !ch.is_control() =>
-                    {
-                        let cur = *cx.read(highlighted)?;
-                        if let Some(next) = typeahead.borrow_mut().push_and_find(ch, &options, cur)
-                        {
-                            cx.set(highlighted, Some(next))?;
-                            reveal_index(next, cx)?;
-                        }
-                        cx.prevent_default();
+                    return Ok(());
+                }
+                if let Key::Character(ch) = event.key
+                    && is_open
+                    && !event.modifiers.control
+                    && !event.modifiers.alt
+                    && !event.modifiers.meta
+                    && !ch.is_control()
+                {
+                    let cur = *cx.read(highlighted)?;
+                    if let Some(next) = typeahead.borrow_mut().push_and_find(ch, &options, cur) {
+                        cx.set(highlighted, Some(next))?;
+                        reveal_index(next, cx)?;
                     }
-                    _ => {}
+                    cx.prevent_default();
                 }
                 Ok(())
             }

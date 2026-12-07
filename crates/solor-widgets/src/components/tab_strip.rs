@@ -30,7 +30,7 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, SelectionValue, build_resolve_context, build_state_selector,
+    PatchValidationCache, SelectionValue, build_resolve_context, build_state_selector, key_context,
     read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color, resolved_px,
     resolved_shadows, validate_component_style,
 };
@@ -2804,6 +2804,7 @@ impl Render for TabStrip {
             .flex()
             .flex_row()
             .items_center()
+            .key_context(key_context::TAB_STRIP)
             .role(Role::TabList)
             .orientation(Orientation::Horizontal);
 

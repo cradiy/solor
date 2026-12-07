@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use solor::{
     Draw, NodeId, SharedString, Signal, Styled, Ui, ViewId, component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyEvent, KeyState, Modifier, Modifiers, NamedKey, with_command_modifier},
     layout::{Origin, Size},
     platform::SurfaceRect,
     pointer::{
@@ -488,6 +488,90 @@ fn tooltip_fade_in_starts_immediately_and_settles() -> Result<()> {
         !alphas2.iter().any(|&a| a < 255),
         "settled tooltip should have full opacity (no <255 group), got {alphas2:?}"
     );
+
+    Ok(())
+}
+
+#[test]
+fn tooltip_platform_shortcut_hint_and_escape_bubbles_to_cancel_pending_hover() -> Result<()> {
+    // 1. Typed Shortcut formats dynamically via host modifier policy ("Cmd+S" vs "Ctrl+S").
+    for (cmd_mode, expected) in [(false, "Ctrl+S"), (true, "Cmd+S")] {
+        with_command_modifier(cmd_mode, || -> Result<()> {
+            let mut ui = Ui::new();
+            let handle_slot = Rc::new(Cell::new(None));
+            let handle_out = Rc::clone(&handle_slot);
+            let view = ui.mount(component(move |cx| {
+                let handle = TooltipHandle::new(cx);
+                handle_out.set(Some(handle.clone()));
+                div()
+                    .w(px(640.0))
+                    .h(px(400.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Tooltip::new("Save", Button::new("Save Button"))
+                            .shortcut(Key::S.with(Modifier::Secondary))
+                            .show_delay(Duration::ZERO)
+                            .transition_duration(Duration::ZERO)
+                            .handle(handle),
+                    )
+            }))?;
+
+            accept(&mut ui, view, 640.0, 400.0)?;
+            let btn = find_nodes_by_role(&ui, view, Role::Button)?[0];
+            let (bx, by) = rect_center(view_rect(&ui, view, btn)?);
+            ui.dispatch_pointer(view, Move(mouse_sample(1, bx, by)))?;
+            accept(&mut ui, view, 640.0, 400.0)?;
+
+            let tip = find_nodes_by_role(&ui, view, Role::Tooltip)?[0];
+            let labels = collect_subtree_labels(&ui, view, tip)?;
+            assert!(
+                labels.iter().any(|l| l == expected),
+                "expected {expected:?} in {labels:?}"
+            );
+            Ok(())
+        })?;
+    }
+
+    // 2. Pressing Escape on focused wrapped button bubbles up to Tooltip and cancels pending show_delay.
+    let mut ui = Ui::new();
+    let handle_slot = Rc::new(Cell::new(None));
+    let handle_out = Rc::clone(&handle_slot);
+    let view = ui.mount(component(move |cx| {
+        let handle = TooltipHandle::new(cx);
+        handle_out.set(Some(handle.clone()));
+        div()
+            .w(px(640.0))
+            .h(px(400.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Tooltip::new("Delayed hint", Button::new("Hover Target"))
+                    .show_delay(Duration::from_millis(45))
+                    .transition_duration(Duration::ZERO)
+                    .handle(handle),
+            )
+    }))?;
+
+    accept(&mut ui, view, 640.0, 400.0)?;
+    let handle = handle_slot.take().unwrap();
+    let btn = find_nodes_by_role(&ui, view, Role::Button)?[0];
+    let (bx, by) = rect_center(view_rect(&ui, view, btn)?);
+    ui.dispatch_pointer(view, Move(mouse_sample(1, bx, by)))?;
+    accept(&mut ui, view, 640.0, 400.0)?;
+    assert!(!*ui.context().read(handle.visible_signal())?);
+
+    ui.focus(view, btn)?;
+    assert!(ui.dispatch_key(view, &key_down(Key::Named(NamedKey::Escape)))?);
+    std::thread::sleep(Duration::from_millis(65));
+    accept(&mut ui, view, 640.0, 400.0)?;
+    assert!(
+        !*ui.context().read(handle.visible_signal())?,
+        "Escape bubbling from focused child should cancel pending tooltip show_delay"
+    );
+    assert!(find_nodes_by_role(&ui, view, Role::Tooltip)?.is_empty());
 
     Ok(())
 }

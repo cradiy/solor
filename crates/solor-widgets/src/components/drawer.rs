@@ -23,7 +23,7 @@ use super::{
     ThemedScrollbar,
     dialog::DialogDefaultActionRegistry,
     shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
+        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring, key_context,
         read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
         resolved_px, resolved_shadows, validate_component_style,
     },
@@ -1228,6 +1228,7 @@ impl Render for Drawer {
                         .flex()
                         .flex_col()
                         .items_stretch()
+                        .key_context(key_context::DRAWER)
                         .role(role)
                         .label(surface_label)
                         .on_focus_visible(move |visible, cx| cx.set(surface_focus_visible, visible))

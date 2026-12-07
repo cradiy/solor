@@ -21,6 +21,7 @@ use solor::{
     text::{CaretMove, TextInputAction, TextInputPurpose, TextInputState, TextSelection},
 };
 
+use super::super::shared::key_context;
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     style::{
@@ -1861,6 +1862,7 @@ impl Render for TextInput {
         }
 
         let mut editable = editable_bound
+            .key_context(key_context::TEXT_INPUT)
             .text_input_ime(ime_enabled)
             .on_focus(move |cx| cx.set(focused, true))
             .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
@@ -2260,6 +2262,7 @@ impl Render for TextArea {
             editable = editable.auto_focus();
         }
         let mut editable = editable
+            .key_context(key_context::TEXT_AREA)
             .multiline_text_input(state_sig)
             .text_input_ime(Property::from_signal(edit_blocked, |blocked| !*blocked))
             .on_focus(move |cx| cx.set(focused, true))

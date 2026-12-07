@@ -6,7 +6,9 @@ use std::{
 };
 
 use solor::{
-    Context, OverlayPlacement, Pixels, ReadContext, Rgba, SharedString, Signal, px,
+    Context, OverlayPlacement, Pixels, ReadContext, Rgba, SharedString, Signal,
+    keyboard::{Key, Shortcut},
+    px,
     style::{BorderStyle, BoxShadow, Property, Transform},
 };
 
@@ -590,6 +592,89 @@ impl IntoSelectionValue for Signal<SharedString> {
 impl IntoSelectionValue for Property<SharedString> {
     fn into_selection_value(self) -> SelectionValue {
         SelectionValue(SelectionSource::ValueProperty(self))
+    }
+}
+
+/// Standard keyboard shortcut context names attached to interactive widgets.
+pub mod key_context {
+    /// Context attached to modal [`crate::Dialog`] and [`crate::AlertDialog`] surfaces.
+    pub const DIALOG: &str = "Dialog";
+    /// Context attached to [`crate::Drawer`] surfaces.
+    pub const DRAWER: &str = "Drawer";
+    /// Context attached to [`crate::Popover`] panels.
+    pub const POPOVER: &str = "Popover";
+    /// Context attached to [`crate::DropdownMenu`] and [`crate::ContextMenu`] panels.
+    pub const MENU: &str = "Menu";
+    /// Context attached to [`crate::Select`] triggers and popups.
+    pub const SELECT: &str = "Select";
+    /// Context attached to single-line [`crate::TextInput`] editors.
+    pub const TEXT_INPUT: &str = "TextInput";
+    /// Context attached to multi-line [`crate::TextArea`] editors.
+    pub const TEXT_AREA: &str = "TextArea";
+    /// Context attached to [`crate::Tabs`] containers.
+    pub const TABS: &str = "Tabs";
+    /// Context attached to [`crate::TabStrip`] containers.
+    pub const TAB_STRIP: &str = "TabStrip";
+}
+
+/// Display-only keyboard shortcut hint accepting either static/reactive text or a platform-formatted [`Shortcut`].
+#[derive(Clone, Debug)]
+pub enum ShortcutHint {
+    /// Explicit static or reactive hint text.
+    Text(Property<SharedString>),
+    /// Typed shortcut formatted dynamically using the active host modifier policy (`Cmd+` vs `Ctrl+`).
+    Key(Shortcut),
+}
+
+impl ShortcutHint {
+    /// Converts this hint into a display property, formatting [`Self::Key`] against the active modifier policy.
+    pub(crate) fn to_property(&self) -> Property<SharedString> {
+        match self {
+            Self::Text(prop) => prop.clone(),
+            Self::Key(shortcut) => SharedString::from(shortcut.to_string()).into(),
+        }
+    }
+}
+
+impl From<Shortcut> for ShortcutHint {
+    fn from(shortcut: Shortcut) -> Self {
+        Self::Key(shortcut)
+    }
+}
+
+impl From<Key> for ShortcutHint {
+    fn from(key: Key) -> Self {
+        Self::Key(Shortcut::from(key))
+    }
+}
+
+impl From<&'static str> for ShortcutHint {
+    fn from(text: &'static str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<String> for ShortcutHint {
+    fn from(text: String) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<SharedString> for ShortcutHint {
+    fn from(text: SharedString) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<Signal<SharedString>> for ShortcutHint {
+    fn from(signal: Signal<SharedString>) -> Self {
+        Self::Text(signal.into())
+    }
+}
+
+impl From<Property<SharedString>> for ShortcutHint {
+    fn from(prop: Property<SharedString>) -> Self {
+        Self::Text(prop)
     }
 }
 

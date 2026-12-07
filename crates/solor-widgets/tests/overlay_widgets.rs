@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::Result;
 use solor::{
     Draw, NodeId, OverlayPlacement, Styled, Transform2D, Ui, ViewId, component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
+    keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, NamedKey},
     layout::Size,
     platform::SurfaceRect,
     pointer::{
@@ -21,7 +21,7 @@ use solor::{
 use solor_widgets::{
     AlertDialog, BuiltinIcon, Button, ControlSize, Dialog, DialogPart, Popover, PopoverPart,
     ResolveContext, TextArea, TextInput, ThemeRuntime, ThemeStore, Token, WidgetIcons,
-    WidgetStyled, default_styles, default_theme, provide_icons, provide_theme,
+    WidgetStyled, default_styles, default_theme, key_context, provide_icons, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -1272,6 +1272,105 @@ fn dialog_and_popover_entrance_animations_advance_immediately_and_settle() -> Re
         let frame = ui.record_frame(view)?;
         assert!(!frame.requests_animation_frame());
     }
+
+    Ok(())
+}
+
+#[test]
+fn dialog_key_context_routes_scoped_bindings_and_isolates_background_shortcuts() -> Result<()> {
+    struct DialogConfirm;
+    struct BackgroundCmd;
+
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let log = ui.context().signal(Vec::<&'static str>::new());
+    ui.bind_keys([
+        KeyBinding::new(Key::Enter.with(Modifier::Ctrl), DialogConfirm)
+            .in_context(key_context::DIALOG),
+        KeyBinding::new(Key::K.with(Modifier::Ctrl), BackgroundCmd),
+    ]);
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(640.0))
+            .h(px(480.0))
+            .on_action(move |_: &DialogConfirm, cx| {
+                cx.update_in_place(log, |v| v.push("wrong-root-dialog-handler"))
+            })
+            .on_action(move |_: &BackgroundCmd, cx| {
+                cx.update_in_place(log, |v| v.push("bg:action"))
+            })
+            .on_shortcut(Key::J.with(Modifier::Ctrl), move |cx| {
+                cx.update_in_place(log, |v| v.push("bg:shortcut"))
+            })
+            .child(div().focusable())
+            .child(
+                Dialog::new(open)
+                    .title("Confirm Action")
+                    .transition_duration(Duration::ZERO)
+                    .body(move || {
+                        div()
+                            .on_action(move |_: &DialogConfirm, cx| {
+                                cx.update_in_place(log, |v| v.push("dialog:confirm"))
+                            })
+                            .child(Button::new("Focused Inside Dialog"))
+                    }),
+            )
+    }))?;
+
+    accept(&mut ui, view, 640.0, 480.0)?;
+    let ctrl_enter = KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key: Key::Named(NamedKey::Enter),
+        modifiers: ctrl,
+    };
+    let ctrl_k = KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key: Key::K,
+        modifiers: ctrl,
+    };
+    let ctrl_j = KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key: Key::J,
+        modifiers: ctrl,
+    };
+
+    // Modal Dialog isolates background bindings/shortcuts and matches key_context::DIALOG.
+    let dialog_btn = {
+        let tree = ui.semantic_tree(view)?;
+        find_nodes_by_role(&ui, view, Role::Button)?
+            .into_iter()
+            .find(|&id| {
+                tree.get(id).and_then(|s| s.label.as_deref()) == Some("Focused Inside Dialog")
+            })
+            .expect("focused dialog body button")
+    };
+    ui.focus(view, dialog_btn)?;
+    let _ = ui.dispatch_key(view, &ctrl_k)?;
+    let _ = ui.dispatch_key(view, &ctrl_j)?;
+    assert_eq!(ui.context().read(log)?.as_slice(), &[] as &[&str]);
+    assert!(ui.dispatch_key(view, &ctrl_enter)?);
+    assert_eq!(ui.context().read(log)?.as_slice(), &["dialog:confirm"]);
+
+    // Closing dialog returns focus to background, where background bindings apply and Dialog-scoped binding does not.
+    ui.context().set(open, false)?;
+    accept(&mut ui, view, 640.0, 480.0)?;
+    ui.focus_next(view)?;
+    assert!(!ui.dispatch_key(view, &ctrl_enter)?);
+    assert!(ui.dispatch_key(view, &ctrl_k)?);
+    assert!(ui.dispatch_key(view, &ctrl_j)?);
+    assert_eq!(
+        ui.context().read(log)?.as_slice(),
+        &["dialog:confirm", "bg:action", "bg:shortcut"]
+    );
 
     Ok(())
 }

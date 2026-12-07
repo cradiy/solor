@@ -1,4 +1,4 @@
-use super::Shortcut;
+use super::{KeyEvent, Shortcut};
 use crate::{
     Context, Element, Instance, Node, SharedString, Tasks, TextSystem, Ui, ViewId, state::Runtime,
     tree::TreeError,
@@ -46,13 +46,19 @@ impl Instance {
     ) -> Result<Option<T>> {
         let mut target = self.focused;
         while let Some(id) = target {
+            if self.blocked_by_modal(id) {
+                break;
+            }
             let node = self.bodies.get(&id).ok_or(TreeError::InvalidNode(id))?;
+            if node.inert || node.disabled {
+                break;
+            }
             if let Some(handlers) = node.handlers.as_deref()
                 && let Some(found) = find(&handlers.actions)
             {
                 return Ok(Some(found));
             }
-            target = self.scene.parent(id)?;
+            target = self.logical_key_parent(id)?;
         }
         Ok(None)
     }
@@ -67,7 +73,13 @@ impl Instance {
     ) -> Result<bool> {
         let mut target = self.focused;
         while let Some(id) = target {
+            if self.blocked_by_modal(id) {
+                break;
+            }
             let node = self.bodies.get_mut(&id).ok_or(TreeError::InvalidNode(id))?;
+            if node.inert || node.disabled {
+                break;
+            }
             if let Some(handlers) = node.handlers.as_deref()
                 && let Some((handler, action)) = resolve(&handlers.actions)
             {
@@ -83,7 +95,60 @@ impl Instance {
                 )?;
                 return Ok(true);
             }
-            target = self.scene.parent(id)?;
+            target = self.logical_key_parent(id)?;
+        }
+        Ok(false)
+    }
+
+    pub(super) fn route_key_shortcut_or_action<'a>(
+        &mut self,
+        event: &KeyEvent,
+        tasks: &Tasks,
+        engine: &TextSystem,
+        state: &mut Runtime<()>,
+        request: &mut Option<crate::FocusHandle>,
+        resolve_keymap: impl for<'h> Fn(&'h [ActionHandler]) -> Option<(&'h Callback, &'a dyn Any)>,
+    ) -> Result<bool> {
+        let mut target = self.focused;
+        while let Some(id) = target {
+            if self.blocked_by_modal(id) {
+                break;
+            }
+            let node = self.bodies.get_mut(&id).ok_or(TreeError::InvalidNode(id))?;
+            if node.inert || node.disabled {
+                break;
+            }
+            if let Some(handlers) = node.handlers.as_deref() {
+                if let Some((handler, action)) = resolve_keymap(&handlers.actions) {
+                    handler(
+                        action,
+                        &mut Context {
+                            focus: Some(self.pointer.callback_focus(self.focused, request)),
+                            tasks,
+                            engine,
+                            state,
+                            owned: Some(&mut node.owned),
+                        },
+                    )?;
+                    return Ok(true);
+                }
+                if let Some(shortcut) = handlers
+                    .shortcuts
+                    .iter()
+                    .rev()
+                    .find(|h| h.shortcut.matches(event))
+                {
+                    (shortcut.callback)(&mut Context {
+                        focus: Some(self.pointer.callback_focus(self.focused, request)),
+                        tasks,
+                        engine,
+                        state,
+                        owned: Some(&mut node.owned),
+                    })?;
+                    return Ok(true);
+                }
+            }
+            target = self.logical_key_parent(id)?;
         }
         Ok(false)
     }
@@ -96,14 +161,17 @@ impl Instance {
         if bindings.iter().any(|binding| binding.context.is_some()) {
             let mut target = self.focused;
             while let Some(id) = target {
-                if let Some(name) = self.bodies[&id]
-                    .handlers
-                    .as_ref()
-                    .and_then(|h| h.key_context.as_ref())
-                {
+                if self.blocked_by_modal(id) {
+                    break;
+                }
+                let node = &self.bodies[&id];
+                if node.inert || node.disabled {
+                    break;
+                }
+                if let Some(name) = node.handlers.as_ref().and_then(|h| h.key_context.as_ref()) {
                     contexts.push(name.clone());
                 }
-                target = self.scene.parent(id)?;
+                target = self.logical_key_parent(id)?;
             }
         }
         Ok(contexts)
@@ -196,10 +264,16 @@ impl Ui {
 }
 
 type Callback = Box<dyn Fn(&dyn Any, &mut Context<'_>) -> Result<()>>;
+type ShortcutCallback = Box<dyn Fn(&mut Context<'_>) -> Result<()>>;
 
 pub(crate) struct ActionHandler {
     action: TypeId,
     callback: Callback,
+}
+
+pub(crate) struct ShortcutHandler {
+    pub(super) shortcut: Shortcut,
+    pub(super) callback: ShortcutCallback,
 }
 
 impl ActionHandler {
@@ -258,6 +332,26 @@ impl<E: Element> Node<E> {
             callback: Box::new(move |value, cx| {
                 handler(value.downcast_ref().expect("matched action type"), cx)
             }),
+        });
+        self
+    }
+
+    /// Handles a keyboard shortcut while focus is on this element or a descendant.
+    ///
+    /// Runs after `on_key_down` listeners unless default handling was prevented.
+    /// When the same node also handles a bound action from `Ui::bind_keys` for this key,
+    /// the keymap binding takes precedence so application-remapped shortcuts win.
+    pub fn on_shortcut(
+        mut self,
+        shortcut: impl Into<Shortcut>,
+        handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        let shortcut = shortcut.into();
+        let shortcuts = &mut self.handlers.get_or_insert_with(Default::default).shortcuts;
+        shortcuts.retain(|existing| existing.shortcut != shortcut);
+        shortcuts.push(ShortcutHandler {
+            shortcut,
+            callback: Box::new(handler),
         });
         self
     }

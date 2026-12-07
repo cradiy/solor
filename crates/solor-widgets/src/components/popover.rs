@@ -18,8 +18,8 @@ use super::{
     Button, ThemedScrollbar,
     shared::{
         EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
-        focus_ring, placement_entrance_transform, read_dynamic_style, resolve_material_mode,
-        resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
+        focus_ring, key_context, placement_entrance_transform, read_dynamic_style,
+        resolve_material_mode, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
         validate_component_style,
     },
 };
@@ -806,6 +806,7 @@ impl Render for Popover {
                         .items_stretch()
                         .focusable()
                         .auto_focus()
+                        .key_context(key_context::POPOVER)
                         .role(Role::Dialog)
                         .label(panel_label)
                         .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))

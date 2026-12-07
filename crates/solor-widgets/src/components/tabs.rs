@@ -16,7 +16,7 @@ use solor::{
 
 use super::shared::{
     IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-    build_state_selector, focus_ring, read_dynamic_style, resolve_material_mode,
+    build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_material_mode,
     resolve_with_layers, resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
@@ -902,6 +902,7 @@ impl Render for Tabs {
             .flex()
             .flex_col()
             .items_stretch()
+            .key_context(key_context::TABS)
             .gap(Property::from_signal(chrome, |c| c.root_gap))
             .child(list);
 

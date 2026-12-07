@@ -1,15 +1,23 @@
 //! Interactive Select Dropdown Studio showcasing variants, sizes, icons, and scrolling lists.
 use anyhow::Result;
 use solor::{
-    Rgba, SharedString, Styled, component, div, px,
+    Rgba, SharedString, Styled, component, div,
+    keyboard::{Key, Modifier},
+    px,
     style::{Background, Property},
     text,
 };
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, ResolveContext, ScrollArea, Select, SelectOption,
-    ThemeRuntime, ThemeStore, Token, WidgetStyled, default_theme, provide_theme,
+    BuiltinIcon, Button, ControlSize, ResolveContext, ScrollArea, Select, SelectAction,
+    SelectOption, ThemeRuntime, ThemeStore, Token, WidgetStyled, default_theme, provide_theme,
 };
+
+fn with_ctrl_jk_nav(select: Select) -> Select {
+    select
+        .key_binding(Key::J.with(Modifier::Ctrl), SelectAction::Next)
+        .key_binding(Key::K.with(Modifier::Ctrl), SelectAction::Previous)
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct StudioState {
@@ -165,7 +173,7 @@ fn main() -> Result<()> {
                                         .font_weight(600),
                                 )
                                 .child(
-                                    text("Anchored ListBox overlay with icons, descriptions, keyboard navigation, and scrollable lists")
+                                    text("Anchored ListBox overlay with icons, descriptions, keyboard navigation (Arrow keys or Ctrl+J / Ctrl+K), and scrollable lists")
                                         .text_size(px(13.0))
                                         .text_color(Property::from_signal(muted_col, |&c| c)),
                                 ),
@@ -196,35 +204,43 @@ fn main() -> Result<()> {
                             .items_center()
                             .gap(px(12.0))
                             .child(
-                                Select::new(density, size_options.clone())
-                                    .size(ControlSize::Sm)
-                                    .disabled(disabled_prop.clone())
-                                    .on_change(move |val, cx| cx.set(density, Some(val))),
+                                with_ctrl_jk_nav(
+                                    Select::new(density, size_options.clone())
+                                        .size(ControlSize::Sm)
+                                        .disabled(disabled_prop.clone())
+                                        .on_change(move |val, cx| cx.set(density, Some(val))),
+                                ),
                             )
                             .child(
-                                Select::new(density, size_options.clone())
-                                    .variant("filled")
-                                    .disabled(disabled_prop.clone())
-                                    .on_change(move |val, cx| cx.set(density, Some(val))),
+                                with_ctrl_jk_nav(
+                                    Select::new(density, size_options.clone())
+                                        .variant("filled")
+                                        .disabled(disabled_prop.clone())
+                                        .on_change(move |val, cx| cx.set(density, Some(val))),
+                                ),
                             )
                             .child(
-                                Select::new(format, vec![
-                                    SelectOption::new("json", "JSON"),
-                                    SelectOption::new("yaml", "YAML"),
-                                    SelectOption::new("toml", "TOML"),
-                                ])
-                                .size(ControlSize::Lg)
-                                .variant("subtle")
-                                .placeholder("Choose format...")
-                                .disabled(disabled_prop.clone())
-                                .on_change(move |val, cx| cx.set(format, Some(val))),
-                            )
-                            .child(
-                                Select::new(format, size_options)
-                                    .invalid(true)
-                                    .placeholder("Required field")
+                                with_ctrl_jk_nav(
+                                    Select::new(format, vec![
+                                        SelectOption::new("json", "JSON"),
+                                        SelectOption::new("yaml", "YAML"),
+                                        SelectOption::new("toml", "TOML"),
+                                    ])
+                                    .size(ControlSize::Lg)
+                                    .variant("subtle")
+                                    .placeholder("Choose format...")
                                     .disabled(disabled_prop.clone())
                                     .on_change(move |val, cx| cx.set(format, Some(val))),
+                                ),
+                            )
+                            .child(
+                                with_ctrl_jk_nav(
+                                    Select::new(format, size_options)
+                                        .invalid(true)
+                                        .placeholder("Required field")
+                                        .disabled(disabled_prop.clone())
+                                        .on_change(move |val, cx| cx.set(format, Some(val))),
+                                ),
                             ),
                     ),
                 )
@@ -244,17 +260,21 @@ fn main() -> Result<()> {
                             .items_center()
                             .gap(px(16.0))
                             .child(
-                                Select::new(region, region_options)
-                                    .w(px(280.0))
-                                    .disabled(disabled_prop.clone())
-                                    .on_change(move |val, cx| cx.set(region, Some(val))),
+                                with_ctrl_jk_nav(
+                                    Select::new(region, region_options)
+                                        .w(px(280.0))
+                                        .disabled(disabled_prop.clone())
+                                        .on_change(move |val, cx| cx.set(region, Some(val))),
+                                ),
                             )
                             .child(
-                                Select::new(timezone, long_options)
-                                    .open(controlled_open)
-                                    .max_popup_height(px(220.0))
-                                    .disabled(disabled_prop)
-                                    .on_change(move |val, cx| cx.set(timezone, Some(val))),
+                                with_ctrl_jk_nav(
+                                    Select::new(timezone, long_options)
+                                        .open(controlled_open)
+                                        .max_popup_height(px(220.0))
+                                        .disabled(disabled_prop)
+                                        .on_change(move |val, cx| cx.set(timezone, Some(val))),
+                                ),
                             )
                             .child(
                                 Button::new("Toggle Timezone Menu")

@@ -16,8 +16,8 @@ use super::{
     Button, ThemedScrollbar,
     shared::{
         EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
-        focus_ring, read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_px, resolved_shadows, validate_component_style,
+        focus_ring, key_context, read_dynamic_style, resolve_material_mode, resolve_with_layers,
+        resolved_color, resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
@@ -887,6 +887,7 @@ impl Render for Dialog {
                         .flex()
                         .flex_col()
                         .items_stretch()
+                        .key_context(key_context::DIALOG)
                         .role(role)
                         .label(surface_label)
                         .on_focus_visible(move |visible, cx| cx.set(surface_focus_visible, visible))

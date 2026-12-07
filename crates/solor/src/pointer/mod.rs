@@ -297,6 +297,7 @@ pub(crate) struct Handlers {
     pub(crate) cancel: Option<CancelHandler>,
     pub(crate) key_context: Option<crate::SharedString>,
     pub(crate) actions: Vec<crate::keyboard::ActionHandler>,
+    pub(crate) shortcuts: Vec<crate::keyboard::ShortcutHandler>,
     pub(crate) key_down: Option<crate::keyboard::KeyDownHandler>,
     pub(crate) key_up: Option<crate::keyboard::KeyHandler>,
     pub(crate) click: Option<crate::element::EventHandler>,
@@ -377,9 +378,15 @@ impl<E: crate::Element> crate::Node<E> {
     }
 
     event_handlers! {
-        /// Handles a key press while this element holds focus.
+        /// Handles a key press while focus is on this element or a descendant.
+        ///
+        /// Events bubble from the focused element outward along ancestors within any active
+        /// modal boundary until `cx.prevent_default()` is called.
         on_key_down => key_down (&crate::keyboard::KeyEvent, &mut crate::keyboard::KeyDownContext<'_>);
-        /// Handles a key release while this element holds focus.
+        /// Handles a key release while focus is on this element or a descendant.
+        ///
+        /// Events bubble from the focused element outward along ancestors within any active
+        /// modal boundary.
         on_key_up => key_up (&crate::keyboard::KeyEvent, &mut Context<'_>);
         /// Notifies when the first mouse enters this subtree or the last mouse leaves it.
         on_hover => hover (bool, &mut Context<'_>);

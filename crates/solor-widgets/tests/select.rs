@@ -2,7 +2,7 @@
 use anyhow::Result;
 use solor::{
     NodeId, SharedString, Styled, Ui, ViewId, component, div,
-    keyboard::{Key, KeyEvent, KeyState, Modifiers},
+    keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers},
     layout::Size,
     platform::SurfaceRect,
     pointer::{
@@ -15,9 +15,9 @@ use solor::{
     semantics::{Role, SemanticAction, SemanticNodeId},
 };
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, ResolveContext, Select, SelectOption, SelectPart,
-    ThemeRuntime, ThemeStore, Token, WidgetIcons, WidgetStyled, default_styles, default_theme,
-    provide_icons, provide_theme,
+    BuiltinIcon, Button, ControlSize, ResolveContext, Select, SelectAction, SelectOption,
+    SelectPart, ThemeRuntime, ThemeStore, Token, WidgetIcons, WidgetStyled, default_styles,
+    default_theme, key_context, provide_icons, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -552,6 +552,98 @@ fn select_semantics_controlled_open_disable_while_open_and_custom_icons() -> Res
     );
     assert!(!*ui.context().read(open)?);
     assert_eq!(ui.context().read(open_events)?.as_slice(), &[true, false]);
+
+    Ok(())
+}
+
+#[test]
+fn select_custom_key_bindings_and_key_context_scoping() -> Result<()> {
+    struct SelectScopedAction;
+
+    let ctrl = Modifiers {
+        control: true,
+        ..Default::default()
+    };
+
+    let mut ui = Ui::new();
+    let selected = ui.context().signal(Some(SharedString::from("one")));
+    let scoped_hits = ui.context().signal(0u8);
+    ui.bind_keys([KeyBinding::new(Key::F4, SelectScopedAction).in_context(key_context::SELECT)]);
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(400.0))
+            .h(px(320.0))
+            .on_action(move |_: &SelectScopedAction, cx| cx.update(scoped_hits, |n| *n += 1))
+            .child(
+                Select::new(
+                    selected,
+                    vec![
+                        SelectOption::new("one", "One"),
+                        SelectOption::new("two", "Two"),
+                        SelectOption::new("three", "Three"),
+                    ],
+                )
+                .key_binding(Key::N.with(Modifier::Ctrl), SelectAction::Next)
+                .key_binding(Key::P.with(Modifier::Ctrl), SelectAction::Previous)
+                .key_binding(Key::O.with(Modifier::Ctrl), SelectAction::Confirm)
+                .on_change(move |val, cx| cx.set(selected, Some(val))),
+            )
+            .child(Button::new("Other"))
+    }))?;
+
+    accept(&mut ui, view, 400.0, 320.0)?;
+    let trigger = find_nodes_by_role(&ui, view, Role::ComboBox)?[0];
+    let other_btn = find_nodes_by_role(&ui, view, Role::Button)?[0];
+
+    // Scoped binding does NOT trigger on unrelated focus target.
+    ui.focus(view, other_btn)?;
+    ui.dispatch_key(view, &key_event(Key::F4, KeyState::Down))?;
+    assert_eq!(*ui.context().read(scoped_hits)?, 0);
+
+    // Focus Select trigger: Select-scoped binding fires.
+    ui.focus(view, trigger)?;
+    assert!(ui.dispatch_key(view, &key_event(Key::F4, KeyState::Down))?);
+    assert_eq!(*ui.context().read(scoped_hits)?, 1);
+
+    // Custom key bindings open (Ctrl+N), advance highlight (Ctrl+N -> Two -> Three, Ctrl+P -> Two), and commit (Ctrl+O).
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            state: KeyState::Down,
+            repeat: false,
+            key: Key::N,
+            modifiers: ctrl,
+        },
+    )?;
+    accept(&mut ui, view, 400.0, 320.0)?;
+    assert_eq!(
+        find_semantic_ids_by_role(&ui, view, Role::ListBox)?.len(),
+        1
+    );
+
+    for (key, mods) in [
+        (Key::N, ctrl),
+        (Key::N, ctrl),
+        (Key::P, ctrl),
+        (Key::O, ctrl),
+    ] {
+        ui.dispatch_key(
+            view,
+            &KeyEvent {
+                state: KeyState::Down,
+                repeat: false,
+                key,
+                modifiers: mods,
+            },
+        )?;
+    }
+    accept(&mut ui, view, 400.0, 320.0)?;
+    assert_eq!(
+        ui.context().read(selected)?.as_ref().map(|s| s.as_str()),
+        Some("two")
+    );
+    assert!(find_semantic_ids_by_role(&ui, view, Role::ListBox)?.is_empty());
 
     Ok(())
 }

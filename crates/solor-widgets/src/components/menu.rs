@@ -10,7 +10,7 @@ use solor::{
     AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Checked, Context, Fill, FocusHandle,
     IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels,
     ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, component, div,
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, Modifier, NamedKey, Shortcut},
     layout::{Origin, Size},
     px, rgb,
     semantics::{Role, SemanticActionKind},
@@ -21,10 +21,10 @@ use solor::{
 use super::{
     Button, ThemedScrollbar,
     shared::{
-        EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
-        focus_ring, placement_entrance_transform, read_dynamic_style, resolve_material_mode,
-        resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-        validate_component_style,
+        EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context,
+        build_state_selector, focus_ring, key_context, placement_entrance_transform,
+        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
@@ -57,6 +57,41 @@ const MENU_PARTS: &[&str] = &[
 ];
 
 const TYPEAHEAD_TIMEOUT: Duration = Duration::from_millis(600);
+
+/// Keyboard navigation and command actions supported by [`DropdownMenu`] and [`ContextMenu`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuAction {
+    /// Highlight the previous enabled item.
+    Previous,
+    /// Highlight the next enabled item.
+    Next,
+    /// Highlight the first enabled item.
+    First,
+    /// Highlight the last enabled item.
+    Last,
+    /// Open the highlighted submenu, if any.
+    OpenSubmenu,
+    /// Close the active submenu level.
+    CloseSubmenu,
+    /// Activate the highlighted item or open its submenu.
+    Confirm,
+    /// Dismiss the active menu level or entire menu stack.
+    Dismiss,
+}
+
+fn default_menu_bindings() -> Vec<(Shortcut, MenuAction)> {
+    vec![
+        (Key::ArrowUp.into(), MenuAction::Previous),
+        (Key::ArrowDown.into(), MenuAction::Next),
+        (Key::Home.into(), MenuAction::First),
+        (Key::End.into(), MenuAction::Last),
+        (Key::ArrowRight.into(), MenuAction::OpenSubmenu),
+        (Key::ArrowLeft.into(), MenuAction::CloseSubmenu),
+        (Key::Enter.into(), MenuAction::Confirm),
+        (Key::Space.into(), MenuAction::Confirm),
+        (Key::Escape.into(), MenuAction::Dismiss),
+    ]
+}
 
 /// Sub-part selectors exposed by [`DropdownMenu`] and [`ContextMenu`] through [`WidgetStyled::part`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,7 +164,7 @@ enum MenuItemKind {
 pub struct MenuItem {
     kind: MenuItemKind,
     icon: Option<IconSource>,
-    shortcut: Option<Property<SharedString>>,
+    shortcut: Option<ShortcutHint>,
     disabled: Property<bool>,
     destructive: bool,
     keep_open: bool,
@@ -239,8 +274,8 @@ impl MenuItem {
         self
     }
 
-    /// Sets trailing shortcut hint text (for example `"Ctrl+S"`).
-    pub fn shortcut(mut self, shortcut: impl Into<Property<SharedString>>) -> Self {
+    /// Sets trailing shortcut hint text (for example `"Ctrl+S"` or `Key::S.with(Modifier::Secondary)`).
+    pub fn shortcut(mut self, shortcut: impl Into<ShortcutHint>) -> Self {
         self.shortcut = Some(shortcut.into());
         self
     }
@@ -916,6 +951,7 @@ struct MenuConfig {
     variant: Option<String>,
     icons: WidgetIcons,
     accessible_label: Option<Property<SharedString>>,
+    key_bindings: Vec<(Shortcut, MenuAction)>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     material: MaterialPreference,
@@ -936,6 +972,7 @@ impl MenuConfig {
             variant: None,
             icons: WidgetIcons::default(),
             accessible_label: None,
+            key_bindings: default_menu_bindings(),
             scopes: Vec::new(),
             theme: None,
             material: MaterialPreference::Follow,
@@ -974,6 +1011,7 @@ fn render_menu_panel(
     panel_label: Property<SharedString>,
     placement: OverlayPlacement,
     is_submenu: bool,
+    key_bindings: Rc<[(Shortcut, MenuAction)]>,
     close_self: ActionCallback,
     close_all: ActionCallback,
     cx: &mut Context<'_>,
@@ -1087,6 +1125,7 @@ fn render_menu_panel(
         })
         .focusable()
         .auto_focus()
+        .key_context(key_context::MENU)
         .role(Role::Menu)
         .label(panel_label)
         .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
@@ -1285,7 +1324,7 @@ fn render_menu_panel(
 
                 if let Some(shortcut) = &item.shortcut {
                     row = row.child(
-                        text(shortcut.clone())
+                        text(shortcut.to_property())
                             .text_size(Property::from_signal(item_visual, |v| v.shortcut_font_size))
                             .text_color(Property::from_signal(item_visual, |v| v.shortcut_fg))
                             .flex_shrink(0.0),
@@ -1322,6 +1361,7 @@ fn render_menu_panel(
                         let style_cx = Rc::clone(&style_cx);
                         let resolved_icons = resolved_icons.clone();
                         let sub_label = sub_label.clone();
+                        let key_bindings = Rc::clone(&key_bindings);
                         let close_sub = Rc::clone(&close_sub);
                         let close_all = Rc::clone(&close_all);
                         move || {
@@ -1329,6 +1369,7 @@ fn render_menu_panel(
                             let style_cx = Rc::clone(&style_cx);
                             let resolved_icons = resolved_icons.clone();
                             let sub_label = sub_label.clone();
+                            let key_bindings = Rc::clone(&key_bindings);
                             let close_sub = Rc::clone(&close_sub);
                             let close_all = Rc::clone(&close_all);
                             component(move |cx| {
@@ -1340,6 +1381,7 @@ fn render_menu_panel(
                                     sub_label.clone(),
                                     OverlayPlacement::Right,
                                     true,
+                                    Rc::clone(&key_bindings),
                                     Rc::clone(&close_sub),
                                     Rc::clone(&close_all),
                                     cx,
@@ -1423,97 +1465,105 @@ fn render_menu_panel(
         )
         .on_key_down({
             let items = Rc::clone(&items);
+            let key_bindings = Rc::clone(&key_bindings);
             let close_self = Rc::clone(&close_self);
             let close_all = Rc::clone(&close_all);
             let activate_index = Rc::clone(&activate_index);
             let typeahead = Rc::clone(&typeahead);
             move |event, cx| {
-                match &event.key {
-                    Key::Named(NamedKey::Escape) => {
-                        if is_submenu {
-                            close_self(cx)?;
-                        } else {
-                            close_all(cx)?;
-                        }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::ArrowLeft) if is_submenu => {
-                        close_self(cx)?;
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::ArrowRight) => {
-                        if let Some(idx) = *cx.read(highlighted)?
-                            && let Some(item) = items.get(idx)
-                            && matches!(item.kind, MenuItemKind::Submenu { .. })
-                            && !item.disabled.read_in(cx)?
-                        {
-                            cx.set(open_submenu, Some(idx))?;
+                if event.key == Key::Named(NamedKey::Tab) {
+                    close_all(cx)?;
+                    return Ok(());
+                }
+                if let Some((_, action)) = key_bindings.iter().rev().find(|(s, _)| s.matches(event))
+                {
+                    match action {
+                        MenuAction::Dismiss => {
+                            if is_submenu {
+                                close_self(cx)?;
+                            } else {
+                                close_all(cx)?;
+                            }
                             cx.prevent_default();
                         }
-                    }
-                    Key::Named(NamedKey::Tab) => {
-                        close_all(cx)?;
-                    }
-                    Key::Named(NamedKey::ArrowDown) => {
-                        let cur = *cx.read(highlighted)?;
-                        if let Some(next) = step_enabled(&items, cur, 1, cx)? {
-                            cx.set(highlighted, Some(next))?;
-                            cx.set(open_submenu, None)?;
-                            reveal_index(next, cx)?;
+                        MenuAction::CloseSubmenu => {
+                            if is_submenu {
+                                close_self(cx)?;
+                                cx.prevent_default();
+                            }
                         }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::ArrowUp) => {
-                        let cur = *cx.read(highlighted)?;
-                        if let Some(next) = step_enabled(&items, cur, -1, cx)? {
-                            cx.set(highlighted, Some(next))?;
-                            cx.set(open_submenu, None)?;
-                            reveal_index(next, cx)?;
+                        MenuAction::OpenSubmenu => {
+                            if let Some(idx) = *cx.read(highlighted)?
+                                && let Some(item) = items.get(idx)
+                                && matches!(item.kind, MenuItemKind::Submenu { .. })
+                                && !item.disabled.read_in(cx)?
+                            {
+                                cx.set(open_submenu, Some(idx))?;
+                                cx.prevent_default();
+                            }
                         }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::Home) => {
-                        if let Some(first) = find_enabled(&items, 0, true, cx)? {
-                            cx.set(highlighted, Some(first))?;
-                            cx.set(open_submenu, None)?;
-                            reveal_index(first, cx)?;
-                        }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::End) => {
-                        if !items.is_empty()
-                            && let Some(last) = find_enabled(&items, items.len() - 1, false, cx)?
-                        {
-                            cx.set(highlighted, Some(last))?;
-                            cx.set(open_submenu, None)?;
-                            reveal_index(last, cx)?;
-                        }
-                        cx.prevent_default();
-                    }
-                    Key::Named(NamedKey::Enter) | Key::Character(' ') => {
-                        if let Some(idx) = *cx.read(highlighted)? {
-                            activate_index(idx, cx)?;
+                        MenuAction::Next => {
+                            let cur = *cx.read(highlighted)?;
+                            if let Some(next) = step_enabled(&items, cur, 1, cx)? {
+                                cx.set(highlighted, Some(next))?;
+                                cx.set(open_submenu, None)?;
+                                reveal_index(next, cx)?;
+                            }
                             cx.prevent_default();
                         }
-                    }
-                    &Key::Character(ch)
-                        if !event.modifiers.control
-                            && !event.modifiers.alt
-                            && !event.modifiers.meta =>
-                    {
-                        if let Some(found) = typeahead.borrow_mut().push_and_find(
-                            ch,
-                            &items,
-                            *cx.read(highlighted)?,
-                            cx,
-                        )? {
-                            cx.set(highlighted, Some(found))?;
-                            cx.set(open_submenu, None)?;
-                            reveal_index(found, cx)?;
+                        MenuAction::Previous => {
+                            let cur = *cx.read(highlighted)?;
+                            if let Some(next) = step_enabled(&items, cur, -1, cx)? {
+                                cx.set(highlighted, Some(next))?;
+                                cx.set(open_submenu, None)?;
+                                reveal_index(next, cx)?;
+                            }
+                            cx.prevent_default();
                         }
-                        cx.prevent_default();
+                        MenuAction::First => {
+                            if let Some(first) = find_enabled(&items, 0, true, cx)? {
+                                cx.set(highlighted, Some(first))?;
+                                cx.set(open_submenu, None)?;
+                                reveal_index(first, cx)?;
+                            }
+                            cx.prevent_default();
+                        }
+                        MenuAction::Last => {
+                            if !items.is_empty()
+                                && let Some(last) =
+                                    find_enabled(&items, items.len() - 1, false, cx)?
+                            {
+                                cx.set(highlighted, Some(last))?;
+                                cx.set(open_submenu, None)?;
+                                reveal_index(last, cx)?;
+                            }
+                            cx.prevent_default();
+                        }
+                        MenuAction::Confirm => {
+                            if let Some(idx) = *cx.read(highlighted)? {
+                                activate_index(idx, cx)?;
+                                cx.prevent_default();
+                            }
+                        }
                     }
-                    _ => {}
+                    return Ok(());
+                }
+                if let Key::Character(ch) = event.key
+                    && !event.modifiers.control
+                    && !event.modifiers.alt
+                    && !event.modifiers.meta
+                {
+                    if let Some(found) = typeahead.borrow_mut().push_and_find(
+                        ch,
+                        &items,
+                        *cx.read(highlighted)?,
+                        cx,
+                    )? {
+                        cx.set(highlighted, Some(found))?;
+                        cx.set(open_submenu, None)?;
+                        reveal_index(found, cx)?;
+                    }
+                    cx.prevent_default();
                 }
                 Ok(())
             }
@@ -1709,6 +1759,12 @@ impl DropdownMenu {
         self
     }
 
+    /// Binds a custom keyboard `shortcut` to a [`MenuAction`], taking precedence over earlier bindings for the same shortcut.
+    pub fn key_binding(mut self, shortcut: impl Into<Shortcut>, action: MenuAction) -> Self {
+        self.config.key_bindings.push((shortcut.into(), action));
+        self
+    }
+
     /// Attaches an external [`FocusHandle`] to the built-in trigger button.
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
@@ -1754,6 +1810,7 @@ impl Render for DropdownMenu {
         let anchor = AnchorHandle::new();
         let disabled_prop = self.config.disabled;
         let items: Rc<[MenuItem]> = Rc::from(self.config.items);
+        let key_bindings: Rc<[(Shortcut, MenuAction)]> = Rc::from(self.config.key_bindings);
         let max_height = self.config.max_height;
         let default_label: Property<SharedString> = match &self.trigger {
             DropdownTriggerKind::Default { label, .. } => label.clone(),
@@ -1767,12 +1824,14 @@ impl Render for DropdownMenu {
             let style_cx = Rc::clone(&style_cx);
             let resolved_icons = resolved_icons.clone();
             let panel_label = panel_label.clone();
+            let key_bindings = Rc::clone(&key_bindings);
             let close_all = Rc::clone(&set_open);
             move || {
                 let items = Rc::clone(&items);
                 let style_cx = Rc::clone(&style_cx);
                 let resolved_icons = resolved_icons.clone();
                 let panel_label = panel_label.clone();
+                let key_bindings = Rc::clone(&key_bindings);
                 let close_all = Rc::clone(&close_all);
                 component(move |cx| {
                     let close_root: ActionCallback = {
@@ -1787,6 +1846,7 @@ impl Render for DropdownMenu {
                         panel_label.clone(),
                         placement,
                         false,
+                        Rc::clone(&key_bindings),
                         Rc::clone(&close_root),
                         close_root,
                         cx,
@@ -1994,6 +2054,12 @@ impl ContextMenu {
         self
     }
 
+    /// Binds a custom keyboard `shortcut` to a [`MenuAction`], taking precedence over earlier bindings for the same shortcut.
+    pub fn key_binding(mut self, shortcut: impl Into<Shortcut>, action: MenuAction) -> Self {
+        self.config.key_bindings.push((shortcut.into(), action));
+        self
+    }
+
     /// Validates this menu's scopes, instance style patch, and optional variant against `context`.
     pub fn validate(
         &self,
@@ -2029,27 +2095,39 @@ impl Render for ContextMenu {
 
         let (effective_open, set_open) =
             setup_open_state(self.config.open, self.config.on_open_change, cx);
+        let anchor = AnchorHandle::new();
+        let opened_by_keyboard = cx.signal(false);
         let point = cx.signal(Origin::default());
+
+        let pointer_open = cx
+            .derived(move |r| Ok(*r.read(effective_open)? && !*r.read(opened_by_keyboard)?))
+            .expect("context menu pointer open");
+        let keyboard_open = cx
+            .derived(move |r| Ok(*r.read(effective_open)? && *r.read(opened_by_keyboard)?))
+            .expect("context menu keyboard open");
 
         let disabled_prop = self.config.disabled;
         let items: Rc<[MenuItem]> = Rc::from(self.config.items);
+        let key_bindings: Rc<[(Shortcut, MenuAction)]> = Rc::from(self.config.key_bindings);
         let max_height = self.config.max_height;
         let panel_label = self
             .config
             .accessible_label
             .unwrap_or_else(|| SharedString::from("Context Menu").into());
 
-        let popup_overlay = Overlay::new(Property::from_signal(effective_open, |&v| v), {
+        let make_overlay = |open_prop: Property<bool>| {
             let items = Rc::clone(&items);
             let style_cx = Rc::clone(&style_cx);
             let resolved_icons = resolved_icons.clone();
             let panel_label = panel_label.clone();
+            let key_bindings = Rc::clone(&key_bindings);
             let close_all = Rc::clone(&set_open);
-            move || {
+            Overlay::new(open_prop, move || {
                 let items = Rc::clone(&items);
                 let style_cx = Rc::clone(&style_cx);
                 let resolved_icons = resolved_icons.clone();
                 let panel_label = panel_label.clone();
+                let key_bindings = Rc::clone(&key_bindings);
                 let close_all = Rc::clone(&close_all);
                 component(move |cx| {
                     let close_root: ActionCallback = {
@@ -2064,14 +2142,23 @@ impl Render for ContextMenu {
                         panel_label.clone(),
                         OverlayPlacement::Below,
                         false,
+                        Rc::clone(&key_bindings),
                         Rc::clone(&close_root),
                         close_root,
                         cx,
                     )
                 })
-            }
-        })
-        .at_point(
+            })
+            .restore_focus(true)
+            .dismiss_on_escape(true)
+            .dismiss_on_outside_pointer(true)
+            .on_dismiss({
+                let set_open = Rc::clone(&set_open);
+                move |cx| set_open(false, cx)
+            })
+        };
+
+        let point_overlay = make_overlay(Property::from_signal(pointer_open, |&v| v)).at_point(
             point,
             AnchorOptions::new()
                 .placement(OverlayPlacement::Below)
@@ -2080,14 +2167,17 @@ impl Render for ContextMenu {
                 .viewport_padding(px(8.0))
                 .flip(true)
                 .clamp(true),
-        )
-        .restore_focus(true)
-        .dismiss_on_escape(true)
-        .dismiss_on_outside_pointer(true)
-        .on_dismiss({
-            let set_open = Rc::clone(&set_open);
-            move |cx| set_open(false, cx)
-        });
+        );
+        let anchored_overlay = make_overlay(Property::from_signal(keyboard_open, |&v| v)).anchored(
+            anchor,
+            AnchorOptions::new()
+                .placement(OverlayPlacement::Below)
+                .alignment(OverlayAlignment::Start)
+                .gap(px(4.0))
+                .viewport_padding(px(8.0))
+                .flip(true)
+                .clamp(true),
+        );
 
         let target_el = self
             .target
@@ -2096,14 +2186,40 @@ impl Render for ContextMenu {
             .expect("context menu target");
 
         div()
-            .on_context_menu(move |event, cx| {
-                if disabled_prop.read_in(cx)? {
-                    return Ok(());
+            .track_anchor(anchor)
+            .on_context_menu({
+                let disabled_prop = disabled_prop.clone();
+                let set_open = Rc::clone(&set_open);
+                move |event, cx| {
+                    if disabled_prop.read_in(cx)? {
+                        return Ok(());
+                    }
+                    cx.set(opened_by_keyboard, false)?;
+                    cx.set(point, event.sample.position)?;
+                    set_open(true, cx)
                 }
-                cx.set(point, event.sample.position)?;
-                set_open(true, cx)
+            })
+            .on_key_down({
+                let disabled_prop = disabled_prop;
+                let set_open = set_open;
+                let shift_f10 = Key::F10.with(Modifier::Shift);
+                let menu_key = Shortcut::from(Key::Named(NamedKey::ContextMenu));
+                move |event, cx| {
+                    if event.repeat
+                        || (!shift_f10.matches(event) && !menu_key.matches(event))
+                        || disabled_prop.read_in(cx)?
+                        || *cx.read(effective_open)?
+                    {
+                        return Ok(());
+                    }
+                    cx.set(opened_by_keyboard, true)?;
+                    set_open(true, cx)?;
+                    cx.prevent_default();
+                    Ok(())
+                }
             })
             .child(target_el)
-            .overlay(popup_overlay)
+            .overlay(point_overlay)
+            .overlay(anchored_overlay)
     }
 }
