@@ -120,7 +120,11 @@ fn video(fill: &Fill) -> Option<&AndroidVideoFrame> {
 fn collect_sessions(draws: &[Draw], sessions: &mut BTreeMap<i64, usize>) {
     for draw in draws {
         match draw {
-            Draw::Masked { mask, content, .. } => {
+            Draw::Masked { mask, content, .. }
+            | Draw::LayerPair {
+                inputs: [mask, content],
+                ..
+            } => {
                 collect_sessions(mask, sessions);
                 collect_sessions(content, sessions);
             }
@@ -244,7 +248,11 @@ fn reads_backdrop(draw: &Draw) -> bool {
 fn remove_empty_images(draws: &mut [Draw]) {
     for draw in draws {
         match draw {
-            Draw::Masked { mask, content, .. } => {
+            Draw::Masked { mask, content, .. }
+            | Draw::LayerPair {
+                inputs: [mask, content],
+                ..
+            } => {
                 remove_empty_images(mask);
                 remove_empty_images(content);
             }

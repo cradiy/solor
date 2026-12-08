@@ -1,0 +1,158 @@
+use super::*;
+use std::sync::Arc;
+
+pub(super) struct Pipeline {
+    source: Arc<str>,
+    pub pipeline: wgpu::RenderPipeline,
+    pub used: bool,
+}
+
+impl Renderer {
+    fn pair_pipeline(&mut self, source: &Arc<str>) -> Result<usize> {
+        if let Some(i) = self
+            .pairs
+            .iter()
+            .position(|p| Arc::ptr_eq(&p.source, source) || p.source == *source)
+        {
+            self.pairs[i].used = true;
+            return Ok(i);
+        }
+        let code = [
+            include_str!("vertex.wgsl"),
+            include_str!("coverage.wgsl"),
+            include_str!("pair.wgsl"),
+            source,
+        ]
+        .join("\n");
+        let module = naga::front::wgsl::parse_str(&code)
+            .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
+        ensure!(
+            module.entry_points.len() == 2
+                && module.overrides.is_empty()
+                && module
+                    .global_variables
+                    .iter()
+                    .filter(|(_, g)| g.binding.is_some())
+                    .count()
+                    == 5,
+            "layer pair shader must use the provided texture and parameter bindings"
+        );
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                bind_group_layouts: &[
+                    Some(&self.bindings),
+                    Some(self.images.layout()),
+                    Some(self.images.layout()),
+                ],
+                ..Default::default()
+            });
+        let pipeline = super::module_pipeline(
+            &self.device,
+            &layout,
+            self.format,
+            code,
+            "solor_",
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+        );
+        let i = self.pairs.len();
+        self.pairs.push(Pipeline {
+            source: source.clone(),
+            pipeline,
+            used: true,
+        });
+        Ok(i)
+    }
+
+    pub(super) fn record_pair(
+        &mut self,
+        draw: &Draw,
+        canvas: DeviceSize,
+        scale: RasterScale,
+        depth: usize,
+        clip_id: u32,
+        frame: &mut FrameData,
+    ) -> Result<()> {
+        let Draw::LayerPair {
+            clip,
+            origin,
+            size,
+            shader,
+            params,
+            inputs,
+        } = draw
+        else {
+            unreachable!()
+        };
+        let domain = scale.bounds(*origin, *size).intersect(Clip::canvas(canvas));
+        if clipped_pixels(domain, clip.as_deref(), canvas, scale).empty() {
+            return Ok(());
+        }
+        let pipeline = self.pair_pipeline(shader)?;
+        let mut regions = [[0.; 4]; 2];
+        for (i, input) in inputs.iter().enumerate() {
+            let target = depth + i + 1;
+            let start = frame.passes.len();
+            let first = frame.quads.len();
+            if let Some(bounds) = self.capture_layer(input, canvas, scale, target, frame) {
+                let visible = bounds.intersect(domain);
+                if !visible.empty() {
+                    let region = layers::restrict_capture(
+                        &mut frame.passes[start..],
+                        target,
+                        bounds,
+                        visible,
+                    );
+                    regions[i] =
+                        [region.left, region.top, region.right, region.bottom].map(|x| x as f32);
+                    continue;
+                }
+            }
+            frame.passes.truncate(start);
+            frame.quads.truncate(first);
+            let mut empty =
+                layers::Pass::new(target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            empty.region = Some(Clip {
+                left: 0,
+                top: 0,
+                right: 1,
+                bottom: 1,
+            });
+            frame.passes.push(empty);
+        }
+        let index = frame.quads.len() as u32;
+        let unit = scale.0 as f32;
+        frame.quads.push([
+            [
+                origin.x.get(),
+                origin.y.get(),
+                size.width.get(),
+                size.height.get(),
+            ],
+            regions[0],
+            clip_to_logical(
+                clip.as_deref(),
+                canvas.width as f32 / unit,
+                canvas.height as f32 / unit,
+            ),
+            *params,
+            [canvas.width as f32, canvas.height as f32, unit, 1.],
+            regions[1],
+        ]);
+        let mut parent = layers::Pass::new(depth, wgpu::LoadOp::Load);
+        batch(
+            &mut parent.batches,
+            Material::Pair(pipeline),
+            clip_id,
+            index..index + 1,
+        );
+        frame.passes.push(parent);
+        Ok(())
+    }
+}

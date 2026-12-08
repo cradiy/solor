@@ -175,6 +175,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
     compare_resizing_mask(&device, &queue, &mut renderer)?;
+    check_pixelated_pair(&device, &queue, &mut renderer)?;
     compare_alpha_masks(&device, &queue, &mut renderer)?;
     compare_transparent_blending(&device, &queue, &mut renderer)?;
     compare_paths(&device, &queue, &mut renderer)?;
@@ -517,6 +518,99 @@ fn compare_resizing_mask(
                 "width {w}, scale {}",
                 scale.0
             );
+        }
+    }
+    Ok(())
+}
+
+fn check_pixelated_pair(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let canvas = Size {
+        width: px(128.),
+        height: px(80.),
+    };
+    let mut ui = Ui::new();
+    let phase = ui.context().signal(0.);
+    let view = ui.mount(component(move |_| {
+        div()
+            .w_full()
+            .h_full()
+            .p(px(8.))
+            .child(div().w(px(64.)).h(px(32.)).child(solor::layer_pair(
+                "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
+                    let block = 1. + 14. * min(p.x, 1.-p.x);
+                    let at = (floor(uv * size / block) + 0.5) * block / size;
+                    return mix(sample_first(at), sample_second(at), p.x);
+                }",
+                solor::style::Property::from_signal(phase, |p| [*p, 0., 0., 0.]),
+                div().w_full().h_full().paint(|cx| {
+                    cx.fill_rect(
+                        Origin {
+                            x: px(3.),
+                            y: px(2.),
+                        },
+                        Size {
+                            width: px(16.),
+                            height: px(16.),
+                        },
+                        rgba(0xff000080),
+                    )
+                }),
+                div().w_full().h_full().paint(|cx| {
+                    cx.fill_rect(
+                        Origin {
+                            x: px(12.),
+                            y: px(2.),
+                        },
+                        Size {
+                            width: px(12.),
+                            height: px(16.),
+                        },
+                        rgb(0x0000ff),
+                    )
+                }),
+            )))
+    }))?;
+    ui.layout(view, canvas)?;
+    for scale in [1., 1.25, 2.].map(RasterScale) {
+        let size = scale.buffer_size(canvas)?;
+        for (progress, expected) in [
+            (0., [128, 0, 0, 128]),
+            (0.5, [64, 0, 128, 192]),
+            (1., [0, 0, 255, 255]),
+        ] {
+            ui.context().set(phase, progress)?;
+            ui.flush()?;
+            let frame = ui.record_frame(view)?;
+            let data = pixels_with_clear(
+                device,
+                queue,
+                renderer,
+                &frame,
+                size,
+                scale,
+                wgpu::Color::TRANSPARENT,
+            )?;
+            let pixel = |x: f64, y: f64| {
+                let at =
+                    4 * ((y * scale.0) as usize * size.width as usize + (x * scale.0) as usize);
+                &data[at..at + 4]
+            };
+            // At mid-transition the entire second eight-pixel cell samples x=12.
+            let x = if progress == 0.5 { 17. } else { 21. };
+            assert!(
+                pixel(x, 14.)
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 1),
+                "{:?} at phase {progress}, scale {}",
+                pixel(x, 14.),
+                scale.0
+            );
+            assert_eq!(pixel(48., 14.), [0; 4]);
         }
     }
     Ok(())

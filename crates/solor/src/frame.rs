@@ -152,6 +152,7 @@ impl ViewFrame {
 }
 
 struct OpenGroup {
+    pair_inputs: Option<(usize, Option<usize>)>,
     start: usize,
     owner: crate::NodeId,
     clip: Option<Arc<ContentClip>>,
@@ -178,15 +179,36 @@ impl PaintGroups<'_> {
                     clip,
                     transform,
                 } => self.stack.push(OpenGroup {
+                    pair_inputs: None,
                     start: draws.len(),
                     owner: *node,
                     clip: clip.clone(),
                     transform: *transform,
                 }),
+                GroupEvent::PairInputs => {
+                    self.stack.last_mut().expect("open layer pair").pair_inputs =
+                        Some((draws.len(), None));
+                }
+                GroupEvent::SecondInput => {
+                    if let Some((_, split)) =
+                        self.stack.last_mut().and_then(|g| g.pair_inputs.as_mut())
+                    {
+                        *split = Some(draws.len());
+                    }
+                }
                 GroupEvent::Close => {
                     let group = self.stack.pop().expect("paired subtree boundaries");
                     // Closing a group moves its children out of the recording buffer.
                     self.peak = self.peak.max(draws.len());
+                    if let Some((start, split)) = group.pair_inputs {
+                        let second = draws.split_off(split.unwrap_or(draws.len()));
+                        let first = draws.split_off(start);
+                        if let Some(Draw::LayerPair { inputs, .. }) =
+                            draws[group.start..].last_mut()
+                        {
+                            *inputs = [first, second];
+                        }
+                    }
                     let node = &instance.bodies[&group.owner];
                     wrap_group(
                         draws,
@@ -236,6 +258,12 @@ pub(super) fn wrap_group(
 fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         let origin = match draw {
+            Draw::LayerPair { origin, inputs, .. } => {
+                for input in inputs {
+                    translate_draws(input, offset)?;
+                }
+                origin
+            }
             Draw::Masked { mask, content, .. } => {
                 translate_draws(mask, offset)?;
                 translate_draws(content, offset)?;
@@ -266,6 +294,22 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
 pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         match draw {
+            Draw::LayerPair {
+                origin,
+                clip,
+                inputs,
+                ..
+            } => {
+                if let Some(c) = clip {
+                    *c = Arc::new(c.translate(offset)?);
+                }
+                *origin = offset
+                    .checked_add(*origin)
+                    .context("invalid layer origin")?;
+                for input in inputs {
+                    shift_draws(input, offset)?;
+                }
+            }
             Draw::Masked {
                 clip,
                 mask,

@@ -84,6 +84,8 @@ pub(crate) enum GroupEvent {
         clip: Option<Arc<ContentClip>>,
         transform: Option<Transform2D>,
     },
+    PairInputs,
+    SecondInput,
     Close,
 }
 
@@ -1060,6 +1062,11 @@ impl HitGeometry {
                 };
             let (clips, child_clip) =
                 frame.resolve_clips(local_inherited_clip, body, area, children.len() > 0)?;
+            if body.layer_pair_role == crate::element::LayerPairRole::SecondInput {
+                frame
+                    .group_events
+                    .push((paint_index, GroupEvent::SecondInput));
+            }
             let group = body.is_group();
             if group {
                 frame.group_events.push((
@@ -1081,6 +1088,11 @@ impl HitGeometry {
                 _ => true,
             };
             paint_index += usize::from(paints);
+            if body.layer_pair_role == crate::element::LayerPairRole::Owner {
+                frame
+                    .group_events
+                    .push((paint_index, GroupEvent::PairInputs));
+            }
             if hit_enabled && intersects_clip {
                 let index = frame.entries.len();
                 if let Some(last) = frame.hit_ranges.last_mut()

@@ -133,7 +133,7 @@ pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 pub use element::{
     AnyElement, BlendMode, Children, Div, Draw, Element, FillRule, IntoElement, LineCap, LineJoin,
     Node, PaintContext, ParentElement, RefreshMode, RefreshPolicy, Render, Stroke, StrokeSide,
-    TextContent, div, element, text,
+    TextContent, div, element, layer_pair, text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,

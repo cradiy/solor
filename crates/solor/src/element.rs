@@ -298,6 +298,21 @@ pub enum Draw {
         /// Commands in paint order, in the group's pre-transform coordinate space.
         draws: Vec<Draw>,
     },
+    /// Samples two independent paint layers with a GPU fragment effect.
+    LayerPair {
+        /// Ancestor clip on the output.
+        clip: Option<Arc<ContentClip>>,
+        /// Top-left corner of the common UV domain.
+        origin: Origin,
+        /// Logical size of the common UV domain and output.
+        size: Size,
+        /// WGSL module defining the composition function.
+        shader: Arc<str>,
+        /// Per-draw shader parameters.
+        params: [f32; 4],
+        /// Independent inputs in sampling order.
+        inputs: [Vec<Draw>; 2],
+    },
     /// Composites content through the alpha of an independently painted mask.
     Masked {
         /// Ancestor clip applied to the result.
@@ -432,7 +447,9 @@ impl Draw {
     /// Effective overflow clip for this primitive. Group children carry their own clips.
     pub fn content_clip(&self) -> Option<&ContentClip> {
         match self {
-            Self::Group { clip, .. } | Self::Masked { clip, .. } => clip.as_deref(),
+            Self::LayerPair { clip, .. } | Self::Group { clip, .. } | Self::Masked { clip, .. } => {
+                clip.as_deref()
+            }
             Self::WavyUnderline { clip, .. }
             | Self::BackdropBlur { clip, .. }
             | Self::Shadow { clip, .. }
@@ -679,6 +696,37 @@ impl<'paint> PaintContext<'paint> {
             });
         }
         Ok(value)
+    }
+
+    /// Composites two independently painted inputs over the current element's bounds on the GPU.
+    /// Define WGSL `fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f`.
+    /// Both `sample_first(uv)` and `sample_second(uv)` read the nearest texel in the
+    /// same normalized domain, with transparent black outside. Samples and results
+    /// use premultiplied sRGB. Size is expressed in logical pixels.
+    pub fn with_layer_pair(
+        &mut self,
+        shader: impl Into<Arc<str>>,
+        params: [f32; 4],
+        first: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
+        second: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let clip = self.clip.clone();
+        self.scoped(self.origin, None, |cx| {
+            let start = cx.commands.len();
+            cx.with_clip(Origin::default(), cx.size, first)?;
+            let first = cx.commands.split_off(start);
+            cx.with_clip(Origin::default(), cx.size, second)?;
+            let second = cx.commands.split_off(start);
+            cx.commands.push(Draw::LayerPair {
+                clip,
+                origin: cx.origin,
+                size: cx.size,
+                shader: shader.into(),
+                params,
+                inputs: [first, second],
+            });
+            Ok(())
+        })
     }
 
     /// Paints content through the alpha of a separate mask in the same local coordinates.
@@ -1285,7 +1333,15 @@ pub(super) struct TransformSpec {
     pub origin_y: crate::Length,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LayerPairRole {
+    Ordinary,
+    Owner,
+    SecondInput,
+}
+
 pub(super) struct MountedNode {
+    pub(super) layer_pair_role: LayerPairRole,
     pub(super) id: NodeId,
     pub(super) offset: usize,
     pub(super) frame_paint: FramePaint,
@@ -1450,7 +1506,8 @@ impl MountedNode {
     }
 
     pub(super) fn is_group(&self) -> bool {
-        self.alpha() < 255
+        self.layer_pair_role == LayerPairRole::Owner
+            || self.alpha() < 255
             || self.blend_mode != BlendMode::Normal
             || self.gradient_map.is_some()
             || self.transform.is_some()
@@ -1485,6 +1542,7 @@ impl MountedNode {
     #[allow(clippy::too_many_arguments)]
     fn new(
         id: NodeId,
+        layer_pair_role: LayerPairRole,
         handlers: Option<Box<Handlers>>,
         focusable: bool,
         auto_focus: bool,
@@ -1536,6 +1594,7 @@ impl MountedNode {
             FramePaint::Recorded
         };
         Self {
+            layer_pair_role,
             id,
             offset: 0,
             local_visible: mounted.visible,
@@ -1619,6 +1678,7 @@ impl MountedNode {
         context_scope: Option<Rc<crate::ContextScope>>,
     ) -> Self {
         Self {
+            layer_pair_role: LayerPairRole::Ordinary,
             id,
             offset: 0,
             local_visible: true,
@@ -2039,6 +2099,7 @@ impl AnyElement {
                 on_frame: node.on_frame,
                 node: MountedNode::new(
                     id,
+                    node.layer_pair_role,
                     node.handlers,
                     node.focusable,
                     node.auto_focus,
@@ -2167,6 +2228,7 @@ pub trait ParentElement: Sized {
 
 /// A primitive and the children, handlers and styles to attach with it.
 pub struct Node<E> {
+    layer_pair_role: LayerPairRole,
     focusable: bool,
     auto_focus: bool,
     disabled: Option<crate::style::Property<bool>>,
@@ -2192,6 +2254,7 @@ pub fn element<E: Element>(body: E) -> Node<E> {
 
 fn node<E>(body: E, record: Option<Record>) -> Node<E> {
     Node {
+        layer_pair_role: LayerPairRole::Ordinary,
         focusable: false,
         auto_focus: false,
         disabled: None,
@@ -2677,6 +2740,43 @@ impl Div {
         self.watches.push(watch);
         self
     }
+}
+
+/// Overlays two mounted element trees and composites them with a GPU shader.
+/// The pair fills its parent. Both inputs share its bounds and retain their own state.
+/// See [`PaintContext::with_layer_pair`] for the shader signature and sampling rules.
+pub fn layer_pair(
+    shader: impl Into<Arc<str>>,
+    params: impl Into<crate::style::Property<[f32; 4]>>,
+    first: impl IntoElement,
+    second: impl IntoElement,
+) -> impl IntoElement {
+    let shader = shader.into();
+    let params = params.into();
+    let input = || div().absolute().inset(px(0.)).items_stretch();
+    let mut second = input().child(second);
+    second.layer_pair_role = LayerPairRole::SecondInput;
+    let mut owner = div()
+        .relative()
+        .w_full()
+        .h_full()
+        .overflow_hidden()
+        .paint(move |cx| {
+            let params = cx.read_property(&params)?;
+            cx.commands.push(Draw::LayerPair {
+                clip: cx.clip.clone(),
+                origin: cx.origin,
+                size: cx.size,
+                shader: shader.clone(),
+                params,
+                inputs: Default::default(),
+            });
+            Ok(())
+        })
+        .child(input().child(first))
+        .child(second);
+    owner.layer_pair_role = LayerPairRole::Owner;
+    owner
 }
 
 /// Creates a container that stacks children vertically by default, or horizontally when

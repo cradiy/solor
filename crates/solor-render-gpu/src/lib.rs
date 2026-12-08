@@ -8,6 +8,7 @@ mod effect;
 mod images;
 mod layers;
 mod masks;
+mod pair;
 mod path;
 mod shadow;
 pub mod video;
@@ -46,6 +47,7 @@ pub struct Renderer {
     files: solor::ImageCache,
     image_pipeline: wgpu::RenderPipeline,
     effects: Vec<effect::Pipeline>,
+    pairs: Vec<pair::Pipeline>,
     buffers: Option<Buffers>,
 }
 
@@ -53,6 +55,7 @@ pub struct Renderer {
 enum Material {
     Brush,
     Composite(layers::Composite),
+    Pair(usize),
     Blur,
     Border { patterned: bool },
     Shadow,
@@ -270,6 +273,7 @@ impl Renderer {
             texture_layout,
             brush,
             effects: Vec::new(),
+            pairs: Vec::new(),
             buffers: None,
         })
     }
@@ -285,6 +289,7 @@ impl Renderer {
     ) -> Result<()> {
         let result = self.draw_frame(frame, target, size, scale, clear);
         self.masks.trim();
+        self.pairs.retain_mut(|p| std::mem::take(&mut p.used));
         self.effects.retain_mut(|p| std::mem::take(&mut p.used));
         result
     }
@@ -376,6 +381,12 @@ impl Renderer {
         let mut clips = ClipTable::default();
         for (index, cmd) in draws.iter().enumerate() {
             let clip_id = clips.index(cmd.content_clip(), scale, &mut frame.stops);
+            if matches!(cmd, Draw::LayerPair { .. }) {
+                if let Err(error) = self.record_pair(cmd, size, scale, depth, clip_id, frame) {
+                    log::warn!("GPU draw #{} (Draw::LayerPair): {error:#}", index + 1);
+                }
+                continue;
+            }
             if let Draw::Masked {
                 mask,
                 content,
@@ -1251,6 +1262,11 @@ impl Renderer {
                         pass.set_pipeline(&filter.vertical);
                         pass.set_bind_group(1, filter.rows(), &[]);
                     }
+                    Material::Pair(index) => {
+                        pass.set_pipeline(&self.pairs[index].pipeline);
+                        pass.set_bind_group(1, &self.layers[layer_pass.depth].binding, &[]);
+                        pass.set_bind_group(2, &self.layers[layer_pass.depth + 1].binding, &[]);
+                    }
                     Material::Composite(op) => {
                         pass.set_pipeline(self.composite[op as usize].get_or_insert_with(|| {
                             module_pipeline(
@@ -1423,6 +1439,12 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
     };
     for draw in draws {
         match draw {
+            Draw::LayerPair { origin, size, .. } => include(
+                origin.x.get(),
+                origin.y.get(),
+                (origin.x + size.width).get(),
+                (origin.y + size.height).get(),
+            ),
             Draw::Masked { mask, content, .. } => {
                 if let (Some((m, ms)), Some((c, cs))) = (
                     logical_draw_bounds(mask, scale),
@@ -1554,6 +1576,7 @@ fn draw_name(draw: &Draw) -> &'static str {
         Draw::Shadow { .. } => "Shadow",
         Draw::Border { .. } => "Border",
         Draw::Group { .. } => "Group",
+        Draw::LayerPair { .. } => "LayerPair",
         Draw::Masked { .. } => "Masked",
         Draw::BackdropBlur { .. } => "BackdropBlur",
         Draw::Polygon { .. } => "Polygon",

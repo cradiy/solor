@@ -138,7 +138,6 @@ exact!(
     Option<std::num::NonZeroUsize>
 );
 
-#[cfg(feature = "shader")]
 exact!([f32; 4]);
 
 impl<T: Into<Background>> From<T> for Property<Background> {

@@ -57,3 +57,7 @@ required-features = ["solor/gif", "solor/webp"]
 [[example]]
 name = "video"
 required-features = ["video"]
+
+[[example]]
+name = "layer_transition"
+required-features = ["gpu"]

@@ -249,3 +249,58 @@ fn a_component_places_conditional_content_between_its_own_children() -> Result<(
     assert_eq!(record(&mut ui, &collapsed)?, fixed);
     Ok(())
 }
+
+#[test]
+fn mounted_layer_inputs_cache_paint_independently() -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    let mut ui = Ui::new();
+    let params = ui.context().signal([0.; 4]);
+    let color = ui.context().signal(rgb(0xabcdef));
+    let counts = Rc::new([Cell::new(0), Cell::new(0)]);
+    let first = counts.clone();
+    let second = counts.clone();
+    let view = ui.mount(component(move |_| {
+        solor::layer_pair(
+            "test",
+            params,
+            div().w_full().h_full().paint(move |cx| {
+                first[0].update(|n| n + 1);
+                cx.fill(cx.size, *cx.read(color)?);
+                Ok(())
+            }),
+            div().w_full().h_full().paint(move |cx| {
+                second[1].update(|n| n + 1);
+                cx.fill(cx.size, rgb(0xffffff));
+                Ok(())
+            }),
+        )
+    }))?;
+    ui.layout(
+        view,
+        Size {
+            width: px(40.),
+            height: px(20.),
+        },
+    )?;
+    for (phase, tint, expected_calls) in [
+        (0., 0xabcdef, [1, 1]),
+        (0., 0x112233, [2, 1]),
+        (1., 0x112233, [2, 1]),
+    ] {
+        ui.context().set(params, [phase; 4])?;
+        ui.context().set(color, rgb(tint))?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let [Draw::LayerPair { params, inputs, .. }] = frame.draws() else {
+            panic!("expected pair")
+        };
+        assert_eq!(*params, [phase; 4]);
+        for (input, expected) in inputs.iter().zip([rgb(tint), rgb(0xffffff)]) {
+            assert!(
+                matches!(input.as_slice(), [Draw::Fill { fill, .. }] if *fill == expected.into())
+            );
+        }
+        assert_eq!([counts[0].get(), counts[1].get()], expected_calls);
+    }
+    Ok(())
+}
