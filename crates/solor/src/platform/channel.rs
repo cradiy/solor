@@ -1,8 +1,7 @@
-//! Bounded application messages delivered on the Wayland thread.
-use super::{WaylandApplication, wake::EventWake};
+//! Bounded application messages delivered by a platform event loop.
 use std::{
     sync::{Arc, mpsc},
-    task::Wake,
+    task::Waker,
 };
 
 /// Sends messages to a UI-thread callback. Live senders keep a windowless application running.
@@ -14,7 +13,7 @@ struct Sender<T> {
     on_disconnect: WakeOnDrop,
 }
 
-struct WakeOnDrop(Arc<EventWake>);
+struct WakeOnDrop(Waker);
 
 impl Drop for WakeOnDrop {
     fn drop(&mut self) {
@@ -37,25 +36,31 @@ impl<T> ApplicationSender<T> {
     }
 }
 
-pub(super) type Inbox = Box<dyn FnMut(&WaylandApplication) -> Poll>;
+/// Receiver polled by the application event loop.
+pub type Inbox<A> = Box<dyn FnMut(&A) -> Poll>;
 
-pub(super) enum Poll {
+/// Scheduling decision after draining one batch.
+pub enum Poll {
+    /// Wait for the next wake.
     Idle,
+    /// Schedule another turn.
     More,
+    /// Remove the drained receiver.
     Closed,
 }
 
-pub(super) fn channel<T: Send + 'static>(
+/// Creates a bounded queue for a host event loop.
+pub fn channel<A: 'static, T: Send + 'static>(
     capacity: usize,
-    wake: &Arc<EventWake>,
-    mut receive: impl FnMut(&WaylandApplication, T) + 'static,
-) -> (ApplicationSender<T>, Inbox) {
+    wake: Waker,
+    mut receive: impl FnMut(&A, T) + 'static,
+) -> (ApplicationSender<T>, Inbox<A>) {
     let (tx, rx) = mpsc::sync_channel(capacity);
     let sender = ApplicationSender(Arc::new(Sender {
         tx,
-        on_disconnect: WakeOnDrop(wake.clone()),
+        on_disconnect: WakeOnDrop(wake),
     }));
-    let inbox = Box::new(move |app: &WaylandApplication| {
+    let inbox = Box::new(move |app: &A| {
         for _ in 0..64 {
             match rx.try_recv() {
                 Ok(message) => receive(app, message),

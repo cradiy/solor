@@ -114,7 +114,8 @@ impl WaylandApplication {
             "application channel requires a positive capacity"
         );
         let factory = self.factory()?;
-        let (sender, inbox) = super::channel::channel(capacity, &factory.wake, receive);
+        let (sender, inbox) =
+            solor::platform::channel::channel(capacity, factory.wake.clone().into(), receive);
         factory.inboxes.borrow_mut().push(inbox);
         Ok(sender)
     }
@@ -215,7 +216,7 @@ impl WaylandApplication {
     /// Opens an anchored XDG popup on a mapped toplevel, layer surface or popup.
     pub fn build_popup(
         &self,
-        options: crate::popup::PopupOptions,
+        options: solor::platform::PopupOptions,
         build: impl FnOnce(WindowHandle) -> anyhow::Result<Box<dyn WindowHandler<Rgba8>>>,
     ) -> anyhow::Result<WindowHandle> {
         self.factory()?.open(Request::Menu(options), None, build)
@@ -252,7 +253,7 @@ impl WaylandApplication {
     #[cfg(feature = "gpu")]
     pub fn build_gpu_popup<R: solor::Render>(
         &self,
-        options: crate::popup::PopupOptions,
+        options: solor::platform::PopupOptions,
         ui: solor::Ui,
         root: impl FnOnce(WindowHandle) -> R,
     ) -> anyhow::Result<WindowHandle> {
@@ -728,7 +729,7 @@ pub(super) struct WindowFactory {
     error_handler: RefCell<Option<Rc<WindowErrorHandler>>>,
     pub(super) locks: Rc<super::session_lock::Locks>,
     wake: std::sync::Arc<super::wake::EventWake>,
-    inboxes: RefCell<Vec<super::channel::Inbox>>,
+    inboxes: RefCell<Vec<solor::platform::channel::Inbox<WaylandApplication>>>,
     menus: Rc<super::menu::Menus>,
     #[cfg(feature = "gpu")]
     gpu: RefCell<super::gpu::GpuContext>,
@@ -1221,12 +1222,12 @@ impl EventLoop {
             inboxes.append(&mut self.windows.inboxes.borrow_mut());
             let mut more = false;
             inboxes.retain_mut(|receive| match receive(&app) {
-                super::channel::Poll::More => {
+                solor::platform::channel::Poll::More => {
                     more = true;
                     true
                 }
-                super::channel::Poll::Idle => true,
-                super::channel::Poll::Closed => false,
+                solor::platform::channel::Poll::Idle => true,
+                solor::platform::channel::Poll::Closed => false,
             });
             if let Some(globals) = &self.windows.globals {
                 self.windows.locks.sync_outputs(globals);

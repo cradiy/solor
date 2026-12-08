@@ -72,7 +72,8 @@ fn shared_keymap_resolves_the_declared_symbol_and_shift_level() {
 
 #[test]
 fn a_keyboard_popup_grab_is_scoped_to_the_focused_key_press() -> Result<()> {
-    use crate::{popup::PopupOptions, wayland::application::fixture::Host};
+    use crate::wayland::application::fixture::Host;
+    use solor::platform::PopupOptions;
     use solor::{
         layout::Size,
         platform::{EventResponse, SurfaceRect, WindowHandler, WindowOptions},

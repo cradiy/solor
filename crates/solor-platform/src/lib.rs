@@ -53,18 +53,17 @@ mod system;
 
 pub use solor::platform::{
     AppLifecycle, AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu,
-    AppMenuToggle, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme,
+    AppMenuToggle, ApplicationSender, AudioOutput, AudioOutputKind, AudioOutputState, ColorScheme,
     DragSourceWindowPolicy, FileFilter, FilePickerOptions, GpuMemoryPolicy, HapticFeedback,
-    InsetHandling, MemoryTrimLevel, PendingContentSize, PickerOptions, Renderer, ResizeEdge,
-    ScreenOrientation, SurfaceRect, SystemBarAppearance, SystemBarStyle, SystemDragEnd,
-    SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
-    ThermalState, WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets,
-    WindowOptions, WindowState, WindowSubscription,
+    InsetHandling, MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment,
+    PopupAnchor, PopupOptions, Renderer, ResizeEdge, ScreenOrientation, SurfaceRect,
+    SystemBarAppearance, SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId,
+    SystemDragOptions, SystemDragResponse, SystemDragSession, ThermalState, WindowBackground,
+    WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState,
+    WindowSubscription,
 };
 #[cfg(target_os = "linux")]
-pub use solor_linux::{ApplicationSender, WaylandWindowExt, layer_shell, popup, session_lock};
-#[cfg(target_os = "macos")]
-pub use solor_macos::ApplicationSender;
+pub use solor_linux::{WaylandWindowExt, layer_shell, popup, session_lock};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use solor_web::{WebView, register_web_font};
 
@@ -257,6 +256,15 @@ pub struct Application {
     assets: Option<Assets>,
 }
 
+#[cfg(not(target_os = "linux"))]
+fn unsupported_popup<T>() -> Result<T> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "native popups are unavailable on this host",
+    )
+    .into())
+}
+
 impl Application {
     /// Sets the callback invoked when an individual window closes due to an error.
     /// The event loop also returns its first window error when it exits normally.
@@ -268,15 +276,23 @@ impl Application {
     }
 
     /// Delivers messages on the UI thread. Each sender keeps the application running.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn channel<T: Send + 'static>(
         &self,
         capacity: usize,
-        mut receive: impl FnMut(&Application, T) + 'static,
+        receive: impl FnMut(&Application, T) + 'static,
     ) -> Result<ApplicationSender<T>> {
-        let app = self.clone();
-        self.windows
-            .channel(capacity, move |_, msg| receive(&app, msg))
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let app = self.clone();
+            let mut receive = receive;
+            self.windows
+                .channel(capacity, move |_, msg| receive(&app, msg))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (capacity, receive);
+            match self.windows {}
+        }
     }
 
     /// Mounts an independent view and opens a window on the current event loop.
@@ -326,15 +342,21 @@ impl Application {
         )
     }
 
-    /// Opens an XDG popup, replacing the previous child of the same parent.
+    /// Opens an anchored popup, replacing the previous child of the same parent.
     /// Open a grabbing popup from its parent's pointer button, touch press/release or key press callback.
-    #[cfg(target_os = "linux")]
+    /// Returns an unsupported-operation error on hosts without native popup support.
     pub fn open_popup<R: Render>(
         &self,
-        options: popup::PopupOptions,
+        options: PopupOptions,
         ui: Ui,
         root: impl FnOnce(WindowHandle) -> R,
     ) -> Result<WindowHandle> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (options, ui, root);
+            unsupported_popup()
+        }
+        #[cfg(target_os = "linux")]
         system::open_popup(
             self.renderer,
             &self.windows,
@@ -345,26 +367,36 @@ impl Application {
     }
 
     /// Requests a new logical size for a mapped popup, keeping its anchor and edge adjustments.
-    /// Requires xdg-shell v3. The compositor determines the final placement and size.
-    #[cfg(target_os = "linux")]
+    /// The host determines the final placement and size.
     pub fn resize_popup(&self, popup: &WindowHandle, size: solor::layout::Size) -> Result<()> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (popup, size);
+            unsupported_popup()
+        }
+        #[cfg(target_os = "linux")]
         self.windows.resize_popup(popup, size)
     }
 
     /// Sets the popup's input rectangles in surface-local logical pixels.
     /// `None` accepts the entire surface and an empty slice passes all input through.
-    #[cfg(target_os = "linux")]
     pub fn set_popup_input_region(
         &self,
         popup: &WindowHandle,
         rects: Option<&[SurfaceRect]>,
     ) -> Result<()> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (popup, rects);
+            unsupported_popup()
+        }
+        #[cfg(target_os = "linux")]
         self.windows.set_popup_input_region(popup, rects)
     }
 
     /// Starts an in-process native cross-window drag session from `source` while its primary
     /// pointer button is pressed.
-    #[cfg(target_os = "linux")]
+    /// Returns an unsupported-operation error if the host cannot start a session.
     pub fn start_system_drag<R: Render>(
         &self,
         source: &WindowHandle,
@@ -372,6 +404,16 @@ impl Application {
         icon: Option<(Ui, R)>,
         on_end: impl FnOnce(SystemDragEnd) + 'static,
     ) -> Result<SystemDragSession> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (source, options, icon, on_end);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "system drag is unavailable on this host",
+            )
+            .into())
+        }
+        #[cfg(target_os = "linux")]
         system::start_system_drag(
             &self.windows,
             source,

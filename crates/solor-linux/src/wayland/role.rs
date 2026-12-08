@@ -36,7 +36,7 @@ type AssignPopup<'a> = Box<dyn FnOnce(&WlSurface) -> Result<Box<dyn std::any::An
 
 pub(super) enum Request<'a> {
     Lock(&'a ExtSessionLockV1, &'a WlOutput),
-    Menu(crate::popup::PopupOptions),
+    Menu(solor::platform::PopupOptions),
     Popup(AssignPopup<'a>),
     Toplevel(WindowOptions<'a>),
     Layer(LayerShellOptions<'a>),

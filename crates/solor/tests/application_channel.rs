@@ -1,15 +1,15 @@
-use super::{Poll, channel};
-use crate::{app::MacApplication, wake::MacWake};
+//! Application message delivery and sender lifetime.
+use solor::platform::channel::{Poll, channel};
 use std::sync::mpsc;
 
 #[test]
 fn channel_delivers_bounded_batches_and_closes_when_senders_drop() {
-    let wake = MacWake::new();
-    let app = MacApplication::empty_for_test();
+    let wake = std::task::Waker::noop().clone();
+    let app = ();
     let received = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let received_ref = received.clone();
 
-    let (sender, mut inbox) = channel(70, &wake, move |_, msg: usize| {
+    let (sender, mut inbox) = channel(70, wake, move |_, msg: usize| {
         received_ref.borrow_mut().push(msg);
     });
     assert!(matches!(inbox(&app), Poll::Idle));

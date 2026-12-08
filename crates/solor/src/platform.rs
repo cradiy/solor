@@ -1,10 +1,14 @@
 //! Window lifecycle and input shared by platform implementations.
 mod app_menu;
+#[doc(hidden)]
+pub mod channel;
+pub use channel::ApplicationSender;
 mod drag;
 mod file_picker;
 mod listeners;
 mod mounted;
 mod navigation;
+mod popup;
 pub use app_menu::{
     AppMenu, AppMenuAction, AppMenuItem, AppMenuPresentation, AppMenuSubmenu, AppMenuToggle,
 };
@@ -16,6 +20,7 @@ pub use file_picker::{FileFilter, FilePickerOptions, PickerOptions};
 #[doc(hidden)]
 pub use listeners::WindowListeners;
 pub use mounted::{UiWindow, ViewRenderer};
+pub use popup::{PopupAdjustment, PopupAnchor, PopupOptions};
 
 use crate::{
     Instant, Pixels,

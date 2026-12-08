@@ -3,9 +3,8 @@
 fn main() -> anyhow::Result<()> {
     use solor::{Styled, Ui, component, div, px, rgb, text};
     use solor_platform::{
-        current_platform,
+        PopupOptions, current_platform,
         layer_shell::{Anchor, ExclusiveZone, Layer, LayerShellOptions, LayerSurfaceHandle},
-        popup::PopupOptions,
     };
 
     let height = px(36.0);
@@ -71,7 +70,7 @@ fn density_menu(
     menu: solor_platform::WindowHandle,
 ) -> impl solor::Render {
     use solor::{Styled, Ui, component, div, px, rgb, text};
-    use solor_platform::popup::PopupOptions;
+    use solor_platform::PopupOptions;
 
     component(move |_| {
         let items = [("Compact", 30.0), ("Comfortable", 44.0)]

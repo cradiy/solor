@@ -91,7 +91,7 @@ pub(super) fn lock_session<R: Render>(
 pub(super) fn open_popup<R: Render>(
     renderer: Renderer,
     app: &Windows,
-    options: solor_linux::popup::PopupOptions,
+    options: super::PopupOptions,
     mut ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
 ) -> Result<WindowHandle> {

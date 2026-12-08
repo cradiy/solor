@@ -3,7 +3,6 @@
 
 mod app;
 mod buffer;
-mod channel;
 mod clipboard;
 mod cursor;
 mod display_link;
@@ -20,8 +19,8 @@ mod wake;
 mod window;
 
 pub use app::{MacApplication, MacOs};
-pub use channel::ApplicationSender;
 pub use font::system_ui_font;
+pub use solor::platform::ApplicationSender;
 
 /// Opens a URL with the default application through AppKit.
 pub fn open_url(url: &str) -> anyhow::Result<()> {

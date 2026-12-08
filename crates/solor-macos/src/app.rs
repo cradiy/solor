@@ -1,6 +1,5 @@
 //! `NSApplication` lifecycle, main run-loop integration, and window orchestration.
 use crate::{
-    channel::{ApplicationSender, Poll},
     wake::{MacWake, RedrawTimer, TickGuard, invoke_main_tick},
     window::WindowRecord,
 };
@@ -15,7 +14,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSString};
 use solor::{
-    platform::{Platform, PlatformWindow, WindowHandle, WindowHandler, WindowOptions},
+    platform::{
+        ApplicationSender, Platform, PlatformWindow, WindowHandle, WindowHandler, WindowOptions,
+        channel::{self, Inbox, Poll},
+    },
     raster::Rgba8,
 };
 use std::{
@@ -32,7 +34,7 @@ pub(crate) struct AppState {
     app: Retained<NSApplication>,
     windows: Vec<Rc<RefCell<WindowRecord>>>,
     pending: Vec<Rc<RefCell<WindowRecord>>>,
-    inboxes: Vec<crate::channel::Inbox>,
+    inboxes: Vec<Inbox<MacApplication>>,
     #[cfg(feature = "gpu")]
     gpu: Rc<RefCell<crate::gpu::GpuContext>>,
     #[cfg(feature = "gpu")]
@@ -379,11 +381,6 @@ pub struct MacOs {
 pub struct MacApplication(Weak<RefCell<AppState>>);
 
 impl MacApplication {
-    #[cfg(test)]
-    pub(crate) fn empty_for_test() -> Self {
-        Self(Weak::new())
-    }
-
     /// Sets the UI-thread callback invoked when a window fails due to a runtime error.
     pub fn on_window_error(
         &self,
@@ -407,7 +404,7 @@ impl MacApplication {
         );
         let state = self.0.upgrade().context("application has exited")?;
         let wake = state.borrow().wake.clone();
-        let (sender, inbox) = crate::channel::channel(capacity, &wake, receive);
+        let (sender, inbox) = channel::channel(capacity, wake.into(), receive);
         state.borrow_mut().inboxes.push(inbox);
         wake_tick_if_idle(&state);
         Ok(sender)

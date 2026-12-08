@@ -1,11 +1,10 @@
 use super::{Desktop, Role, Window, WindowLife};
-use crate::popup::{ConstraintAdjustment, PopupOptions};
 use crate::surface_control::InputRegion;
 use anyhow::{Context, Result, ensure};
 use solor::{
     Pixels,
     layout::Size,
-    platform::{SurfaceRect, WindowHandle},
+    platform::{PopupAnchor, PopupOptions, SurfaceRect, WindowHandle},
     px,
 };
 use std::{
@@ -22,7 +21,7 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::{self, XdgPopup},
-    xdg_positioner::XdgPositioner,
+    xdg_positioner::{Anchor, ConstraintAdjustment, Gravity, XdgPositioner},
     xdg_surface::XdgSurface,
     xdg_wm_base::XdgWmBase,
 };
@@ -208,10 +207,6 @@ impl Menus {
             None
         };
         drop(input);
-        ensure!(
-            ConstraintAdjustment::all().contains(options.constraints),
-            "unknown popup constraint adjustment"
-        );
         let [w, h] = popup_size(options.size)?;
         let shell =
             match &parent.role {
@@ -298,9 +293,37 @@ fn positioner(
     let positioner = shell.0.create_positioner(qh, ());
     positioner.set_size(w, h);
     positioner.set_anchor_rect(x, y, width, height);
-    positioner.set_anchor(options.anchor);
-    positioner.set_gravity(options.gravity);
-    positioner.set_constraint_adjustment(options.constraints);
+    positioner.set_anchor(match options.anchor {
+        PopupAnchor::Center => Anchor::None,
+        PopupAnchor::Top => Anchor::Top,
+        PopupAnchor::Bottom => Anchor::Bottom,
+        PopupAnchor::Left => Anchor::Left,
+        PopupAnchor::Right => Anchor::Right,
+        PopupAnchor::TopLeft => Anchor::TopLeft,
+        PopupAnchor::TopRight => Anchor::TopRight,
+        PopupAnchor::BottomLeft => Anchor::BottomLeft,
+        PopupAnchor::BottomRight => Anchor::BottomRight,
+    });
+    // XDG gravity describes the direction of extension away from the attachment point.
+    positioner.set_gravity(match options.attachment {
+        PopupAnchor::Center => Gravity::None,
+        PopupAnchor::Top => Gravity::Bottom,
+        PopupAnchor::Bottom => Gravity::Top,
+        PopupAnchor::Left => Gravity::Right,
+        PopupAnchor::Right => Gravity::Left,
+        PopupAnchor::TopLeft => Gravity::BottomRight,
+        PopupAnchor::TopRight => Gravity::BottomLeft,
+        PopupAnchor::BottomLeft => Gravity::TopRight,
+        PopupAnchor::BottomRight => Gravity::TopLeft,
+    });
+    let mut constraints = ConstraintAdjustment::empty();
+    constraints.set(ConstraintAdjustment::FlipX, options.horizontal.flip);
+    constraints.set(ConstraintAdjustment::SlideX, options.horizontal.slide);
+    constraints.set(ConstraintAdjustment::ResizeX, options.horizontal.resize);
+    constraints.set(ConstraintAdjustment::FlipY, options.vertical.flip);
+    constraints.set(ConstraintAdjustment::SlideY, options.vertical.slide);
+    constraints.set(ConstraintAdjustment::ResizeY, options.vertical.resize);
+    positioner.set_constraint_adjustment(constraints);
     Ok(positioner)
 }
 
