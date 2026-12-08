@@ -10,6 +10,7 @@ mod layers;
 mod masks;
 mod pair;
 mod path;
+mod readback;
 mod shadow;
 pub mod video;
 use anyhow::{Context as _, Result, ensure};

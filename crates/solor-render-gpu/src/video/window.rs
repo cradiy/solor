@@ -200,48 +200,23 @@ impl WindowTexture {
             height: target.height,
             depth_or_array_layers: 1,
         };
-        let row = size.width * 4;
-        let pitch = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let bytes = u64::from(pitch) * u64::from(size.height);
-        ensure!(
-            bytes <= self.device.limits().max_buffer_size,
-            "video readback exceeds the device buffer limit"
-        );
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Video readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let readback = crate::readback::Readback::new(&self.device, size)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let thumbnail = (target != self.dimensions()).then(|| self.thumbnail(&mut encoder, size));
-        encoder.copy_texture_to_buffer(
-            thumbnail.as_ref().unwrap_or(&self.texture).as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(pitch),
-                    rows_per_image: None,
-                },
-            },
-            size,
-        );
         let (send, recv) = mpsc::sync_channel(1);
-        encoder.map_buffer_on_submit(&staging, wgpu::MapMode::Read, .., move |result| {
-            let _ = send.send(result);
-        });
+        readback.copy(
+            &mut encoder,
+            thumbnail.as_ref().unwrap_or(&self.texture),
+            move |pixels| {
+                let _ = send.send(pixels);
+            },
+        );
         let index = self.queue.submit([encoder.finish()]);
         self.device.poll(wgpu::PollType::Wait {
             submission_index: Some(index),
             timeout: None,
         })?;
-        recv.recv().context("video readback interrupted")??;
-        let mapped = staging.slice(..).get_mapped_range()?;
-        let mut pixels = Vec::with_capacity(row as usize * size.height as usize);
-        for line in mapped.chunks_exact(pitch as usize) {
-            pixels.extend_from_slice(&line[..row as usize]);
-        }
+        let pixels = recv.recv().context("video readback interrupted")??;
         ImageAsset::from_rgba8(size.width, size.height, pixels)
     }
 }

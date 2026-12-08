@@ -75,69 +75,24 @@ fn pixels(
 
 fn pixels_with_clear(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    _queue: &wgpu::Queue,
     renderer: &mut Renderer,
     frame: &ViewFrame,
     size: DeviceSize,
     scale: RasterScale,
     clear: wgpu::Color,
 ) -> Result<Vec<u8>> {
-    let extent = wgpu::Extent3d {
-        width: size.width,
-        height: size.height,
-        depth_or_array_layers: 1,
-    };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    renderer.draw(
-        frame,
-        &texture.create_view(&Default::default()),
-        size,
-        scale,
-        clear,
-    )?;
-    let stride = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: u64::from(stride) * u64::from(size.height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        extent,
-    );
-    queue.submit([encoder.finish()]);
     let (send, recv) = std::sync::mpsc::channel();
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            let _ = send.send(result);
-        });
-    device.poll(wgpu::PollType::wait_indefinitely())?;
-    recv.recv()??;
-    let mapped = buffer.slice(..).get_mapped_range()?;
-    Ok(mapped
-        .chunks_exact(stride as usize)
-        .flat_map(|row| row[..size.width as usize * 4].iter().copied())
-        .collect())
+    let index = renderer.capture(frame, size, scale, clear, move |result| {
+        let _ = send.send(result);
+    })?;
+    device.poll(wgpu::PollType::Wait {
+        submission_index: Some(index),
+        timeout: None,
+    })?;
+    let pixels = recv.recv()??;
+    assert_eq!(pixels.len(), size.width as usize * size.height as usize * 4);
+    Ok(pixels)
 }
 
 #[test]
@@ -189,7 +144,9 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_text_runs(&device, &queue, &mut renderer)?;
     compare_host_text(&device, &queue, &mut renderer)?;
     compare_svg(&device, &queue, &mut renderer)?;
-    check_svg_pair(&device, &queue, &mut renderer)
+    check_svg_pair(&device, &queue, &mut renderer)?;
+    let mut bgra = Renderer::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm)?;
+    compare_transparent_blending(&device, &queue, &mut bgra)
 }
 
 fn draw_gpu_only_effect(
