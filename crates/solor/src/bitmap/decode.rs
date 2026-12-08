@@ -4,13 +4,44 @@ use anyhow::{Context as _, Result, ensure};
 use image::{DynamicImage, ImageDecoder, ImageReader, metadata::Orientation};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Cursor, Seek},
+    io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 pub(super) const ENCODED_LIMIT: u64 = 64 * 1024 * 1024;
 const DECODE_BUDGET: u64 = 128 * 1024 * 1024;
+const METADATA_BUDGET: usize = 64 * 1024 * 1024;
+
+// Formats such as TIFF can seek to metadata anywhere in the file.
+// Charge only bytes actually read, including reads after a seek.
+struct ProbeFile(io::Take<File>);
+
+impl Read for ProbeFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.0.limit() == 0 && !buf.is_empty() {
+            return Err(io::Error::other("image metadata read budget exhausted"));
+        }
+        self.0.read(buf)
+    }
+}
+
+impl Seek for ProbeFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.get_mut().seek(pos)
+    }
+}
+
+fn image_reader<R: Read + Seek>(
+    source: R,
+    allocation_budget: u64,
+) -> Result<ImageReader<BufReader<R>>> {
+    let mut reader = ImageReader::new(BufReader::new(source)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(allocation_budget);
+    reader.limits(limits);
+    Ok(reader)
+}
 
 /// A filesystem path shared by bitmap elements and backgrounds. Construction performs no I/O.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,14 +59,10 @@ impl ImageFile {
         }
     }
 
-    fn reader(&self) -> Result<ImageReader<BufReader<File>>> {
+    fn pixel_reader(&self) -> Result<ImageReader<BufReader<File>>> {
         let (file, meta) = crate::assets::open_image_file(&self.path)?;
         ensure!(meta.len() <= ENCODED_LIMIT, "encoded image exceeds 64 MiB");
-        let mut reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(DECODE_BUDGET);
-        reader.limits(limits);
-        Ok(reader)
+        image_reader(file, DECODE_BUDGET)
     }
 
     pub(crate) fn info(&self) -> Result<(DeviceSize, bool)> {
@@ -48,7 +75,11 @@ impl ImageFile {
     }
 
     fn probe(&self) -> Result<(DeviceSize, bool)> {
-        let reader = self.reader()?;
+        let (file, _) = crate::assets::open_image_file(&self.path)?;
+        let reader = image_reader(
+            ProbeFile(file.take(METADATA_BUDGET as u64)),
+            METADATA_BUDGET as u64,
+        )?;
         // The general JPEG adapter buffers the encoded stream. Probe the JPEG headers directly.
         #[cfg(feature = "jpeg")]
         if reader.format() == Some(image::ImageFormat::Jpeg) {
@@ -69,12 +100,15 @@ impl ImageFile {
         }
         #[cfg(feature = "webp")]
         if reader.format() == Some(image::ImageFormat::WebP) {
-            let mut decoder = image::codecs::webp::WebPDecoder::new(reader.into_inner())?;
+            let mut decoder = image_webp::WebPDecoder::new(reader.into_inner())?;
+            decoder.set_memory_limit(METADATA_BUDGET);
             let (w, h) = decoder.dimensions();
-            return Ok((
-                oriented(w, h, decoder.orientation()?),
-                decoder.has_animation(),
-            ));
+            let orientation = decoder
+                .exif_metadata()?
+                .as_deref()
+                .and_then(Orientation::from_exif_chunk)
+                .unwrap_or(Orientation::NoTransforms);
+            return Ok((oriented(w, h, orientation), decoder.is_animated()));
         }
         let may_animate = reader.format() == Some(image::ImageFormat::Gif);
         let mut decoder = reader.into_decoder()?;
@@ -84,13 +118,13 @@ impl ImageFile {
 
     #[cfg(any(feature = "gif", feature = "webp"))]
     pub(crate) fn decode_for_playback(&self) -> Result<ImageAsset> {
-        ImageAsset::decode_reader(self.reader()?, DECODE_BUDGET)
+        ImageAsset::decode_reader(self.pixel_reader()?, DECODE_BUDGET)
             .with_context(|| format!("decoding image from {}", self.path.display()))
     }
 
     pub(super) fn decode(&self) -> Result<ImageAsset> {
         let decode = || {
-            let decoder = self.reader()?.into_decoder()?;
+            let decoder = self.pixel_reader()?.into_decoder()?;
             ImageAsset::decode(decoder, DECODE_BUDGET)
         };
         decode().with_context(|| format!("decoding image from {}", self.path.display()))

@@ -117,15 +117,37 @@ fn named_file_and_encoded_sources_render_the_same_pixels() -> Result<()> {
 
 #[cfg(feature = "png")]
 #[test]
-fn oversized_file_background_defers_io_until_resolution() -> Result<()> {
-    use solor::{Fill, ImageCache, ImageFile};
+fn large_file_uses_intrinsic_dimensions_before_pixel_decode() -> Result<()> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    use solor::{Fill, ImageCache, ImageFile, Styled, image, layout::Size, px};
     use std::fs;
     let path = std::env::temp_dir().join(format!("solor-sparse-image-{}.png", std::process::id()));
     let fill = Fill::from(ImageFile::new(path.clone()));
-    let file = fs::File::create_new(&path)?;
+    let mut file = fs::File::create_new(&path)?;
+    PngEncoder::new(&mut file).write_image(&[0; 24], 3, 2, ExtendedColorType::Rgba8)?;
     file.set_len(3_u64 << 30)?;
+    drop(file);
+    let source = path.clone();
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| div().items_start().child(image(source))))?;
+    ui.layout(
+        view,
+        Size {
+            width: px(100.),
+            height: px(100.),
+        },
+    )?;
+    let child = ui.children(view, ui.root(view)?)?.next().unwrap();
+    let size = ui.geometry(view, child).unwrap().metrics.size;
     let err = ImageCache::default().resolve(&fill).unwrap_err();
     fs::remove_file(path)?;
+    assert_eq!(
+        size,
+        Size {
+            width: px(3.),
+            height: px(2.)
+        }
+    );
     assert!(format!("{err:#}").contains("encoded image exceeds"));
     Ok(())
 }

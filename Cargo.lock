@@ -3334,6 +3334,7 @@ dependencies = [
  "cosmic-text",
  "gif",
  "image",
+ "image-webp",
  "js-sys",
  "keyboard-types",
  "log",
