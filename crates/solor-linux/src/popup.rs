@@ -24,13 +24,14 @@ impl PopupHandle {
             width: px(size.width.get().ceil()),
             height: px(size.height.get().ceil()),
         };
-        if size.width.get() < 1.0 || size.height.get() < 1.0 {
+        let valid_dimension =
+            |px: solor::Pixels| (1.0..=f64::from(i32::MAX)).contains(&f64::from(px));
+        if !valid_dimension(size.width) || !valid_dimension(size.height) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "popup size must be positive",
+                "popup size must fit positive Wayland surface coordinates",
             ));
         }
-        crate::wayland::buffer_size(120, size)?;
         let region = InputRegion::from_rects(input)?;
         self.0.update(|state| {
             state.size = Some(size);

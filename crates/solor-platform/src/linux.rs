@@ -189,11 +189,12 @@ pub(super) fn start_system_drag<R: Render>(
     let icon_handler: Option<Box<dyn WindowHandler<Rgba8>>> = match icon {
         Some((mut ui, root)) => {
             ui.set_system_font_provider(solor_linux::system_ui_font);
-            Some(Box::new(CpuWindow::mount_with_background(
+            Some(mount(
                 ui,
                 root,
                 WindowBackground::Transparent,
-            )?))
+                app.shell_cpu_pixel_budget()?,
+            )?)
         }
         None => None,
     };

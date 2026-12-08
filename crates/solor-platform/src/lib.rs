@@ -443,7 +443,7 @@ impl SystemPlatform {
         self
     }
 
-    /// Sets the device-pixel budget per Wayland layer, popup or session-lock CPU target.
+    /// Sets the device-pixel budget per Wayland layer surface, popup, session-lock surface or drag icon.
     /// Pass `None` to allow any size supported by the shared-memory transport.
     #[cfg(target_os = "linux")]
     #[must_use]

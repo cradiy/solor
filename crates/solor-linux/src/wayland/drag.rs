@@ -16,9 +16,7 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
 };
-use wayland_protocols::wp::viewporter::client::{
-    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
-};
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 
 use super::{
     Desktop, Mapping, Window, WindowLife,
@@ -159,7 +157,9 @@ impl PlatformDragSession for WaylandDragSession {
                 "drag session ended",
             ));
         }
-        if self.icon_size.replace(size) != size || self.icon_hotspot.replace(hotspot) != hotspot {
+        if self.icon_size.get() != size || self.icon_hotspot.get() != hotspot {
+            self.icon_size.set(size);
+            self.icon_hotspot.set(hotspot);
             self.icon_dirty.set(true);
             self.revisit.set(true);
         }
@@ -203,6 +203,7 @@ pub(super) struct DragIconSurface {
     shm: WlShm,
     view: Box<dyn WindowHandler<Rgba8>>,
     scale_120: u32,
+    pixel_budget: Option<u64>,
     committed_size: Option<Size>,
     committed_visible: Option<bool>,
     committed_hotspot: Option<(i32, i32)>,
@@ -211,26 +212,28 @@ pub(super) struct DragIconSurface {
 
 impl DragIconSurface {
     fn new(
-        compositor: &WlCompositor,
-        viewporter: Option<&WpViewporter>,
-        shm: WlShm,
+        factory: &WindowFactory,
         pixel_order: PixelOrder,
         scale_120: u32,
         view: Box<dyn WindowHandler<Rgba8>>,
-        qh: &QueueHandle<Desktop>,
     ) -> Self {
-        let surface = compositor.create_surface(qh, ());
-        let empty = compositor.create_region(qh, ());
+        let qh = &factory.qh;
+        let surface = factory.compositor.create_surface(qh, ());
+        let empty = factory.compositor.create_region(qh, ());
         surface.set_input_region(Some(&empty));
         empty.destroy();
-        let viewport = viewporter.map(|vp| vp.get_viewport(&surface, qh, ()));
+        let viewport = factory
+            .viewporter
+            .as_ref()
+            .map(|vp| vp.get_viewport(&surface, qh, ()));
         Self {
             surface,
             viewport,
             slots: [None, None],
             next_slot: 0,
             pixel_order,
-            shm,
+            shm: factory.shm.clone(),
+            pixel_budget: factory.shell_cpu_pixel_budget,
             view,
             scale_120,
             committed_size: None,
@@ -245,7 +248,18 @@ impl DragIconSurface {
         session: &WaylandDragSession,
         qh: &QueueHandle<Desktop>,
     ) -> Result<Option<Instant>> {
-        let visible = session.icon_visible.get();
+        let target = if session.icon_visible.get() {
+            super::budgeted_buffer_size(self.scale_120, session.icon_size.get(), self.pixel_budget)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let visible = target.is_some();
+        if !visible && self.committed_visible == Some(false) {
+            session.icon_dirty.set(false);
+            return Ok(None);
+        }
         let logical_size = if visible {
             session.icon_size.get()
         } else {
@@ -287,19 +301,11 @@ impl DragIconSurface {
         };
 
         let scale = RasterScale(f64::from(self.scale_120) / 120.0);
-        let target_size = if visible {
-            super::buffer_size(self.scale_120, logical_size)?
-        } else {
-            DeviceSize {
-                width: 1,
-                height: 1,
-            }
-        };
         let hotspot_changed = self.committed_hotspot != Some(desired_hotspot);
         let size_changed = self.committed_size != Some(logical_size);
         let visible_changed = self.committed_visible != Some(visible);
 
-        if visible {
+        if let Some(target_size) = target {
             let mut frame = self.view.frame(logical_size, scale)?;
             frame.validate(target_size)?;
             if self.full_damage || size_changed || visible_changed {
@@ -329,16 +335,14 @@ impl DragIconSurface {
             self.view.frame_submitted()?;
         } else {
             let blank = [0u8; 4];
+            let target_size = DeviceSize {
+                width: 1,
+                height: 1,
+            };
             let frame = RasterFrame {
-                size: DeviceSize {
-                    width: 1,
-                    height: 1,
-                },
+                size: target_size,
                 rgba: &blank,
-                damage: Damage::from_rect(Clip::canvas(DeviceSize {
-                    width: 1,
-                    height: 1,
-                })),
+                damage: Damage::from_rect(Clip::canvas(target_size)),
                 request_callback: false,
             };
             upload_drag_icon_frame(
@@ -348,7 +352,7 @@ impl DragIconSurface {
                 &mut self.next_slot,
                 self.pixel_order,
                 &self.shm,
-                self.scale_120,
+                120,
                 self.committed_hotspot,
                 index,
                 target_size,
@@ -550,17 +554,9 @@ impl Desktop {
             data_source.set_actions(DndAction::Move);
         }
 
-        let mut icon = pending.icon.map(|view| {
-            DragIconSurface::new(
-                &factory.compositor,
-                factory.viewporter.as_ref(),
-                factory.shm.clone(),
-                source_pixel_order,
-                source_scale,
-                view,
-                qh,
-            )
-        });
+        let mut icon = pending
+            .icon
+            .map(|view| DragIconSurface::new(factory, source_pixel_order, source_scale, view));
         if let Some(icon_surface) = icon.as_mut()
             && let Err(error) = icon_surface.present(&pending.session, qh)
         {

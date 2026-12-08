@@ -29,7 +29,7 @@ impl Host {
         Self::configured(&Wayland::default(), omitted, extra)
     }
 
-    pub(super) fn configured(
+    pub(in crate::wayland) fn configured(
         wayland: &Wayland,
         omitted: &'static [&'static str],
         extra: &[(&str, u32)],

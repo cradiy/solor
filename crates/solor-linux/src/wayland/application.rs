@@ -724,7 +724,7 @@ struct EventLoop {
 }
 
 pub(super) struct WindowFactory {
-    shell_cpu_pixel_budget: Option<u64>,
+    pub(super) shell_cpu_pixel_budget: Option<u64>,
     error_handler: RefCell<Option<Rc<WindowErrorHandler>>>,
     pub(super) locks: Rc<super::session_lock::Locks>,
     wake: std::sync::Arc<super::wake::EventWake>,

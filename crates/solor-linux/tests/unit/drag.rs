@@ -146,6 +146,83 @@ fn system_drag_session_validates_inputs_and_clears_after_completion() {
 }
 
 #[test]
+fn oversized_icon_resumes_at_its_new_hotspot() -> Result<()> {
+    use crate::wayland::application::fixture;
+    use solor::platform::{EventResponse, WindowEvent};
+
+    struct Icon;
+    impl WindowHandler<Rgba8> for Icon {
+        fn event(&mut self, _: WindowEvent) -> Result<EventResponse> {
+            Ok(EventResponse::default())
+        }
+
+        fn frame(&mut self, logical: Size, scale: RasterScale) -> Result<RasterFrame<'_>> {
+            let size = scale.buffer_size(logical)?;
+            Ok(RasterFrame {
+                size,
+                rgba: &[255; 64],
+                damage: Damage::from_rect(Clip::canvas(size)),
+                request_callback: false,
+            })
+        }
+    }
+
+    let host = fixture::Host::configured(
+        &crate::Wayland {
+            shell_cpu_pixel_budget: Some(16),
+            ..Default::default()
+        },
+        &[],
+        &[],
+    )?;
+    let factory = host.application().factory()?;
+    let mut icon = DragIconSurface::new(&factory, PixelOrder::Bgr, 240, Box::new(Icon));
+    let session = WaylandDragSession::new(
+        SystemDragId::new(3),
+        SystemDragOptions::default().icon_size(Size {
+            width: px(3.),
+            height: px(3.),
+        }),
+        factory.revisit.clone(),
+    );
+    let qh = host.queue_handle();
+    assert_eq!(icon.present(&session, &qh)?, None);
+    assert_eq!(icon.committed_visible, Some(false));
+    assert_eq!(
+        icon.slots[0].as_ref().unwrap().size,
+        DeviceSize {
+            width: 1,
+            height: 1
+        }
+    );
+    session.request_icon_redraw();
+    assert_eq!(icon.present(&session, &qh)?, None);
+    assert!(icon.slots[1].is_none());
+
+    session.update_icon(
+        Size {
+            width: px(2.),
+            height: px(2.),
+        },
+        Origin {
+            x: px(1.),
+            y: px(1.),
+        },
+    )?;
+    icon.present(&session, &qh)?;
+    assert_eq!(icon.committed_visible, Some(true));
+    assert_eq!(icon.committed_hotspot, Some((1, 1)));
+    assert_eq!(
+        icon.slots[1].as_ref().unwrap().size,
+        DeviceSize {
+            width: 4,
+            height: 4
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn window_drag_handler_subscription_clears_matching_token_only() {
     let revisit = Rc::new(Cell::new(false));
     let life = WindowLife::new(None, None, revisit, Weak::new(), None);
