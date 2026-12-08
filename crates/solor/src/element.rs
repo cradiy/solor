@@ -3,7 +3,7 @@ pub(crate) mod image;
 mod outline;
 mod shadow;
 mod stroke;
-pub use stroke::{LineCap, LineJoin, Stroke};
+pub use stroke::{LineCap, LineJoin, Stroke, StrokeSide};
 mod style_binding;
 pub(crate) mod svg;
 
@@ -843,6 +843,29 @@ impl<'paint> PaintContext<'paint> {
         ink: impl Into<crate::Ink>,
     ) -> Result<()> {
         self.record_stroke(contours, stroke.into(), ink.into(), true)
+    }
+
+    /// Strokes the inside or outside of a filled region, including its hole boundaries.
+    pub fn stroke_aligned_contours(
+        &mut self,
+        contours: impl IntoIterator<Item = impl Into<Rc<[Origin]>>>,
+        stroke: impl Into<Stroke>,
+        side: StrokeSide,
+        rule: FillRule,
+        ink: impl Into<crate::Ink>,
+    ) -> Result<()> {
+        let stroke = stroke.into();
+        stroke.validate()?;
+        let contours = collect_contours(contours, 3)?;
+        let ink = ink.into();
+        if contours.is_empty() || stroke.width == px(0.) || ink.is_clear_solid() {
+            return Ok(());
+        }
+        self.fill_contours(
+            stroke.aligned_outlines(&contours, side, rule)?,
+            ink,
+            FillRule::NonZero,
+        )
     }
 
     fn record_stroke(

@@ -533,7 +533,7 @@ fn compare_paths(
 ) -> Result<()> {
     let size = Size {
         width: px(80.),
-        height: px(80.),
+        height: px(116.),
     };
     let gradient = linear_gradient(
         33.,
@@ -641,6 +641,27 @@ fn compare_paths(
                     rgba(0xff000080),
                 )?;
             }
+            for (x, side, rule) in [
+                (0., solor::StrokeSide::Inside, solor::FillRule::EvenOdd),
+                (26., solor::StrokeSide::Outside, solor::FillRule::EvenOdd),
+                (52., solor::StrokeSide::Inside, solor::FillRule::NonZero),
+            ] {
+                let rect = |left: f32, top, right: f32, bottom| {
+                    [
+                        at(x + left, top),
+                        at(x + right, top),
+                        at(x + right, bottom),
+                        at(x + left, bottom),
+                    ]
+                };
+                cx.stroke_aligned_contours(
+                    [rect(4., 86., 22., 110.), rect(9., 92., 17., 104.)],
+                    px(3.),
+                    side,
+                    rule,
+                    rgba(0xff000080),
+                )?;
+            }
             let ring = [at(30., 68.), at(48., 68.), at(48., 77.), at(30., 77.)];
             let mut reversed = ring;
             reversed.reverse();
@@ -670,6 +691,15 @@ fn compare_paths(
             (72., 58., true),
             (43., 68., true),
             (43., 72., false),
+            (5., 98., true),
+            (8., 98., true),
+            (10., 98., false),
+            (28., 98., true),
+            (31., 98., false),
+            (36., 98., true),
+            (39., 98., false),
+            (57., 98., true),
+            (60., 98., false),
         ] {
             let i = (scale.edge(y) as usize * physical.width as usize + scale.edge(x) as usize) * 4;
             let green = if painted { 127 } else { 255 };

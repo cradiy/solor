@@ -1,4 +1,4 @@
-use crate::{Pixels, Result, layout::Origin, px};
+use crate::{FillRule, Pixels, Result, layout::Origin, px};
 use kurbo::{BezPath, PathEl, Shape};
 use std::rc::Rc;
 
@@ -29,7 +29,16 @@ pub enum LineJoin {
     },
 }
 
-/// Geometry of a centered path stroke.
+/// Side of a filled boundary occupied by a one-sided stroke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrokeSide {
+    /// Draw within the filled region.
+    Inside,
+    /// Draw in the surrounding space, including holes.
+    Outside,
+}
+
+/// Geometry of a path stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stroke {
     /// Full width in logical pixels.
@@ -57,6 +66,64 @@ impl Stroke {
             anyhow::ensure!(limit.is_finite() && limit >= 1., "invalid miter limit");
         }
         Ok(())
+    }
+
+    pub(super) fn aligned_outlines(
+        self,
+        contours: &[Rc<[Origin]>],
+        side: StrokeSide,
+        rule: FillRule,
+    ) -> Result<Vec<Vec<Origin>>> {
+        use i_overlay::{
+            core::{fill_rule::FillRule as Winding, overlay_rule::OverlayRule},
+            float::{simplify::SimplifyShape, single::SingleFloatOverlay},
+        };
+
+        let coords = |p: &Origin| [f64::from(p.x), f64::from(p.y)];
+        let origin = |[x, y]: [f64; 2]| Origin {
+            x: px(x as f32),
+            y: px(y as f32),
+        };
+        let rings: Vec<Vec<_>> = contours
+            .iter()
+            .map(|r| r.iter().map(coords).collect())
+            .collect();
+        let shape = rings.simplify_shape(match rule {
+            FillRule::EvenOdd => Winding::EvenOdd,
+            FillRule::NonZero => Winding::NonZero,
+        });
+        if shape.is_empty() {
+            return Ok(Vec::new());
+        }
+        let boundary = shape
+            .iter()
+            .flatten()
+            .map(|r| r.iter().copied().map(origin).collect())
+            .collect::<Vec<_>>();
+        let wide = Self {
+            width: self.width * 2.,
+            ..self
+        };
+        wide.validate()?;
+        let outlines = wide.outlines(&boundary, true);
+        let band = outlines
+            .iter()
+            .map(|r| r.iter().map(coords).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        anyhow::ensure!(
+            band.iter().flatten().flatten().all(|v| v.is_finite()),
+            "invalid stroke outline"
+        );
+        let operation = match side {
+            StrokeSide::Inside => OverlayRule::Intersect,
+            StrokeSide::Outside => OverlayRule::Difference,
+        };
+        Ok(band
+            .overlay(&shape, operation, Winding::NonZero)
+            .into_iter()
+            .flatten()
+            .map(|r| r.into_iter().map(origin).collect())
+            .collect())
     }
 
     pub(super) fn outlines(self, contours: &[Rc<[Origin]>], closed: bool) -> Vec<Vec<Origin>> {
