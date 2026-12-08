@@ -261,6 +261,8 @@ pub enum BlendMode {
     Screen,
     /// Multiply overlapping colors, preserving the contributions from uncovered areas.
     Multiply,
+    /// Erase the backdrop in proportion to the composited layer's alpha.
+    DestinationOut,
 }
 
 /// A recorded drawing operation. Origins are local to the recording target.

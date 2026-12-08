@@ -33,6 +33,7 @@ fn changing_blend_mode_recomposites_the_whole_subtree() -> Result<()> {
     for (next, left, right) in [
         (BlendMode::Normal, [0, 255, 0, 255], [255, 0, 0, 255]),
         (BlendMode::Screen, [0, 255, 255, 255], [255, 0, 255, 255]),
+        (BlendMode::DestinationOut, [0; 4], [0; 4]),
         (BlendMode::Multiply, [0, 0, 0, 255], [0, 0, 0, 255]),
         (BlendMode::Normal, [0, 255, 0, 255], [255, 0, 0, 255]),
     ] {

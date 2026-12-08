@@ -35,7 +35,7 @@ pub struct Renderer {
     shadow: Option<wgpu::RenderPipeline>,
     path: Option<wgpu::RenderPipeline>,
     image_path: Option<wgpu::RenderPipeline>,
-    composite: [Option<wgpu::RenderPipeline>; 4],
+    composite: [Option<wgpu::RenderPipeline>; layers::Composite::DestinationOut as usize + 1],
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
     underline: Option<wgpu::RenderPipeline>,

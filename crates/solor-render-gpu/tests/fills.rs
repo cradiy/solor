@@ -174,7 +174,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
-    compare_multiply(&device, &queue, &mut renderer)?;
+    compare_transparent_blending(&device, &queue, &mut renderer)?;
     compare_paths(&device, &queue, &mut renderer)?;
     compare_borders(&device, &queue, &mut renderer)?;
     compare_patterns(&device, &queue, &mut renderer)?;
@@ -457,7 +457,7 @@ fn compare_groups(
     Ok(())
 }
 
-fn compare_multiply(
+fn compare_transparent_blending(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     renderer: &mut Renderer,
@@ -469,6 +469,7 @@ fn compare_multiply(
         height: 4,
     }
     .at_unit_scale();
+    let mode = ui.context().signal(solor::BlendMode::Multiply);
     let view = ui.mount(component(move |_| {
         div()
             .w_full()
@@ -495,31 +496,43 @@ fn compare_multiply(
                     .absolute()
                     .w_full()
                     .h_full()
-                    .blend_mode(solor::BlendMode::Multiply)
+                    .blend_mode(mode)
                     .bg(rgba(0xff00ff80)),
             )
     }))?;
     ui.layout(view, size)?;
     let mut cpu = solor_render_cpu::CpuRenderer::from(WindowBackground::Transparent);
-    for scale in [1., 1.25, 2.].map(RasterScale) {
-        let frame = ui.record_frame(view)?;
-        let gpu = pixels_with_clear(
-            device,
-            queue,
-            renderer,
-            &frame,
-            scale.buffer_size(size)?,
-            scale,
-            wgpu::Color::TRANSPARENT,
-        )?;
-        let cpu = cpu.render(frame, size, scale, true)?;
-        let expected = [[128, 0, 128, 128], [64, 64, 192, 192], [0, 127, 255, 255]];
-        let tile_width = scale.edge(4.) as usize;
-        for (i, pixel) in gpu.as_chunks::<4>().0.iter().enumerate() {
-            let tile = (i % cpu.size.width as usize) / tile_width;
-            for (channel, value) in pixel.iter().enumerate() {
-                assert!(value.abs_diff(expected[tile][channel]) <= 1);
-                assert!(value.abs_diff(cpu.rgba[4 * i + channel]) <= 1);
+    for (blend, expected) in [
+        (
+            solor::BlendMode::Multiply,
+            [[128u8, 0, 128, 128], [64, 64, 192, 192], [0, 127, 255, 255]],
+        ),
+        (
+            solor::BlendMode::DestinationOut,
+            [[0, 0, 0, 0], [0, 64, 64, 64], [0, 127, 127, 127]],
+        ),
+    ] {
+        ui.context().set(mode, blend)?;
+        ui.flush()?;
+        for scale in [1., 1.25, 2.].map(RasterScale) {
+            let frame = ui.record_frame(view)?;
+            let gpu = pixels_with_clear(
+                device,
+                queue,
+                renderer,
+                &frame,
+                scale.buffer_size(size)?,
+                scale,
+                wgpu::Color::TRANSPARENT,
+            )?;
+            let cpu = cpu.render(frame, size, scale, true)?;
+            let tile_width = scale.edge(4.) as usize;
+            for (i, pixel) in gpu.as_chunks::<4>().0.iter().enumerate() {
+                let tile = (i % cpu.size.width as usize) / tile_width;
+                for (channel, value) in pixel.iter().enumerate() {
+                    assert!(value.abs_diff(expected[tile][channel]) <= 1);
+                    assert!(value.abs_diff(cpu.rgba[4 * i + channel]) <= 1);
+                }
             }
         }
     }

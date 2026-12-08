@@ -11,12 +11,14 @@ pub(super) enum Composite {
     Screen,
     MultiplyOverlap,
     MultiplyUncovered,
+    DestinationOut,
 }
 
 impl Composite {
     pub fn operations(mode: solor::BlendMode) -> &'static [Self] {
         match mode {
             solor::BlendMode::Normal => &[Self::Normal],
+            solor::BlendMode::DestinationOut => &[Self::DestinationOut],
             solor::BlendMode::Screen => &[Self::Screen],
             solor::BlendMode::Multiply => &[Self::MultiplyOverlap, Self::MultiplyUncovered],
         }
@@ -27,6 +29,10 @@ impl Composite {
         let mut state = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
         match self {
             Self::Normal => {}
+            Self::DestinationOut => {
+                state.color.src_factor = Zero;
+                state.alpha.src_factor = Zero;
+            }
             Self::Screen => state.color.dst_factor = OneMinusSrc,
             Self::MultiplyOverlap => {
                 // D * S + D * (1 - Sa). Preserve Da for the second draw.
