@@ -92,9 +92,13 @@ fn collect_element_semantics<E: Element>(
 
 impl Element for FlexLayout {
     fn base_style(&self) -> Style {
+        let (row_gap, column_gap) = match self.direction {
+            FlexDirection::Row | FlexDirection::RowReverse => (self.cross_gap, self.gap),
+            FlexDirection::Column | FlexDirection::ColumnReverse => (self.gap, self.cross_gap),
+        };
         Style {
-            row_gap: self.gap,
-            column_gap: self.gap,
+            row_gap,
+            column_gap,
             ..Style::default()
         }
     }
@@ -107,12 +111,15 @@ impl Element for FlexLayout {
                 _ => self.direction,
             };
             self.direction = layout.flex_direction.unwrap_or(default_direction);
+            self.wrap = layout.flex_wrap.unwrap_or(crate::style::FlexWrap::NoWrap);
             self.justify_content = layout.justify_content.unwrap_or(self.justify_content);
             self.align_items = layout.align_items.unwrap_or(self.align_items);
         }
-        self.gap = match self.direction {
-            FlexDirection::Row | FlexDirection::RowReverse => style.column_gap,
-            FlexDirection::Column | FlexDirection::ColumnReverse => style.row_gap,
+        (self.gap, self.cross_gap) = match self.direction {
+            FlexDirection::Row | FlexDirection::RowReverse => (style.column_gap, style.row_gap),
+            FlexDirection::Column | FlexDirection::ColumnReverse => {
+                (style.row_gap, style.column_gap)
+            }
         };
         Ok(())
     }
@@ -2446,6 +2453,8 @@ pub fn div() -> Div {
             justify_content: crate::style::Distribution::Start,
             align_items: Align::Start,
             gap: px(0.0),
+            cross_gap: px(0.0),
+            wrap: crate::style::FlexWrap::NoWrap,
         },
         None,
     )

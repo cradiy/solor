@@ -2,7 +2,7 @@
 
 mod adornment;
 mod field;
-mod history;
+pub(crate) mod history;
 mod resize;
 
 pub use adornment::InputSlot;

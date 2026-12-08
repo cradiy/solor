@@ -655,6 +655,8 @@ pub mod key_context {
     pub const TREE_VIEW: &str = "TreeView";
     /// Context attached to [`crate::NumberInput`] numeric spin inputs.
     pub const NUMBER_INPUT: &str = "NumberInput";
+    /// Context attached to [`crate::TagsInput`] multi-value tag editors.
+    pub const TAGS_INPUT: &str = "TagsInput";
     /// Context attached to [`crate::Table`] virtualized data tables.
     pub const TABLE: &str = "Table";
 }

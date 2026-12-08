@@ -4,7 +4,8 @@ use super::{
     ContainingBlock, LayoutContext, LayoutError, LayoutNode, LayoutOutput, Margin, Margins,
     MeasureContext, Metrics, Origin, Pixels, Query, Result, Size, px,
 };
-use crate::style::{Align, Distribution};
+use crate::style::{Align, Distribution, FlexWrap};
+use std::ops::Range;
 mod grow;
 mod shrink;
 use grow::Growth;
@@ -38,12 +39,16 @@ impl FlexDirection {
     }
 }
 
-/// Measures and places a single line of children in declaration order.
+/// Measures and places one or more lines of children in declaration order.
 pub struct FlexLayout {
     /// Axis and starting edge.
     pub direction: FlexDirection,
     /// Space between adjacent items along the main axis.
     pub gap: Pixels,
+    /// Space between wrapped lines along the cross axis.
+    pub cross_gap: Pixels,
+    /// Line-wrapping policy when items exceed the container's main axis.
+    pub wrap: FlexWrap,
     /// Distribution of space left on the main axis.
     pub justify_content: Distribution,
     /// Default cross-axis alignment for items in this line.
@@ -291,6 +296,554 @@ impl FlexLayout {
                 .filter(|b| b.is_extent() && *b <= content.height),
         })
     }
+
+    fn resolve_wrapped_line(
+        &self,
+        items: &[MeasuredItem],
+        range: Range<usize>,
+        available: Option<Pixels>,
+        positioning: bool,
+    ) -> Result<(Option<Allocation>, LineSpacing, Vec<Pixels>)> {
+        let bases: Vec<Pixels> = items[range.clone()]
+            .iter()
+            .map(|item| {
+                let (base, _, _) = self.direction.main_axis(item.metrics.size, item.margins);
+                base
+            })
+            .collect();
+
+        let Some(available) = available else {
+            return Ok((None, LineSpacing::default(), bases));
+        };
+
+        let mut line = LineTotals::default();
+        let mut growth = Growth::default();
+        let mut shrink = Shrink::default();
+        let mut has_flexible = false;
+        let mut needs_spacing = false;
+        for (item, &base) in items[range.clone()].iter().zip(&bases) {
+            let (_, before, after) = self.direction.main_axis(item.metrics.size, item.margins);
+            line.push(base, before, after, self.gap)?;
+            growth.push(item.style.grow, base, item.main_limits.upper());
+            shrink.push(base, item);
+            has_flexible |= item.style.is_flexible();
+            needs_spacing |= positioning
+                && (!matches!(
+                    self.justify_content,
+                    Distribution::Start | Distribution::Stretch
+                ) || before == Margin::Auto
+                    || after == Margin::Auto);
+        }
+
+        if !has_flexible && !needs_spacing {
+            return Ok((None, LineSpacing::default(), bases));
+        }
+
+        let free = add(available, line.occupied * -1.0)?;
+        let (allocation, remaining) = if free < px(0.0) {
+            let (plan, remaining) = shrink.resolve(free * -1.0);
+            (Allocation::Shrink(plan), remaining)
+        } else {
+            let (unit, remaining) = growth.resolve(free);
+            (Allocation::Grow(unit), remaining)
+        };
+        let spacing = line.spacing(remaining, self.justify_content);
+
+        let mut resolved = Vec::with_capacity(bases.len());
+        for (item, &base) in items[range].iter().zip(&bases) {
+            let used = match allocation {
+                Allocation::Shrink(plan) => plan.extent(base, item),
+                Allocation::Grow(unit) if unit > 0.0 && item.style.grow > 0.0 => {
+                    let grown = f64::from(base) + unit * f64::from(item.style.grow);
+                    px(item
+                        .main_limits
+                        .upper()
+                        .map_or(grown, |max| grown.min(f64::from(max)))
+                        as f32)
+                }
+                Allocation::Grow(_) => base,
+            };
+            if !used.is_extent() {
+                return Err(LayoutError::InvalidSize);
+            }
+            resolved.push(used);
+        }
+
+        Ok((Some(allocation), spacing, resolved))
+    }
+
+    fn partition_lines(
+        &self,
+        items: &[MeasuredItem],
+        available: Option<Pixels>,
+    ) -> Result<Vec<Range<usize>>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(available) = available else {
+            return Ok(std::iter::once(0..items.len()).collect());
+        };
+        let mut lines = Vec::new();
+        let mut start = 0;
+        let mut used = px(0.0);
+        for (index, item) in items.iter().enumerate() {
+            let (base, before, after) = self.direction.main_axis(item.metrics.size, item.margins);
+            let outer = add(add(base, before.fixed_or_zero())?, after.fixed_or_zero())?;
+            if index == start {
+                used = outer;
+                continue;
+            }
+            let candidate = add(add(used, self.gap)?, outer)?;
+            if candidate > available {
+                lines.push(start..index);
+                start = index;
+                used = outer;
+            } else {
+                used = candidate;
+            }
+        }
+        lines.push(start..items.len());
+        Ok(lines)
+    }
+
+    fn measure_row_wrapped(
+        &self,
+        cx: &mut MeasureContext<'_, '_>,
+        query: Query,
+    ) -> Result<Metrics> {
+        let count = cx.child_count();
+        let available = match query {
+            Query::Exact(width) | Query::AtMost(width) => Some(width),
+            Query::Natural => None,
+        };
+        let basis_mode = if available.is_some() {
+            ItemQuery::RowBasis
+        } else {
+            ItemQuery::Row(None)
+        };
+        let mut items = Vec::with_capacity(count);
+        for index in 0..count {
+            items.push(cx.measure_item(index, query, basis_mode)?);
+        }
+
+        let lines = self.partition_lines(&items, available)?;
+        let mut max_width = px(0.0);
+        let mut total_height = px(0.0);
+        let mut first_line_baseline = None;
+
+        for (line_idx, range) in lines.iter().cloned().enumerate() {
+            let (_alloc, _spacing, used_widths) =
+                self.resolve_wrapped_line(&items, range.clone(), available, false)?;
+            let mut line_width = px(0.0);
+            let mut line_height = px(0.0);
+            let mut ascent = None;
+            let mut descent = None;
+            let mut first = None;
+
+            for (offset, index) in range.clone().enumerate() {
+                let (base, _, _) = self
+                    .direction
+                    .main_axis(items[index].metrics.size, items[index].margins);
+                let used = used_widths[offset];
+                if used != base || items[index].basis_only {
+                    items[index] = cx.measure_item(index, query, ItemQuery::Row(Some(used)))?;
+                }
+                let item = &items[index];
+                let (child, margins) = (item.metrics, item.margins);
+                let top = margins.top.fixed_or_zero();
+                let bottom = margins.bottom.fixed_or_zero();
+                if offset > 0 {
+                    line_width = add(line_width, self.gap)?;
+                }
+                line_width = add(line_width, add(child.size.width, margins.horizontal()?)?)?;
+                line_height = line_height.max(add(add(top, child.size.height)?, bottom)?);
+                if offset == 0 {
+                    first = child.baseline.map(|b| {
+                        (
+                            b,
+                            child.size.height,
+                            margins,
+                            item.style.alignment(self.align_items),
+                        )
+                    });
+                }
+                if shares_row_baseline(item.style.alignment(self.align_items), margins) {
+                    let baseline = child.baseline.unwrap_or(child.size.height);
+                    include_max(&mut ascent, add(top, baseline)?);
+                    include_max(&mut descent, add(child.size.height - baseline, bottom)?);
+                }
+            }
+
+            if let (Some(above), Some(below)) = (ascent, descent) {
+                line_height = line_height.max(add(above, below)?);
+            }
+            max_width = max_width.max(line_width);
+            if line_idx > 0 {
+                total_height = add(total_height, self.cross_gap)?;
+            }
+            if line_idx == 0 && self.wrap == FlexWrap::Wrap {
+                let local_baseline = if let Some(shared) = ascent {
+                    Some(shared)
+                } else if let Some((local, height, margins, align)) = first {
+                    Some(add(
+                        local,
+                        cross_offset(line_height, height, margins.top, margins.bottom, align)?,
+                    )?)
+                } else {
+                    None
+                };
+                first_line_baseline = local_baseline;
+            }
+            total_height = add(total_height, line_height)?;
+        }
+
+        let size = Size {
+            width: query.resolve(max_width.max(px(0.0))),
+            height: cx
+                .definite_content_height()
+                .unwrap_or(total_height.max(px(0.0))),
+        };
+        Ok(Metrics {
+            size,
+            baseline: first_line_baseline.filter(|b| b.is_extent() && *b <= size.height),
+        })
+    }
+
+    fn measure_column_wrapped(
+        &self,
+        cx: &mut MeasureContext<'_, '_>,
+        query: Query,
+    ) -> Result<Metrics> {
+        let Some(available) = cx.definite_content_height() else {
+            return self.measure_column(cx, query);
+        };
+        let count = cx.child_count();
+        let mode = ItemQuery::Column(self.align_items, None);
+        let mut items = Vec::with_capacity(count);
+        for index in 0..count {
+            items.push(cx.measure_item(index, query, mode)?);
+        }
+
+        let lines = self.partition_lines(&items, Some(available))?;
+        let mut total_width = px(0.0);
+        let mut first_col_baseline = None;
+
+        for (col_idx, range) in lines.iter().cloned().enumerate() {
+            let (_alloc, spacing, used_heights) =
+                self.resolve_wrapped_line(&items, range.clone(), Some(available), false)?;
+            let mut col_width = px(0.0);
+            let mut col_height = px(0.0);
+            let mut first = None;
+
+            for (offset, index) in range.clone().enumerate() {
+                let (base, _, _) = self
+                    .direction
+                    .main_axis(items[index].metrics.size, items[index].margins);
+                let used = used_heights[offset];
+                if used != base {
+                    items[index] = cx.measure_item(
+                        index,
+                        query,
+                        ItemQuery::Column(self.align_items, Some(used)),
+                    )?;
+                }
+                let item = &items[index];
+                let (child, margins) = (item.metrics, item.margins);
+                let (extent, before, _) = self.direction.main_axis(child.size, margins);
+                if offset > 0 {
+                    col_height = add(col_height, self.gap)?;
+                }
+                col_height = add(
+                    col_height,
+                    add(
+                        child.size.height,
+                        add(margins.top.fixed_or_zero(), margins.bottom.fixed_or_zero())?,
+                    )?,
+                )?;
+                col_width = col_width.max(add(child.size.width, margins.horizontal()?)?);
+                if offset == 0 {
+                    first = child.baseline.map(|local| (local, extent, before));
+                }
+            }
+
+            if col_idx > 0 {
+                total_width = add(total_width, self.cross_gap)?;
+            }
+            if col_idx == 0
+                && self.wrap == FlexWrap::Wrap
+                && let Some((local, extent, before)) = first
+            {
+                let start = add(spacing.start, spacing.margin(before))?;
+                let y = if self.direction == FlexDirection::ColumnReverse {
+                    available - add(start, extent)?
+                } else {
+                    start
+                };
+                first_col_baseline = Some(add(y, local)?);
+            }
+            total_width = add(total_width, col_width)?;
+        }
+
+        Ok(Metrics {
+            size: Size {
+                width: query.resolve(total_width.max(px(0.0))),
+                height: available,
+            },
+            baseline: first_col_baseline.filter(|b| b.is_extent() && *b <= available),
+        })
+    }
+
+    fn layout_row_wrapped(
+        &self,
+        cx: &mut LayoutContext<'_, '_>,
+        assigned: Size,
+    ) -> Result<LayoutOutput> {
+        let count = cx.child_count();
+        let reverse = self.direction == FlexDirection::RowReverse;
+        let query = Query::Exact(assigned.width);
+        let mut items = Vec::with_capacity(count);
+        for index in 0..count {
+            items.push(cx.measure_item(index, query, ItemQuery::RowBasis)?);
+        }
+
+        let lines = self.partition_lines(&items, Some(assigned.width))?;
+        let mut content = Size::default();
+        let mut cross_cursor = px(0.0);
+        let mut first_line_baseline = None;
+
+        for (line_idx, range) in lines.iter().cloned().enumerate() {
+            let (_alloc, spacing, used_widths) =
+                self.resolve_wrapped_line(&items, range.clone(), Some(assigned.width), true)?;
+            let mut line_indices = Vec::with_capacity(range.len());
+            let mut line_height = px(0.0);
+            let mut shared_baseline = None;
+
+            for (offset, index) in range.clone().enumerate() {
+                let (base, _, _) = self
+                    .direction
+                    .main_axis(items[index].metrics.size, items[index].margins);
+                let used = used_widths[offset];
+                if used != base || items[index].basis_only {
+                    items[index] = cx.measure_item(index, query, ItemQuery::Row(Some(used)))?;
+                }
+                let item = &items[index];
+                let margins = item.margins;
+                let align = item.style.alignment(self.align_items);
+                line_height = line_height.max(add(
+                    add(margins.top.fixed_or_zero(), item.metrics.size.height)?,
+                    margins.bottom.fixed_or_zero(),
+                )?);
+                line_indices.push((index, align));
+            }
+
+            if line_idx > 0 {
+                cross_cursor = add(cross_cursor, self.cross_gap)?;
+            }
+            let line_y = if self.wrap == FlexWrap::WrapReverse {
+                assigned.height - add(cross_cursor, line_height)?
+            } else {
+                cross_cursor
+            };
+
+            let mut cursor = spacing.start;
+            let mut baseline_items = Vec::new();
+            let mut line_first_baseline = None;
+
+            for (offset, (index, align)) in line_indices.into_iter().enumerate() {
+                let item = &items[index];
+                let (mut child, margins) = (item.metrics, item.margins);
+                if align == Align::Stretch
+                    && item.style.preferred.height.is_none()
+                    && let (Margin::Fixed(top), Margin::Fixed(bottom)) =
+                        (margins.top, margins.bottom)
+                {
+                    let available = line_height.saturating_sub(add(top, bottom)?);
+                    child.size.height = item.stretch_height(available, assigned.height)?;
+                }
+                let (extent, leading, trailing) = self.direction.main_axis(child.size, margins);
+                if offset > 0 {
+                    cursor = add(cursor, add(self.gap, spacing.extra_gap)?)?;
+                }
+                cursor = add(cursor, spacing.margin(leading))?;
+                let end = add(cursor, extent)?;
+                let x = if reverse {
+                    assigned.width - end
+                } else {
+                    cursor
+                };
+                let output = cx.layout_child(index, child.size)?;
+                let right = spacing.margin(margins.right);
+                let bottom = margins.bottom.fixed_or_zero();
+                let width = add(child.size.width, right)?
+                    .max(child.size.width)
+                    .max(output.content.width);
+                let height = add(child.size.height, bottom)?
+                    .max(child.size.height)
+                    .max(output.content.height);
+                content.width = content.width.max(add(x, width)?);
+
+                if shares_row_baseline(align, margins) {
+                    let local = output.baseline.unwrap_or(child.size.height);
+                    include_max(
+                        &mut shared_baseline,
+                        add(margins.top.fixed_or_zero(), local)?,
+                    );
+                    baseline_items.push((index, x, local, height));
+                } else {
+                    let local_y = cross_offset(
+                        line_height,
+                        child.size.height,
+                        margins.top,
+                        margins.bottom,
+                        align,
+                    )?;
+                    let y = add(line_y, local_y)?;
+                    cx.place_child(index, Origin { x, y })?;
+                    content.height = content.height.max(add(y, height)?);
+                    if offset == 0 {
+                        line_first_baseline = output.baseline.map(|b| add(y, b)).transpose()?;
+                    }
+                }
+                cursor = add(end, spacing.margin(trailing))?;
+            }
+
+            if let Some(shared) = shared_baseline {
+                for (index, x, local, height) in baseline_items {
+                    let y = add(line_y, shared - local)?;
+                    cx.place_child(index, Origin { x, y })?;
+                    content.height = content.height.max(add(y, height)?);
+                }
+                if line_idx == 0 && self.wrap == FlexWrap::Wrap {
+                    first_line_baseline = Some(add(line_y, shared)?);
+                }
+            } else if line_idx == 0 && self.wrap == FlexWrap::Wrap {
+                first_line_baseline = line_first_baseline;
+            }
+
+            cross_cursor = add(cross_cursor, line_height)?;
+        }
+
+        Ok(LayoutOutput {
+            content,
+            baseline: first_line_baseline.filter(|b| b.is_extent() && *b <= content.height),
+        })
+    }
+
+    fn layout_column_wrapped(
+        &self,
+        cx: &mut LayoutContext<'_, '_>,
+        assigned: Size,
+    ) -> Result<LayoutOutput> {
+        let count = cx.child_count();
+        let reverse = self.direction == FlexDirection::ColumnReverse;
+        let query = Query::Exact(assigned.width);
+        let mode = ItemQuery::Column(self.align_items, None);
+        let mut items = Vec::with_capacity(count);
+        for index in 0..count {
+            items.push(cx.measure_item(index, query, mode)?);
+        }
+
+        let lines = self.partition_lines(&items, Some(assigned.height))?;
+        let mut content = Size::default();
+        let mut cross_cursor = px(0.0);
+        let mut first_baseline = None;
+
+        for (col_idx, range) in lines.iter().cloned().enumerate() {
+            let (_alloc, spacing, used_heights) =
+                self.resolve_wrapped_line(&items, range.clone(), Some(assigned.height), true)?;
+            let mut col_indices = Vec::with_capacity(range.len());
+            let mut col_width = px(0.0);
+
+            for (offset, index) in range.clone().enumerate() {
+                let (base, _, _) = self
+                    .direction
+                    .main_axis(items[index].metrics.size, items[index].margins);
+                let used = used_heights[offset];
+                if used != base {
+                    items[index] = cx.measure_item(
+                        index,
+                        query,
+                        ItemQuery::Column(self.align_items, Some(used)),
+                    )?;
+                }
+                let item = &items[index];
+                let margins = item.margins;
+                let align = item.style.alignment(self.align_items);
+                col_width = col_width.max(add(
+                    add(margins.left.fixed_or_zero(), item.metrics.size.width)?,
+                    margins.right.fixed_or_zero(),
+                )?);
+                col_indices.push((index, align));
+            }
+
+            if col_idx > 0 {
+                cross_cursor = add(cross_cursor, self.cross_gap)?;
+            }
+            let col_x = if self.wrap == FlexWrap::WrapReverse {
+                assigned.width - add(cross_cursor, col_width)?
+            } else {
+                cross_cursor
+            };
+
+            let mut cursor = spacing.start;
+            for (offset, (index, align)) in col_indices.into_iter().enumerate() {
+                let item = &items[index];
+                let (mut child, margins) = (item.metrics, item.margins);
+                if align == Align::Stretch
+                    && item.style.preferred.width.is_none()
+                    && let (Margin::Fixed(left), Margin::Fixed(right)) =
+                        (margins.left, margins.right)
+                {
+                    let available = col_width.saturating_sub(add(left, right)?);
+                    child.size.width = available;
+                }
+                let (extent, leading, trailing) = self.direction.main_axis(child.size, margins);
+                if offset > 0 {
+                    cursor = add(cursor, add(self.gap, spacing.extra_gap)?)?;
+                }
+                cursor = add(cursor, spacing.margin(leading))?;
+                let end = add(cursor, extent)?;
+                let y = if reverse {
+                    assigned.height - end
+                } else {
+                    cursor
+                };
+                let x = add(
+                    col_x,
+                    cross_offset(
+                        col_width,
+                        child.size.width,
+                        margins.left,
+                        margins.right,
+                        align,
+                    )?,
+                )?;
+                let output = cx.layout_child(index, child.size)?;
+                let right = margins.right.fixed_or_zero();
+                let bottom = spacing.margin(margins.bottom);
+                let width = add(child.size.width, right)?
+                    .max(child.size.width)
+                    .max(output.content.width);
+                let height = add(child.size.height, bottom)?
+                    .max(child.size.height)
+                    .max(output.content.height);
+                cx.place_child(index, Origin { x, y })?;
+                content.width = content.width.max(add(x, width)?);
+                content.height = content.height.max(add(y, height)?);
+                if col_idx == 0 && offset == 0 && self.wrap == FlexWrap::Wrap {
+                    first_baseline = output.baseline.map(|b| add(y, b)).transpose()?;
+                }
+                cursor = add(end, spacing.margin(trailing))?;
+            }
+
+            cross_cursor = add(cross_cursor, col_width)?;
+        }
+
+        Ok(LayoutOutput {
+            content,
+            baseline: first_baseline.filter(|b| b.is_extent() && *b <= content.height),
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -518,13 +1071,30 @@ fn cross_offset(
 
 impl LayoutNode for FlexLayout {
     fn measure(&mut self, cx: &mut MeasureContext<'_, '_>, query: Query) -> Result<Metrics> {
-        match self.direction {
-            FlexDirection::Column | FlexDirection::ColumnReverse => self.measure_column(cx, query),
-            FlexDirection::Row | FlexDirection::RowReverse => self.measure_row(cx, query),
+        match (self.direction, self.wrap) {
+            (FlexDirection::Column | FlexDirection::ColumnReverse, FlexWrap::NoWrap) => {
+                self.measure_column(cx, query)
+            }
+            (FlexDirection::Row | FlexDirection::RowReverse, FlexWrap::NoWrap) => {
+                self.measure_row(cx, query)
+            }
+            (FlexDirection::Column | FlexDirection::ColumnReverse, _) => {
+                self.measure_column_wrapped(cx, query)
+            }
+            (FlexDirection::Row | FlexDirection::RowReverse, _) => {
+                self.measure_row_wrapped(cx, query)
+            }
         }
     }
 
     fn layout(&mut self, cx: &mut LayoutContext<'_, '_>, assigned: Size) -> Result<LayoutOutput> {
-        self.layout_line(cx, assigned)
+        if self.wrap == FlexWrap::NoWrap {
+            return self.layout_line(cx, assigned);
+        }
+        if self.direction.is_row() {
+            self.layout_row_wrapped(cx, assigned)
+        } else {
+            self.layout_column_wrapped(cx, assigned)
+        }
     }
 }

@@ -62,7 +62,8 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"command_palette"`, `"combobox"`, `"tree_view"`, `"divider"`, `"tag"`,
 /// `"breadcrumb"`, `"number_input"`, `"table"`, `"pagination"`, `"alert"`,
 /// `"empty_state"`, `"skeleton"`, `"avatar"`, `"color_picker"`, `"zoom_view"`,
-/// `"reorderable_list"`, `"calendar"`, `"date_picker"`, and `"year_calendar"`.
+/// `"reorderable_list"`, `"calendar"`, `"date_picker"`, `"year_calendar"`, and
+/// `"tags_input"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -254,6 +255,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("calendar", calendar_recipe());
     styles.insert("date_picker", date_picker_recipe());
     styles.insert("year_calendar", year_calendar_recipe());
+    styles.insert("tags_input", tags_input_recipe());
     styles
 }
 
@@ -3830,6 +3832,187 @@ fn year_calendar_recipe() -> Recipe {
             "weekday_header".into(),
             "day_cell".into(),
             "event_dot".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn tags_input_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(320.0))
+        .min_w(px(160.0))
+        .min_h(px(36.0))
+        .px(px(8.0))
+        .py(px(4.0))
+        .gap(px(6.0))
+        .rounded(length("radius_control"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .text_color(color("foreground"))
+        .bg(color("surface"))
+        .hover(|s| s.border_color(color("edge_strong")))
+        .selected_style(|s| s.border_color(color("primary")))
+        .focus_visible(|s| {
+            s.border_color(color("primary"))
+                .focus_ring_color(color("focus"))
+        })
+        .disabled_style(|s| {
+            s.bg(color("surface_disabled"))
+                .text_color(color("foreground_disabled"))
+                .border_color(color("edge_subtle"))
+                .opacity(0.65)
+        })
+        .part(PartName("tag".into()), |s| {
+            s.h(px(24.0))
+                .pl(px(8.0))
+                .pr(px(4.0))
+                .gap(px(4.0))
+                .rounded(px(6.0))
+                .border(px(1.0))
+                .border_solid()
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+                .text_color(color("foreground"))
+                .text_size(px(12.5))
+                .font_weight(500)
+                .hover(|h| h.bg(color("fill_hover")).border_color(color("edge")))
+                .selected_style(|sel| {
+                    sel.bg(color("selection"))
+                        .border_color(color("selection_edge"))
+                        .text_color(color("on_selection"))
+                })
+                .disabled_style(|d| d.opacity(0.6))
+        })
+        .part(PartName("tag_label".into()), |s| {
+            s.text_size(px(12.5)).font_weight(500)
+        })
+        .part(PartName("tag_remove".into()), |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .rounded(px(4.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_pressed")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .selected_style(|sel| sel.text_color(color("on_selection")))
+        })
+        .part(PartName("input".into()), |s| {
+            s.min_w(px(88.0))
+                .text_size(px(13.5))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("placeholder".into()), |s| {
+            s.text_color(color("placeholder"))
+        })
+        .part(PartName("caret".into()), |s| {
+            s.text_color(color("primary")).w(px(1.5))
+        })
+        .part(PartName("selection".into()), |s| s.bg(color("selection")))
+        .part(PartName("clear_button".into()), |s| {
+            s.w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(4.0))
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+        })
+        .part(PartName("popup".into()), |s| {
+            s.p(px(4.0))
+                .rounded(length("radius_control"))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .shadow(shadow_popover())
+        })
+        .part(PartName("group".into()), |s| {
+            s.min_h(px(24.0))
+                .px(px(10.0))
+                .pt(px(6.0))
+                .pb(px(3.0))
+                .text_size(px(11.5))
+                .font_weight(600)
+                .text_color(color("foreground_muted"))
+        })
+        .part(PartName("option".into()), |s| {
+            s.min_h(px(32.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .gap(px(8.0))
+                .rounded(px(6.0))
+                .text_size(length("font_body"))
+                .font_weight(400)
+                .text_color(color("foreground"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.55))
+        })
+        .part(PartName("option_description".into()), |s| {
+            s.text_size(px(12.0))
+                .font_weight(400)
+                .text_color(color("foreground_muted"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("empty".into()), |s| {
+            s.px(px(12.0))
+                .py(px(14.0))
+                .text_size(px(13.0))
+                .text_color(color("foreground_muted"))
+        });
+
+    let variants = BTreeMap::from([
+        ("outline".into(), StylePatch::default()),
+        (
+            "filled".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+                .hover(|s| s.bg(color("fill_hover")).border_color(color("edge_strong")))
+                .selected_style(|s| s.bg(color("surface")).border_color(color("primary"))),
+        ),
+        (
+            "subtle".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border_color(transparent)
+                .hover(|s| s.bg(color("fill_hover")).border_color(transparent))
+                .selected_style(|s| s.bg(color("fill_hover")).border_color(color("edge"))),
+        ),
+        (
+            "invalid".into(),
+            StylePatch::default()
+                .border_color(color("error"))
+                .hover(|s| s.border_color(color("error_hover")))
+                .selected_style(|s| s.border_color(color("error")))
+                .focus_visible(|s| {
+                    s.border_color(color("error"))
+                        .focus_ring_color(color("error").opacity(0.35))
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "tag".into(),
+            "tag_label".into(),
+            "tag_remove".into(),
+            "input".into(),
+            "placeholder".into(),
+            "caret".into(),
+            "selection".into(),
+            "clear_button".into(),
+            "popup".into(),
+            "group".into(),
+            "option".into(),
+            "option_description".into(),
+            "empty".into(),
         ]),
         base,
         variants,

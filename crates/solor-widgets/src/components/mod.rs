@@ -36,6 +36,7 @@ pub mod tab_strip;
 pub mod table;
 pub mod tabs;
 pub mod tag;
+pub mod tags_input;
 pub mod title_bar;
 pub mod toast;
 pub mod tooltip;
@@ -113,6 +114,10 @@ pub use table::{
 };
 pub use tabs::{Tab, Tabs, TabsPart};
 pub use tag::{Tag, TagPart};
+pub use tags_input::{
+    IntoTagSuggestions, TagSuggestion, TagSuggestions, TagsInput, TagsInputError, TagsInputOptions,
+    TagsInputPart, TagsInputState,
+};
 pub use title_bar::{
     TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
 };
