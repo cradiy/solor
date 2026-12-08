@@ -75,8 +75,8 @@ fn oversized_front_cover_is_skipped_and_smaller_cover_and_following_tags_survive
             Default::default(),
             MetadataOptions::default().limit_visual_bytes(Limit::Maximum(8)),
         )?;
-        let mut tags = solor_media_core::TrackMetadata::default();
-        crate::audio_metadata::read(format.metadata(), None, &mut tags);
+        let mut tags = crate::TrackMetadata::default();
+        crate::metadata::read(format.metadata(), None, &mut tags);
         assert_eq!(tags.title.as_deref(), Some("Title"));
         assert_eq!(tags.artists, ["Artist"]);
         assert_eq!(tags.cover.as_deref(), Some(&b"\x89PNG\r\n\x1a\n"[..]));

@@ -18,12 +18,17 @@ pub(super) const MAX_LEASES: usize = 3;
 
 pub(super) struct FrameOutput {
     notify: VideoObserver,
-    orientation: Mutex<VideoOrientation>,
+    pub(super) rgba: Arc<RgbaOutput>,
     present: Option<super::dma_buf::Presenter>,
     rejected: OnceLock<Option<gst::ClockTime>>,
     suppress: AtomicBool,
     rgba_only: AtomicBool,
     transport: Weak<Mutex<super::Transport>>,
+}
+
+#[derive(Default)]
+pub(super) struct RgbaOutput {
+    orientation: Mutex<VideoOrientation>,
     leases: Arc<AtomicUsize>,
 }
 
@@ -35,43 +40,13 @@ impl FrameOutput {
     ) -> Self {
         Self {
             notify,
-            orientation: Mutex::default(),
+            rgba: Arc::default(),
             rejected: OnceLock::new(),
             suppress: AtomicBool::new(false),
             rgba_only: AtomicBool::new(present.is_none()),
             present,
             transport,
-            leases: Arc::default(),
         }
-    }
-
-    pub fn watch_orientation(self: &Arc<Self>, pad: &gst::Pad) {
-        let output = self.clone();
-        pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
-            use gst_video::VideoOrientationMethod as Method;
-            let direction = match info.event().map(|event| event.view()) {
-                Some(gst::EventView::StreamStart(_)) => Some(Method::Identity),
-                Some(gst::EventView::Tag(event)) => Method::from_tag(event.tag()),
-                _ => None,
-            };
-            if let Some(direction) = direction {
-                *output.orientation.lock().unwrap() = VideoOrientation {
-                    transpose: matches!(
-                        direction,
-                        Method::_90r | Method::_90l | Method::UlLr | Method::UrLl
-                    ),
-                    flip_x: matches!(
-                        direction,
-                        Method::Horiz | Method::_180 | Method::_90r | Method::UrLl
-                    ),
-                    flip_y: matches!(
-                        direction,
-                        Method::Vert | Method::_180 | Method::_90l | Method::UrLl
-                    ),
-                };
-            }
-            gst::PadProbeReturn::Ok
-        });
     }
 
     pub fn rejected(&self) -> bool {
@@ -140,20 +115,51 @@ impl FrameOutput {
             if self.rejected() {
                 return Ok(());
             }
-            let orientation = *self.orientation.lock().unwrap();
-            if let Err(error) = super::dma_buf::decode(sample, caps, &self.leases, orientation)
+            let orientation = *self.rgba.orientation.lock().unwrap();
+            if let Err(error) = super::dma_buf::decode(sample, caps, &self.rgba.leases, orientation)
                 .and_then(|frame| frame.map_or(Ok(()), &**present))
             {
                 let position = super::stream_interval(sample).map(|(start, _)| start);
                 self.request_rgba(sink, position, &error);
             }
         } else if !self.suppress.load(Ordering::Acquire) {
-            (self.notify)(VideoEvent::Frame(self.frame(sample)?));
+            (self.notify)(VideoEvent::Frame(self.rgba.frame(sample)?));
         }
         Ok(())
     }
+}
 
-    fn frame(&self, sample: &gst::Sample) -> Result<VideoFrame> {
+impl RgbaOutput {
+    pub fn watch_orientation(self: &Arc<Self>, pad: &gst::Pad) {
+        let output = self.clone();
+        pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+            use gst_video::VideoOrientationMethod as Method;
+            let direction = match info.event().map(|event| event.view()) {
+                Some(gst::EventView::StreamStart(_)) => Some(Method::Identity),
+                Some(gst::EventView::Tag(event)) => Method::from_tag(event.tag()),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                *output.orientation.lock().unwrap() = VideoOrientation {
+                    transpose: matches!(
+                        direction,
+                        Method::_90r | Method::_90l | Method::UlLr | Method::UrLl
+                    ),
+                    flip_x: matches!(
+                        direction,
+                        Method::Horiz | Method::_180 | Method::_90r | Method::UrLl
+                    ),
+                    flip_y: matches!(
+                        direction,
+                        Method::Vert | Method::_180 | Method::_90l | Method::UrLl
+                    ),
+                };
+            }
+            gst::PadProbeReturn::Ok
+        });
+    }
+
+    pub(super) fn frame(&self, sample: &gst::Sample) -> Result<VideoFrame> {
         let info = gst_video::VideoInfo::from_caps(sample.caps().context("missing video caps")?)?;
         let buffer = sample.buffer_owned().context("missing video buffer")?;
         let timestamp = super::stream_interval(sample).map(|(start, _)| start.into());

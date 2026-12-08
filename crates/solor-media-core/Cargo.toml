@@ -10,11 +10,15 @@ description = "Playback session contracts"
 workspace = true
 
 [features]
+symphonia-metadata = ["controls", "dep:symphonia"]
 default = []
 controls = ["dep:anyhow", "dep:futures-core", "dep:solor-io", "dep:url"]
 audio = ["controls"]
 video = ["controls", "dep:bytes", "browser-frame"]
 browser-frame = ["dep:solor-io", "dep:web-sys"]
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+symphonia = { workspace = true, optional = true }
 
 [dependencies]
 bytes = { workspace = true, optional = true }

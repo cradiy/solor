@@ -118,8 +118,30 @@ impl VideoOpenCancellation {
     }
 }
 
+/// An independent decoder for preview frames. Requests on a decoder are serialized.
+pub trait VideoFrameExtractor: Send {
+    /// Reads RGBA pixels at the requested time, yielding while the backend decodes.
+    fn frame_at(
+        &mut self,
+        position: Duration,
+        mode: SeekMode,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<VideoFrame>> + '_>>;
+}
+
 /// Opens a paused video session on the playback worker.
 pub trait VideoBackend {
+    /// Opens a reusable frame decoder. Opening and extracting can block.
+    fn open_frame_extractor(
+        &mut self,
+        _source: &MediaSource,
+    ) -> Result<Box<dyn VideoFrameExtractor>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "independent video frame extraction is unavailable",
+        )
+        .into())
+    }
+
     /// Offers decoder-native NV12 output to a compatible destination. Backends with
     /// system-memory output deliver their usual RGBA frames to the observer.
     #[cfg(target_os = "linux")]

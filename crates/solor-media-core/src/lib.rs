@@ -8,6 +8,8 @@ mod artwork;
 ))]
 mod browser;
 pub mod frame;
+#[cfg(all(feature = "symphonia-metadata", not(target_os = "android")))]
+pub mod metadata;
 #[cfg(feature = "controls")]
 pub use artwork::MediaArtwork;
 #[cfg(all(
@@ -40,6 +42,6 @@ mod video;
 pub use video::AndroidVideoFrame;
 #[cfg(feature = "video")]
 pub use video::{
-    SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
-    VideoOpenCancellation, VideoSession,
+    SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoFrameExtractor,
+    VideoObserver, VideoOpenCancellation, VideoSession,
 };

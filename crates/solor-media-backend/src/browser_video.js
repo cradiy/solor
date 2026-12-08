@@ -190,3 +190,44 @@ export function close_video(owner) {
     video.load();
     owner.context = null;
 }
+
+function waitForVideo(video, events, ready, signal) {
+    return new Promise((resolve, reject) => {
+        const cleanup = () => {
+            for (const event of events) video.removeEventListener(event, check);
+            video.removeEventListener("error", check);
+            signal.removeEventListener("abort", check);
+        };
+        function check() {
+            if (signal.aborted || video.error) {
+                cleanup();
+                reject(signal.aborted ? signal.reason : new Error(video.error.message || "Video decoding failed"));
+            } else if (ready()) {
+                cleanup();
+                resolve();
+            }
+        }
+        for (const event of events) video.addEventListener(event, check);
+        video.addEventListener("error", check);
+        signal.addEventListener("abort", check);
+        check();
+    });
+}
+
+const extractionContexts = new WeakMap();
+
+export async function extract_video_frame(video, seconds, preview, signal) {
+    await waitForVideo(video, ["loadedmetadata"], () => video.readyState >= video.HAVE_METADATA, signal);
+    if (!video.videoWidth || !video.videoHeight) throw new Error("Source has no video track");
+    if (seconds >= video.duration) throw new RangeError("Requested time is past the last video frame");
+    if (video.seeking || video.currentTime !== seconds) {
+        if (preview && typeof video.fastSeek === "function") video.fastSeek(seconds);
+        else video.currentTime = seconds;
+    }
+    await waitForVideo(video, ["seeked", "loadeddata", "canplay", "timeupdate"],
+        () => !video.seeking && video.readyState >= video.HAVE_CURRENT_DATA, signal);
+    signal.throwIfAborted();
+    const owner = extractionContexts.get(video) ?? { video, retainFrame: false };
+    extractionContexts.set(video, owner);
+    return snapshot(owner, seconds, video.videoWidth, video.videoHeight);
+}

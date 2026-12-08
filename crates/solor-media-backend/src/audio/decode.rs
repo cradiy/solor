@@ -1,7 +1,7 @@
-use crate::audio_metadata;
 use anyhow::{Context, Result};
 use rodio::{ChannelCount, SampleRate, Source};
 use solor_media_core::TrackMetadata;
+use solor_media_core::metadata as audio_metadata;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -63,7 +63,7 @@ impl DecodedAudio {
                 Default::default(),
                 MetadataOptions::default().limit_visual_bytes(Limit::Maximum(
                     if local_file && tags.is_some() {
-                        crate::MAX_COVER_BYTES
+                        audio_metadata::MAX_COVER_BYTES
                     } else {
                         0
                     },

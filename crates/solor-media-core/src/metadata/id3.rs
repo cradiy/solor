@@ -13,7 +13,8 @@ use symphonia::{
     default::meta::Id3v2Reader,
 };
 
-pub(crate) static PROBE: LazyLock<Probe> = LazyLock::new(|| {
+/// Container probe that bounds embedded ID3 artwork reads.
+pub static PROBE: LazyLock<Probe> = LazyLock::new(|| {
     let mut probe = Probe::default();
     symphonia::default::register_enabled_formats(&mut probe);
     probe.register_metadata_at_tier::<FilteredId3<'_>>(Tier::Preferred);

@@ -1,6 +1,7 @@
+//! Asynchronous metadata reads from browser file handles.
+use crate::TrackMetadata;
 use anyhow::{Context as _, Result};
 use solor_io::{FileHandle, FileReader};
-use solor_media_core::TrackMetadata;
 use std::{
     collections::BTreeMap,
     io::{self, Cursor, Read, Seek, SeekFrom},
@@ -17,7 +18,17 @@ mod wave;
 
 const READ_CHUNK: usize = 256 * 1024;
 
-pub(super) async fn read(file: FileHandle, track_type: TrackType) -> Result<Option<TrackMetadata>> {
+/// Reads tags for the default audio track of a browser file.
+pub async fn audio(file: FileHandle) -> Result<Option<TrackMetadata>> {
+    read(file, TrackType::Audio).await
+}
+
+/// Reads tags for the default video track of a browser file.
+pub async fn video(file: FileHandle) -> Result<Option<TrackMetadata>> {
+    read(file, TrackType::Video).await
+}
+
+async fn read(file: FileHandle, track_type: TrackType) -> Result<Option<TrackMetadata>> {
     let mut reader = file.open_read().await?;
     let mut header = [0; 8];
     if let Err(error) = reader.read_exact(&mut header).await {
@@ -182,8 +193,8 @@ async fn mp4_metadata(reader: &mut FileReader) -> Result<Vec<u8>> {
 fn probe(source: Box<dyn MediaSource + '_>, track_type: TrackType) -> Option<TrackMetadata> {
     let stream = MediaSourceStream::new(source, Default::default());
     let options =
-        MetadataOptions::default().limit_visual_bytes(Limit::Maximum(crate::MAX_COVER_BYTES));
-    let mut format = crate::audio_metadata::PROBE
+        MetadataOptions::default().limit_visual_bytes(Limit::Maximum(super::MAX_COVER_BYTES));
+    let mut format = super::PROBE
         .probe(&Default::default(), stream, Default::default(), options)
         .ok()?;
     let track = format.default_track(track_type).map(|track| track.id);
@@ -195,7 +206,7 @@ fn selected_tags(
     track: Option<u32>,
 ) -> Option<TrackMetadata> {
     let mut tags = TrackMetadata::default();
-    crate::audio_metadata::read(metadata, track, &mut tags);
+    super::read(metadata, track, &mut tags);
     (tags.title.is_some()
         || tags.album.is_some()
         || !tags.artists.is_empty()

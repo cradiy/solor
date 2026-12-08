@@ -21,8 +21,8 @@ pub mod system_controls;
 mod video;
 #[cfg(feature = "video")]
 pub use solor_media_core::{
-    SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoObserver,
-    VideoOpenCancellation, VideoSession,
+    SeekMode, StreamInfo, SubtitleCue, VideoBackend, VideoEvent, VideoFrame, VideoFrameExtractor,
+    VideoObserver, VideoOpenCancellation, VideoSession,
 };
 #[cfg(feature = "video")]
 pub use video::{

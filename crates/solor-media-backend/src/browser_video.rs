@@ -7,7 +7,6 @@ use solor_media_core::{
     VideoEvent, VideoFrame, VideoObserver, VideoOpenCancellation, VideoSession,
 };
 use std::{sync::Arc, time::Duration};
-use symphonia::core::formats::TrackType;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlMediaElement, HtmlVideoElement};
@@ -30,6 +29,13 @@ extern "C" {
     fn video_rate(owner: &JsValue, rate: f64) -> Result<(), JsValue>;
     fn video_volume(owner: &JsValue, gain: f32);
     fn close_video(owner: &JsValue);
+    #[wasm_bindgen(catch)]
+    async fn extract_video_frame(
+        video: &HtmlVideoElement,
+        seconds: f64,
+        preview: bool,
+        signal: &web_sys::AbortSignal,
+    ) -> Result<Uint8ClampedArray, JsValue>;
 }
 
 type FrameCallback = Closure<dyn FnMut(f64, u32, u32, JsValue)>;
@@ -52,44 +58,114 @@ fn timeline(video: &HtmlVideoElement) -> PlaybackTimeline {
     }
 }
 
+fn video_element(source: &MediaSource) -> Result<(HtmlVideoElement, &str)> {
+    let (url, remote) = match source {
+        MediaSource::Handle(file) => (file.url().context("video file has no browser URL")?, false),
+        MediaSource::File(_) => anyhow::bail!("browser video requires a selected file handle"),
+        MediaSource::Url(request) => {
+            ensure!(
+                matches!(request.url().scheme(), "http" | "https"),
+                "expected an HTTP(S) video URL"
+            );
+            ensure!(
+                request.headers().is_empty(),
+                "browser video requests cannot set custom headers"
+            );
+            (request.url().as_str(), true)
+        }
+    };
+    let video = web_sys::window()
+        .and_then(|window| window.document())
+        .context("video playback requires a browser document")?
+        .create_element("video")
+        .map_err(browser_error)?
+        .dyn_into::<HtmlVideoElement>()
+        .map_err(|_| anyhow::anyhow!("could not create a browser video element"))?;
+    video
+        .set_attribute("playsinline", "")
+        .map_err(browser_error)?;
+    video.set_preload("auto");
+    if remote {
+        video.set_cross_origin(Some("anonymous"));
+    }
+    Ok((video, url))
+}
+
+struct ExtractionSource {
+    video: HtmlVideoElement,
+    _source: MediaSource,
+}
+
+struct FrameRequest(web_sys::AbortController);
+
+impl Drop for FrameRequest {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct Extractor(solor_io::web::BrowserResource<ExtractionSource>);
+
+impl solor_media_core::VideoFrameExtractor for Extractor {
+    fn frame_at(
+        &mut self,
+        position: Duration,
+        mode: SeekMode,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<VideoFrame>> + '_>> {
+        Box::pin(async move {
+            let video = self
+                .0
+                .with(|s| s.video.clone())
+                .context("frame extraction requires the owning browser thread")?;
+            let request = FrameRequest(web_sys::AbortController::new().map_err(browser_error)?);
+            let pixels = extract_video_frame(
+                &video,
+                position.as_secs_f64(),
+                mode == SeekMode::Preview,
+                &request.0.signal(),
+            )
+            .await
+            .map_err(browser_error)?;
+            Ok(VideoFrame {
+                width: video.video_width(),
+                height: video.video_height(),
+                // The element exposes its seek position, not the decoded frame's PTS.
+                timestamp: None,
+                rgba: pixels.to_vec().into(),
+            })
+        })
+    }
+}
+
+impl Drop for ExtractionSource {
+    fn drop(&mut self) {
+        let _ = self.video.remove_attribute("src");
+        self.video.load();
+    }
+}
+
 impl VideoBackend for SystemVideoBackend {
+    fn open_frame_extractor(
+        &mut self,
+        source: &MediaSource,
+    ) -> Result<Box<dyn solor_media_core::VideoFrameExtractor>> {
+        let (video, url) = video_element(source)?;
+        video.set_muted(true);
+        video.set_src(url);
+        Ok(Box::new(Extractor(solor_io::web::BrowserResource::new(
+            ExtractionSource {
+                video,
+                _source: source.clone(),
+            },
+        ))))
+    }
     fn open(
         &mut self,
         source: &MediaSource,
         notify: VideoObserver,
         _: &VideoOpenCancellation,
     ) -> Result<Box<dyn VideoSession>> {
-        let (url, remote) = match source {
-            MediaSource::Handle(file) => {
-                (file.url().context("video file has no browser URL")?, false)
-            }
-            MediaSource::File(_) => anyhow::bail!("browser video requires a selected file handle"),
-            MediaSource::Url(request) => {
-                ensure!(
-                    matches!(request.url().scheme(), "http" | "https"),
-                    "expected an HTTP(S) video URL"
-                );
-                ensure!(
-                    request.headers().is_empty(),
-                    "browser video requests cannot set custom headers"
-                );
-                (request.url().as_str(), true)
-            }
-        };
-        let video = web_sys::window()
-            .and_then(|window| window.document())
-            .context("video playback requires a browser document")?
-            .create_element("video")
-            .map_err(browser_error)?
-            .dyn_into::<HtmlVideoElement>()
-            .map_err(|_| anyhow::anyhow!("could not create a browser video element"))?;
-        video
-            .set_attribute("playsinline", "")
-            .map_err(browser_error)?;
-        video.set_preload("auto");
-        if remote {
-            video.set_cross_origin(Some("anonymous"));
-        }
+        let (video, url) = video_element(source)?;
         let element = video.clone();
         let updates = notify.clone();
         let events =
@@ -132,7 +208,7 @@ impl VideoBackend for SystemVideoBackend {
             let file = file.clone();
             let (task, registration) = AbortHandle::new_pair();
             spawn_local(async move {
-                let tags = crate::browser_metadata::read(file, TrackType::Video);
+                let tags = solor_media_core::metadata::browser::video(file);
                 if let Ok(Ok(Some(tags))) = Abortable::new(tags, registration).await {
                     notify(VideoEvent::Metadata(Arc::new(tags)));
                 }

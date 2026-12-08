@@ -11,7 +11,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use symphonia::core::formats::TrackType;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{DomException, Event, HtmlAudioElement, HtmlMediaElement};
@@ -178,7 +177,7 @@ impl AudioSession for Session {
         }
         spawn_local(async move {
             if let Ok(Ok(Some(tags))) = Abortable::new(
-                crate::browser_metadata::read(file, TrackType::Audio),
+                solor_media_core::metadata::browser::audio(file),
                 registration,
             )
             .await

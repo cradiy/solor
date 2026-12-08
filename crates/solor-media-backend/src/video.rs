@@ -1,5 +1,6 @@
 mod color;
 mod dma_buf;
+mod extract;
 mod frames;
 mod subtitles;
 use frames::FrameOutput;
@@ -64,6 +65,13 @@ fn wait_preroll(
 }
 
 impl VideoBackend for SystemVideoBackend {
+    fn open_frame_extractor(
+        &mut self,
+        source: &MediaSource,
+    ) -> Result<Box<dyn solor_media_core::VideoFrameExtractor>> {
+        Ok(Box::new(extract::Extractor::open(source)?))
+    }
+
     fn open(
         &mut self,
         source: &MediaSource,
@@ -89,6 +97,34 @@ impl VideoBackend for SystemVideoBackend {
     }
 }
 
+fn source_uri(source: &MediaSource) -> Result<gst::glib::GString> {
+    let file_uri = |path: &std::path::Path| -> Result<_> {
+        let path = path
+            .canonicalize()
+            .with_context(|| format!("open {}", path.display()))?;
+        Ok(gst::glib::filename_to_uri(path, None)?)
+    };
+    Ok(match source {
+        MediaSource::File(path) => file_uri(path)?,
+        MediaSource::Handle(file) => {
+            file_uri(file.path().context("video file has no native path")?)?
+        }
+        #[cfg(feature = "network")]
+        MediaSource::Url(request) => {
+            let url = request.url();
+            ensure!(
+                matches!(url.scheme(), "http" | "https"),
+                "expected an HTTP(S) video URL"
+            );
+            url.as_str().into()
+        }
+        #[cfg(not(feature = "network"))]
+        MediaSource::Url(_) => {
+            anyhow::bail!("HTTP(S) playback requires the solor-media-backend network feature")
+        }
+    })
+}
+
 impl SystemVideoBackend {
     fn open_session(
         &mut self,
@@ -99,31 +135,7 @@ impl SystemVideoBackend {
         present: Option<dma_buf::Presenter>,
     ) -> Result<Box<dyn VideoSession>> {
         gst::init()?;
-        let file_uri = |path: &std::path::Path| -> Result<_> {
-            let path = path
-                .canonicalize()
-                .with_context(|| format!("open {}", path.display()))?;
-            Ok(gst::glib::filename_to_uri(path, None)?)
-        };
-        let uri = match source {
-            MediaSource::File(path) => file_uri(path)?,
-            MediaSource::Handle(file) => {
-                file_uri(file.path().context("video file has no native path")?)?
-            }
-            #[cfg(feature = "network")]
-            MediaSource::Url(request) => {
-                let url = request.url();
-                ensure!(
-                    matches!(url.scheme(), "http" | "https"),
-                    "expected an HTTP(S) video URL"
-                );
-                url.as_str().into()
-            }
-            #[cfg(not(feature = "network"))]
-            MediaSource::Url(_) => {
-                anyhow::bail!("HTTP(S) playback requires the solor-media-backend network feature")
-            }
-        };
+        let uri = source_uri(source)?;
         let sink = gst_app::AppSink::builder()
             .caps(&dma_buf::output_caps(modifiers))
             .sync(true)
@@ -173,7 +185,9 @@ impl SystemVideoBackend {
             present.filter(|_| sink.caps().is_some_and(|caps| caps.size() > 1)),
             Arc::downgrade(&session.0),
         ));
-        output.watch_orientation(&sink.static_pad("sink").context("missing video sink pad")?);
+        output
+            .rgba
+            .watch_orientation(&sink.static_pad("sink").context("missing video sink pad")?);
         let bus_output = output.clone();
         let transport = Arc::downgrade(&session.0);
         let (startup, ready) = std::sync::mpsc::channel();

@@ -1,5 +1,5 @@
 use super::selected_tags;
-use solor_media_core::TrackMetadata;
+use crate::TrackMetadata;
 use std::io::{Cursor, Read, SeekFrom};
 use symphonia::{
     core::{

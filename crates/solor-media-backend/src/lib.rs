@@ -1,40 +1,6 @@
 //! System media playback backends.
-#[cfg(any(
-    all(
-        feature = "audio",
-        not(target_family = "wasm"),
-        not(target_os = "android")
-    ),
-    all(
-        any(feature = "audio", feature = "video"),
-        target_arch = "wasm32",
-        target_os = "unknown"
-    ),
-    all(feature = "video", target_os = "linux")
-))]
+#[cfg(all(feature = "video", target_os = "linux"))]
 const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
-
-#[cfg(any(
-    all(
-        feature = "audio",
-        not(target_family = "wasm"),
-        not(target_os = "android")
-    ),
-    all(
-        any(feature = "audio", feature = "video"),
-        target_arch = "wasm32",
-        target_os = "unknown"
-    )
-))]
-#[path = "audio/metadata.rs"]
-mod audio_metadata;
-
-#[cfg(all(
-    any(feature = "audio", feature = "video"),
-    target_arch = "wasm32",
-    target_os = "unknown"
-))]
-mod browser_metadata;
 
 #[cfg(all(
     feature = "audio",

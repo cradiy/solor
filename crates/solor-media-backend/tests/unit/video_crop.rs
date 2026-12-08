@@ -4,7 +4,7 @@ use super::*;
 fn rgba_output_uses_the_decoder_visible_rectangle() -> Result<()> {
     gst::init()?;
     let info = gst_video::VideoInfo::builder(gst_video::VideoFormat::Rgba, 4, 3).build()?;
-    let output = FrameOutput::new(Arc::new(|_| {}), None, Weak::new());
+    let output = RgbaOutput::default();
     let pixels: Vec<u8> = (0..48).collect();
     for (crop, expected) in [
         ((1, 1, 2, 2), [&pixels[20..28], &pixels[36..44]].concat()),
@@ -28,7 +28,7 @@ fn a_rotated_stream_presents_only_the_visible_pixels() -> Result<()> {
     gst::init()?;
     let sink = gst_app::AppSink::builder().build();
     let pad = sink.static_pad("sink").unwrap();
-    let output = Arc::new(FrameOutput::new(Arc::new(|_| {}), None, Weak::new()));
+    let output = Arc::new(RgbaOutput::default());
     output.watch_orientation(&pad);
     pad.set_active(true)?;
     pad.send_event(gst::event::StreamStart::new("rotated"));

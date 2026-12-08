@@ -3587,6 +3587,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "solor-io",
+ "symphonia",
  "url",
  "web-sys",
 ]
