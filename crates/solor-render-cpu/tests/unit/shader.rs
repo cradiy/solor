@@ -18,6 +18,7 @@ fn reference(size: DeviceSize, region: ImageRegion, position: f32) -> Result<Ima
     rasterize(
         normalized(size, region),
         region.output,
+        None,
         || [0.; super::LANES],
         |column, u| *column = u,
         |column, v, pixels| {
@@ -29,6 +30,38 @@ fn reference(size: DeviceSize, region: ImageRegion, position: f32) -> Result<Ima
             }
         },
     )
+}
+
+#[test]
+fn offscreen_shader_samples_the_full_output_within_its_pixel_budget() -> Result<()> {
+    let shader = EffectShader::wgsl(
+        "fn effect(uv: vec2f, param: f32) -> vec4f { return vec4f(uv, 0., 1.); }",
+    )?
+    .with_params([0.; 4]);
+    let output = DeviceSize {
+        width: 3840,
+        height: 2160,
+    };
+    let logical = output.at_unit_scale();
+    let image = super::rasterize_shader(&shader, logical, output)?;
+    assert_eq!(image.dimensions(), output);
+    assert_eq!(image.pixels().first(), Some(&[0, 0, 0, 255]));
+    assert_eq!(image.pixels().last(), Some(&[255, 255, 0, 255]));
+
+    let tile = DeviceSize {
+        width: 2,
+        height: 2,
+    };
+    assert!(super::rasterize_shader_with_budget(&shader, logical, tile, Some(3)).is_err());
+    let exact = super::rasterize_shader_with_budget(&shader, logical, tile, Some(4))?;
+    let uncapped = super::rasterize_shader_with_budget(&shader, logical, tile, None)?;
+    assert_eq!(exact.pixels(), uncapped.pixels());
+    let oversized = DeviceSize {
+        width: u32::MAX,
+        height: u32::MAX,
+    };
+    assert!(super::rasterize_shader_with_budget(&shader, logical, oversized, None).is_err());
+    Ok(())
 }
 
 fn full(size: DeviceSize) -> ImageRegion {

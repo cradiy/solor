@@ -23,7 +23,7 @@ mod shader;
 #[doc(hidden)]
 pub mod underlay;
 #[cfg(feature = "shader")]
-pub use shader::rasterize_shader;
+pub use shader::{rasterize_shader, rasterize_shader_with_budget};
 mod stripes;
 mod svg;
 mod view;

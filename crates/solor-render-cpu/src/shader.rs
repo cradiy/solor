@@ -1,7 +1,11 @@
 use anyhow::Result;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
-use solor::{ImageAsset, ImageRegion, ShaderFill, layout::Size, raster::DeviceSize};
+use solor::{
+    ImageAsset, ImageRegion, ShaderFill,
+    layout::Size,
+    raster::{DEFAULT_CPU_PIXEL_BUDGET, DeviceSize, RasterScale},
+};
 use solor_shader::Op;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::sync::OnceLock;
@@ -11,13 +15,19 @@ type Batch = [f32; LANES];
 
 /// Samples a WGSL fill over its full UV rectangle into an image of the given resolution.
 /// The shader receives `size` in logical pixels independently of the texture resolution.
+/// The output uses the [default CPU pixel budget](DEFAULT_CPU_PIXEL_BUDGET).
 pub fn rasterize_shader(fill: &ShaderFill, size: Size, output: DeviceSize) -> Result<ImageAsset> {
-    anyhow::ensure!(
-        output.width > 0
-            && output.height > 0
-            && u64::from(output.width) * u64::from(output.height) <= 4 * 1024 * 1024,
-        "invalid shader texture dimensions"
-    );
+    rasterize_shader_with_budget(fill, size, output, Some(DEFAULT_CPU_PIXEL_BUDGET))
+}
+
+/// Samples a shader at the requested resolution with an optional output pixel limit.
+/// Pass `None` for an uncapped output.
+pub fn rasterize_shader_with_budget(
+    fill: &ShaderFill,
+    size: Size,
+    output: DeviceSize,
+    pixel_budget: Option<u64>,
+) -> Result<ImageAsset> {
     anyhow::ensure!(
         size.width.is_extent() && size.height.is_extent(),
         "invalid shader dimensions"
@@ -27,13 +37,13 @@ pub fn rasterize_shader(fill: &ShaderFill, size: Size, output: DeviceSize) -> Re
         source_origin: [0.; 2],
         source_step: [1. / f64::from(output.width), 1. / f64::from(output.height)],
     };
-    sample(fill, size, region, output)
+    sample(fill, size, region, output, pixel_budget)
 }
 
 pub(super) fn render(fill: &ShaderFill, size: Size, region: ImageRegion) -> Result<ImageAsset> {
     let program = solor::raster::shader_program(&fill.shader).cpu()?;
     let [width, height] = program.sample_extent(region.output.width, region.output.height);
-    sample(fill, size, region, DeviceSize { width, height })
+    sample(fill, size, region, DeviceSize { width, height }, None)
 }
 
 fn sample(
@@ -41,6 +51,7 @@ fn sample(
     size: Size,
     region: ImageRegion,
     samples: DeviceSize,
+    pixel_budget: Option<u64>,
 ) -> Result<ImageAsset> {
     let program = solor::raster::shader_program(&fill.shader).cpu()?;
     let params = fill.params;
@@ -102,6 +113,7 @@ fn sample(
     rasterize(
         region,
         samples,
+        pixel_budget,
         || vec![[0.; LANES]; program.instructions().len()],
         |registers, u| execute(registers, column_ops, u, 0.),
         |registers, v, out| {
@@ -127,21 +139,23 @@ fn unorm(value: f32) -> u8 {
 fn rasterize<S>(
     region: ImageRegion,
     samples: DeviceSize,
+    pixel_budget: Option<u64>,
     scratch: impl Fn() -> S + Sync,
     column: impl Fn(&mut S, Batch) + Sync,
     shade: impl Fn(&mut S, f32, &mut [[u8; 4]]) + Sync,
 ) -> Result<ImageAsset> {
     let DeviceSize { width, height } = samples;
-    let mut bytes = vec![0; width as usize * height as usize * 4];
-    let columns: Vec<Batch> = (0..(width as usize).div_ceil(LANES))
-        .map(|block| {
-            std::array::from_fn(|i| {
-                (region.source_origin[0]
-                    + ((block * LANES + i) as f64 + 0.5) * region.source_step[0])
-                    as f32
-            })
+    let mut bytes =
+        crate::pixels::Surface::cleared(samples, RasterScale::ONE, 0, pixel_budget)?.rgba;
+    let blocks = (width as usize).div_ceil(LANES);
+    let mut columns = Vec::<Batch>::new();
+    columns.try_reserve_exact(blocks)?;
+    columns.extend((0..blocks).map(|block| {
+        std::array::from_fn(|i| {
+            (region.source_origin[0] + ((block * LANES + i) as f64 + 0.5) * region.source_step[0])
+                as f32
         })
-        .collect();
+    }));
     let stride = width as usize * 4;
     let render_rows = |first: usize, rows: &mut [u8]| {
         let mut scratch = scratch();

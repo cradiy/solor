@@ -16,7 +16,7 @@ pub fn shader_program(shader: &crate::EffectShader) -> &solor_shader::Program {
     &shader.0
 }
 use std::io::{Error, Result};
-/// Default maximum device pixels in one CPU window buffer (64 MiB for RGBA8).
+/// Default maximum device pixels per CPU raster target (64 MiB for RGBA8).
 pub const DEFAULT_CPU_PIXEL_BUDGET: u64 = 16 * 1024 * 1024;
 
 /// Integer extent of a raster buffer in device pixels.
