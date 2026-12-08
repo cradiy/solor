@@ -32,15 +32,14 @@ pub(crate) enum RangeBand {
     Strikethrough,
 }
 
-struct Cluster {
-    face: usize,
-    em: Pixels,
+struct Cluster<'a> {
+    glyph: &'a super::Glyph,
     bytes: std::ops::Range<usize>,
     leading: f32,
     trailing: f32,
 }
 
-impl Cluster {
+impl Cluster<'_> {
     fn x_at(&self, text: &str, byte: usize) -> f32 {
         if byte <= self.bytes.start {
             return self.leading;
@@ -91,7 +90,7 @@ impl Line {
         nearest.1
     }
 
-    fn caret_clusters(&self) -> impl Iterator<Item = Cluster> {
+    fn caret_clusters(&self) -> impl Iterator<Item = Cluster<'_>> {
         self.glyphs
             .chunk_by(|a, b| a.start == b.start && a.end == b.end)
             .filter_map(|glyphs| {
@@ -111,8 +110,7 @@ impl Line {
                     (left, right)
                 };
                 Some(Cluster {
-                    face: first.face,
-                    em: first.font_size,
+                    glyph: first,
                     bytes: self.source_start + first.start..self.source_start + first.end,
                     leading,
                     trailing,
@@ -172,15 +170,19 @@ impl Paragraph {
             };
             for cluster in line.caret_clusters() {
                 let (top, bottom) = match band {
-                    RangeBand::Line => (top, bottom),
+                    RangeBand::Line => {
+                        let (y, height) = cluster.glyph.band(line, &self.faces);
+                        (px(y).max(px(0.)), px(y + height).min(size.height))
+                    }
                     RangeBand::Underline | RangeBand::Strikethrough => {
-                        let face = self.faces.get(cluster.face);
+                        let face = self.faces.get(cluster.glyph.face);
                         let (position, thickness) = match band {
                             RangeBand::Underline => face.map_or((-0.1, 1. / 16.), |f| f.underline),
                             _ => face.map_or((0.3, 1. / 16.), |f| f.strike),
                         };
-                        let center = px(line.baseline) - cluster.em * position;
-                        let half = cluster.em * (thickness * 0.5);
+                        let center = px(line.baseline + cluster.glyph.y)
+                            - cluster.glyph.font_size * position;
+                        let half = cluster.glyph.font_size * (thickness * 0.5);
                         (
                             (center - half).max(px(0.)),
                             (center + half).min(size.height),
@@ -245,15 +247,13 @@ impl Paragraph {
         if !self.text.is_char_boundary(offset) || !width.get().is_finite() || width <= px(0.) {
             return None;
         }
-        let (x, line) = self.caret_position(offset)?;
+        let (_, x, line, glyph) = self.caret_line_and_x(offset)?;
+        let (y, height) = glyph.map_or((line.top, line.height), |g| g.band(line, &self.faces));
         Some(CaretBounds {
-            origin: Origin {
-                x: px(x),
-                y: px(line.top),
-            },
+            origin: Origin { x: px(x), y: px(y) },
             size: Size {
                 width,
-                height: px(line.height),
+                height: px(height),
             },
         })
     }
@@ -313,7 +313,8 @@ impl Paragraph {
     }
 
     pub(crate) fn caret_position(&self, offset: usize) -> Option<(f32, &Line)> {
-        self.caret_line_and_x(offset).map(|(_, x, line)| (x, line))
+        self.caret_line_and_x(offset)
+            .map(|(_, x, line, _)| (x, line))
     }
 
     pub(crate) fn vertical_caret(
@@ -322,28 +323,36 @@ impl Paragraph {
         delta_lines: isize,
         preferred_x: Option<f32>,
     ) -> Option<(usize, f32)> {
-        let (line_index, current_x, _) = self.caret_line_and_x(offset)?;
+        let (line_index, current_x, _, _) = self.caret_line_and_x(offset)?;
         let target_x = preferred_x.unwrap_or(current_x);
         let target_line = line_index.checked_add_signed(delta_lines)?;
         let line = self.lines.get(target_line)?;
         Some((line.closest_caret(&self.text, target_x), target_x))
     }
 
-    fn caret_line_and_x(&self, offset: usize) -> Option<(usize, f32, &Line)> {
+    fn caret_line_and_x(
+        &self,
+        offset: usize,
+    ) -> Option<(usize, f32, &Line, Option<&super::Glyph>)> {
         let mut end = None;
         for (index, line) in self.lines.iter().enumerate() {
             if offset < line.source_start {
                 break;
             }
             if line.glyphs.is_empty() && offset == line.source_start {
-                return Some((index, 0., line));
+                return Some((index, 0., line, None));
             }
             for cluster in line.caret_clusters() {
                 if cluster.bytes.contains(&offset) {
-                    return Some((index, cluster.x_at(&self.text, offset), line));
+                    return Some((
+                        index,
+                        cluster.x_at(&self.text, offset),
+                        line,
+                        Some(cluster.glyph),
+                    ));
                 }
                 if offset == cluster.bytes.end {
-                    end = Some((index, cluster.trailing, line));
+                    end = Some((index, cluster.trailing, line, Some(cluster.glyph)));
                 }
             }
         }

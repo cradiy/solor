@@ -86,6 +86,24 @@ impl TextStyle {
     }
 }
 
+/// Vertical placement of a shaped cluster within its visual line's font metric band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
+pub enum VerticalAlign {
+    /// Share the line baseline.
+    #[default]
+    Baseline,
+    /// Align the font ascent edge to the top of the band.
+    Top,
+    /// Center the font ascent and descent within the band.
+    Center,
+    /// Align the font descent edge to the bottom of the band.
+    Bottom,
+}
+
 /// Font overrides for a UTF-8 byte range in a shaped paragraph.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(
@@ -105,6 +123,9 @@ pub struct FontRun {
     pub letter_spacing: Option<Pixels>,
     /// Font and line metrics for this range.
     pub metrics: Option<TextStyle>,
+    /// Vertical placement relative to the other glyphs on the same visual line.
+    #[cfg_attr(feature = "rich-clipboard", serde(default))]
+    pub vertical_align: VerticalAlign,
 }
 
 impl FontRun {
@@ -121,6 +142,7 @@ impl FontRun {
             && self.style == other.style
             && self.letter_spacing == other.letter_spacing
             && self.metrics == other.metrics
+            && self.vertical_align == other.vertical_align
     }
 
     fn validate_style(&self) -> Result<()> {
@@ -243,8 +265,9 @@ impl RunGradient {
                     let [left, top, right, bottom] = &mut region.edges;
                     *left = left.min(glyph.x);
                     *right = right.max(glyph.x + glyph.width);
-                    *top = top.min(line.top);
-                    *bottom = bottom.max(line.top + line.height);
+                    let (y, height) = glyph.band(line, &paragraph.faces);
+                    *top = top.min(y);
+                    *bottom = bottom.max(y + height);
                 }
             }
         }
@@ -272,6 +295,8 @@ pub struct Glyph {
     pub rtl: bool,
     /// Shaped em size in logical pixels.
     pub font_size: Pixels,
+    /// Placement used for this cluster in the visual line.
+    pub vertical_align: VerticalAlign,
     /// Glyph index in the selected face.
     pub id: u16,
     /// Horizontal position within the line.
@@ -305,7 +330,50 @@ pub struct Line {
     pub glyphs: Vec<Glyph>,
 }
 
+impl Glyph {
+    fn font_extents(&self, faces: &[FontFace]) -> (f32, f32) {
+        let metrics = faces[self.face].font.metrics();
+        let scale = self.font_size.get() / f32::from(metrics.units_per_em);
+        (metrics.ascent * scale, -metrics.descent * scale)
+    }
+
+    fn band(&self, line: &Line, faces: &[FontFace]) -> (f32, f32) {
+        if self.vertical_align == VerticalAlign::Baseline || faces.get(self.face).is_none() {
+            return (line.top, line.height);
+        }
+        let (ascent, descent) = self.font_extents(faces);
+        let baseline = line.baseline + self.y;
+        (baseline - ascent, ascent + descent)
+    }
+}
+
 impl Line {
+    fn align_glyphs(&mut self, faces: &[FontFace]) {
+        if self
+            .glyphs
+            .iter()
+            .all(|g| g.vertical_align == VerticalAlign::Baseline)
+        {
+            return;
+        }
+        let (above, below) = self
+            .glyphs
+            .iter()
+            .map(|g| g.font_extents(faces))
+            .fold((0f32, 0f32), |(a, d), (up, down)| (a.max(up), d.max(down)));
+        for glyph in &mut self.glyphs {
+            let (ascent, descent) = glyph.font_extents(faces);
+            let top = ascent - above;
+            let bottom = below - descent;
+            glyph.y += match glyph.vertical_align {
+                VerticalAlign::Baseline => 0.,
+                VerticalAlign::Top => top,
+                VerticalAlign::Center => (top + bottom) * 0.5,
+                VerticalAlign::Bottom => bottom,
+            };
+        }
+    }
+
     pub(crate) fn advance_bounds(&self) -> (f32, f32) {
         self.glyphs
             .iter()
@@ -751,6 +819,12 @@ impl Engine {
                 end: offset(glyph.end),
                 id: glyph.glyph_id,
                 font_size: px(glyph.font_size),
+                vertical_align: match glyph.metadata {
+                    1 => VerticalAlign::Top,
+                    2 => VerticalAlign::Center,
+                    3 => VerticalAlign::Bottom,
+                    _ => VerticalAlign::Baseline,
+                },
                 rtl: glyph.level.is_rtl(),
                 x: glyph.x,
                 y: glyph.y,
@@ -941,6 +1015,7 @@ impl Engine {
             buffer,
             collapsed,
             max_line_height: style.line_height,
+            has_vertical_alignment: false,
         })
     }
 
@@ -1007,7 +1082,7 @@ impl Engine {
                 source_start += previous.text().len() + previous.ending().as_str().len();
                 source_line += 1;
             }
-            lines.push(Line {
+            let mut line = Line {
                 source_start,
                 source_line: run.line_i,
                 top: run.line_top,
@@ -1015,7 +1090,11 @@ impl Engine {
                 height: run.line_height,
                 width: line_width,
                 glyphs,
-            });
+            };
+            if prepared.has_vertical_alignment {
+                line.align_glyphs(&faces);
+            }
+            lines.push(line);
         }
         let baseline = lines
             .first()
@@ -1038,6 +1117,7 @@ impl Engine {
 }
 
 struct PreparedText {
+    has_vertical_alignment: bool,
     max_line_height: Pixels,
     buffer: Buffer,
     collapsed: Option<CollapsedText>,
@@ -1050,6 +1130,9 @@ impl PreparedText {
         preferences: &FamilyPreferences,
         spacing: Pixels,
     ) -> Result<()> {
+        self.has_vertical_alignment = runs
+            .iter()
+            .any(|r| r.vertical_align != VerticalAlign::Baseline);
         let base_size = self.buffer.metrics().font_size;
         self.max_line_height = runs
             .iter()
@@ -1087,7 +1170,9 @@ impl PreparedText {
                     while left < right {
                         while boundaries.next_if(|&x| x <= left).is_some() {}
                         let stop = boundaries.peek().copied().unwrap_or(right).min(right);
-                        let mut font = original.get_span(left);
+                        let mut font = original
+                            .get_span(left)
+                            .metadata(run.vertical_align as usize);
                         if let Some(family) = &run.family {
                             font = font.family(preferences.resolve(Some(family)));
                         }

@@ -324,6 +324,7 @@ fn cluster(
     Glyph {
         start,
         end,
+        vertical_align: Default::default(),
         face: 0,
         font_size,
         id: 0,

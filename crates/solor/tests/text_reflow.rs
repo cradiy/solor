@@ -135,3 +135,60 @@ fn local_caret_bounds_follow_wrapped_and_empty_lines() -> anyhow::Result<()> {
     assert!(paragraph.caret_bounds(1, px(1.)).is_none());
     Ok(())
 }
+
+#[test]
+fn small_run_aligns_its_glyphs_selection_and_caret_on_each_row() -> anyhow::Result<()> {
+    use solor::text::{FontRun, VerticalAlign};
+    let mut ui = solor::Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let large = FontRun {
+        range: 0..3,
+        metrics: Some(TextStyle {
+            size: px(32.),
+            line_height: px(48.),
+        }),
+        ..Default::default()
+    };
+    let mut positions = Vec::new();
+    for vertical_align in [
+        VerticalAlign::Top,
+        VerticalAlign::Center,
+        VerticalAlign::Bottom,
+    ] {
+        let small = FontRun {
+            range: 3..7,
+            vertical_align,
+            ..Default::default()
+        };
+        let paragraph = ui.context().shape_text_runs(
+            "中A中",
+            &Default::default(),
+            &[large.clone(), small],
+            Query::Exact(px(48.)),
+        )?;
+        assert_eq!(paragraph.lines.len(), 2);
+        let line = &paragraph.lines[0];
+        let glyph = line.glyphs.iter().find(|g| g.start == 3).unwrap();
+        assert_eq!(glyph.vertical_align, vertical_align);
+        let caret = paragraph.caret_bounds(3, px(1.)).unwrap();
+        let mut spans = Vec::new();
+        paragraph.visit_range_bounds(3..4, paragraph.content, |at, size| spans.push((at, size)));
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].0, caret.origin);
+        assert!((spans[0].1.height.get() - caret.size.height.get()).abs() < 0.001);
+        assert_eq!(paragraph.closest_caret(caret.origin), Some(3));
+        positions.push((
+            glyph.y,
+            caret.origin.y.get(),
+            paragraph.lines[1].glyphs[0].y,
+        ));
+    }
+    for pair in positions.windows(2) {
+        let delta = pair[1].0 - pair[0].0;
+        assert!(delta > 0.);
+        assert!((pair[1].1 - pair[0].1 - delta).abs() < 0.001);
+        assert_eq!(pair[0].2, pair[1].2);
+    }
+    Ok(())
+}

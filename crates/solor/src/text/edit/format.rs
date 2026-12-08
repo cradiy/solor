@@ -15,6 +15,7 @@ pub struct TextFormat {
     style: Option<Option<FontStyle>>,
     metrics: Option<Option<TextStyle>>,
     spacing: Option<Option<Pixels>>,
+    vertical_align: Option<crate::text::VerticalAlign>,
     foreground: Option<Option<Ink>>,
     background: Option<Option<Ink>>,
     underline: Option<Option<Ink>>,
@@ -83,6 +84,12 @@ impl TextFormat {
         "Sets the strikethrough ink, or clears the range strikethrough."
     );
 
+    /// Positions the selected clusters within each visual line.
+    pub fn vertical_align(mut self, value: crate::text::VerticalAlign) -> Self {
+        self.vertical_align = Some(value);
+        self
+    }
+
     /// Selects the italic face.
     pub fn italic(self) -> Self {
         self.font_style(FontStyle::Italic)
@@ -100,6 +107,9 @@ impl TextFormat {
         }
         if let Some(metrics) = self.metrics {
             run.metrics = metrics;
+        }
+        if let Some(align) = self.vertical_align {
+            run.vertical_align = align;
         }
         if let Some(spacing) = self.spacing {
             run.letter_spacing = spacing;
@@ -248,7 +258,8 @@ pub(super) fn apply_format(
         || format.family.is_some()
         || format.style.is_some()
         || format.metrics.is_some()
-        || format.spacing.is_some();
+        || format.spacing.is_some()
+        || format.vertical_align.is_some();
     if !range.is_empty() {
         if font_changes {
             format.update_font(runs, &range);

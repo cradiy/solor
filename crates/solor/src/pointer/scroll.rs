@@ -709,7 +709,7 @@ impl Instance {
             let paragraph = body
                 .content
                 .resolve(crate::layout::Query::Exact(content_size.width))?;
-            let Some((caret_x, line)) = paragraph.caret_position(offset) else {
+            let Some(caret) = paragraph.caret_bounds(offset, px(1.)) else {
                 self.focused_caret_scroll = Some(key);
                 return Ok(());
             };
@@ -719,9 +719,9 @@ impl Instance {
                 .map_or(px(0.0), |s| s.offset);
             (
                 content_origin,
-                px(caret_x) - h_scroll,
-                px(line.top),
-                px(line.height).max(px(1.0)),
+                caret.origin.x - h_scroll,
+                caret.origin.y,
+                caret.size.height.max(px(1.0)),
             )
         };
         let mut rel_origin = Origin {

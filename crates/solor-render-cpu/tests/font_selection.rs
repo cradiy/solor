@@ -93,6 +93,7 @@ impl PlatformText for TestPlatformText {
                 glyphs: vec![Glyph {
                     start: 2,
                     end: 3,
+                    vertical_align: Default::default(),
                     face: 0,
                     font_size: request.style.size,
                     id: 0,
@@ -481,6 +482,7 @@ fn styled_canvas_snapshot_matches_the_label_after_document_edits() -> Result<()>
     document.format(1.., |s| {
         s.underline(underline.clone()).strikethrough(strike.clone())
     })?;
+    document.format(..1, |s| s.vertical_align(solor::text::VerticalAlign::Top))?;
     let original = document.clone();
     let shaped = document.layout(&ui.context(), &Default::default(), Query::Exact(size.width))?;
     assert_eq!(shaped.paragraph().lines.len(), 2);
