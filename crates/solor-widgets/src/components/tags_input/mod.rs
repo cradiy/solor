@@ -5,7 +5,6 @@ pub mod state;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    task::{Context as TaskContext, Poll, Waker},
     time::Duration,
 };
 
@@ -31,7 +30,7 @@ pub use state::{TagsInputError, TagsInputOptions, TagsInputState};
 
 use super::{
     ThemedScrollbar,
-    input::history::{EditKind, HistorySnapshot, InputHistory},
+    input::history::{EditKind, InputHistory},
     picker::{
         FilteredPicker, PickerCandidate, PickerRow, PickerRowKey, filter_and_group,
         step_picker_enabled,
@@ -954,14 +953,6 @@ fn clamp_insertion(
     inserted.chars().take(remaining).collect()
 }
 
-fn set_draft_text(cx: &mut Context<'_>, draft: Signal<TextInputState>, text: &str) -> Result<()> {
-    cx.update_in_place(draft, |s| {
-        s.cancel_preedit();
-        s.select_all();
-        s.commit(text);
-    })
-}
-
 fn splice_draft_text(current: &str, selection: TextSelection, inserted: &str) -> String {
     let range = selection.range();
     let mut combined = String::with_capacity(current.len() - range.len() + inserted.len());
@@ -1109,7 +1100,6 @@ struct KeyHandlerConfig {
     state: TagsInputState,
     disabled_prop: Property<bool>,
     read_only_prop: Property<bool>,
-    edit_blocked: Signal<bool>,
     max_draft_length: Option<usize>,
     history: Rc<RefCell<InputHistory>>,
     callbacks: TagsCallbacks,
@@ -1179,17 +1169,22 @@ fn commit_combined_segments(
     cx: &mut Context<'_>,
     cfg: &KeyHandlerConfig,
     combined: &str,
-    snapshot: HistorySnapshot,
 ) -> Result<()> {
     let (added, err, failed_segments) =
         cfg.state.commit_segments_collecting_failed(cx, combined)?;
     if !added.is_empty() || err.is_some() {
         let next_draft = failed_segments.join(", ");
-        if next_draft != snapshot.text {
-            cfg.history
-                .borrow_mut()
-                .record_before_edit(snapshot, EditKind::Other, false);
-            set_draft_text(cx, cfg.state.draft_signal(), &next_draft)?;
+        let draft = cfg.state.draft_signal();
+        if next_draft != cx.read(draft)?.text() {
+            cx.update_in_place(draft, |s| {
+                cfg.history
+                    .borrow_mut()
+                    .edit(s, EditKind::Other, false, |s| {
+                        s.cancel_preedit();
+                        s.select_all();
+                        s.commit(&next_draft);
+                    })
+            })?;
             cfg.callbacks.emit_draft_change(&next_draft, cx)?;
         }
         for tag in &added {
@@ -1214,16 +1209,15 @@ fn commit_combined_segments(
 fn apply_committed_draft_edit(
     cx: &mut Context<'_>,
     cfg: &KeyHandlerConfig,
-    snapshot: HistorySnapshot,
     kind: EditKind,
     coalesce: bool,
+    edit: impl FnOnce(&mut TextInputState),
 ) -> Result<()> {
     let draft_sig = cfg.state.draft_signal();
-    let after = cx.read(draft_sig)?.text().to_owned();
-    if after != snapshot.text {
-        cfg.history
-            .borrow_mut()
-            .record_before_edit(snapshot, kind, coalesce);
+    if cx.update_in_place(draft_sig, |s| {
+        cfg.history.borrow_mut().edit(s, kind, coalesce, edit)
+    })? {
+        let after = cx.read(draft_sig)?.text().to_owned();
         cfg.state.cancel_selection(cx)?;
         cfg.callbacks.emit_draft_change(&after, cx)?;
         if let Some(popup) = &cfg.popup
@@ -1246,111 +1240,35 @@ fn insert_draft_text(
         return Ok(());
     }
     let draft_sig = cfg.state.draft_signal();
-    let snapshot = {
-        let s = cx.read(draft_sig)?;
-        HistorySnapshot {
-            text: s.text().to_owned(),
-            selection: s.selection(),
-        }
-    };
-    let bounded = clamp_insertion(
-        &snapshot.text,
-        snapshot.selection,
-        &text,
-        cfg.max_draft_length,
-    );
-    if bounded.is_empty() && snapshot.selection.range().is_empty() {
+    let draft = cx.read(draft_sig)?;
+    let bounded = clamp_insertion(draft.text(), draft.selection(), &text, cfg.max_draft_length);
+    if bounded.is_empty() && draft.selection().range().is_empty() {
         return Ok(());
     }
-    cx.update_in_place(draft_sig, |s| s.commit(&bounded))?;
-    apply_committed_draft_edit(cx, cfg, snapshot, EditKind::Insert, coalesce)
+    apply_committed_draft_edit(cx, cfg, EditKind::Insert, coalesce, |s| s.commit(&bounded))
 }
 
 fn handle_paste(cx: &mut KeyDownContext<'_>, cfg: &KeyHandlerConfig) -> Result<()> {
-    let read = cx.clipboard().read_text();
-    let mut pinned = Box::pin(read);
-    let waker = Waker::noop();
-    let mut task_cx = TaskContext::from_waker(waker);
-    let draft_sig = cfg.state.draft_signal();
-    match pinned.as_mut().poll(&mut task_cx) {
-        Poll::Ready(Ok(Some(text))) => {
-            if !text.is_empty() && cx.read(draft_sig)?.preedit().is_none() {
-                let delimiters = cfg.state.options(cx)?.delimiters;
-                let has_split = text
-                    .chars()
-                    .any(|c| c == '\n' || c == '\r' || delimiters.contains(&c));
-                if has_split {
-                    let snapshot = {
-                        let s = cx.read(draft_sig)?;
-                        HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        }
-                    };
-                    let combined = splice_draft_text(&snapshot.text, snapshot.selection, &text);
-                    commit_combined_segments(cx, cfg, &combined, snapshot)?;
-                } else {
-                    insert_draft_text(cx, cfg, &text, false)?;
-                }
-            }
+    let cfg = cfg.clone();
+    cx.paste_text(move |text, cx| {
+        let draft = cx.read(cfg.state.draft_signal())?;
+        if cfg.disabled_prop.read_in(cx)?
+            || cfg.read_only_prop.read_in(cx)?
+            || draft.preedit().is_some()
+        {
             return Ok(());
         }
-        Poll::Ready(Ok(None)) => return Ok(()),
-        Poll::Ready(Err(err)) => {
-            log::warn!("Clipboard paste failed: {err}");
-            return Ok(());
+        let delimiters = cfg.state.options(cx)?.delimiters;
+        if text
+            .chars()
+            .any(|c| matches!(c, '\n' | '\r') || delimiters.contains(&c))
+        {
+            let combined = splice_draft_text(draft.text(), draft.selection(), &text);
+            commit_combined_segments(cx, &cfg, &combined)
+        } else {
+            insert_draft_text(cx, &cfg, &text, false)
         }
-        Poll::Pending => {}
-    }
-
-    let focus = cx.focus_session();
-    let max_draft_length = cfg.max_draft_length;
-    let history = Rc::clone(&cfg.history);
-    let edit_blocked = cfg.edit_blocked;
-    let state = cfg.state.clone();
-    let callbacks = cfg.callbacks.clone();
-    cx.spawn(move |async_cx| async move {
-        match pinned.await {
-            Ok(Some(text)) if focus.is_current() && !text.is_empty() => {
-                let editable = async_cx.read(draft_sig, |s| s.preedit().is_none())?;
-                let is_blocked = async_cx.read(edit_blocked, |b| *b)?;
-                if editable && !is_blocked {
-                    let sanitized = sanitize_single_line(&text);
-                    let mut changed_text: Option<HistorySnapshot> = None;
-                    async_cx.update_in_place(draft_sig, |s| {
-                        let snapshot = HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        };
-                        let bounded = clamp_insertion(
-                            &snapshot.text,
-                            snapshot.selection,
-                            &sanitized,
-                            max_draft_length,
-                        );
-                        if !bounded.is_empty() || !snapshot.selection.range().is_empty() {
-                            s.commit(&bounded);
-                            if s.text() != snapshot.text {
-                                changed_text = Some(snapshot);
-                            }
-                        }
-                    })?;
-                    if let Some(snapshot) = changed_text {
-                        history
-                            .borrow_mut()
-                            .record_before_edit(snapshot, EditKind::Insert, false);
-                        let _ = async_cx.set(state.selected_id_signal(), None);
-                        let _ = async_cx.set(state.error_signal(), None);
-                        let _ = callbacks;
-                    }
-                }
-            }
-            Err(err) => log::warn!("Async clipboard paste failed: {err}"),
-            _ => {}
-        }
-        Ok(())
-    });
-    Ok(())
+    })
 }
 
 fn handle_key_down(
@@ -1397,15 +1315,9 @@ fn handle_key_down(
                     let write = cx.clipboard().write_text_async(selected);
                     cx.spawn(move |_| write);
                     if ch == 'x' && !read_only {
-                        let snapshot = {
-                            let s = cx.read(draft_sig)?;
-                            HistorySnapshot {
-                                text: s.text().to_owned(),
-                                selection: s.selection(),
-                            }
-                        };
-                        cx.update_in_place(draft_sig, |s| s.commit(""))?;
-                        apply_committed_draft_edit(cx, cfg, snapshot, EditKind::Delete, false)?;
+                        apply_committed_draft_edit(cx, cfg, EditKind::Delete, false, |s| {
+                            s.commit("")
+                        })?;
                     }
                 }
             }
@@ -1414,63 +1326,26 @@ fn handle_key_down(
                     handle_paste(cx, cfg)?;
                 }
             }
-            Key::Character('z') => {
+            Key::Character('z') | Key::Character('y')
+                if normalized_key == Key::Character('z') || !mods.shift =>
+            {
                 if !read_only {
-                    let current = {
-                        let s = cx.read(draft_sig)?;
-                        HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        }
-                    };
-                    let restored = if mods.shift {
-                        cfg.history.borrow_mut().redo(current.clone())
+                    let current = cx.read(draft_sig)?;
+                    let restored = if mods.shift || normalized_key == Key::Character('y') {
+                        cfg.history.borrow_mut().redo(current)
                     } else {
-                        cfg.history.borrow_mut().undo(current.clone())
+                        cfg.history.borrow_mut().undo(current)
                     };
                     if let Some(target) = restored {
-                        let changed = target.text != current.text;
-                        let target_text = target.text.clone();
+                        let changed = target.text != current.text();
                         cx.update_in_place(draft_sig, |s| {
-                            let len = s.text().len();
-                            let _ = s.select(TextSelection {
-                                anchor: 0,
-                                head: len,
-                            });
+                            s.select_all();
                             s.commit(&target.text);
                             let _ = s.select(target.selection);
                         })?;
                         if changed {
                             cfg.state.cancel_selection(cx)?;
-                            cfg.callbacks.emit_draft_change(&target_text, cx)?;
-                        }
-                    }
-                }
-            }
-            Key::Character('y') if !mods.shift => {
-                if !read_only {
-                    let current = {
-                        let s = cx.read(draft_sig)?;
-                        HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        }
-                    };
-                    if let Some(target) = cfg.history.borrow_mut().redo(current.clone()) {
-                        let changed = target.text != current.text;
-                        let target_text = target.text.clone();
-                        cx.update_in_place(draft_sig, |s| {
-                            let len = s.text().len();
-                            let _ = s.select(TextSelection {
-                                anchor: 0,
-                                head: len,
-                            });
-                            s.commit(&target.text);
-                            let _ = s.select(target.selection);
-                        })?;
-                        if changed {
-                            cfg.state.cancel_selection(cx)?;
-                            cfg.callbacks.emit_draft_change(&target_text, cx)?;
+                            cfg.callbacks.emit_draft_change(&target.text, cx)?;
                         }
                     }
                 }
@@ -1528,15 +1403,9 @@ fn handle_key_down(
             if !read_only {
                 let delimiters = cfg.state.options(cx)?.delimiters;
                 if value.chars().any(|c| delimiters.contains(&c)) {
-                    let snapshot = {
-                        let s = cx.read(draft_sig)?;
-                        HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        }
-                    };
-                    let combined = splice_draft_text(&snapshot.text, snapshot.selection, value);
-                    commit_combined_segments(cx, cfg, &combined, snapshot)?;
+                    let draft = cx.read(draft_sig)?;
+                    let combined = splice_draft_text(draft.text(), draft.selection(), value);
+                    commit_combined_segments(cx, cfg, &combined)?;
                 } else {
                     insert_draft_text(cx, cfg, value, true)?;
                 }
@@ -1705,29 +1574,21 @@ fn handle_key_down(
                         cfg.callbacks.emit_change(&cfg.state, cx)?;
                     }
                 } else {
-                    let snapshot = {
-                        let s = cx.read(draft_sig)?;
-                        HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        }
-                    };
-                    cx.update_in_place(draft_sig, |s| {
-                        if s.selection().range().is_empty() {
-                            if line_jump {
-                                s.extend_selection(CaretMove::Start);
-                            } else if word_jump {
-                                s.extend_selection(CaretMove::PreviousWord);
-                            }
-                        }
-                        s.backspace();
-                    })?;
                     apply_committed_draft_edit(
                         cx,
                         cfg,
-                        snapshot,
                         EditKind::Delete,
                         !word_jump && !line_jump,
+                        |s| {
+                            if s.selection().range().is_empty() {
+                                if line_jump {
+                                    s.extend_selection(CaretMove::Start);
+                                } else if word_jump {
+                                    s.extend_selection(CaretMove::PreviousWord);
+                                }
+                            }
+                            s.backspace();
+                        },
                     )?;
                 }
             }
@@ -1741,29 +1602,21 @@ fn handle_key_down(
                         cfg.callbacks.emit_change(&cfg.state, cx)?;
                     }
                 } else {
-                    let snapshot = {
-                        let s = cx.read(draft_sig)?;
-                        HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        }
-                    };
-                    cx.update_in_place(draft_sig, |s| {
-                        if s.selection().range().is_empty() {
-                            if line_jump {
-                                s.extend_selection(CaretMove::End);
-                            } else if word_jump {
-                                s.extend_selection(CaretMove::NextWord);
-                            }
-                        }
-                        s.delete_forward();
-                    })?;
                     apply_committed_draft_edit(
                         cx,
                         cfg,
-                        snapshot,
                         EditKind::Delete,
                         !word_jump && !line_jump,
+                        |s| {
+                            if s.selection().range().is_empty() {
+                                if line_jump {
+                                    s.extend_selection(CaretMove::End);
+                                } else if word_jump {
+                                    s.extend_selection(CaretMove::NextWord);
+                                }
+                            }
+                            s.delete_forward();
+                        },
                     )?;
                 }
             }
@@ -2469,7 +2322,6 @@ impl Render for TagsInput {
             state: state.clone(),
             disabled_prop: disabled_prop.clone(),
             read_only_prop: read_only_prop.clone(),
-            edit_blocked,
             max_draft_length: self.max_draft_length,
             history: Rc::clone(&history),
             callbacks: callbacks.clone(),

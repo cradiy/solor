@@ -28,17 +28,28 @@ use solor_widgets::{
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
 
 #[derive(Default)]
-struct FakeClipboard(RefCell<String>);
+struct FakeClipboard {
+    text: RefCell<String>,
+    delayed: bool,
+}
 
 impl PlatformClipboard for FakeClipboard {
     fn write_text(&self, text: String) -> Result<()> {
-        *self.0.borrow_mut() = text;
+        *self.text.borrow_mut() = text;
         Ok(())
     }
 
     fn read_text(&self, _: Option<usize>) -> Result<ClipboardRead> {
-        let value = self.0.borrow().clone();
-        Ok(Box::pin(std::future::ready(Ok(Some(value)))))
+        let mut value = Some(self.text.borrow().clone());
+        let mut delayed = self.delayed;
+        Ok(Box::pin(std::future::poll_fn(move |cx| {
+            if std::mem::take(&mut delayed) {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(Ok(value.take()))
+            }
+        })))
     }
 }
 
@@ -359,8 +370,18 @@ fn allow_duplicates_assigns_unique_chip_keys_and_removes_clicked_instance() -> R
 
 #[test]
 fn delimiters_and_paste_splitting_commit_segments_and_preserve_failed() -> Result<()> {
+    for delayed in [false, true] {
+        check_paste(delayed)?;
+    }
+    Ok(())
+}
+
+fn check_paste(delayed: bool) -> Result<()> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
-    let clipboard = Rc::new(FakeClipboard(RefCell::new("go, , rust,, zig,".into())));
+    let clipboard = Rc::new(FakeClipboard {
+        text: RefCell::new("go, , rust,, zig,".into()),
+        delayed,
+    });
     ui.set_clipboard(clipboard.clone());
 
     let state = TagsInputState::with_options(
@@ -371,6 +392,8 @@ fn delimiters_and_paste_splitting_commit_segments_and_preserve_failed() -> Resul
     );
     let added_log: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
 
+    let drafts = Rc::new(RefCell::new(Vec::new()));
+    let draft_log = drafts.clone();
     let state_view = state.clone();
     let added_cb = Rc::clone(&added_log);
     let view = ui.mount(component(move |cx| {
@@ -381,6 +404,10 @@ fn delimiters_and_paste_splitting_commit_segments_and_preserve_failed() -> Resul
             div().p(px(16.0)).child(
                 TagsInput::new(state_view.clone())
                     .transition_duration(Duration::ZERO)
+                    .on_draft_change(move |draft, _| {
+                        draft_log.borrow_mut().push(draft.to_owned());
+                        Ok(())
+                    })
                     .on_add(move |tag, _| {
                         added_cb.borrow_mut().push(tag.to_string());
                         Ok(())
@@ -393,8 +420,12 @@ fn delimiters_and_paste_splitting_commit_segments_and_preserve_failed() -> Resul
     ui.focus(view, input_node)?;
     accept(&mut ui, view, 480.0, 180.0)?;
 
-    // Typing comma after text commits the draft cleanly; typing comma on empty draft is a no-op.
-    type_str(&mut ui, view, "alpha,")?;
+    type_str(&mut ui, view, "alpha")?;
+    ui.dispatch_key(view, &shortcut('z'))?;
+    assert_eq!(state.draft(&ui.context())?.as_ref(), "");
+    ui.dispatch_key(view, &shortcut('y'))?;
+    assert_eq!(state.draft(&ui.context())?.as_ref(), "alpha");
+    ui.dispatch_key(view, &key_down(Key::Character(',')))?;
     assert_eq!(tag_strings(&state, &mut ui)?, &["alpha"]);
     assert_eq!(state.draft(&ui.context())?.as_ref(), "");
     assert_eq!(state.error(&ui.context())?, None);
@@ -403,6 +434,7 @@ fn delimiters_and_paste_splitting_commit_segments_and_preserve_failed() -> Resul
 
     // Pasting delimited string splits segments, ignores empties, adds up to max_tags(4).
     ui.dispatch_key(view, &shortcut('v'))?;
+    ui.poll_tasks(std::task::Waker::noop())?;
     assert_eq!(
         tag_strings(&state, &mut ui)?,
         &["alpha", "go", "rust", "zig"]
@@ -410,8 +442,9 @@ fn delimiters_and_paste_splitting_commit_segments_and_preserve_failed() -> Resul
     assert_eq!(state.draft(&ui.context())?.as_ref(), "");
 
     // One more paste hits LimitReached and preserves failed segment in draft.
-    *clipboard.0.borrow_mut() = "extra; tail".into();
+    *clipboard.text.borrow_mut() = "extra; tail".into();
     ui.dispatch_key(view, &shortcut('v'))?;
+    ui.poll_tasks(std::task::Waker::noop())?;
     assert_eq!(
         state.error(&ui.context())?,
         Some(TagsInputError::LimitReached)
@@ -422,6 +455,23 @@ fn delimiters_and_paste_splitting_commit_segments_and_preserve_failed() -> Resul
         &["alpha", "go", "rust", "zig"]
     );
 
+    assert_eq!(
+        drafts.borrow().last().map(String::as_str),
+        Some("extra, tail")
+    );
+    *clipboard.text.borrow_mut() = " more".into();
+    ui.dispatch_key(view, &shortcut('v'))?;
+    ui.poll_tasks(std::task::Waker::noop())?;
+    assert_eq!(
+        drafts.borrow().last().map(String::as_str),
+        Some("extra, tail more")
+    );
+    if delayed {
+        ui.dispatch_key(view, &shortcut('v'))?;
+        ui.set_window_keyboard_focus(view, false)?;
+        ui.poll_tasks(std::task::Waker::noop())?;
+        assert_eq!(state.draft(&ui.context())?.as_ref(), "extra, tail more");
+    }
     Ok(())
 }
 

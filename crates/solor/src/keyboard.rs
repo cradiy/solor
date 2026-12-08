@@ -40,6 +40,8 @@ pub(crate) type KeyDownHandler = Box<dyn Fn(&KeyEvent, &mut KeyDownContext<'_>) 
 pub struct KeyDownContext<'a> {
     context: Context<'a>,
     prevented: bool,
+    view: ViewId,
+    target: NodeId,
     focus: &'a std::rc::Rc<std::cell::Cell<u64>>,
 }
 
@@ -65,6 +67,80 @@ impl KeyDownContext<'_> {
             generation: std::rc::Rc::downgrade(self.focus),
             expected: self.focus.get(),
         }
+    }
+
+    /// Reads clipboard text for this key press. A delayed transfer is delivered
+    /// to the initiating element only while its focus session is current.
+    pub fn paste_text(
+        &mut self,
+        apply: impl FnOnce(String, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        use std::{
+            future::Future,
+            task::{Context as TaskContext, Poll, Waker},
+        };
+        let mut read = Box::pin(self.clipboard().read_text());
+        let deliver = move |result: Result<Option<String>>, cx: &mut Context<'_>| match result {
+            Ok(Some(text)) if !text.is_empty() => apply(text, cx),
+            Err(error) => {
+                log::warn!("Clipboard paste failed: {error}");
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if let Poll::Ready(result) = read
+            .as_mut()
+            .poll(&mut TaskContext::from_waker(Waker::noop()))
+        {
+            return deliver(result, self);
+        }
+        let (view, target) = (self.view, self.target);
+        let focus = self.focus_session();
+        let completions =
+            std::rc::Rc::downgrade(self.context.tasks.completions.get_or_init(Default::default));
+        self.spawn(move |_| async move {
+            let result = read.await;
+            if let Some(completions) = completions.upgrade() {
+                completions.borrow_mut().push(Box::new(move |ui| {
+                    if !focus.is_current() {
+                        return Ok(());
+                    }
+                    let Some(instance) = ui.instances.get_mut(&view) else {
+                        return Ok(());
+                    };
+                    let Some(node) = instance.bodies.get_mut(&target) else {
+                        return Ok(());
+                    };
+                    if !node.visible || node.inert || node.disabled {
+                        return Ok(());
+                    }
+                    let mut request = None;
+                    deliver(
+                        result,
+                        &mut Context {
+                            focus: Some(
+                                instance
+                                    .pointer
+                                    .callback_focus(instance.focused, &mut request),
+                            ),
+                            tasks: &ui.tasks,
+                            engine: &ui.engine,
+                            state: ui.state.get_mut(),
+                            owned: Some(&mut node.owned),
+                        },
+                    )?;
+                    instance.apply_focus_request(
+                        request,
+                        ui.state.get_mut(),
+                        &ui.engine,
+                        &ui.tasks,
+                    );
+                    Ok(())
+                }));
+            }
+            Ok(())
+        });
+        Ok(())
     }
 
     /// Consumes this press before shortcut lookup and Tab navigation.
@@ -569,6 +645,8 @@ impl Ui {
                             if let Some(handler) = &handlers.key_down {
                                 let mut cx = KeyDownContext {
                                     context,
+                                    view,
+                                    target: id,
                                     prevented: false,
                                     focus: &instance.focus_generation,
                                 };

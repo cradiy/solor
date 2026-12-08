@@ -351,9 +351,12 @@ impl Drop for Driver {
     }
 }
 
+type UiCompletion = Box<dyn FnOnce(&mut Ui) -> Result<()>>;
+
 #[derive(Default)]
 pub(super) struct Tasks {
     pub(super) clipboard: crate::clipboard::Clipboard,
+    pub(super) completions: OnceCell<Rc<RefCell<Vec<UiCompletion>>>>,
     driver: OnceCell<Box<Driver>>,
     app: TaskScope,
     host: Option<Waker>,
@@ -428,6 +431,20 @@ impl Ui {
         for runnable in batch {
             runnable.run();
         }
-        driver.error.borrow_mut().take().map_or(Ok(()), Err)
+        drop(_guard);
+        let mut error = driver.error.borrow_mut().take();
+        if let Some(completions) = self.tasks.completions.get() {
+            let pending = completions.take();
+            for complete in pending {
+                if let Err(err) = complete(self) {
+                    if error.is_some() {
+                        log::error!("additional foreground task failed: {err:#}");
+                    } else {
+                        error = Some(err);
+                    }
+                }
+            }
+        }
+        error.map_or(Ok(()), Err)
     }
 }

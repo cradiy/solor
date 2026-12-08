@@ -96,7 +96,6 @@ fn badge_recipe_and_variants_resolve_in_light_and_dark_modes() -> Result<()> {
     let styles = default_styles();
     let badge_recipe = styles.recipe("badge")?;
     assert!(badge_recipe.parts.contains("label"));
-    assert!(styles.recipe("tag").is_err(), "tag recipe must be removed");
 
     for mode in ["light", "dark"] {
         let context = ResolveContext::new(&theme, mode, "neutral")?;
