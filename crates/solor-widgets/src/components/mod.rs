@@ -6,6 +6,7 @@ pub mod avatar;
 pub mod badge;
 pub mod breadcrumb;
 pub mod button;
+pub mod calendar;
 pub mod checkbox;
 pub mod color_picker;
 pub mod combobox;
@@ -56,6 +57,11 @@ pub use breadcrumb::{
     IntoBreadcrumbItems,
 };
 pub use button::{Button, ButtonPart};
+pub use calendar::{
+    Calendar, CalendarDate, CalendarDayLabel, CalendarLocale, CalendarPanelView, CalendarPart,
+    CalendarSelection, CalendarSelectionMode, CalendarState, DatePicker, DatePickerPart, DateRange,
+    Weekday, YearCalendar, YearCalendarPart, YearMonth,
+};
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
 pub use color_picker::{
     AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerPart, ColorPickerState,

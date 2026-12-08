@@ -299,6 +299,45 @@ impl Instance {
                     log::error!("focus listener failed: {err:#}");
                 }
             }
+
+            let old_chain = self.focus_ancestor_chain(previous);
+            let new_chain = self.focus_ancestor_chain(current);
+            for (id, inside) in old_chain
+                .iter()
+                .copied()
+                .filter(|id| !new_chain.contains(id))
+                .map(|id| (id, false))
+                .chain(
+                    new_chain
+                        .iter()
+                        .copied()
+                        .filter(|id| !old_chain.contains(id))
+                        .map(|id| (id, true)),
+                )
+            {
+                let Some(node) = self.bodies.get_mut(&id) else {
+                    continue;
+                };
+                let Some(callback) = node
+                    .handlers
+                    .as_deref()
+                    .and_then(|handlers| handlers.focus_within.as_ref())
+                else {
+                    continue;
+                };
+                if let Err(err) = callback(
+                    inside,
+                    &mut Context {
+                        state,
+                        engine,
+                        tasks,
+                        owned: Some(&mut node.owned),
+                        focus: Some(self.pointer.callback_focus(current, &mut request)),
+                    },
+                ) {
+                    log::error!("focus_within listener failed: {err:#}");
+                }
+            }
         }
         if prev_visible != next_visible {
             for (target, visible) in [(prev_visible, false), (next_visible, true)] {

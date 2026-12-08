@@ -45,6 +45,17 @@ impl<E: Element> Node<E> {
         self
     }
 
+    /// Runs when focus enters or leaves this element or any of its descendants.
+    pub fn on_focus_within(
+        mut self,
+        handler: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .focus_within = Some(Box::new(handler));
+        self
+    }
+
     /// Runs when focus-visible enters or leaves this element or any of its descendants.
     pub fn on_focus_within_visible(
         mut self,

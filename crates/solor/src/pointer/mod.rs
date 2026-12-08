@@ -304,6 +304,7 @@ pub(crate) struct Handlers {
     pub(crate) focus: Option<crate::element::EventHandler>,
     pub(crate) blur: Option<crate::element::EventHandler>,
     pub(crate) focus_visible: Option<HoverHandler>,
+    pub(crate) focus_within: Option<HoverHandler>,
     pub(crate) focus_within_visible: Option<HoverHandler>,
     pub(crate) hit_predicate: Option<Box<dyn Fn() -> bool>>,
 }

@@ -61,8 +61,8 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"disclosure"`, `"accordion"`, `"drawer"`, `"badge"`, `"toast"`, `"tooltip"`,
 /// `"command_palette"`, `"combobox"`, `"tree_view"`, `"divider"`, `"tag"`,
 /// `"breadcrumb"`, `"number_input"`, `"table"`, `"pagination"`, `"alert"`,
-/// `"empty_state"`, `"skeleton"`, `"avatar"`, `"color_picker"`, `"zoom_view"`, and
-/// `"reorderable_list"`.
+/// `"empty_state"`, `"skeleton"`, `"avatar"`, `"color_picker"`, `"zoom_view"`,
+/// `"reorderable_list"`, `"calendar"`, `"date_picker"`, and `"year_calendar"`.
 ///
 /// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
@@ -251,6 +251,9 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("color_picker", color_picker_recipe());
     styles.insert("zoom_view", zoom_view_recipe());
     styles.insert("reorderable_list", reorderable_list_recipe());
+    styles.insert("calendar", calendar_recipe());
+    styles.insert("date_picker", date_picker_recipe());
+    styles.insert("year_calendar", year_calendar_recipe());
     styles
 }
 
@@ -3521,6 +3524,312 @@ fn reorderable_list_recipe() -> Recipe {
             "row".into(),
             "handle".into(),
             "indicator".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn calendar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let root_style = StylePatch::default()
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .rounded(px(12.0))
+        .p(px(12.0))
+        .gap(px(8.0))
+        .text_color(color("foreground"))
+        .focus_visible(|f| f.focus_ring_color(color("focus")));
+
+    let base = root_style
+        .clone()
+        .part(PartName("root".into()), move |_| root_style)
+        .part(PartName("header".into()), |s| {
+            s.gap(px(4.0)).text_color(color("foreground"))
+        })
+        .part(PartName("nav_button".into()), |s| {
+            s.rounded(px(8.0))
+                .bg(transparent)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("weekday_header".into()), |s| {
+            s.text_color(color("foreground_muted"))
+        })
+        .part(PartName("day_cell".into()), |s| {
+            s.rounded(px(8.0))
+                .bg(transparent)
+                .text_color(color("foreground"))
+                .border_color(color("primary"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .selected_style(|sel| sel.bg(color("primary")).text_color(color("on_primary")))
+                .indeterminate_style(|rng| {
+                    rng.bg(color("primary").opacity(0.14))
+                        .text_color(color("foreground"))
+                })
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.45))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("day_label".into()), |s| {
+            s.text_color(color("foreground_muted"))
+        })
+        .part(PartName("footer".into()), |s| {
+            s.border_color(color("edge")).gap(px(8.0))
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border(px(0.0))
+                .border_color(transparent)
+                .rounded(px(0.0))
+                .p(px(0.0))
+                .part(PartName("root".into()), |s| {
+                    s.bg(transparent)
+                        .border(px(0.0))
+                        .border_color(transparent)
+                        .rounded(px(0.0))
+                        .p(px(0.0))
+                }),
+        ),
+        (
+            "compact".into(),
+            StylePatch::default()
+                .p(px(8.0))
+                .gap(px(6.0))
+                .part(PartName("root".into()), |s| s.p(px(8.0)).gap(px(6.0))),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "root".into(),
+            "header".into(),
+            "nav_button".into(),
+            "weekday_header".into(),
+            "day_cell".into(),
+            "day_label".into(),
+            "footer".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn date_picker_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let trigger_style = StylePatch::default()
+        .h(length("control_height"))
+        .px(px(10.0))
+        .gap(px(8.0))
+        .rounded(length("radius_control"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .bg(color("surface"))
+        .text_color(color("foreground"))
+        .hover(|h| h.border_color(color("edge_strong")).bg(color("fill_hover")))
+        .selected_style(|sel| sel.border_color(color("primary")))
+        .disabled_style(|d| {
+            d.bg(color("surface_disabled"))
+                .text_color(color("foreground_disabled"))
+                .border_color(color("edge_subtle"))
+                .opacity(0.6)
+        })
+        .focus_visible(|f| f.focus_ring_color(color("focus")));
+
+    let base = trigger_style
+        .clone()
+        .part(PartName("trigger".into()), move |_| trigger_style)
+        .part(PartName("value".into()), |s| {
+            s.text_color(color("foreground"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("placeholder".into()), |s| {
+            s.text_color(color("placeholder"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("icon".into()), |s| {
+            s.text_color(color("foreground_muted"))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
+        })
+        .part(PartName("clear_button".into()), |s| {
+            s.rounded(px(4.0))
+                .bg(transparent)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+        })
+        .part(PartName("popup".into()), |s| {
+            s.rounded(px(12.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge_subtle"))
+                .bg(color("surface_raised"))
+                .shadow(shadow_popover())
+        });
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("outlined".into(), StylePatch::default()),
+        (
+            "ghost".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border_color(transparent)
+                .hover(|h| h.bg(color("fill_hover")).border_color(transparent))
+                .part(PartName("trigger".into()), |s| {
+                    s.bg(transparent)
+                        .border_color(transparent)
+                        .hover(|h| h.bg(color("fill_hover")).border_color(transparent))
+                }),
+        ),
+        (
+            "subtle".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+                .hover(|h| h.bg(color("fill_hover")).border_color(color("edge_strong")))
+                .part(PartName("trigger".into()), |s| {
+                    s.bg(color("muted_surface"))
+                        .border_color(color("edge_subtle"))
+                        .hover(|h| h.bg(color("fill_hover")).border_color(color("edge_strong")))
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "trigger".into(),
+            "value".into(),
+            "placeholder".into(),
+            "icon".into(),
+            "clear_button".into(),
+            "popup".into(),
+        ]),
+        base,
+        variants,
+        materials: HashMap::new(),
+    }
+}
+
+fn year_calendar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let root_style = StylePatch::default()
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .rounded(px(12.0))
+        .p(px(16.0))
+        .gap(px(12.0))
+        .text_color(color("foreground"));
+
+    let base = root_style
+        .clone()
+        .part(PartName("root".into()), move |_| root_style)
+        .part(PartName("header".into()), |s| {
+            s.gap(px(8.0)).text_color(color("foreground"))
+        })
+        .part(PartName("nav_button".into()), |s| {
+            s.rounded(px(8.0))
+                .bg(transparent)
+                .text_color(color("foreground_muted"))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("month_card".into()), |s| {
+            s.rounded(px(12.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge"))
+                .bg(color("surface"))
+                .p(px(12.0))
+                .hover(|h| {
+                    h.border_color(color("edge_strong"))
+                        .bg(color("surface_raised"))
+                })
+        })
+        .part(PartName("month_header".into()), |s| {
+            s.text_color(color("foreground"))
+                .hover(|h| h.text_color(color("primary")))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("weekday_header".into()), |s| {
+            s.text_color(color("foreground_muted"))
+        })
+        .part(PartName("day_cell".into()), |s| {
+            s.rounded(px(6.0))
+                .bg(transparent)
+                .text_color(color("foreground"))
+                .border_color(color("primary"))
+                .hover(|h| h.bg(color("fill_hover")))
+                .selected_style(|sel| sel.bg(color("primary")).text_color(color("on_primary")))
+                .indeterminate_style(|rng| {
+                    rng.bg(color("primary").opacity(0.14))
+                        .text_color(color("foreground"))
+                })
+                .disabled_style(|d| d.text_color(color("foreground_disabled")).opacity(0.45))
+                .focus_visible(|f| f.focus_ring_color(color("focus")))
+        })
+        .part(PartName("event_dot".into()), |s| s.bg(color("primary")));
+
+    let variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border(px(0.0))
+                .border_color(transparent)
+                .rounded(px(0.0))
+                .p(px(0.0))
+                .part(PartName("root".into()), |s| {
+                    s.bg(transparent)
+                        .border(px(0.0))
+                        .border_color(transparent)
+                        .rounded(px(0.0))
+                        .p(px(0.0))
+                }),
+        ),
+        (
+            "compact".into(),
+            StylePatch::default()
+                .p(px(10.0))
+                .gap(px(8.0))
+                .part(PartName("root".into()), |s| s.p(px(10.0)).gap(px(8.0)))
+                .part(PartName("month_card".into()), |s| {
+                    s.p(px(8.0)).rounded(px(10.0))
+                }),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from([
+            "root".into(),
+            "header".into(),
+            "nav_button".into(),
+            "month_card".into(),
+            "month_header".into(),
+            "weekday_header".into(),
+            "day_cell".into(),
+            "event_dot".into(),
         ]),
         base,
         variants,

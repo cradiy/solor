@@ -61,6 +61,8 @@ pub enum BuiltinIcon {
     CircleX,
     /// Open spinner arc glyph for indeterminate loading feedback.
     Loader,
+    /// Grid calendar glyph for [`super::Calendar`] and [`super::DatePicker`] triggers.
+    Calendar,
 }
 
 /// Theme-reactive sizing and tint context passed when rendering an [`IconSource`].
@@ -260,6 +262,8 @@ pub struct WidgetIcons {
     pub circle_x: Option<IconSource>,
     /// Icon rendered on loading notifications such as [`super::Toast`].
     pub loader: Option<IconSource>,
+    /// Icon rendered on [`super::DatePicker`] triggers.
+    pub calendar: Option<IconSource>,
 }
 
 impl WidgetIcons {
@@ -389,6 +393,12 @@ impl WidgetIcons {
         self
     }
 
+    /// Overrides the calendar glyph used on [`super::DatePicker`] triggers.
+    pub fn calendar(mut self, icon: impl Into<IconSource>) -> Self {
+        self.calendar = Some(icon.into());
+        self
+    }
+
     /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
     pub fn merge(&self, overrides: &Self) -> Self {
         Self {
@@ -455,6 +465,7 @@ impl WidgetIcons {
                 .or_else(|| self.circle_alert.clone()),
             circle_x: overrides.circle_x.clone().or_else(|| self.circle_x.clone()),
             loader: overrides.loader.clone().or_else(|| self.loader.clone()),
+            calendar: overrides.calendar.clone().or_else(|| self.calendar.clone()),
         }
     }
 
@@ -482,6 +493,7 @@ impl WidgetIcons {
             BuiltinIcon::CircleAlert => &self.circle_alert,
             BuiltinIcon::CircleX => &self.circle_x,
             BuiltinIcon::Loader => &self.loader,
+            BuiltinIcon::Calendar => &self.calendar,
         };
         configured
             .clone()
@@ -697,6 +709,26 @@ pub(crate) fn paint_builtin_icon(
                 })
                 .collect();
             cx.stroke_polyline(arc, stroke, color)?;
+        }
+        BuiltinIcon::Calendar => {
+            cx.stroke_polygon(
+                [
+                    pt(0.17, 0.24),
+                    pt(0.83, 0.24),
+                    pt(0.83, 0.84),
+                    pt(0.17, 0.84),
+                ],
+                stroke,
+                color,
+            )?;
+            cx.stroke_polyline([pt(0.17, 0.43), pt(0.83, 0.43)], stroke, color)?;
+            cx.stroke_polyline([pt(0.34, 0.14), pt(0.34, 0.30)], stroke, color)?;
+            cx.stroke_polyline([pt(0.66, 0.14), pt(0.66, 0.30)], stroke, color)?;
+            let dot = px((s * 0.055).max(0.9));
+            cx.fill_circle(pt(0.37, 0.56), dot, color)?;
+            cx.fill_circle(pt(0.63, 0.56), dot, color)?;
+            cx.fill_circle(pt(0.37, 0.71), dot, color)?;
+            cx.fill_circle(pt(0.63, 0.71), dot, color)?;
         }
     }
     Ok(())

@@ -7,8 +7,12 @@ publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+jiff = { workspace = true }
 log = { workspace = true }
 solor = { workspace = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+jiff = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 solor-platform = { workspace = true }
@@ -16,3 +20,7 @@ solor-render-cpu.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "year_calendar"
+harness = false
