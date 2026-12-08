@@ -2,11 +2,12 @@ use super::{Batch, GradientBrush, Images};
 use solor::{
     ColorSpace, GradientKind, GradientMap, Transform2D,
     layout::Origin,
-    raster::{DeviceSize, RasterScale},
+    raster::{Clip, DeviceSize, RasterScale},
 };
 
 pub(super) struct Pass {
     pub depth: usize,
+    pub region: Option<Clip>,
     pub load: wgpu::LoadOp<wgpu::Color>,
     pub blur: Option<super::backdrop::Blur>,
     pub batches: Vec<Batch>,
@@ -16,11 +17,67 @@ impl Pass {
     pub fn new(depth: usize, load: wgpu::LoadOp<wgpu::Color>) -> Self {
         Self {
             depth,
+            region: None,
             load,
             blur: None,
             batches: Vec::new(),
         }
     }
+
+    pub fn size(&self, canvas: DeviceSize) -> DeviceSize {
+        self.region.map_or(canvas, |r| DeviceSize {
+            width: (r.right - r.left) as u32,
+            height: (r.bottom - r.top) as u32,
+        })
+    }
+
+    pub fn prepare_region(&mut self, stops: &mut Vec<[[f32; 4]; 2]>) {
+        let Some(r) = self.region else { return };
+        let target = [
+            r.left as f32,
+            r.top as f32,
+            (r.right - r.left) as f32,
+            (r.bottom - r.top) as f32,
+        ];
+        let mut last = None;
+        for batch in &mut self.batches {
+            let clip = batch.clip;
+            let index = match last {
+                Some((previous, index)) if previous == clip => index,
+                _ => {
+                    let index = stops.len() as u32;
+                    stops.push([stops[clip as usize][0], target]);
+                    last = Some((clip, index));
+                    index
+                }
+            };
+            batch.clip = index;
+        }
+    }
+}
+
+/// Device-pixel footprint of the expanded rectangles emitted by the vertex shader.
+pub(super) fn paint_bounds<'a>(
+    quads: impl Iterator<Item = &'a [[f32; 4]; 6]>,
+    size: DeviceSize,
+) -> Option<Clip> {
+    let canvas = Clip::canvas(size);
+    quads
+        .map(|q| {
+            let [x, y, w, h] = q[0];
+            let scale = q[4][2];
+            let left = x * scale - 1.;
+            let top = y * scale - 1.;
+            Clip {
+                left: left.floor() as i64,
+                top: top.floor() as i64,
+                right: (left + (w * scale + 2.)).ceil() as i64,
+                bottom: (top + (h * scale + 2.)).ceil() as i64,
+            }
+            .intersect(canvas)
+        })
+        .filter(|r| !r.empty())
+        .reduce(Clip::union)
 }
 
 pub(super) struct Layer {

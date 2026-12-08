@@ -382,7 +382,10 @@ fn compare_groups(
         width: px(w),
         height: px(h),
     };
-    let at = |x, y| Origin { x: px(x), y: px(y) };
+    let at = |x: f32, y: f32| Origin {
+        x: px(x + 37.),
+        y: px(y + 21.),
+    };
     let view = ui.mount(component(move |_| {
         div().w_full().h_full().paint(move |cx| {
             cx.fill(cx.size, rgb(0x293c46));
@@ -399,7 +402,7 @@ fn compare_groups(
             })
         })
     }))?;
-    let logical = size(29., 18.);
+    let logical = size(73., 48.);
     ui.layout(view, logical)?;
     let frame = ui.record_frame(view)?;
     for scale in [1., 1.25, 2.].map(RasterScale) {

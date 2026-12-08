@@ -1,8 +1,9 @@
 @fragment fn solor_fragment(v: solor_Vertex) -> @location(0) vec4f {
+    let frame_point = v.pos.xy + v.origin;
     let q = solor_quads[v.index];
-    if solor_outside_clip(v.pos.xy, q) { discard; }
+    if solor_outside_clip(frame_point, q) { discard; }
     let scale = q.viewport.z;
-    let point = v.pos.xy - q.rect.xy * scale;
+    let point = frame_point - q.rect.xy * scale;
     let size = q.rect.zw * scale;
     let start_x = max(0., point.x - 0.5);
     let step = (min(size.x, point.x + 0.5) - start_x) * 0.25;
@@ -23,5 +24,5 @@
         coverage += max(bottom - top, 0.) * step;
     }
     let ink = clamp(solor_paint(point / scale, q.rect.zw, q), vec4f(0.), vec4f(1.));
-    return vec4f(ink.rgb, ink.a * coverage * solor_clip_coverage(v.pos.xy, v.clip));
+    return vec4f(ink.rgb, ink.a * coverage * solor_clip_coverage(frame_point, v.clip));
 }

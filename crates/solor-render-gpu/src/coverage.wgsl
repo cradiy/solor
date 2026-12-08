@@ -43,9 +43,9 @@ fn solor_rounded_coverage(local: vec2f, size: vec2f, radii: vec4f, scale: f32) -
 
 fn solor_clip_coverage(point: vec2f, index: u32) -> f32 {
     if index == 0u { return 1.; }
-    let end = bitcast<u32>(solor_stops[index].color.x);
+    let range = bitcast<vec2u>(solor_stops[index].color.xy);
     var coverage = 1.;
-    for (var i = index + 1u; i < end; i++) {
+    for (var i = range.x; i < range.y; i++) {
         let clip = solor_stops[i];
         coverage = min(coverage, solor_rounded_coverage(point - clip.color.xy, clip.color.zw, clip.segment, 1.));
     }

@@ -106,7 +106,8 @@ impl<'a> ClipTable<'a> {
                 [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(physical),
             ]);
         }
-        data[index][0][0] = f32::from_bits(data.len() as u32);
+        data[index][0][0] = f32::from_bits((index + 1) as u32);
+        data[index][0][1] = f32::from_bits(data.len() as u32);
         self.last = Some((shapes, index as u32));
         index as u32
     }
@@ -210,7 +211,7 @@ impl Renderer {
             label: Some("Solor fills"),
             entries: &[
                 entry(0, ShaderStages::VERTEX_FRAGMENT),
-                entry(1, ShaderStages::FRAGMENT),
+                entry(1, ShaderStages::VERTEX_FRAGMENT),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -435,8 +436,44 @@ impl Renderer {
                     frame.passes.truncate(parent_passes);
                     continue;
                 }
+                let mut source_origin = [0.; 2];
+                let mut dest_rect = dest_rect;
+                let passes = &mut frame.passes[parent_passes..];
+                let child_depth = depth + 1;
+                if !passes
+                    .iter()
+                    .any(|p| p.depth == child_depth && p.blur.is_some())
+                {
+                    let draws = passes
+                        .iter()
+                        .filter(|p| p.depth == child_depth)
+                        .flat_map(|p| &p.batches)
+                        .flat_map(|b| {
+                            &frame.quads[b.instances.start as usize..b.instances.end as usize]
+                        });
+                    let Some(region) = layers::paint_bounds(draws, size) else {
+                        frame.passes.truncate(parent_passes);
+                        frame.quads.truncate(first);
+                        continue;
+                    };
+                    if region != Clip::canvas(size) {
+                        for pass in passes.iter_mut().filter(|p| p.depth == child_depth) {
+                            pass.region = Some(region);
+                        }
+                        source_origin = [region.left as f32, region.top as f32];
+                        if transform.is_none() {
+                            let scale = scale.0 as f32;
+                            dest_rect = [
+                                source_origin[0] / scale,
+                                source_origin[1] / scale,
+                                (region.right - region.left) as f32 / scale,
+                                (region.bottom - region.top) as f32 / scale,
+                            ];
+                        }
+                    }
+                }
                 let index = frame.quads.len() as u32;
-                frame.quads.push(layers::composite_quad(
+                let mut composite = layers::composite_quad(
                     size,
                     scale,
                     dest_rect,
@@ -446,7 +483,9 @@ impl Renderer {
                     *alpha,
                     gradient_map.as_ref(),
                     &mut frame.stops,
-                ));
+                );
+                composite[1][2..].copy_from_slice(&source_origin);
+                frame.quads.push(composite);
                 let mut parent = layers::Pass::new(depth, wgpu::LoadOp::Load);
                 batch(
                     &mut parent.batches,
@@ -930,16 +969,43 @@ impl Renderer {
         }
         let FrameData {
             quads,
-            stops,
+            mut stops,
             images: frame_images,
-            passes,
+            mut passes,
         } = frame_data;
-        let depth = passes.iter().map(|pass| pass.depth).max().unwrap_or(0);
-        self.layers.retain(|layer| layer.size == size);
-        self.layers.truncate(depth);
-        self.layers.resize_with(depth, || {
-            layers::Layer::new(&self.device, &self.images, size, self.format)
-        });
+        for pass in &mut passes {
+            pass.prepare_region(&mut stops);
+        }
+        let mut sizes: Vec<DeviceSize> = Vec::new();
+        for pass in passes.iter().filter(|pass| pass.depth > 0) {
+            let extent = pass.size(size);
+            sizes.resize(
+                sizes.len().max(pass.depth),
+                DeviceSize {
+                    width: 0,
+                    height: 0,
+                },
+            );
+            let slot = &mut sizes[pass.depth - 1];
+            slot.width = slot.width.max(extent.width);
+            slot.height = slot.height.max(extent.height);
+        }
+        self.layers.truncate(sizes.len());
+        for (index, extent) in sizes.into_iter().enumerate() {
+            if self
+                .layers
+                .get(index)
+                .is_some_and(|layer| layer.size == extent)
+            {
+                continue;
+            }
+            let layer = layers::Layer::new(&self.device, &self.images, extent, self.format);
+            if index == self.layers.len() {
+                self.layers.push(layer);
+            } else {
+                self.layers[index] = layer;
+            }
+        }
         if passes.iter().any(|p| p.blur.is_some()) {
             self.backdrop.get_or_insert_with(|| {
                 backdrop::Filter::new(
@@ -1030,6 +1096,10 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
+            if layer_pass.region.is_some() {
+                let extent = layer_pass.size(size);
+                pass.set_viewport(0., 0., extent.width as f32, extent.height as f32, 0., 1.);
+            }
             pass.set_bind_group(0, &buffers.group, &[]);
             for batch in layer_pass.batches {
                 match batch.material {

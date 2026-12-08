@@ -79,14 +79,15 @@ fn band_area(x: vec2f, ys: vec2f, base: vec2f, hard: vec2f, caster: BoxShape, bl
 }
 
 @fragment fn solor_fragment(v: solor_Vertex) -> @location(0) vec4f {
+    let frame_point = v.pos.xy + v.origin;
     let q = solor_quads[v.index];
-    if any(v.pos.xy < q.rect.xy) || any(v.pos.xy >= q.rect.xy + q.rect.zw) { discard; }
+    if any(frame_point < q.rect.xy) || any(frame_point >= q.rect.xy + q.rect.zw) { discard; }
     let data = solor_stops[u32(q.ramp.x)];
     let caster = BoxShape(data.color, data.segment);
     let base = BoxShape(q.clip, q.radii);
     let blur = q.ramp.y;
     let inset = q.viewport.w != 0.;
-    let p = floor(v.pos.xy);
+    let p = floor(frame_point);
     let x = vec2f(p.x, p.x + 1.);
     let interior = select(base.bounds, caster.bounds, inset);
     let radii = select(base.radii, caster.radii, inset);
@@ -119,5 +120,5 @@ fn band_area(x: vec2f, ys: vec2f, base: vec2f, hard: vec2f, caster: BoxShape, bl
         }
     }
     area += band_area(x, vec2f(start, p.y + 1.), prev_base, prev_hard, caster, blur, inset);
-    return vec4f(q.params.rgb, q.params.a * clamp(area, 0., 1.) * solor_clip_coverage(v.pos.xy, v.clip));
+    return vec4f(q.params.rgb, q.params.a * clamp(area, 0., 1.) * solor_clip_coverage(frame_point, v.clip));
 }

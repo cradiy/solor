@@ -78,16 +78,17 @@ fn solor_polygon(p: vec2f, base: u32, count: u32, nonzero: bool) -> f32 {
 }
 
 @fragment fn solor_fragment(v: solor_Vertex) -> @location(0) vec4f {
+    let frame_point = v.pos.xy + v.origin;
     let q = solor_quads[v.index];
-    if solor_outside_clip(v.pos.xy, q) { discard; }
+    if solor_outside_clip(frame_point, q) { discard; }
     let base = u32(q.ramp.x);
     let count = u32(q.ramp.y);
     var cover: f32;
     if q.viewport.w == 2. {
-        cover = solor_stroke(v.pos.xy, base, count, q.ramp.z);
+        cover = solor_stroke(frame_point, base, count, q.ramp.z);
     } else {
-        cover = solor_polygon(v.pos.xy, base, count, q.viewport.w == 1.);
+        cover = solor_polygon(frame_point, base, count, q.viewport.w == 1.);
     }
-    let color = solor_path_color(v.pos.xy, q);
-    return vec4f(color.rgb, color.a * cover * solor_clip_coverage(v.pos.xy, v.clip));
+    let color = solor_path_color(frame_point, q);
+    return vec4f(color.rgb, color.a * cover * solor_clip_coverage(frame_point, v.clip));
 }

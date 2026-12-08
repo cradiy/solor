@@ -14,11 +14,12 @@ fn edge_color(paint: vec4f, coverage: f32, gradient: bool, local: vec2f, size: v
 }
 
 @fragment fn solor_fragment(v: solor_Vertex) -> @location(0) vec4f {
+    let frame_point = v.pos.xy + v.origin;
     let q = solor_quads[v.index];
-    if solor_outside_clip(v.pos.xy, q) { discard; }
+    if solor_outside_clip(frame_point, q) { discard; }
     let scale = q.viewport.z;
     let size = q.rect.zw * scale;
-    let pixel = v.pos.xy - q.rect.xy * scale - 0.5;
+    let pixel = frame_point - q.rect.xy * scale - 0.5;
     let w = q.params * scale;
     let r = q.radii * scale;
     let inner = vec4f(w.w, w.x, size.x - w.y, size.y - w.z);
@@ -31,11 +32,11 @@ fn edge_color(paint: vec4f, coverage: f32, gradient: bool, local: vec2f, size: v
     let tr = solor_stops[index];
     let bl = solor_stops[index + 1u];
     let mask = u32(q.ramp.y);
-    let local = (v.pos.xy - q.rect.xy * scale) / scale;
+    let local = (frame_point - q.rect.xy * scale) / scale;
     let c = edge_color(tr.color,   cover.x, (mask & 1u) != 0u, local, q.rect.zw)
           + edge_color(tr.segment, cover.y, (mask & 2u) != 0u, local, q.rect.zw)
           + edge_color(bl.color,   cover.z, (mask & 4u) != 0u, local, q.rect.zw)
           + edge_color(bl.segment, cover.w, (mask & 8u) != 0u, local, q.rect.zw);
     if c.a <= 0. { discard; }
-    return vec4f(c.rgb / c.a, min(c.a, 1.) * solor_clip_coverage(v.pos.xy, v.clip));
+    return vec4f(c.rgb / c.a, min(c.a, 1.) * solor_clip_coverage(frame_point, v.clip));
 }
