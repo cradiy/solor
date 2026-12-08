@@ -154,6 +154,20 @@ pub(super) fn paint_bounds<'a>(
         .reduce(Clip::union)
 }
 
+// Leave room for small movements in either direction, but release the
+// larger attachment when the capture or canvas substantially shrinks.
+pub(super) fn attachment_axis(required: u32, canvas: u32, previous: Option<u32>) -> u32 {
+    if required < 32 {
+        return required;
+    }
+    if let Some(capacity) = previous
+        && (required..=required.saturating_add(16).min(canvas)).contains(&capacity)
+    {
+        return capacity;
+    }
+    required.saturating_add(8).min(canvas)
+}
+
 pub(super) struct Layer {
     pub size: DeviceSize,
     pub view: wgpu::TextureView,

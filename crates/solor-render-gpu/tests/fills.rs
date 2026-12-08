@@ -174,6 +174,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
+    compare_resizing_mask(&device, &queue, &mut renderer)?;
     compare_alpha_masks(&device, &queue, &mut renderer)?;
     compare_transparent_blending(&device, &queue, &mut renderer)?;
     compare_paths(&device, &queue, &mut renderer)?;
@@ -462,6 +463,57 @@ fn compare_groups(
             assert!(
                 c.abs_diff(g) <= 2,
                 "group scale {} byte {offset}: {c} / {g}",
+                scale.0
+            );
+        }
+    }
+    Ok(())
+}
+
+fn compare_resizing_mask(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let mut ui = Ui::new();
+    let width = ui.context().signal(71.0);
+    let logical = Size {
+        width: px(120.),
+        height: px(72.),
+    };
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().paint(move |cx| {
+            cx.with_alpha_mask(
+                |cx| {
+                    cx.fill_rounded_rect(
+                        Origin {
+                            x: px(6.),
+                            y: px(3.),
+                        },
+                        Size {
+                            width: px(*cx.read(width)?),
+                            height: px(55.),
+                        },
+                        px(8.),
+                        rgba(0x44aaffb0),
+                    )
+                },
+                |cx| cx.fill_rect(Origin::default(), logical, rgba(0xdd6054b0)),
+            )
+        })
+    }))?;
+    ui.layout(view, logical)?;
+    for scale in [1., 1.25, 2.].map(RasterScale) {
+        let size = scale.buffer_size(logical)?;
+        for w in [71., 72., 71., 72., 71., 72., 89., 71.] {
+            ui.context().set(width, w)?;
+            ui.flush()?;
+            let frame = ui.record_frame(view)?;
+            let cpu = Surface::draw_view(&frame, size, scale)?;
+            let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
+            assert!(
+                gpu.iter().zip(&cpu.rgba).all(|(a, b)| a.abs_diff(*b) <= 2),
+                "width {w}, scale {}",
                 scale.0
             );
         }

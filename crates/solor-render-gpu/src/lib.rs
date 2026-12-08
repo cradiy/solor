@@ -1125,11 +1125,16 @@ impl Renderer {
         }
         self.layers.truncate(sizes.len());
         for (index, extent) in sizes.into_iter().enumerate() {
-            if self
-                .layers
-                .get(index)
-                .is_some_and(|layer| layer.size == extent)
-            {
+            let previous = self.layers.get(index).map(|layer| layer.size);
+            let extent = DeviceSize {
+                width: layers::attachment_axis(extent.width, size.width, previous.map(|s| s.width)),
+                height: layers::attachment_axis(
+                    extent.height,
+                    size.height,
+                    previous.map(|s| s.height),
+                ),
+            };
+            if previous == Some(extent) {
                 continue;
             }
             let layer = layers::Layer::new(&self.device, &self.images, extent, self.format);
