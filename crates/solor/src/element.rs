@@ -230,7 +230,7 @@ impl Text {
                 (line.top, line.top + line.height)
             })?;
         }
-        let runs = self.input.as_ref().and_then(|i| i.runs.as_deref());
+        let runs = self.runs.as_deref();
         if let Some(runs) = runs {
             cx.highlight_text_ranges(&paragraph, cx.size, &runs.backgrounds)?;
         }
@@ -241,12 +241,7 @@ impl Text {
                 cx.text_stroke(&paragraph, stroke, &color)?;
             }
         }
-        cx.draw_paragraph_runs(
-            paragraph.clone(),
-            cx.size,
-            color.clone(),
-            runs.map_or(&[], |r| r.foregrounds.as_slice()),
-        )?;
+        cx.draw_styled_glyphs(paragraph.clone(), cx.size, color.clone(), runs)?;
         if let Some(stroke) = decorations.and_then(|d| d.strike.as_ref()) {
             cx.text_stroke(&paragraph, stroke, &color)?;
         }
@@ -542,6 +537,42 @@ impl<'paint> PaintContext<'paint> {
         size: Size,
         runs: &[crate::text::InkRun],
     ) -> Result<()> {
+        self.paint_range_bands(paragraph, size, runs, crate::text::RangeBand::Line)
+    }
+
+    pub(crate) fn draw_styled_glyphs(
+        &mut self,
+        paragraph: Rc<Paragraph>,
+        size: Size,
+        default: impl Into<crate::Ink>,
+        runs: Option<&crate::text::TextRuns>,
+    ) -> Result<()> {
+        let Some(runs) = runs else {
+            self.draw_paragraph(paragraph, size, default);
+            return Ok(());
+        };
+        self.paint_range_bands(
+            &paragraph,
+            size,
+            &runs.underlines,
+            crate::text::RangeBand::Underline,
+        )?;
+        self.draw_paragraph_runs(paragraph.clone(), size, default, &runs.foregrounds)?;
+        self.paint_range_bands(
+            &paragraph,
+            size,
+            &runs.strikethroughs,
+            crate::text::RangeBand::Strikethrough,
+        )
+    }
+
+    fn paint_range_bands(
+        &mut self,
+        paragraph: &Paragraph,
+        size: Size,
+        runs: &[crate::text::InkRun],
+        band: crate::text::RangeBand,
+    ) -> Result<()> {
         if runs.is_empty() {
             return Ok(());
         }
@@ -550,6 +581,7 @@ impl<'paint> PaintContext<'paint> {
         paragraph.visit_ranges(
             runs,
             size,
+            band,
             |run| &run.range,
             |run, at, extent| {
                 let origin = Origin {
@@ -581,6 +613,7 @@ impl<'paint> PaintContext<'paint> {
             "foreground runs require locally shaped glyphs"
         );
         crate::text::InkRun::validate(runs, &paragraph.text)?;
+        let gradients = crate::text::RunGradient::collect(&paragraph, runs);
         for (line_index, line) in paragraph.lines.iter().enumerate() {
             let ink_at = |glyph: &crate::text::Glyph| {
                 let byte = line.source_start + glyph.start;
@@ -604,6 +637,14 @@ impl<'paint> PaintContext<'paint> {
                     span: Some(crate::text::GlyphSpan {
                         line: line_index,
                         glyphs: start..end,
+                        gradient_bounds: ink.and_then(|i| {
+                            let run = &runs[i];
+                            if !matches!(run.ink, crate::Ink::Gradient(_)) {
+                                return None;
+                            }
+                            gradients[gradients.partition_point(|g| g.range.end <= run.range.start)]
+                                .bounds()
+                        }),
                     }),
                     paragraph: paragraph.clone(),
                     color: ink.map_or(&default, |i| &runs[i].ink).clone(),
@@ -2545,8 +2586,24 @@ pub enum TextContent {
     Bound(Signal<SharedString>),
     /// Text updated from a fixed or derived property at flush.
     Property(crate::style::Property<SharedString>),
+    /// Text and style ranges supplied together at attachment.
+    Styled(crate::text::StyledText),
+    /// Text and style ranges updated together at flush.
+    BoundStyled(Signal<crate::text::StyledText>),
     /// Displays the editing buffer including the current preedit.
     Input(Signal<crate::text::TextInputState>),
+}
+
+impl From<crate::text::StyledText> for TextContent {
+    fn from(value: crate::text::StyledText) -> Self {
+        Self::Styled(value)
+    }
+}
+
+impl From<Signal<crate::text::StyledText>> for TextContent {
+    fn from(value: Signal<crate::text::StyledText>) -> Self {
+        Self::BoundStyled(value)
+    }
 }
 
 impl From<Signal<crate::text::TextInputState>> for TextContent {
@@ -2611,6 +2668,8 @@ text_elements!(
     SharedString,
     &SharedString,
     Signal<SharedString>,
+    crate::text::StyledText,
+    Signal<crate::text::StyledText>,
     crate::style::Property<SharedString>,
     TextContent
 );
@@ -2657,8 +2716,24 @@ impl IntoElement for Label {
                 TextContent::Input(s) => Some(*s),
                 _ => None,
             };
+            let mut runs = None;
             let (initial, watch) = match self.content {
                 TextContent::Fixed(value) => (value, None),
+                TextContent::Styled(value) => {
+                    runs = value.runs;
+                    (value.text, None)
+                }
+                TextContent::BoundStyled(signal) => {
+                    let value = cx.read(signal)?;
+                    runs = value.runs.clone();
+                    (
+                        value.text.clone(),
+                        Some(content_watch(
+                            signal,
+                            crate::ContentUpdate::StyledText(signal),
+                        )),
+                    )
+                }
                 TextContent::Bound(signal) => (
                     cx.read(signal)?.clone(),
                     Some(content_watch(signal, crate::ContentUpdate::Text(signal))),
@@ -2684,6 +2759,7 @@ impl IntoElement for Label {
                 TextStyle::default(),
                 true,
             )?;
+            leaf.runs = runs;
             if let Some(input) = input {
                 leaf.bind_input(input, cx.read(input)?.display_runs());
             }

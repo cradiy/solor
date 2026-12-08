@@ -1,6 +1,9 @@
 use super::Desktop;
 use anyhow::{Context as _, Result};
-use solor::clipboard::{ClipboardRead, PlatformClipboard};
+use solor::clipboard::{
+    ClipboardRead, ClipboardText, ClipboardWrite, PlatformClipboard, STYLED_TEXT_MIME,
+    StyledClipboardRead,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -35,6 +38,7 @@ const MIME: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"
 #[derive(Default)]
 struct OfferFormats {
     text: Mutex<Option<(usize, String)>>,
+    styled: AtomicBool,
     files: AtomicBool,
     copy: AtomicBool,
     internal_drag: Mutex<Option<String>>,
@@ -44,6 +48,10 @@ impl OfferFormats {
     fn offer(&self, mime: String) {
         if mime.starts_with(super::drag::INTERNAL_DRAG_MIME_PREFIX) {
             *self.internal_drag.lock().expect("clipboard offer lock") = Some(mime);
+            return;
+        }
+        if mime == STYLED_TEXT_MIME {
+            self.styled.store(true, Ordering::Relaxed);
             return;
         }
         if mime == file_drop::MIME {
@@ -190,15 +198,22 @@ impl WindowClipboard {
     }
 }
 
-impl PlatformClipboard for WindowClipboard {
-    fn write_text(&self, text: String) -> Result<()> {
+struct SelectionData {
+    plain: Arc<str>,
+    styled: Option<Arc<str>>,
+}
+
+impl WindowClipboard {
+    fn offer(&self, data: SelectionData) -> Result<()> {
         self.with_seat(|hub, seat| {
             let serial = seat
                 .serial
                 .context("clipboard write requires an input serial")?;
-            let source = hub
-                .manager
-                .create_data_source(&hub.queue, Arc::<str>::from(text));
+            let styled = data.styled.is_some();
+            let source = hub.manager.create_data_source(&hub.queue, data);
+            if styled {
+                source.offer(STYLED_TEXT_MIME.to_owned());
+            }
             for mime in MIME {
                 source.offer(mime.to_owned());
             }
@@ -207,33 +222,82 @@ impl PlatformClipboard for WindowClipboard {
             Ok(())
         })
     }
-    fn read_text(&self, max_bytes: Option<usize>) -> Result<ClipboardRead> {
-        self.with_seat(|hub, seat| -> Result<ClipboardRead> {
+    fn receive(
+        &self,
+        prefer_styled: bool,
+        max_bytes: Option<usize>,
+    ) -> Result<(bool, ClipboardRead)> {
+        self.with_seat(|hub, seat| -> Result<(bool, ClipboardRead)> {
             let Some((offer, mime)) = seat.selection.as_ref().and_then(|offer| {
-                let format = offer
-                    .0
-                    .data::<OfferFormats>()?
-                    .text
-                    .lock()
-                    .expect("clipboard offer lock");
+                let formats = offer.0.data::<OfferFormats>()?;
+                if prefer_styled && formats.styled.load(Ordering::Relaxed) {
+                    return Some((&offer.0, STYLED_TEXT_MIME.to_owned()));
+                }
+                let format = formats.text.lock().expect("clipboard offer lock");
                 Some((&offer.0, format.as_ref()?.1.clone()))
             }) else {
-                return Ok(Box::pin(async { Ok(None) }));
+                return Ok((false, Box::pin(async { Ok(None) })));
             };
             let focus = Rc::downgrade(&seat.focus.as_ref().unwrap().1);
             let (write, result) = hub
                 .transfers
                 .borrow_mut()
                 .read(Some(focus.clone()), max_bytes)?;
+            let styled = mime == STYLED_TEXT_MIME;
             offer.receive(mime, write.as_fd());
-            Ok(Box::pin(async move {
-                let text = result.await;
-                if focus.strong_count() == 0 {
-                    return Ok(None);
-                }
-                Ok(Some(text.context("clipboard transfer cancelled")??))
-            }))
+            Ok((
+                styled,
+                Box::pin(async move {
+                    let text = result.await;
+                    if focus.strong_count() == 0 {
+                        return Ok(None);
+                    }
+                    Ok(Some(text.context("clipboard transfer cancelled")??))
+                }),
+            ))
         })
+    }
+}
+
+impl PlatformClipboard for WindowClipboard {
+    fn write_text(&self, text: String) -> Result<()> {
+        self.offer(SelectionData {
+            plain: text.into(),
+            styled: None,
+        })
+    }
+    fn write_styled(
+        &self,
+        text: solor::text::StyledText,
+        limit: Option<usize>,
+    ) -> Result<ClipboardWrite> {
+        let styled = text.encode_clipboard()?;
+        anyhow::ensure!(
+            limit.is_none_or(|n| styled.len() <= n),
+            "styled clipboard offer exceeds the byte limit"
+        );
+        self.offer(SelectionData {
+            plain: text.text().into(),
+            styled: Some(styled.into()),
+        })?;
+        Ok(Box::pin(std::future::ready(Ok(()))))
+    }
+    fn read_text(&self, max_bytes: Option<usize>) -> Result<ClipboardRead> {
+        Ok(self.receive(false, max_bytes)?.1)
+    }
+    fn read_styled(&self, limit: Option<usize>) -> Result<StyledClipboardRead> {
+        let (styled, read) = self.receive(true, limit)?;
+        Ok(Box::pin(async move {
+            read.await?
+                .map(|s| {
+                    if styled {
+                        solor::text::StyledText::decode_clipboard(&s).map(ClipboardText::Styled)
+                    } else {
+                        Ok(ClipboardText::Plain(s))
+                    }
+                })
+                .transpose()
+        }))
     }
 }
 
@@ -349,18 +413,26 @@ impl Dispatch<WlDataDevice, u32> for Desktop {
         wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, OfferFormats::default())
     ]);
 }
-impl Dispatch<WlDataSource, Arc<str>> for Desktop {
+impl Dispatch<WlDataSource, SelectionData> for Desktop {
     fn event(
         state: &mut Self,
         source: &WlDataSource,
         event: wl_data_source::Event,
-        text: &Arc<str>,
+        data: &SelectionData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_data_source::Event::Send { mime_type, fd } if MIME.contains(&mime_type.as_str()) => {
-                if let Some(hub) = &state.clipboard
+            wl_data_source::Event::Send { mime_type, fd } => {
+                let text = if MIME.contains(&mime_type.as_str()) {
+                    Some(&data.plain)
+                } else if mime_type == STYLED_TEXT_MIME {
+                    data.styled.as_ref()
+                } else {
+                    None
+                };
+                if let Some(text) = text
+                    && let Some(hub) = &state.clipboard
                     && let Err(e) = hub.transfers.borrow_mut().write(fd, text.clone())
                 {
                     log::warn!("clipboard transfer failed: {e}");

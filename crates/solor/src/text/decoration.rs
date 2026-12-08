@@ -13,6 +13,19 @@ pub(crate) struct Stroke {
 }
 
 impl Stroke {
+    pub(super) fn em_metrics(
+        metrics: Option<ttf_parser::LineMetrics>,
+        units: f32,
+        fallback: f32,
+    ) -> (f32, f32) {
+        (
+            metrics.map_or(fallback, |m| f32::from(m.position) / units),
+            metrics
+                .filter(|m| m.thickness > 0)
+                .map_or(1. / 16., |m| f32::from(m.thickness) / units),
+        )
+    }
+
     fn from_metrics(
         metrics: Option<ttf_parser::LineMetrics>,
         units_per_em: f32,
@@ -21,16 +34,10 @@ impl Stroke {
         thickness: Option<Pixels>,
         color: Option<Ink>,
     ) -> Self {
-        let position = metrics.map_or(fallback_position, |m| f32::from(m.position) / units_per_em);
-        let thickness = thickness.unwrap_or_else(|| {
-            font_size
-                * metrics
-                    .filter(|m| m.thickness > 0)
-                    .map_or(1.0 / 16.0, |m| f32::from(m.thickness) / units_per_em)
-        });
+        let (position, weight) = Self::em_metrics(metrics, units_per_em, fallback_position);
         Self {
             position: font_size * position,
-            thickness,
+            thickness: thickness.unwrap_or(font_size * weight),
             color,
         }
     }

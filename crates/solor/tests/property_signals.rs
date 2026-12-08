@@ -182,3 +182,64 @@ fn paint_changes_keep_geometry_and_follow_the_current_visibility_source() -> Res
     assert!(!ui.has_pending_bindings());
     Ok(())
 }
+
+#[test]
+fn styled_label_reuses_layout_on_recolor_and_replaces_ranges_with_text() -> Result<()> {
+    use solor::text::{InkRun, StyledText, TextRuns};
+    let label = |value: &str, range, color: solor::Rgba| {
+        StyledText::new(
+            value,
+            TextRuns {
+                foregrounds: vec![InkRun {
+                    range,
+                    ink: color.into(),
+                }],
+                ..Default::default()
+            },
+        )
+    };
+    let red = solor::rgb(0xa03020);
+    let blue = solor::rgb(0x204080);
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let value = ui.context().signal(label("A中Z", 1..4, red)?);
+    let view = ui.mount(component(|_| text(value)))?;
+    let viewport = Size {
+        width: px(140.),
+        height: px(40.),
+    };
+    let span = |ui: &Ui, color: solor::Rgba| -> Result<_> {
+        let frame = ui.record_frame(view)?;
+        Ok(frame
+            .draws()
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Text {
+                    paragraph,
+                    color: ink,
+                    span: Some(span),
+                    ..
+                } if *ink == color.into() => {
+                    let glyphs = &paragraph.lines[span.line].glyphs[span.glyphs.clone()];
+                    Some((paragraph.clone(), glyphs.first()?.start..glyphs.last()?.end))
+                }
+                _ => None,
+            })
+            .expect("styled glyphs"))
+    };
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let (initial, range) = span(&ui, red)?;
+    assert_eq!(range, 1..4);
+    ui.context().set(value, label("A中Z", 0..1, blue)?)?;
+    ui.flush()?;
+    let (recolored, range) = span(&ui, blue)?;
+    assert!(Rc::ptr_eq(&initial, &recolored));
+    assert_eq!(range, 0..1);
+    ui.context().set(value, label("中文", 3..6, red)?)?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let (replaced, range) = span(&ui, red)?;
+    assert_eq!(replaced.text.as_str(), "中文");
+    assert_eq!(range, 3..6);
+    Ok(())
+}

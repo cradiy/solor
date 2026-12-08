@@ -6,6 +6,10 @@ pub use sampler::OpaqueLinearGradient;
 
 /// Straight (unpremultiplied) 8-bit sRGB channels with linear alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Rgba {
     /// Red sRGB channel.
     pub red: u8,
@@ -37,6 +41,10 @@ impl From<[u8; 4]> for Rgba {
 
 /// A color at a normalized position on a gradient ramp.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ColorStop {
     /// Position along the ramp, from zero to one.
     pub offset: f32,
@@ -102,6 +110,10 @@ pub const fn color_stop(color: Rgba, position: f32) -> ColorStop {
 
 /// Geometry mapping local coordinates to positions along the ramp.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum GradientKind {
     #[default]
     /// Parallel bands along the selected direction.
@@ -115,6 +127,10 @@ pub enum GradientKind {
 }
 /// Interpolation space for mixing neighboring stop colors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum ColorSpace {
     #[default]
     /// Interpolates encoded sRGB components.
@@ -171,6 +187,14 @@ pub struct GradientColor<P> {
 
 /// A shared stop sequence and the parameters used to sample it.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    serde(try_from = "crate::clipboard::GradientData")
+)]
 pub struct Gradient {
     kind: GradientKind,
     angle: f32,
@@ -495,9 +519,14 @@ impl Gradient {
 /// Foreground paint for text, monochrome SVGs and polyline strokes.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Ink {
     /// Fragment effect sampled through the primitive's coverage mask.
     #[cfg(feature = "shader")]
+    #[cfg_attr(feature = "rich-clipboard", serde(skip))]
     Shader(crate::ShaderFill),
     /// Uniform foreground color.
     Solid(Rgba),

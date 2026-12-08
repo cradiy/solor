@@ -35,7 +35,6 @@ use crate::{
 
 use super::{
     adornment::InputAdornment,
-    history::{EditKind, InputHistory},
     resize::{ResizeLimits, ResizeTracker, ResizedSize, TextAreaResize},
 };
 use crate::components::shared::{
@@ -531,7 +530,6 @@ struct KeyHandlerConfig {
     read_only_prop: Property<bool>,
     edit_blocked: Signal<bool>,
     max_length: Option<usize>,
-    history: Rc<RefCell<InputHistory>>,
     preferred_x: Rc<Cell<Option<f32>>>,
     on_change: Option<ChangeCallback>,
     on_submit: Option<SubmitCallback>,
@@ -564,12 +562,17 @@ fn clamp_insertion(
 fn apply_committed_edit(
     cx: &mut Context<'_>,
     cfg: &KeyHandlerConfig,
-    kind: EditKind,
     coalesce: bool,
     edit: impl FnOnce(&mut TextInputState),
 ) -> Result<()> {
     let changed = cx.update_in_place(cfg.state, |s| {
-        cfg.history.borrow_mut().edit(s, kind, coalesce, edit)
+        let before = s.text_revision();
+        if coalesce {
+            edit(s)
+        } else {
+            s.edit_transaction(edit)
+        }
+        before != s.text_revision()
     })?;
     if changed && let Some(cb) = &cfg.on_change {
         let after = cx.read(cfg.state)?.text().to_owned();
@@ -593,17 +596,30 @@ fn insert_text(
     if bounded.is_empty() && state.selection().range().is_empty() {
         return Ok(());
     }
-    apply_committed_edit(cx, cfg, EditKind::Insert, coalesce, |s| s.commit(&bounded))
+    apply_committed_edit(cx, cfg, coalesce, |s| s.commit(&bounded))
 }
 
 fn handle_paste(cx: &mut KeyDownContext<'_>, cfg: &KeyHandlerConfig) -> Result<()> {
     let cfg = cfg.clone();
-    cx.paste_text(move |text, cx| {
+    cx.paste_styled(move |content, cx| {
         if *cx.read(cfg.edit_blocked)? || cx.read(cfg.state)?.preedit().is_some() {
             return Ok(());
         }
         cfg.preferred_x.set(None);
-        insert_text(cx, &cfg, &text, false)
+        match content {
+            solor::clipboard::ClipboardText::Plain(text) => insert_text(cx, &cfg, &text, false),
+            solor::clipboard::ClipboardText::Styled(fragment) => {
+                let state = cx.read(cfg.state)?;
+                let normalized = sanitize_for_mode(fragment.text(), cfg.multiline);
+                if normalized.is_empty() {
+                    return Ok(());
+                }
+                let text =
+                    clamp_insertion(state.text(), state.selection(), &normalized, cfg.max_length);
+                let fragment = super::paste::fit(fragment, text, cfg.multiline)?;
+                apply_committed_edit(cx, &cfg, false, |s| s.commit_styled(&fragment))
+            }
+        }
     })
 }
 
@@ -648,15 +664,34 @@ fn handle_key_down(
             }
             Key::Character(ch @ ('c' | 'x')) if !mods.shift => {
                 if !is_masked {
-                    let selected = cx.read(cfg.state)?.selected_text().to_owned();
-                    if !selected.is_empty() {
-                        let write = cx.clipboard().write_text_async(selected);
-                        cx.spawn(move |_| write);
+                    let selected = cx.read(cfg.state)?.selected_styled_text();
+                    if !selected.text().is_empty() {
+                        let write = if selected.runs().is_some() {
+                            cx.clipboard().write_styled(selected.clone())
+                        } else {
+                            cx.clipboard().write_text_async(selected.text())
+                        };
                         if ch == 'x' && !read_only {
-                            cfg.preferred_x.set(None);
-                            apply_committed_edit(cx, cfg, EditKind::Delete, false, |s| {
-                                s.commit("")
+                            let cfg = cfg.clone();
+                            let state = cx.read(cfg.state)?;
+                            let selection = state.selection();
+                            let revision = state.text_revision();
+                            cx.after_clipboard_write(write, move |cx| {
+                                let state = cx.read(cfg.state)?;
+                                if state.text_revision() == revision
+                                    && state.selection() == selection
+                                    && state.preedit().is_none()
+                                    && !state.is_masked()
+                                    && state.selected_styled_text() == selected
+                                    && !*cx.read(cfg.edit_blocked)?
+                                {
+                                    cfg.preferred_x.set(None);
+                                    apply_committed_edit(cx, &cfg, false, |s| s.commit(""))?;
+                                }
+                                Ok(())
                             })?;
+                        } else {
+                            cx.spawn(move |_| write);
                         }
                     }
                 }
@@ -670,22 +705,18 @@ fn handle_key_down(
             Key::Character(ch @ ('z' | 'y')) if !mods.shift || ch == 'z' => {
                 if !read_only {
                     cfg.preferred_x.set(None);
-                    let state = cx.read(cfg.state)?;
-                    let restored = if mods.shift || ch == 'y' {
-                        cfg.history.borrow_mut().redo(state)
-                    } else {
-                        cfg.history.borrow_mut().undo(state)
-                    };
-                    if let Some(target) = restored {
-                        let changed = target.text != state.text();
-                        cx.update_in_place(cfg.state, |s| {
-                            s.select_all();
-                            s.commit(&target.text);
-                            s.select(target.selection)
-                        })??;
-                        if changed && let Some(cb) = &cfg.on_change {
-                            cb(&target.text, cx)?;
+                    let changed = cx.update_in_place(cfg.state, |s| {
+                        let before = s.text_revision();
+                        if mods.shift || ch == 'y' {
+                            s.redo();
+                        } else {
+                            s.undo();
                         }
+                        before != s.text_revision()
+                    })?;
+                    if changed && let Some(cb) = &cfg.on_change {
+                        let value = cx.read(cfg.state)?.text().to_owned();
+                        cb(&value, cx)?;
                     }
                 }
             }
@@ -863,7 +894,7 @@ fn handle_key_down(
         &Key::Backspace if line_jump || word_jump || (!mods.control && !mods.meta && !mods.alt) => {
             if !read_only {
                 cfg.preferred_x.set(None);
-                apply_committed_edit(cx, cfg, EditKind::Delete, !word_jump && !line_jump, |s| {
+                apply_committed_edit(cx, cfg, !word_jump && !line_jump, |s| {
                     if s.selection().range().is_empty() {
                         if line_jump {
                             s.extend_selection(if cfg.multiline {
@@ -882,7 +913,7 @@ fn handle_key_down(
         &Key::Delete if line_jump || word_jump || (!mods.control && !mods.meta && !mods.alt) => {
             if !read_only {
                 cfg.preferred_x.set(None);
-                apply_committed_edit(cx, cfg, EditKind::Delete, !word_jump && !line_jump, |s| {
+                apply_committed_edit(cx, cfg, !word_jump && !line_jump, |s| {
                     if s.selection().range().is_empty() {
                         if line_jump {
                             s.extend_selection(if cfg.multiline {
@@ -908,7 +939,6 @@ fn handle_key_down(
 fn clear_input_state(
     cx: &mut Context<'_>,
     state: Signal<TextInputState>,
-    history: &Rc<RefCell<InputHistory>>,
     preferred_x: &Rc<Cell<Option<f32>>>,
     on_change: &Option<ChangeCallback>,
     focus_handle: FocusHandle,
@@ -916,7 +946,7 @@ fn clear_input_state(
     preferred_x.set(None);
     if !cx.read(state)?.text().is_empty() {
         cx.update_in_place(state, |s| {
-            history.borrow_mut().edit(s, EditKind::Other, false, |s| {
+            s.edit_transaction(|s| {
                 s.select_all();
                 s.commit("");
             })
@@ -1605,24 +1635,18 @@ impl Render for TextInput {
         let focused = cx.signal(false);
         let focus_visible = cx.signal(false);
         let revealed = cx.signal(false);
-        let history = Rc::new(RefCell::new(InputHistory::default()));
         let preferred_x = Rc::new(Cell::new(None));
         let focus_handle = self.focus_handle.unwrap_or_default();
 
         let is_password = self.mode == TextInputMode::Password;
-        if is_password {
-            let mask_char = self.mask_char;
-            let _ = cx.update_in_place(self.state, |s| {
-                if let Some(ch) = mask_char {
-                    s.set_mask_char(Some(ch));
-                }
-                s.set_masked(true);
-            });
-        } else {
-            let _ = cx.update_in_place(self.state, |s| {
-                s.set_masked(false);
-            });
-        }
+        let mask_char = self.mask_char;
+        let _ = cx.update_in_place(self.state, |s| {
+            s.set_history_enabled(true);
+            if is_password && let Some(ch) = mask_char {
+                s.set_mask_char(Some(ch));
+            }
+            s.set_masked(is_password);
+        });
 
         let spec = VisualSpec {
             recipe_name: "input",
@@ -1683,7 +1707,6 @@ impl Render for TextInput {
             read_only_prop: self.read_only.clone(),
             edit_blocked,
             max_length: self.max_length,
-            history: Rc::clone(&history),
             preferred_x: Rc::clone(&preferred_x),
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
@@ -1894,11 +1917,9 @@ impl Render for TextInput {
         let clear_icon = resolved_icons.resolve(BuiltinIcon::Clear);
         let clear_btn: Rc<dyn Fn(&mut Context<'_>) -> AnyElement> = {
             let disabled_prop = self.disabled.clone();
-            let history = Rc::clone(&history);
             let preferred_x = Rc::clone(&preferred_x);
             let on_change = self.on_change.clone();
             Rc::new(move |cx: &mut Context<'_>| {
-                let history = Rc::clone(&history);
                 let preferred_x = Rc::clone(&preferred_x);
                 let on_change = on_change.clone();
                 let clear_icon = clear_icon.clone();
@@ -1907,14 +1928,7 @@ impl Render for TextInput {
                     Property::from(SharedString::from_static("Clear input")),
                     disabled_prop.clone(),
                     Rc::new(move |cx| {
-                        clear_input_state(
-                            cx,
-                            state_sig,
-                            &history,
-                            &preferred_x,
-                            &on_change,
-                            focus_handle,
-                        )
+                        clear_input_state(cx, state_sig, &preferred_x, &on_change, focus_handle)
                     }),
                     cx,
                     move |icon_cx, cx| clear_icon.render(icon_cx, cx),
@@ -2010,11 +2024,11 @@ impl Render for TextArea {
         let focus_visible = cx.signal(false);
         let resize_hovered = cx.signal(false);
         let resize_dragging = cx.signal(false);
-        let history = Rc::new(RefCell::new(InputHistory::default()));
         let preferred_x = Rc::new(Cell::new(None));
         let focus_handle = self.focus_handle.unwrap_or_default();
 
         let _ = cx.update_in_place(self.state, |s| {
+            s.set_history_enabled(true);
             s.set_masked(false);
         });
 
@@ -2121,7 +2135,6 @@ impl Render for TextArea {
             read_only_prop: self.read_only.clone(),
             edit_blocked,
             max_length: self.max_length,
-            history: Rc::clone(&history),
             preferred_x: Rc::clone(&preferred_x),
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
@@ -2445,11 +2458,9 @@ impl Render for TextArea {
         let clear_icon = resolved_icons.resolve(BuiltinIcon::Clear);
         let clear_btn: Rc<dyn Fn(&mut Context<'_>) -> AnyElement> = {
             let disabled_prop = self.disabled.clone();
-            let history = Rc::clone(&history);
             let preferred_x = Rc::clone(&preferred_x);
             let on_change = self.on_change.clone();
             Rc::new(move |cx: &mut Context<'_>| {
-                let history = Rc::clone(&history);
                 let preferred_x = Rc::clone(&preferred_x);
                 let on_change = on_change.clone();
                 let clear_icon = clear_icon.clone();
@@ -2458,14 +2469,7 @@ impl Render for TextArea {
                     Property::from(SharedString::from_static("Clear text area")),
                     disabled_prop.clone(),
                     Rc::new(move |cx| {
-                        clear_input_state(
-                            cx,
-                            state_sig,
-                            &history,
-                            &preferred_x,
-                            &on_change,
-                            focus_handle,
-                        )
+                        clear_input_state(cx, state_sig, &preferred_x, &on_change, focus_handle)
                     }),
                     cx,
                     move |icon_cx, cx| clear_icon.render(icon_cx, cx),

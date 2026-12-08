@@ -3,9 +3,10 @@ pub use crate::layout::FlexDirection;
 use crate::{AbsoluteLength, Length, Rgba, Signal};
 
 macro_rules! keywords {
-    ($(#[doc = $doc:literal] $name:ident { $($variant:ident $(($value:ty))?: $meaning:literal),+ $(,)? })+) => {$(
+    ($(#[doc = $doc:literal] $(#[$attr:meta])* $name:ident { $($variant:ident $(($value:ty))?: $meaning:literal),+ $(,)? })+) => {$(
         #[doc = $doc]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        $(#[$attr])*
         pub enum $name {
             $(#[doc = $meaning] $variant $(($value))?),+
         }
@@ -45,6 +46,7 @@ keywords! {
     /// Stroke used beneath a line of text.
     UnderlineStyle { None: "Omit the underline.", Solid: "Draw a straight underline.", Wavy: "Draw a sinusoidal underline." }
     /// Requested font slant.
+    #[cfg_attr(feature = "rich-clipboard", derive(serde::Serialize, serde::Deserialize))]
     FontStyle { Normal: "Upright glyphs.", Italic: "Italic glyphs.", Oblique: "Slanted glyphs." }
     /// Horizontal alignment within a text line.
     TextAlign { Start: "Writing-direction start.", End: "Writing-direction end.", Left: "Left edge.", Right: "Right edge.", Center: "Centered.", Justify: "Justified." }

@@ -4,6 +4,10 @@ use smol_str::SmolStr;
 
 /// Immutable UI text. Cloning a long string shares its backing storage.
 #[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct SharedString(SmolStr);
 
 impl SharedString {

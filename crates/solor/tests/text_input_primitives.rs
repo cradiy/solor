@@ -594,8 +594,9 @@ fn input_styles_follow_composition_and_recolor_without_reflow() -> Result<()> {
             range: 1..4,
             ink: background.into(),
         }],
+        ..Default::default()
     };
-    state.set_runs(runs.clone())?;
+    state.set_runs(.., runs)?;
     state.select(TextSelection { anchor: 4, head: 1 })?;
     let input = ui.context().signal(state);
     let view = ui.mount(component(move |_| {
@@ -637,10 +638,10 @@ fn input_styles_follow_composition_and_recolor_without_reflow() -> Result<()> {
         };
     let initial = check(&mut ui, "A中Z", 1..4, foreground)?;
     let blue = rgba(0x3344aaff);
-    ui.context().update_in_place(input, move |state| {
-        let mut runs = runs;
-        runs.foregrounds[0].ink = blue.into();
-        state.set_runs(runs)
+    ui.context().update_in_place(input, |state| {
+        state.format(state.selection().range(), |s| {
+            s.foreground(solor::Ink::from(blue))
+        })
     })??;
     assert!(Rc::ptr_eq(&initial, &check(&mut ui, "A中Z", 1..4, blue)?));
     ui.dispatch_text_input(
@@ -659,5 +660,65 @@ fn input_styles_follow_composition_and_recolor_without_reflow() -> Result<()> {
         }),
     )?;
     check(&mut ui, "A中Z", 1..4, blue)?;
+    Ok(())
+}
+
+#[test]
+fn selection_metrics_change_line_geometry_and_restore_inheritance() -> Result<()> {
+    use solor::text::{FontRun, TextRuns, TextStyle};
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let mut state = TextInputState::new("A中\nZ");
+    let original = TextRuns {
+        fonts: vec![FontRun {
+            range: 1..4,
+            family: Some(solor::GenericFontFamily::SansSerif.into()),
+            weight: Some(700),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    state.set_runs(.., original.clone())?;
+    state.select(TextSelection { anchor: 4, head: 0 })?;
+    let input = ui.context().signal(state);
+    let view = ui.mount(component(move |_| text(input)))?;
+    let layout = |ui: &mut Ui| -> Result<_> {
+        accept(ui, view, 240., 120.)?;
+        let frame = ui.record_frame(view)?;
+        let [Draw::Text { paragraph, .. }] = frame.draws() else {
+            panic!("expected a paragraph");
+        };
+        Ok(paragraph.clone())
+    };
+    let before = layout(&mut ui)?;
+    let metrics = TextStyle {
+        size: px(25.5),
+        line_height: px(43.5),
+    };
+    ui.context()
+        .update_in_place(input, |state| state.format(..4, |s| s.metrics(metrics)))??;
+    let after = layout(&mut ui)?;
+    let [first, second] = after.lines.as_slice() else {
+        panic!("expected two lines")
+    };
+    assert_eq!(first.glyphs.len(), 2);
+    assert!(
+        first
+            .glyphs
+            .iter()
+            .all(|glyph| glyph.font_size == metrics.size)
+    );
+    assert_eq!(first.height, metrics.line_height.get());
+    assert_eq!(second.height, before.lines[1].height);
+    assert_eq!(second.top, first.top + first.height);
+    assert_eq!(
+        second.glyphs[0].font_size,
+        before.lines[1].glyphs[0].font_size
+    );
+
+    ui.context()
+        .update_in_place(input, |state| state.format(..4, |s| s.metrics(None)))??;
+    let restored = layout(&mut ui)?;
+    assert_eq!(restored.lines, before.lines);
+    assert_eq!(ui.context().read(input)?.runs(), Some(&original));
     Ok(())
 }

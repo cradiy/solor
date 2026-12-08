@@ -316,7 +316,11 @@ impl<'a> TextRaster<'a> {
         if bounds.empty() || matches!(color, solor::Ink::Solid(c) if c.alpha == 0) {
             return Ok(());
         }
-        let mut paint = crate::mask::painter(color, at, allocated, scale, origin, bounds)?;
+        let (paint_origin, paint_size) = span
+            .and_then(|s| s.gradient_box(at))
+            .map_or((at, allocated), |b| (b.origin, b.size));
+        let mut paint =
+            crate::mask::painter(color, paint_origin, paint_size, scale, origin, bounds)?;
         let document_clip = Clip {
             left: bounds.left.saturating_add(origin.0),
             right: bounds.right.saturating_add(origin.0),

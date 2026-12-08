@@ -10,6 +10,7 @@ description = "Platform-independent Solor GUI framework"
 web-image-worker = true
 
 [features]
+rich-clipboard = ["dep:serde", "dep:serde_json", "smol_str/serde"]
 svg-raster = ["dep:resvg"]
 glyph-raster = ["dep:swash", "dep:zeno"]
 shader = ["dep:solor-shader"]
@@ -27,6 +28,8 @@ layout-audit = []
 web-split = ["solor-macros/web-split", "solor-io/web-split", "dep:wasm-bindgen"]
 
 [dependencies]
+serde = { version = "1", features = ["derive", "rc"], optional = true }
+serde_json = { version = "1", optional = true }
 bytes.workspace = true
 solor-io.workspace = true
 solor-macros = { path = "../solor-macros" }

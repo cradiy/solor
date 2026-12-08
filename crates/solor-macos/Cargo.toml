@@ -101,6 +101,6 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
 ] }
 pollster = { workspace = true, optional = true }
-solor.workspace = true
+solor = { workspace = true, features = ["rich-clipboard"] }
 solor-render-gpu = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true, features = ["metal"] }

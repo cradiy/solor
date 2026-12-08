@@ -4,6 +4,10 @@ use std::ops::{Add, AddAssign, Div, Mul, Sub};
 /// A distance in floating-point logical pixels.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Pixels(f32);
 
 /// Declares a distance in logical pixels.

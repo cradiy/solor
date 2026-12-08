@@ -319,33 +319,47 @@ pub struct FontFace {
     weight: u16,
     key: u64,
     horizontal_bounds: Option<(f32, f32)>,
+    pub(super) underline: (f32, f32),
+    pub(super) strike: (f32, f32),
 }
 
 impl FontFace {
     pub(super) fn new(font: Arc<cosmic_text::Font>, index: u32, weight: u16) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let horizontal_bounds = ttf_parser::Face::parse(font.data(), index)
-            .ok()
-            .and_then(|face| {
-                // The head box covers outlines at the default variation coordinates.
-                if face
-                    .raw_face()
-                    .table(ttf_parser::Tag::from_bytes(b"fvar"))
-                    .is_some()
-                {
-                    return None;
-                }
-                let bounds = face.global_bounding_box();
-                let units = f32::from(face.units_per_em());
-                (bounds.x_min < bounds.x_max).then(|| {
-                    (
-                        f32::from(bounds.x_min) / units,
-                        f32::from(bounds.x_max) / units,
-                    )
-                })
-            });
+        let parsed = ttf_parser::Face::parse(font.data(), index).ok();
+        let units = parsed.as_ref().map_or(1., |f| f32::from(f.units_per_em()));
+        let underline = super::Stroke::em_metrics(
+            parsed.as_ref().and_then(|f| f.underline_metrics()),
+            units,
+            -0.1,
+        );
+        let strike = super::Stroke::em_metrics(
+            parsed.as_ref().and_then(|f| f.strikeout_metrics()),
+            units,
+            0.3,
+        );
+        let horizontal_bounds = parsed.and_then(|face| {
+            // The head box covers outlines at the default variation coordinates.
+            if face
+                .raw_face()
+                .table(ttf_parser::Tag::from_bytes(b"fvar"))
+                .is_some()
+            {
+                return None;
+            }
+            let bounds = face.global_bounding_box();
+            let units = f32::from(face.units_per_em());
+            (bounds.x_min < bounds.x_max).then(|| {
+                (
+                    f32::from(bounds.x_min) / units,
+                    f32::from(bounds.x_max) / units,
+                )
+            })
+        });
         Self {
             horizontal_bounds,
+            underline,
+            strike,
             font,
             index,
             weight,

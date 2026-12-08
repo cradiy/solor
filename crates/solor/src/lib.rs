@@ -570,6 +570,7 @@ impl TextColorTarget {
 #[derive(Clone)]
 enum ContentUpdate {
     InputText(Signal<text::TextInputState>),
+    StyledText(Signal<text::StyledText>),
     Text(Signal<SharedString>),
     PropertyText(crate::style::Property<SharedString>),
     Image(Signal<ImageAsset>),
@@ -1266,38 +1267,32 @@ impl Instance {
         }
     }
 
-    fn update_input_label(&mut self, node: NodeId, state: &text::TextInputState) -> Result<()> {
-        let content = state.label_content();
-        let runs = state.display_runs();
+    fn update_styled_label(
+        &mut self,
+        node: NodeId,
+        content: impl AsRef<str> + Into<SharedString>,
+        runs: Option<std::sync::Arc<text::TextRuns>>,
+    ) -> Result<()> {
         let leaf = &self.scene.body::<StyledBody<Text>>(node)?.content;
-        let previous = &leaf.input.as_ref().expect("input label").runs;
+        let previous = &leaf.runs;
         let same_runs = match (previous, &runs) {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
-        let fonts_changed = !same_runs
-            && previous.as_ref().map_or(&[][..], |r| &r.fonts)
-                != runs.as_ref().map_or(&[][..], |r| &r.fonts);
-        if fonts_changed || leaf.content() != content.as_ref() {
+        if leaf.content() != content.as_ref() || !text::TextRuns::same_fonts(previous, &runs) {
             self.scene.edit_layout::<StyledBody<Text>>(node, |body| {
                 let leaf = &mut body.content;
                 if leaf.content() != content.as_ref() {
-                    leaf.replace_content(content.as_ref().into());
+                    leaf.replace_content(content.into());
                 } else {
                     leaf.release_cache();
                 }
-                leaf.input.as_mut().expect("input label").runs = runs;
+                leaf.runs = runs;
             })?;
             self.mark_semantic_node_dirty(node);
         } else if !same_runs {
-            self.scene
-                .body_mut::<StyledBody<Text>>(node)?
-                .content
-                .input
-                .as_mut()
-                .expect("input label")
-                .runs = runs;
+            self.scene.body_mut::<StyledBody<Text>>(node)?.content.runs = runs;
         }
         if self.bodies[&node].visible {
             self.repaints.borrow_mut().invalidate(node);
@@ -2271,10 +2266,17 @@ impl Ui {
             let instance = self.instances.get_mut(&view).expect("live content view");
             let state = self.state.get_mut();
             let result = match source {
-                ContentUpdate::InputText(source) => state
+                ContentUpdate::InputText(source) => state.read(*source).ok().map(|input| {
+                    instance.update_styled_label(
+                        id,
+                        input.label_content().as_ref(),
+                        input.display_runs(),
+                    )
+                }),
+                ContentUpdate::StyledText(source) => state
                     .read(*source)
                     .ok()
-                    .map(|input| instance.update_input_label(id, input)),
+                    .map(|value| instance.update_styled_label(id, &value.text, value.runs.clone())),
                 ContentUpdate::Text(source) => state
                     .read(*source)
                     .ok()

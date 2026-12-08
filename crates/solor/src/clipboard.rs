@@ -1,5 +1,12 @@
-//! Plain-text access to a window's system clipboard.
+//! Text access to a window's system clipboard.
+#[cfg(feature = "rich-clipboard")]
+mod rich;
+use crate::text::StyledText;
 use anyhow::{Context as _, Result, ensure};
+#[cfg(feature = "rich-clipboard")]
+pub(crate) use rich::GradientData;
+#[cfg(feature = "rich-clipboard")]
+pub use rich::STYLED_TEXT_MIME;
 use std::{
     cell::RefCell,
     future::{Future, ready},
@@ -9,6 +16,17 @@ use std::{
 
 /// A pending clipboard transfer. An empty selection or a non-text offer yields `None`.
 pub type ClipboardRead = Pin<Box<dyn Future<Output = Result<Option<String>>>>>;
+
+/// The preferred representation offered by the selection owner.
+pub enum ClipboardText {
+    /// Text to insert using the destination's typing style.
+    Plain(String),
+    /// Text with its own formatting.
+    Styled(StyledText),
+}
+
+/// A pending plain or styled text transfer.
+pub type StyledClipboardRead = Pin<Box<dyn Future<Output = Result<Option<ClipboardText>>>>>;
 
 /// Completion of a clipboard write already requested from the host.
 pub type ClipboardWrite = Pin<Box<dyn Future<Output = Result<()>>>>;
@@ -27,6 +45,17 @@ pub trait PlatformClipboard {
     fn write_text_async(&self, text: String) -> Result<ClipboardWrite> {
         self.write_text(text)?;
         Ok(Box::pin(ready(Ok(()))))
+    }
+    /// Offers a fragment together with its plain-text representation.
+    fn write_styled(&self, text: StyledText, _max_bytes: Option<usize>) -> Result<ClipboardWrite> {
+        self.write_text_async(text.text().to_owned())
+    }
+    /// Reads the richest available text representation from the current selection.
+    fn read_styled(&self, max_bytes: Option<usize>) -> Result<StyledClipboardRead> {
+        let read = self.read_text(max_bytes)?;
+        Ok(Box::pin(async move {
+            Ok(read.await?.map(ClipboardText::Plain))
+        }))
     }
     /// Starts reading the current text offer. Stop accumulating bytes if the given limit is exceeded.
     fn read_text(&self, max_bytes: Option<usize>) -> Result<ClipboardRead>;
@@ -75,6 +104,31 @@ impl Clipboard {
         {
             Ok(transfer) => transfer,
             Err(error) => Box::pin(ready(Err(error))),
+        }
+    }
+
+    /// Offers styled and plain text to other applications.
+    pub fn write_styled(&self, text: StyledText) -> ClipboardWrite {
+        let limit = self.0.borrow().text_limit;
+        match self
+            .write_target(text.text())
+            .and_then(|p| p.write_styled(text, limit))
+        {
+            Ok(write) => write,
+            Err(e) => Box::pin(ready(Err(e))),
+        }
+    }
+
+    /// Requests styled text when offered by the clipboard owner.
+    pub fn read_styled(&self) -> StyledClipboardRead {
+        let state = self.0.borrow().clone();
+        match state
+            .platform
+            .context("clipboard unavailable")
+            .and_then(|p| p.read_styled(state.text_limit))
+        {
+            Ok(read) => read,
+            Err(e) => Box::pin(ready(Err(e))),
         }
     }
 

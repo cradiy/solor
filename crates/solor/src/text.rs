@@ -1,6 +1,6 @@
 mod caret;
-pub(crate) use caret::FrameCaret;
 pub use caret::{CaretBounds, TextSelectionBounds};
+pub(crate) use caret::{FrameCaret, RangeBand};
 mod decoration;
 mod edit;
 mod family;
@@ -11,7 +11,9 @@ mod platform;
 mod surrounding;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
-pub use edit::{CaretMove, Preedit, TextInputState, TextRuns, TextSelection};
+pub use edit::{
+    CaretMove, Preedit, StyledText, TextFormat, TextInputState, TextRuns, TextSelection,
+};
 use family::FamilyPreferences;
 pub use family::{FontFamily, GenericFontFamily};
 use fonts::sans_query;
@@ -47,6 +49,10 @@ pub const CACHE_SLOTS: usize = 3;
 
 /// Font metrics used to shape a paragraph.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct TextStyle {
     /// Em size in logical pixels.
     pub size: Pixels,
@@ -82,6 +88,10 @@ impl TextStyle {
 
 /// Font overrides for a UTF-8 byte range in a shaped paragraph.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct FontRun {
     /// Nonempty range in the original source. Runs must be ordered and disjoint.
     pub range: std::ops::Range<usize>,
@@ -98,6 +108,32 @@ pub struct FontRun {
 }
 
 impl FontRun {
+    fn validate_weight(weight: Option<u16>) -> Result<()> {
+        if weight.is_some_and(|w| !(1..=1000).contains(&w)) {
+            return Err(LayoutError::Node("invalid font weight"));
+        }
+        Ok(())
+    }
+
+    fn same_style(&self, other: &Self) -> bool {
+        self.family == other.family
+            && self.weight == other.weight
+            && self.style == other.style
+            && self.letter_spacing == other.letter_spacing
+            && self.metrics == other.metrics
+    }
+
+    fn validate_style(&self) -> Result<()> {
+        Self::validate_weight(self.weight)?;
+        if self.letter_spacing.is_some_and(|s| !s.get().is_finite()) {
+            return Err(LayoutError::InvalidSize);
+        }
+        if let Some(metrics) = self.metrics {
+            metrics.validate()?;
+        }
+        Ok(())
+    }
+
     fn validate(runs: &[Self], text: &str) -> Result<()> {
         let mut end = 0;
         for run in runs {
@@ -107,15 +143,7 @@ impl FontRun {
             {
                 return Err(LayoutError::Node("invalid font run range"));
             }
-            if run.weight.is_some_and(|w| !(1..=1000).contains(&w)) {
-                return Err(LayoutError::Node("invalid font weight"));
-            }
-            if run.letter_spacing.is_some_and(|s| !s.get().is_finite()) {
-                return Err(LayoutError::InvalidSize);
-            }
-            if let Some(metrics) = run.metrics {
-                metrics.validate()?;
-            }
+            run.validate_style()?;
             end = run.range.end;
         }
         Ok(())
@@ -124,6 +152,10 @@ impl FontRun {
 
 /// Paint applied to a range of original UTF-8 source bytes.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct InkRun {
     /// Nonempty source range, in ascending order without overlap.
     pub range: std::ops::Range<usize>,
@@ -148,12 +180,83 @@ impl InkRun {
 }
 
 /// Consecutive glyphs in visual order within one laid-out line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GlyphSpan {
     /// Visual line index in the paragraph.
     pub line: usize,
     /// Glyph indices within that line.
     pub glyphs: std::ops::Range<usize>,
+    /// Paragraph-local sampling box shared by all spans of a foreground gradient.
+    pub gradient_bounds: Option<crate::platform::SurfaceRect>,
+}
+
+impl GlyphSpan {
+    /// Translates this span's gradient box to the drawing coordinate system.
+    pub fn gradient_box(
+        &self,
+        origin: crate::layout::Origin,
+    ) -> Option<crate::platform::SurfaceRect> {
+        let mut bounds = self.gradient_bounds?;
+        bounds.origin.x += origin.x;
+        bounds.origin.y += origin.y;
+        Some(bounds)
+    }
+}
+
+pub(crate) struct RunGradient {
+    pub range: std::ops::Range<usize>,
+    edges: [f32; 4],
+}
+
+impl RunGradient {
+    pub(crate) fn collect(paragraph: &Paragraph, inks: &[InkRun]) -> Vec<Self> {
+        let mut regions: Vec<Self> = Vec::new();
+        for (index, run) in inks.iter().enumerate() {
+            if !matches!(run.ink, crate::Ink::Gradient(_)) {
+                continue;
+            }
+            if let Some(last) = regions.last_mut()
+                && last.range.end == run.range.start
+                && inks[index - 1].ink == run.ink
+            {
+                last.range.end = run.range.end;
+            } else {
+                regions.push(Self {
+                    range: run.range.clone(),
+                    edges: [
+                        f32::INFINITY,
+                        f32::INFINITY,
+                        f32::NEG_INFINITY,
+                        f32::NEG_INFINITY,
+                    ],
+                });
+            }
+        }
+        if regions.is_empty() {
+            return regions;
+        }
+        for line in &paragraph.lines {
+            for glyph in &line.glyphs {
+                let byte = line.source_start + glyph.start;
+                let index = regions.partition_point(|r| r.range.end <= byte);
+                if let Some(region) = regions.get_mut(index).filter(|r| r.range.contains(&byte)) {
+                    let [left, top, right, bottom] = &mut region.edges;
+                    *left = left.min(glyph.x);
+                    *right = right.max(glyph.x + glyph.width);
+                    *top = top.min(line.top);
+                    *bottom = bottom.max(line.top + line.height);
+                }
+            }
+        }
+        regions
+    }
+
+    pub(crate) fn bounds(&self) -> Option<crate::platform::SurfaceRect> {
+        let [left, top, right, bottom] = self.edges;
+        (right > left && bottom > top).then(|| {
+            crate::platform::SurfaceRect::new(px(left), px(top), px(right - left), px(bottom - top))
+        })
+    }
 }
 
 /// Shaped glyph and the source cluster it represents.
@@ -229,6 +332,81 @@ pub struct Paragraph {
     pub baseline: Option<Pixels>,
     /// Coverage source for text measured by the host.
     pub platform_raster: Option<PlatformTextRaster>,
+}
+
+/// A shaped rich-text snapshot for canvas painting and geometry queries.
+#[derive(Clone)]
+pub struct StyledParagraph {
+    paragraph: Rc<Paragraph>,
+    runs: Option<std::sync::Arc<TextRuns>>,
+}
+
+impl StyledText {
+    /// Shapes this snapshot at the requested width using the context's fonts.
+    /// Per-range font and foreground overrides require locally shaped glyphs.
+    pub fn layout(
+        &self,
+        cx: &crate::Context<'_>,
+        typography: &crate::style::Typography,
+        query: Query,
+    ) -> anyhow::Result<StyledParagraph> {
+        let runs = self.runs();
+        let paragraph = cx.shape_text_runs(
+            &self.text,
+            typography,
+            runs.map_or(&[], |r| r.fonts.as_slice()),
+            query,
+        )?;
+        StyledParagraph::from_geometry(paragraph, self)
+            .ok_or_else(|| anyhow::anyhow!("foreground runs require locally shaped glyphs"))
+    }
+}
+
+impl StyledParagraph {
+    fn from_geometry(paragraph: Rc<Paragraph>, source: &StyledText) -> Option<Self> {
+        if paragraph.platform_raster.is_some()
+            && source.runs().is_some_and(|r| !r.foregrounds.is_empty())
+        {
+            return None;
+        }
+        Some(Self {
+            paragraph,
+            runs: source.runs.clone(),
+        })
+    }
+
+    /// Shares this snapshot's geometry and applies the source's paint and decorations.
+    /// Returns `None` for different text or font runs, or unsupported host-raster foregrounds.
+    /// Call `layout` for a different width, paragraph typography or font environment.
+    pub fn with_paint_from(&self, source: &StyledText) -> Option<Self> {
+        if self.paragraph.text != source.text || !TextRuns::same_fonts(&self.runs, &source.runs) {
+            return None;
+        }
+        Self::from_geometry(self.paragraph.clone(), source)
+    }
+
+    /// Borrows the geometry used to draw the glyphs and range highlights.
+    pub fn paragraph(&self) -> &Paragraph {
+        &self.paragraph
+    }
+
+    /// Paints the styled paragraph at the local origin, using `default_ink` in foreground gaps.
+    pub fn paint(
+        &self,
+        cx: &mut crate::PaintContext<'_>,
+        size: Size,
+        default_ink: impl Into<crate::Ink>,
+    ) -> anyhow::Result<()> {
+        if let Some(runs) = &self.runs {
+            cx.highlight_text_ranges(&self.paragraph, size, &runs.backgrounds)?;
+        }
+        cx.draw_styled_glyphs(
+            self.paragraph.clone(),
+            size,
+            default_ink,
+            self.runs.as_deref(),
+        )
+    }
 }
 
 impl Paragraph {
@@ -954,6 +1132,7 @@ struct Cached {
 
 /// Retained text leaf with a bounded paragraph cache.
 pub struct Text {
+    pub(crate) runs: Option<std::sync::Arc<TextRuns>>,
     pub(crate) input: Option<Box<InputLabel>>,
     engine: SharedEngine,
     content: SharedString,
@@ -965,7 +1144,6 @@ pub struct Text {
 }
 
 pub(crate) struct InputLabel {
-    pub(crate) runs: Option<std::sync::Arc<TextRuns>>,
     pub(crate) source: crate::Signal<TextInputState>,
     pub(crate) selection_color: Option<crate::Rgba>,
     pub(crate) caret_color: Option<crate::Rgba>,
@@ -987,8 +1165,8 @@ impl Text {
         source: crate::Signal<TextInputState>,
         runs: Option<std::sync::Arc<TextRuns>>,
     ) {
+        self.runs = runs;
         self.input = Some(Box::new(InputLabel {
-            runs,
             source,
             selection_color: None,
             caret_color: None,
@@ -1059,6 +1237,7 @@ impl Text {
         style.validate()?;
         Ok(Self {
             input: None,
+            runs: None,
             engine,
             content: content.into(),
             style,
@@ -1137,7 +1316,7 @@ impl Text {
 
     /// Resolves a paragraph for the requested width, reusing recently shaped text across widths.
     pub fn resolve(&self, query: Query) -> Result<Rc<Paragraph>> {
-        let runs = self.input.as_ref().and_then(|i| i.runs.as_deref());
+        let runs = self.runs.as_deref();
         self.resolve_runs(query, runs.map_or(&[], |r| r.fonts.as_slice()))
     }
 

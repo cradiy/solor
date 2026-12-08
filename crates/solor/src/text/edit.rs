@@ -1,9 +1,14 @@
+mod format;
+mod history;
+pub use format::TextFormat;
+use history::{History, Kind};
+
 use super::{FontRun, InkRun};
 use anyhow::{Result, ensure};
 use std::{
     borrow::Cow,
     num::NonZeroU64,
-    ops::Range,
+    ops::{Range, RangeBounds},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -75,6 +80,10 @@ pub struct Preedit {
 
 /// Independent style ranges in committed UTF-8 text.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct TextRuns {
     /// Font overrides used when shaping the paragraph.
     pub fonts: Vec<FontRun>,
@@ -82,11 +91,179 @@ pub struct TextRuns {
     pub foregrounds: Vec<InkRun>,
     /// Backgrounds painted behind the text.
     pub backgrounds: Vec<InkRun>,
+    /// Straight underlines beneath the specified ranges.
+    pub underlines: Vec<InkRun>,
+    /// Strikethroughs across the specified ranges.
+    pub strikethroughs: Vec<InkRun>,
+}
+
+/// Text with font and paint ranges in UTF-8 byte offsets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyledText {
+    pub(crate) text: crate::SharedString,
+    pub(crate) runs: Option<Arc<TextRuns>>,
+}
+
+impl StyledText {
+    /// Combines text with sorted, disjoint ranges within each style layer.
+    pub fn new(text: impl Into<crate::SharedString>, runs: TextRuns) -> Result<Self> {
+        let text = text.into();
+        let runs = runs.into_shared(&text)?;
+        Ok(Self { text, runs })
+    }
+
+    /// Updates the specified properties in a UTF-8 byte range of this text.
+    pub fn format(
+        &mut self,
+        range: impl RangeBounds<usize>,
+        style: impl FnOnce(TextFormat) -> TextFormat,
+    ) -> Result<()> {
+        format::apply(&self.text, &mut self.runs, range, style)
+    }
+
+    /// Borrows the UTF-8 text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Borrows the style ranges when the text has overrides.
+    pub fn runs(&self) -> Option<&TextRuns> {
+        self.runs.as_deref()
+    }
+}
+
+fn splice_layer<T: Clone>(
+    layer: &mut Vec<T>,
+    inserted: &[T],
+    removed: &Range<usize>,
+    inserted_len: usize,
+    range: impl Fn(&T) -> &Range<usize>,
+    range_mut: impl Fn(&mut T) -> &mut Range<usize>,
+) {
+    let first = layer.partition_point(|r| range(r).end <= removed.start);
+    let last = first + layer[first..].partition_point(|r| range(r).start < removed.end);
+    let overlap = &layer[first..last];
+    let left = overlap
+        .first()
+        .filter(|r| range(r).start < removed.start)
+        .cloned()
+        .map(|mut run| {
+            range_mut(&mut run).end = removed.start;
+            run
+        });
+    let end = removed.start + inserted_len;
+    let shift = |offset: usize| end + (offset - removed.end);
+    let right = overlap
+        .last()
+        .filter(|r| range(r).end > removed.end)
+        .cloned()
+        .map(|mut run| {
+            let bytes = range_mut(&mut run);
+            *bytes = end..shift(bytes.end);
+            run
+        });
+    if inserted_len != removed.len() {
+        for run in &mut layer[last..] {
+            let bytes = range_mut(run);
+            *bytes = shift(bytes.start)..shift(bytes.end);
+        }
+    }
+    let middle = inserted.iter().cloned().map(|mut run| {
+        let bytes = range_mut(&mut run);
+        *bytes = removed.start + bytes.start..removed.start + bytes.end;
+        run
+    });
+    layer.splice(first..last, left.into_iter().chain(middle).chain(right));
 }
 
 impl TextRuns {
+    pub(crate) fn same_fonts(a: &Option<Arc<Self>>, b: &Option<Arc<Self>>) -> bool {
+        matches!((a, b), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+            || a.as_ref().map_or(&[][..], |r| &r.fonts) == b.as_ref().map_or(&[][..], |r| &r.fonts)
+    }
+
+    fn validate(&self, text: &str) -> Result<()> {
+        FontRun::validate(&self.fonts, text)?;
+        InkRun::validate(&self.foregrounds, text)?;
+        InkRun::validate(&self.backgrounds, text)?;
+        InkRun::validate(&self.underlines, text)?;
+        InkRun::validate(&self.strikethroughs, text)
+    }
+
+    fn into_shared(self, text: &str) -> Result<Option<Arc<Self>>> {
+        self.validate(text)?;
+        Ok((!self.is_empty()).then(|| Arc::new(self)))
+    }
+
     fn is_empty(&self) -> bool {
-        self.fonts.is_empty() && self.foregrounds.is_empty() && self.backgrounds.is_empty()
+        self.fonts.is_empty()
+            && self.foregrounds.is_empty()
+            && self.backgrounds.is_empty()
+            && self.underlines.is_empty()
+            && self.strikethroughs.is_empty()
+    }
+
+    fn for_range(&self, range_to_copy: Range<usize>) -> Option<Arc<Self>> {
+        fn clip<T: Clone>(
+            runs: &[T],
+            range_to_copy: &Range<usize>,
+            range: impl Fn(&T) -> &Range<usize>,
+            set_range: impl Fn(&mut T, Range<usize>),
+        ) -> Vec<T> {
+            let start = runs.partition_point(|run| range(run).end <= range_to_copy.start);
+            runs[start..]
+                .iter()
+                .take_while(|run| range(run).start < range_to_copy.end)
+                .map(|run| {
+                    let source = range(run);
+                    let clipped = source.start.saturating_sub(range_to_copy.start)
+                        ..source.end.min(range_to_copy.end) - range_to_copy.start;
+                    let mut copy = run.clone();
+                    set_range(&mut copy, clipped);
+                    copy
+                })
+                .collect()
+        }
+        let inks = |runs: &[InkRun]| {
+            clip(
+                runs,
+                &range_to_copy,
+                |r| &r.range,
+                |r, range| r.range = range,
+            )
+        };
+        let runs = Self {
+            fonts: clip(
+                &self.fonts,
+                &range_to_copy,
+                |r| &r.range,
+                |r, range| r.range = range,
+            ),
+            foregrounds: inks(&self.foregrounds),
+            backgrounds: inks(&self.backgrounds),
+            underlines: inks(&self.underlines),
+            strikethroughs: inks(&self.strikethroughs),
+        };
+        (!runs.is_empty()).then(|| Arc::new(runs))
+    }
+
+    fn splice(&mut self, removed: Range<usize>, len: usize, runs: &Self) {
+        splice_layer(
+            &mut self.fonts,
+            &runs.fonts,
+            &removed,
+            len,
+            |r| &r.range,
+            |r| &mut r.range,
+        );
+        for (dest, src) in [
+            (&mut self.foregrounds, &runs.foregrounds),
+            (&mut self.backgrounds, &runs.backgrounds),
+            (&mut self.underlines, &runs.underlines),
+            (&mut self.strikethroughs, &runs.strikethroughs),
+        ] {
+            splice_layer(dest, src, &removed, len, |r| &r.range, |r| &mut r.range);
+        }
     }
 
     fn replace(&mut self, removed: &Range<usize>, inserted: usize) {
@@ -113,15 +290,19 @@ impl TextRuns {
         self.fonts.retain_mut(|run| update(&mut run.range));
         self.foregrounds.retain_mut(|run| update(&mut run.range));
         self.backgrounds.retain_mut(|run| update(&mut run.range));
+        self.underlines.retain_mut(|run| update(&mut run.range));
+        self.strikethroughs.retain_mut(|run| update(&mut run.range));
     }
 }
 
 /// Editable UTF-8 text with a directed selection and optional IME composition.
 #[derive(Debug)]
 pub struct TextInputState {
-    text: String,
+    text: Arc<String>,
     runs: Option<Arc<TextRuns>>,
     text_revision: NonZeroU64,
+    history: Option<Box<History>>,
+    typing: Option<Box<TextFormat>>,
     selection: TextSelection,
     preedit: Option<Preedit>,
     // Byte offsets in the unmasked text with the provisional replacement applied.
@@ -133,6 +314,16 @@ pub struct TextInputState {
 }
 
 const DEFAULT_MASK_CHAR: char = '•';
+
+impl From<StyledText> for TextInputState {
+    /// Opens a styled document with the caret at the end of its text.
+    fn from(document: StyledText) -> Self {
+        Self {
+            runs: document.runs,
+            ..Self::new(document.text.as_str())
+        }
+    }
+}
 
 impl Default for TextInputState {
     fn default() -> Self {
@@ -197,6 +388,9 @@ impl TextInputState {
             CaretMove::Next | CaretMove::NextWord if !range.is_empty() => range.end,
             _ => self.destination(movement),
         };
+        if self.selection != TextSelection::caret(offset) {
+            self.end_typing();
+        }
         self.selection = TextSelection::caret(offset);
         self.reveal_anchor = false;
     }
@@ -204,7 +398,11 @@ impl TextInputState {
     /// Moves the head of the selection while keeping its anchor fixed.
     pub fn extend_selection(&mut self, movement: CaretMove) {
         if self.preedit.is_none() {
-            self.selection.head = self.destination(movement);
+            let head = self.destination(movement);
+            if head != self.selection.head {
+                self.end_typing();
+            }
+            self.selection.head = head;
             self.reveal_anchor = false;
         }
     }
@@ -261,25 +459,29 @@ impl TextInputState {
 
     /// Deletes the selection or the grapheme immediately after the caret.
     pub fn delete_forward(&mut self) {
-        if self.preedit.is_some() {
-            return;
-        }
-        if self.selection.range().is_empty() {
-            self.selection.head = self.next_boundary(self.selection.head);
-        }
-        self.commit("");
+        self.track(Kind::Delete, |s| {
+            if s.preedit.is_some() {
+                return;
+            }
+            if s.selection.range().is_empty() {
+                s.selection.head = s.next_boundary(s.selection.head);
+            }
+            s.commit("");
+        })
     }
 
     /// Deletes the selection or the grapheme immediately before the caret.
     /// While composing, the input method owns backspace.
     pub fn backspace(&mut self) {
-        if self.preedit.is_some() {
-            return;
-        }
-        if self.selection.anchor == self.selection.head {
-            self.selection.anchor = self.previous_boundary(self.selection.head);
-        }
-        self.commit("");
+        self.track(Kind::Delete, |s| {
+            if s.preedit.is_some() {
+                return;
+            }
+            if s.selection.anchor == s.selection.head {
+                s.selection.anchor = s.previous_boundary(s.selection.head);
+            }
+            s.commit("");
+        })
     }
 
     pub(crate) fn reveal_offset(&self) -> usize {
@@ -296,13 +498,21 @@ impl TextInputState {
         if self.masked {
             return None;
         }
-        let runs = self.runs.as_ref()?;
+        let mut runs = self.runs.clone();
         if let Some(preedit) = &self.preedit {
-            let mut preview = (**runs).clone();
-            preview.replace(&self.selection.range(), preedit.text.len());
-            return (!preview.is_empty()).then(|| Arc::new(preview));
+            let range = self.selection.range();
+            if let Some(r) = &mut runs {
+                Arc::make_mut(r).replace(&range, preedit.text.len());
+            }
+            if let Some(patch) = self.typing.as_deref() {
+                format::apply_format(
+                    &mut runs,
+                    range.start..range.start + preedit.text.len(),
+                    patch.clone(),
+                );
+            }
         }
-        Some(runs.clone())
+        runs.filter(|r| !r.is_empty())
     }
 
     pub(crate) fn label_content(&self) -> Cow<'_, str> {
@@ -319,9 +529,11 @@ impl TextInputState {
         let text = text.into();
         Self {
             selection: TextSelection::caret(text.len()),
-            text,
+            text: Arc::new(text),
             runs: None,
             text_revision: next_text_revision(),
+            history: None,
+            typing: None,
             preedit: None,
             preview_selection: None,
             reveal_anchor: false,
@@ -453,32 +665,61 @@ impl TextInputState {
         self.runs.as_deref()
     }
 
-    /// Sets the committed text's style ranges. Each layer must be sorted and disjoint.
-    /// Typing inherits the preceding byte's style (the following byte at offset zero).
-    /// Replacement text inherits the first selected byte's style.
-    pub fn set_runs(&mut self, runs: TextRuns) -> Result<()> {
-        FontRun::validate(&runs.fonts, &self.text)?;
-        InkRun::validate(&runs.foregrounds, &self.text)?;
-        InkRun::validate(&runs.backgrounds, &self.text)?;
-        self.runs = (!runs.is_empty()).then(|| Arc::new(runs));
-        Ok(())
+    /// Replaces all formatting in a UTF-8 byte range with runs relative to its start.
+    /// Pass `..` to replace the entire document's runs.
+    pub fn set_runs(&mut self, range: impl RangeBounds<usize>, runs: TextRuns) -> Result<()> {
+        self.track(Kind::Separate, |s| {
+            let range = format::byte_range(&s.text, range)?;
+            if range.len() == s.text.len() {
+                s.runs = runs.into_shared(&s.text)?;
+            } else {
+                runs.validate(&s.text[range.clone()])?;
+                if !range.is_empty() {
+                    let len = range.len();
+                    s.splice_runs(range, len, &runs);
+                }
+            }
+            Ok(())
+        })
     }
 
-    fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
-        if range.is_empty() && text.is_empty() {
-            return false;
+    /// Updates the specified properties in a committed UTF-8 byte range.
+    /// An empty range at the caret sets the style of subsequent typing and IME preedit.
+    pub fn format(
+        &mut self,
+        range: impl RangeBounds<usize>,
+        style: impl FnOnce(TextFormat) -> TextFormat,
+    ) -> Result<()> {
+        let range = format::byte_range(&self.text, range)?;
+        self.edit_transaction(|s| {
+            if range.is_empty() && s.selection == TextSelection::caret(range.start) {
+                let patch = style(s.typing.as_deref().cloned().unwrap_or_default());
+                patch.validate()?;
+                s.typing = (patch != TextFormat::default()).then(|| Box::new(patch));
+                Ok(())
+            } else {
+                format::apply(&s.text, &mut s.runs, range, style)
+            }
+        })
+    }
+
+    fn splice_runs(&mut self, range: Range<usize>, len: usize, replacement: &TextRuns) {
+        if self.runs.is_none() && replacement.is_empty() {
+            return;
         }
+        let runs = Arc::make_mut(self.runs.get_or_insert_with(Arc::default));
+        runs.splice(range, len, replacement);
+        if runs.is_empty() {
+            self.runs = None;
+        }
+    }
+
+    fn inherit_runs(&mut self, range: &Range<usize>, inserted: usize) {
         if let Some(runs) = &mut self.runs {
-            Arc::make_mut(runs).replace(&range, text.len());
+            Arc::make_mut(runs).replace(range, inserted);
             if runs.is_empty() {
                 self.runs = None;
             }
-        }
-        if self.text[range.clone()] != *text {
-            self.text.replace_range(range, text);
-            true
-        } else {
-            false
         }
     }
 
@@ -498,9 +739,44 @@ impl TextInputState {
         &self.text[self.selection.range()]
     }
 
+    /// Snapshots the visible text and its formatting for custom painting, including IME
+    /// preedit and password masking. Use `display_selection()` for offsets in this text.
+    pub fn display_styled_text(&self) -> StyledText {
+        StyledText {
+            text: self.label_content().as_ref().into(),
+            runs: self.display_runs(),
+        }
+    }
+
+    /// Copies committed text and its formatting, rebasing style offsets to the range start.
+    /// Pass `..` for the entire document, including while the input method is composing.
+    pub fn styled_text(&self, range: impl RangeBounds<usize>) -> Result<StyledText> {
+        Ok(self.copy_styled_range(format::byte_range(&self.text, range)?))
+    }
+
+    /// Copies the committed selection with style offsets relative to the returned text.
+    pub fn selected_styled_text(&self) -> StyledText {
+        self.copy_styled_range(self.selection.range())
+    }
+
+    fn copy_styled_range(&self, range: Range<usize>) -> StyledText {
+        let text = self.text[range.clone()].into();
+        let runs = if range.is_empty() {
+            None
+        } else if range.len() == self.text.len() {
+            self.runs.clone()
+        } else {
+            self.runs.as_ref().and_then(|runs| runs.for_range(range))
+        };
+        StyledText { text, runs }
+    }
+
     /// Selects the entire buffer unless the input method is composing.
     pub fn select_all(&mut self) {
         if self.preedit.is_none() {
+            if !self.text.is_empty() {
+                self.end_typing();
+            }
             self.selection = TextSelection {
                 anchor: 0,
                 head: self.text.len(),
@@ -512,6 +788,9 @@ impl TextInputState {
     /// Selects a range in the committed value and ends any active composition.
     pub fn select(&mut self, selection: TextSelection) -> Result<()> {
         selection.validate(&self.text)?;
+        if self.selection != selection {
+            self.end_typing();
+        }
         self.selection = selection;
         self.cancel_preedit();
         Ok(())
@@ -644,21 +923,67 @@ impl TextInputState {
 
     /// Commits the provisional text and preserves its visible selection.
     pub fn finish_preedit(&mut self) -> Result<()> {
-        if let Some(preedit) = self.preedit.take() {
-            let selection = self.preview_selection(&preedit);
-            self.commit(&preedit.text);
+        let Some(preedit) = self.preedit.take() else {
+            return Ok(());
+        };
+        let selection = self.preview_selection(&preedit);
+        self.edit_transaction(|state| {
+            state.commit(&preedit.text);
             if let Some(selection) = selection {
-                self.select(selection)?;
+                state.select(selection)?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Replaces the committed selection, ends composition and places the caret after the insertion.
     pub fn commit(&mut self, text: &str) {
-        let range = self.selection.range();
+        let kind = if self.selection.range().is_empty() && self.preedit.is_none() {
+            Kind::Insert
+        } else {
+            Kind::Separate
+        };
+        self.track(kind, |s| {
+            let range = s.selection.range();
+            if !range.is_empty() || !text.is_empty() {
+                s.inherit_runs(&range, text.len());
+            }
+            if !text.is_empty()
+                && let Some(patch) = s.typing.take()
+            {
+                format::apply_format(&mut s.runs, range.start..range.start + text.len(), *patch);
+            }
+            s.finish_commit(range, text);
+        })
+    }
+
+    /// Replaces the selection with the fragment's exact style ranges and ends composition.
+    /// Gaps in the fragment use the paragraph's base style.
+    pub fn commit_styled(&mut self, fragment: &StyledText) {
+        self.track(Kind::Separate, |s| {
+            s.typing = None;
+            if fragment.text.is_empty() {
+                s.commit("");
+                return;
+            }
+            let range = s.selection.range();
+            if range.len() == s.text.len() {
+                s.runs = fragment.runs.clone();
+            } else {
+                s.splice_runs(
+                    range.clone(),
+                    fragment.text.len(),
+                    fragment.runs().unwrap_or(&TextRuns::default()),
+                );
+            }
+            s.finish_commit(range, &fragment.text);
+        })
+    }
+
+    fn finish_commit(&mut self, range: Range<usize>, text: &str) {
         let start = range.start;
-        if self.replace_range(range, text) {
+        if self.text[range.clone()] != *text {
+            Arc::make_mut(&mut self.text).replace_range(range, text);
             self.text_revision = next_text_revision();
             self.rebuild_masked_text();
         }
@@ -669,26 +994,32 @@ impl TextInputState {
     /// Deletes UTF-8 bytes on either side of the committed selection, preserving
     /// its direction and ending composition. Invalid byte ranges leave it intact.
     pub fn delete_surrounding(&mut self, before: usize, after: usize) -> Result<()> {
-        let selected = self.selection.range();
-        let start = selected.start.checked_sub(before);
-        let end = selected.end.checked_add(after);
-        let (Some(start), Some(end)) = (start, end) else {
-            anyhow::bail!("surrounding deletion outside the text");
-        };
-        ensure!(
-            self.text.is_char_boundary(start) && self.text.is_char_boundary(end),
-            "surrounding deletion must end at UTF-8 boundaries within the text"
-        );
-        if before != 0 || after != 0 {
-            self.replace_range(selected.end..end, "");
-            self.replace_range(start..selected.start, "");
-            self.text_revision = next_text_revision();
-            self.rebuild_masked_text();
-        }
-        self.selection.anchor -= before;
-        self.selection.head -= before;
-        self.cancel_preedit();
-        Ok(())
+        self.track(Kind::Delete, |s| {
+            let selected = s.selection.range();
+            let start = selected.start.checked_sub(before);
+            let end = selected.end.checked_add(after);
+            let (Some(start), Some(end)) = (start, end) else {
+                anyhow::bail!("surrounding deletion outside the text");
+            };
+            ensure!(
+                s.text.is_char_boundary(start) && s.text.is_char_boundary(end),
+                "surrounding deletion must end at UTF-8 boundaries within the text"
+            );
+            if before != 0 || after != 0 {
+                for range in [selected.end..end, start..selected.start] {
+                    if !range.is_empty() {
+                        s.inherit_runs(&range, 0);
+                        Arc::make_mut(&mut s.text).replace_range(range, "");
+                    }
+                }
+                s.text_revision = next_text_revision();
+                s.rebuild_masked_text();
+            }
+            s.selection.anchor -= before;
+            s.selection.head -= before;
+            s.cancel_preedit();
+            Ok(())
+        })
     }
 
     /// Borrows the visible prefix, preedit and suffix. Outside composition the first

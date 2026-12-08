@@ -25,7 +25,16 @@ pub struct TextSelectionBounds {
     pub head: Option<CaretBounds>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RangeBand {
+    Line,
+    Underline,
+    Strikethrough,
+}
+
 struct Cluster {
+    face: usize,
+    em: Pixels,
     bytes: std::ops::Range<usize>,
     leading: f32,
     trailing: f32,
@@ -58,6 +67,7 @@ impl Line {
             bytes,
             leading,
             trailing,
+            ..
         } in self.caret_clusters()
         {
             if x > leading.min(trailing)
@@ -101,6 +111,8 @@ impl Line {
                     (left, right)
                 };
                 Some(Cluster {
+                    face: first.face,
+                    em: first.font_size,
                     bytes: self.source_start + first.start..self.source_start + first.end,
                     leading,
                     trailing,
@@ -124,6 +136,7 @@ impl Paragraph {
         self.visit_ranges(
             std::slice::from_ref(&range),
             size,
+            RangeBand::Line,
             |r| r,
             |_, at, size| visit(at, size),
         );
@@ -133,6 +146,7 @@ impl Paragraph {
         &self,
         runs: &[T],
         size: Size,
+        band: RangeBand,
         range_of: impl Fn(&T) -> &Range<usize>,
         mut visit: impl FnMut(&T, Origin, Size),
     ) {
@@ -142,8 +156,8 @@ impl Paragraph {
             if bottom <= top {
                 continue;
             }
-            let mut pending: Option<(usize, Range<f32>)> = None;
-            let mut emit = |(index, span): (usize, Range<f32>)| {
+            let mut pending: Option<(usize, Range<f32>, Pixels, Pixels)> = None;
+            let mut emit = |(index, span, top, bottom): (usize, Range<f32>, Pixels, Pixels)| {
                 visit(
                     &runs[index],
                     Origin {
@@ -157,6 +171,25 @@ impl Paragraph {
                 );
             };
             for cluster in line.caret_clusters() {
+                let (top, bottom) = match band {
+                    RangeBand::Line => (top, bottom),
+                    RangeBand::Underline | RangeBand::Strikethrough => {
+                        let face = self.faces.get(cluster.face);
+                        let (position, thickness) = match band {
+                            RangeBand::Underline => face.map_or((-0.1, 1. / 16.), |f| f.underline),
+                            _ => face.map_or((0.3, 1. / 16.), |f| f.strike),
+                        };
+                        let center = px(line.baseline) - cluster.em * position;
+                        let half = cluster.em * (thickness * 0.5);
+                        (
+                            (center - half).max(px(0.)),
+                            (center + half).min(size.height),
+                        )
+                    }
+                };
+                if bottom <= top {
+                    continue;
+                }
                 let first = runs.partition_point(|run| range_of(run).end <= cluster.bytes.start);
                 for (i, run) in runs[first..].iter().enumerate() {
                     let range = range_of(run);
@@ -171,14 +204,17 @@ impl Paragraph {
                         continue;
                     }
                     let index = first + i;
-                    if let Some((last_index, last)) = &mut pending
+                    if let Some((last_index, last, y0, y1)) = &mut pending
                         && *last_index == index
+                        && *y0 == top
+                        && *y1 == bottom
                         && start <= last.end
                         && end >= last.start
                     {
                         last.start = last.start.min(start);
                         last.end = last.end.max(end);
-                    } else if let Some(previous) = pending.replace((index, start..end)) {
+                    } else if let Some(previous) = pending.replace((index, start..end, top, bottom))
+                    {
                         emit(previous);
                     }
                 }

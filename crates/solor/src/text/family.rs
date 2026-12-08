@@ -7,6 +7,10 @@ use crate::SharedString;
 
 /// A font category resolved by the platform or application.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum GenericFontFamily {
     /// The platform's interface font.
     #[default]
@@ -25,6 +29,10 @@ pub enum GenericFontFamily {
 
 /// A literal family name or a platform-resolved category.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[cfg_attr(
+    feature = "rich-clipboard",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum FontFamily {
     /// A name from a font file's family table.
     Named(SharedString),

@@ -804,12 +804,19 @@ impl Renderer {
                     } else {
                         None
                     };
+                    let (paint_origin, paint_size) = match cmd {
+                        Draw::Text {
+                            span: Some(span), ..
+                        } => span.gradient_box(*origin),
+                        _ => None,
+                    }
+                    .map_or((*origin, *extent), |b| (b.origin, b.size));
                     let mut effect = None;
                     let (params, ramp, oklab) = match ink {
                         Some(solor::Ink::Solid(color)) if color.alpha == 0 => return Ok(()),
                         Some(solor::Ink::Solid(color)) => (rgba(*color), None, 0.),
                         Some(solor::Ink::Gradient(g)) => {
-                            let brush = GradientBrush::prepare(g, *extent, stops);
+                            let brush = GradientBrush::prepare(g, paint_size, stops);
                             (brush.params, Some(brush.ramp), brush.oklab)
                         }
                         Some(solor::Ink::Shader(fill)) => {
@@ -823,10 +830,10 @@ impl Renderer {
                         let index = stops.len();
                         stops.push([
                             [
-                                origin.x.get(),
-                                origin.y.get(),
-                                extent.width.get(),
-                                extent.height.get(),
+                                paint_origin.x.get(),
+                                paint_origin.y.get(),
+                                paint_size.width.get(),
+                                paint_size.height.get(),
                             ],
                             ramp,
                         ]);

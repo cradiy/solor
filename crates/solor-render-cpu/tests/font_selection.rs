@@ -192,22 +192,32 @@ fn inherited_family_falls_back_and_a_child_can_override_it() -> Result<()> {
     fonts.set_default_family(&cjk)?;
     fonts.set_generic_font_family(GenericFontFamily::Serif, Some(cjk.clone()));
     let mut ui = Ui::with_fonts(fonts);
-    let paragraph = ui.context().shape_text_runs(
-        "AA",
-        &Default::default(),
-        &[text::FontRun {
-            range: 1..2,
-            family: Some(latin.clone().into()),
-            ..Default::default()
-        }],
-        solor::layout::Query::Natural,
-    )?;
-    let pair = &paragraph.lines[0].glyphs;
-    assert_eq!(
-        paragraph.faces[pair[0].face].data(),
-        std::fs::read(fixture())?
-    );
-    assert_eq!(paragraph.faces[pair[1].face].data(), latin_bytes);
+    let mut editor = text::TextInputState::new("AA");
+    editor.select(text::TextSelection { anchor: 2, head: 1 })?;
+    let input = ui.context().signal(editor);
+    let label = ui.mount(component(move |_| text(input)))?;
+    for family in [Some(solor::FontFamily::from(latin.clone())), None] {
+        let overridden = family.is_some();
+        ui.context().update_in_place(input, |editor| {
+            editor.format(1..2, |s| s.font_family(family))
+        })??;
+        ui.flush()?;
+        ui.layout(label, SIZE.at_unit_scale())?;
+        let frame = ui.record_frame(label)?;
+        let [Draw::Text { paragraph, .. }] = frame.draws() else {
+            panic!("expected one paragraph");
+        };
+        let pair = &paragraph.lines[0].glyphs;
+        assert_eq!(
+            paragraph.faces[pair[0].face].data(),
+            std::fs::read(fixture())?
+        );
+        if overridden {
+            assert_eq!(paragraph.faces[pair[1].face].data(), latin_bytes);
+        } else {
+            assert_eq!(pair[0].face, pair[1].face);
+        }
+    }
     let root = ui.mount(component(move |_| {
         div()
             .font_family(latin)
@@ -437,5 +447,130 @@ fn run_metrics_rasterize_at_the_shaped_size() -> Result<()> {
             .any(|p| p[0] != p[1])
     );
     assert_eq!(images[0], images[1]);
+    Ok(())
+}
+
+#[test]
+fn styled_canvas_snapshot_matches_the_label_after_document_edits() -> Result<()> {
+    use solor::{
+        Ink,
+        layout::Query,
+        text::{StyledText, TextRuns, TextStyle},
+    };
+    let mut ui = Ui::with_font(std::fs::read(fixture())?)?;
+    let size = SIZE.at_unit_scale();
+    let foreground = rgb(0x334466);
+    let mut document = StyledText::new("A中\nB", TextRuns::default())?;
+    document.format(1..4, |s| {
+        s.metrics(TextStyle {
+            size: px(27.),
+            line_height: px(40.),
+        })
+    })?;
+    let gradient = solor::linear_gradient(
+        90.,
+        [
+            solor::color_stop(rgb(0xff0000), 0.),
+            solor::color_stop(rgb(0x0000ff), 1.),
+        ],
+    )?;
+    document.format(1.., |s| s.foreground(Ink::from(gradient)))?;
+    document.format(1.., |s| s.background(Ink::from(rgb(0xdddd33))))?;
+    let underline = Ink::from(rgb(0xff7711));
+    let strike = Ink::from(rgb(0x7755cc));
+    document.format(1.., |s| {
+        s.underline(underline.clone()).strikethrough(strike.clone())
+    })?;
+    let original = document.clone();
+    let shaped = document.layout(&ui.context(), &Default::default(), Query::Exact(size.width))?;
+    assert_eq!(shaped.paragraph().lines.len(), 2);
+    assert_eq!(shaped.paragraph().lines[0].glyphs[1].font_size, px(27.));
+    let mut expected = Vec::new();
+    shaped
+        .paragraph()
+        .visit_range_bounds(1..document.text().len(), size, |at, size| {
+            expected.push((at, size));
+        });
+    let [(a, first), (b, second)] = expected.as_slice() else {
+        panic!("expected two visual lines")
+    };
+    let left = a.x.min(b.x);
+    let top = a.y.min(b.y);
+    let bounds = solor::platform::SurfaceRect::new(
+        left,
+        top,
+        (a.x + first.width).max(b.x + second.width) - left,
+        (a.y + first.height).max(b.y + second.height) - top,
+    );
+    assert!(bounds.size.width < size.width);
+    document.format(.., |s| {
+        s.foreground(None)
+            .background(None)
+            .underline(None)
+            .strikethrough(None)
+    })?;
+    let recolored = shaped.with_paint_from(&document).expect("paint-only edit");
+    assert!(std::ptr::eq(shaped.paragraph(), recolored.paragraph()));
+    let mut resized = document.clone();
+    resized.format(1..4, |s| s.metrics(None))?;
+    assert!(shaped.with_paint_from(&resized).is_none());
+    let label =
+        |document| component(move |_| text(document).w_full().h_full().text_color(foreground));
+    let reference = ui.mount(label(original))?;
+    let edited = ui.mount(label(document))?;
+    let canvas = |snapshot: solor::text::StyledParagraph| {
+        component(move |_| {
+            div()
+                .w_full()
+                .h_full()
+                .paint(move |cx| snapshot.paint(cx, size, foreground))
+        })
+    };
+    let initial_canvas = ui.mount(canvas(shaped))?;
+    let updated_canvas = ui.mount(canvas(recolored))?;
+    ui.layout(initial_canvas, size)?;
+    let frame = ui.record_frame(initial_canvas)?;
+    let sampled: Vec<_> = frame
+        .draws()
+        .iter()
+        .filter_map(|draw| match draw {
+            Draw::Text {
+                span: Some(span),
+                color: Ink::Gradient(_),
+                ..
+            } => span.gradient_bounds,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sampled, [bounds, bounds]);
+    for color in [0xff7711, 0x7755cc] {
+        let segments: Vec<_> = frame
+            .draws()
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Fill {
+                    origin,
+                    size,
+                    fill: solor::Fill::Solid(ink),
+                    ..
+                } if *ink == rgb(color) => Some((*origin, *size)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(segments.len(), expected.len());
+        for ((at, stroke), (line, extent)) in segments.iter().zip(&expected) {
+            assert_eq!((at.x, stroke.width), (line.x, extent.width));
+            assert!(at.y >= line.y && at.y + stroke.height <= line.y + extent.height);
+        }
+    }
+    let mut render = |view| -> Result<_> {
+        ui.layout(view, size)?;
+        Ok(Surface::draw_view(&ui.record_frame(view)?, SIZE, RasterScale::ONE)?.rgba)
+    };
+    let expected = render(reference)?;
+    let updated = render(edited)?;
+    assert!(expected != updated);
+    assert!(expected == render(initial_canvas)?);
+    assert!(updated == render(updated_canvas)?);
     Ok(())
 }

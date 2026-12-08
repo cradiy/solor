@@ -75,15 +75,45 @@ impl KeyDownContext<'_> {
         &mut self,
         apply: impl FnOnce(String, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Result<()> {
-        use std::{
-            future::Future,
-            task::{Context as TaskContext, Poll, Waker},
-        };
-        let mut read = Box::pin(self.clipboard().read_text());
-        let deliver = move |result: Result<Option<String>>, cx: &mut Context<'_>| match result {
-            Ok(Some(text)) if !text.is_empty() => apply(text, cx),
+        self.deliver_clipboard(self.clipboard().read_text(), move |text, cx| {
+            if text.is_empty() {
+                Ok(())
+            } else {
+                apply(text, cx)
+            }
+        })
+    }
+
+    /// Delivers the richest clipboard text offered to this focused element.
+    pub fn paste_styled(
+        &mut self,
+        apply: impl FnOnce(crate::clipboard::ClipboardText, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        self.deliver_clipboard(self.clipboard().read_styled(), apply)
+    }
+
+    /// Runs a cut after the clipboard accepts the write and while the field still has focus.
+    pub fn after_clipboard_write(
+        &mut self,
+        write: crate::clipboard::ClipboardWrite,
+        apply: impl FnOnce(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        self.deliver_clipboard(async move { write.await.map(Some) }, move |(), cx| {
+            apply(cx)
+        })
+    }
+
+    fn deliver_clipboard<T: 'static>(
+        &mut self,
+        read: impl std::future::Future<Output = Result<Option<T>>> + 'static,
+        apply: impl FnOnce(T, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let mut read = Box::pin(read);
+        let deliver = move |result: Result<Option<T>>, cx: &mut Context<'_>| match result {
+            Ok(Some(text)) => apply(text, cx),
             Err(error) => {
-                log::warn!("Clipboard paste failed: {error}");
+                log::warn!("Clipboard transfer failed: {error}");
                 Ok(())
             }
             _ => Ok(()),

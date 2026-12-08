@@ -24,12 +24,37 @@ const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixtur
 struct FakeClipboard {
     text: RefCell<String>,
     delayed: bool,
+    rich: RefCell<Option<String>>,
 }
 
 impl PlatformClipboard for FakeClipboard {
     fn write_text(&self, text: String) -> Result<()> {
+        self.rich.take();
         *self.text.borrow_mut() = text;
         Ok(())
+    }
+
+    fn write_styled(
+        &self,
+        fragment: solor::text::StyledText,
+        _: Option<usize>,
+    ) -> Result<solor::clipboard::ClipboardWrite> {
+        self.write_text(fragment.text().to_owned())?;
+        self.rich.replace(Some(fragment.encode_clipboard()?));
+        Ok(Box::pin(std::future::ready(Ok(()))))
+    }
+
+    fn read_styled(&self, limit: Option<usize>) -> Result<solor::clipboard::StyledClipboardRead> {
+        if let Some(data) = self.rich.borrow().as_ref() {
+            let fragment = solor::text::StyledText::decode_clipboard(data)?;
+            return Ok(Box::pin(std::future::ready(Ok(Some(
+                solor::clipboard::ClipboardText::Styled(fragment),
+            )))));
+        }
+        let read = self.read_text(limit)?;
+        Ok(Box::pin(async move {
+            Ok(read.await?.map(solor::clipboard::ClipboardText::Plain))
+        }))
     }
 
     fn read_text(&self, _: Option<usize>) -> Result<ClipboardRead> {
@@ -1533,5 +1558,45 @@ fn textarea_mouse_drag_and_triple_click_select_across_lines() -> Result<()> {
         view,
         PointerInput::Up(sample_with_shift(p_l3, false), Primary),
     )?;
+    Ok(())
+}
+
+#[test]
+fn rich_cut_paste_and_undo_preserve_gradient_and_rebase_trimmed_ranges() -> Result<()> {
+    use solor::{Ink, color_stop, linear_gradient};
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let clipboard = Rc::new(FakeClipboard::default());
+    ui.set_clipboard(clipboard.clone());
+    let mut source = TextInputState::new("A\r\n中文Z");
+    let gradient = linear_gradient(
+        90.,
+        [color_stop(rgb(0xff0000), 0.), color_stop(rgb(0x0000ff), 1.)],
+    )?
+    .gradient_midpoint(0, 0.25)?;
+    source.format(3..9, |s| s.foreground(Ink::from(gradient)).font_weight(700))?;
+    let original = source.styled_text(..)?;
+    let state = ui.context().signal(source);
+    let view = ui.mount(component(move |cx| {
+        let runtime = setup_runtime(cx);
+        provide_theme(runtime, TextInput::new(state).max_length(3))
+    }))?;
+    accept(&mut ui, view, 400., 120.)?;
+    ui.focus(view, find_nodes(&ui, view, Role::TextInput)?[0].0)?;
+    ui.dispatch_key(view, &shortcut('a', false))?;
+    ui.dispatch_key(view, &shortcut('x', false))?;
+    assert_eq!(clipboard.text.borrow().as_str(), original.text());
+    assert_eq!(ui.context().read(state)?.text(), "");
+    ui.dispatch_key(view, &shortcut('z', false))?;
+    assert_eq!(ui.context().read(state)?.styled_text(..)?, original);
+    ui.dispatch_key(view, &shortcut('v', false))?;
+    let inserted = ui.context().read(state)?.styled_text(..)?;
+    assert_eq!(inserted.text(), "A中文");
+    let runs = inserted.runs().unwrap();
+    assert_eq!(runs.foregrounds[0].range, 1..7);
+    assert_eq!(runs.fonts[0].range, 1..7);
+    assert_eq!(
+        runs.foregrounds[0].ink,
+        original.runs().unwrap().foregrounds[0].ink
+    );
     Ok(())
 }

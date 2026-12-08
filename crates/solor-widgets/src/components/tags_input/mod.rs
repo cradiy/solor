@@ -30,7 +30,6 @@ pub use state::{TagsInputError, TagsInputOptions, TagsInputState};
 
 use super::{
     ThemedScrollbar,
-    input::history::{EditKind, InputHistory},
     picker::{
         FilteredPicker, PickerCandidate, PickerRow, PickerRowKey, filter_and_group,
         step_picker_enabled,
@@ -1101,7 +1100,6 @@ struct KeyHandlerConfig {
     disabled_prop: Property<bool>,
     read_only_prop: Property<bool>,
     max_draft_length: Option<usize>,
-    history: Rc<RefCell<InputHistory>>,
     callbacks: TagsCallbacks,
     popup: Option<PopupController>,
 }
@@ -1177,13 +1175,11 @@ fn commit_combined_segments(
         let draft = cfg.state.draft_signal();
         if next_draft != cx.read(draft)?.text() {
             cx.update_in_place(draft, |s| {
-                cfg.history
-                    .borrow_mut()
-                    .edit(s, EditKind::Other, false, |s| {
-                        s.cancel_preedit();
-                        s.select_all();
-                        s.commit(&next_draft);
-                    })
+                s.edit_transaction(|s| {
+                    s.cancel_preedit();
+                    s.select_all();
+                    s.commit(&next_draft);
+                })
             })?;
             cfg.callbacks.emit_draft_change(&next_draft, cx)?;
         }
@@ -1209,13 +1205,18 @@ fn commit_combined_segments(
 fn apply_committed_draft_edit(
     cx: &mut Context<'_>,
     cfg: &KeyHandlerConfig,
-    kind: EditKind,
     coalesce: bool,
     edit: impl FnOnce(&mut TextInputState),
 ) -> Result<()> {
     let draft_sig = cfg.state.draft_signal();
     if cx.update_in_place(draft_sig, |s| {
-        cfg.history.borrow_mut().edit(s, kind, coalesce, edit)
+        let before = s.text_revision();
+        if coalesce {
+            edit(s)
+        } else {
+            s.edit_transaction(edit)
+        }
+        before != s.text_revision()
     })? {
         let after = cx.read(draft_sig)?.text().to_owned();
         cfg.state.cancel_selection(cx)?;
@@ -1245,7 +1246,7 @@ fn insert_draft_text(
     if bounded.is_empty() && draft.selection().range().is_empty() {
         return Ok(());
     }
-    apply_committed_draft_edit(cx, cfg, EditKind::Insert, coalesce, |s| s.commit(&bounded))
+    apply_committed_draft_edit(cx, cfg, coalesce, |s| s.commit(&bounded))
 }
 
 fn handle_paste(cx: &mut KeyDownContext<'_>, cfg: &KeyHandlerConfig) -> Result<()> {
@@ -1315,9 +1316,7 @@ fn handle_key_down(
                     let write = cx.clipboard().write_text_async(selected);
                     cx.spawn(move |_| write);
                     if ch == 'x' && !read_only {
-                        apply_committed_draft_edit(cx, cfg, EditKind::Delete, false, |s| {
-                            s.commit("")
-                        })?;
+                        apply_committed_draft_edit(cx, cfg, false, |s| s.commit(""))?;
                     }
                 }
             }
@@ -1330,23 +1329,19 @@ fn handle_key_down(
                 if normalized_key == Key::Character('z') || !mods.shift =>
             {
                 if !read_only {
-                    let current = cx.read(draft_sig)?;
-                    let restored = if mods.shift || normalized_key == Key::Character('y') {
-                        cfg.history.borrow_mut().redo(current)
-                    } else {
-                        cfg.history.borrow_mut().undo(current)
-                    };
-                    if let Some(target) = restored {
-                        let changed = target.text != current.text();
-                        cx.update_in_place(draft_sig, |s| {
-                            s.select_all();
-                            s.commit(&target.text);
-                            let _ = s.select(target.selection);
-                        })?;
-                        if changed {
-                            cfg.state.cancel_selection(cx)?;
-                            cfg.callbacks.emit_draft_change(&target.text, cx)?;
+                    let changed = cx.update_in_place(draft_sig, |s| {
+                        let revision = s.text_revision();
+                        if mods.shift || normalized_key == Key::Character('y') {
+                            s.redo();
+                        } else {
+                            s.undo();
                         }
+                        revision != s.text_revision()
+                    })?;
+                    if changed {
+                        let text = cx.read(draft_sig)?.text().to_owned();
+                        cfg.state.cancel_selection(cx)?;
+                        cfg.callbacks.emit_draft_change(&text, cx)?;
                     }
                 }
             }
@@ -1574,22 +1569,16 @@ fn handle_key_down(
                         cfg.callbacks.emit_change(&cfg.state, cx)?;
                     }
                 } else {
-                    apply_committed_draft_edit(
-                        cx,
-                        cfg,
-                        EditKind::Delete,
-                        !word_jump && !line_jump,
-                        |s| {
-                            if s.selection().range().is_empty() {
-                                if line_jump {
-                                    s.extend_selection(CaretMove::Start);
-                                } else if word_jump {
-                                    s.extend_selection(CaretMove::PreviousWord);
-                                }
+                    apply_committed_draft_edit(cx, cfg, !word_jump && !line_jump, |s| {
+                        if s.selection().range().is_empty() {
+                            if line_jump {
+                                s.extend_selection(CaretMove::Start);
+                            } else if word_jump {
+                                s.extend_selection(CaretMove::PreviousWord);
                             }
-                            s.backspace();
-                        },
-                    )?;
+                        }
+                        s.backspace();
+                    })?;
                 }
             }
         }
@@ -1602,22 +1591,16 @@ fn handle_key_down(
                         cfg.callbacks.emit_change(&cfg.state, cx)?;
                     }
                 } else {
-                    apply_committed_draft_edit(
-                        cx,
-                        cfg,
-                        EditKind::Delete,
-                        !word_jump && !line_jump,
-                        |s| {
-                            if s.selection().range().is_empty() {
-                                if line_jump {
-                                    s.extend_selection(CaretMove::End);
-                                } else if word_jump {
-                                    s.extend_selection(CaretMove::NextWord);
-                                }
+                    apply_committed_draft_edit(cx, cfg, !word_jump && !line_jump, |s| {
+                        if s.selection().range().is_empty() {
+                            if line_jump {
+                                s.extend_selection(CaretMove::End);
+                            } else if word_jump {
+                                s.extend_selection(CaretMove::NextWord);
                             }
-                            s.delete_forward();
-                        },
-                    )?;
+                        }
+                        s.delete_forward();
+                    })?;
                 }
             }
         }
@@ -2020,7 +2003,6 @@ impl Render for TagsInput {
         let focus_visible = cx.signal(false);
         let clear_hovered = cx.signal(false);
         let clear_pressed = cx.signal(false);
-        let history = Rc::new(RefCell::new(InputHistory::default()));
         let focus_handle = self.focus_handle.unwrap_or_default();
 
         let state = self.state;
@@ -2030,7 +2012,10 @@ impl Render for TagsInput {
         let error_sig = state.error_signal();
         let options_sig = state.options_signal();
 
-        let _ = cx.update_in_place(draft_sig, |s| s.set_masked(false));
+        let _ = cx.update_in_place(draft_sig, |s| {
+            s.set_history_enabled(true);
+            s.set_masked(false);
+        });
 
         let disabled_prop = self.disabled.clone();
         let disabled_sig = cx
@@ -2323,7 +2308,6 @@ impl Render for TagsInput {
             disabled_prop: disabled_prop.clone(),
             read_only_prop: read_only_prop.clone(),
             max_draft_length: self.max_draft_length,
-            history: Rc::clone(&history),
             callbacks: callbacks.clone(),
             popup: popup_ctrl.clone(),
         };
