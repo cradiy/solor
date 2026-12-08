@@ -38,7 +38,7 @@ pub struct Renderer {
     path: Option<wgpu::RenderPipeline>,
     image_path: Option<wgpu::RenderPipeline>,
     composite: [Option<wgpu::RenderPipeline>; layers::Composite::DestinationOut as usize + 1],
-    blend_snapshot: Option<layers::Layer>,
+    backdrop_snapshot: Option<layers::Layer>,
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
     underline: Option<wgpu::RenderPipeline>,
@@ -58,6 +58,7 @@ enum Material {
     Brush,
     Composite(layers::Composite),
     Pair(usize),
+    BackdropEffect(usize),
     Blur,
     Border { patterned: bool },
     Shadow,
@@ -277,7 +278,7 @@ impl Renderer {
             image_path: None,
             composite: Default::default(),
             backdrop: None,
-            blend_snapshot: None,
+            backdrop_snapshot: None,
             layers: Vec::new(),
             masks: Default::default(),
             rasterizer: Default::default(),
@@ -400,9 +401,14 @@ impl Renderer {
         let mut clips = ClipTable::default();
         for (index, cmd) in draws.iter().enumerate() {
             let clip_id = clips.index(cmd.content_clip(), scale, &mut frame.stops);
-            if matches!(cmd, Draw::LayerPair { .. }) {
-                if let Err(error) = self.record_pair(cmd, size, scale, depth, clip_id, frame) {
-                    log::warn!("GPU draw #{} (Draw::LayerPair): {error:#}", index + 1);
+            if matches!(cmd, Draw::LayerPair { .. } | Draw::BackdropEffect { .. }) {
+                if let Err(error) = self.record_composition(cmd, size, scale, depth, clip_id, frame)
+                {
+                    log::warn!(
+                        "GPU draw #{} (Draw::{}): {error:#}",
+                        index + 1,
+                        draw_name(cmd)
+                    );
                 }
                 continue;
             }
@@ -654,8 +660,9 @@ impl Renderer {
                         | solor::BlendMode::Darken
                         | solor::BlendMode::Lighten
                 ) {
-                    parent.blend_bounds = layers::paint_bounds(std::iter::once(&composite), size);
-                    if parent.blend_bounds.is_none() {
+                    parent.snapshot_bounds =
+                        layers::paint_bounds(std::iter::once(&composite), size);
+                    if parent.snapshot_bounds.is_none() {
                         continue;
                     }
                 }
@@ -1126,7 +1133,7 @@ impl Renderer {
         if frame_data
             .passes
             .iter()
-            .any(|p| p.depth == 0 && (p.blur.is_some() || p.blend_bounds.is_some()))
+            .any(|p| p.depth == 0 && (p.blur.is_some() || p.snapshot_bounds.is_some()))
         {
             for p in &mut frame_data.passes {
                 p.depth += 1;
@@ -1182,7 +1189,7 @@ impl Renderer {
             height: 0,
         };
         for pass in &mut passes {
-            if let Some(bounds) = &mut pass.blend_bounds {
+            if let Some(bounds) = &mut pass.snapshot_bounds {
                 *bounds = bounds.intersect(pass.region.unwrap_or(Clip::canvas(size)));
                 if !bounds.empty() {
                     snapshot_size.width =
@@ -1194,9 +1201,9 @@ impl Renderer {
             }
         }
         if snapshot_size.width == 0 {
-            self.blend_snapshot = None;
+            self.backdrop_snapshot = None;
         } else {
-            let previous = self.blend_snapshot.as_ref().map(|layer| layer.size);
+            let previous = self.backdrop_snapshot.as_ref().map(|layer| layer.size);
             let extent = DeviceSize {
                 width: layers::attachment_axis(
                     snapshot_size.width,
@@ -1210,7 +1217,7 @@ impl Renderer {
                 ),
             };
             if previous != Some(extent) {
-                self.blend_snapshot = Some(layers::Layer::new(
+                self.backdrop_snapshot = Some(layers::Layer::new(
                     &self.device,
                     &self.images,
                     extent,
@@ -1324,7 +1331,7 @@ impl Renderer {
                 }
                 layer.capture = capture;
             }
-            if let Some(bounds) = layer_pass.blend_bounds
+            if let Some(bounds) = layer_pass.snapshot_bounds
                 && !bounds.empty()
             {
                 let region = layer_pass.region.unwrap_or(Clip::canvas(size));
@@ -1334,7 +1341,7 @@ impl Renderer {
                 from.origin.y = (bounds.top - region.top) as u32;
                 encoder.copy_texture_to_texture(
                     from,
-                    self.blend_snapshot
+                    self.backdrop_snapshot
                         .as_ref()
                         .unwrap()
                         .texture
@@ -1386,6 +1393,17 @@ impl Renderer {
                         pass.set_pipeline(&filter.vertical);
                         pass.set_bind_group(1, filter.rows(), &[]);
                     }
+                    Material::BackdropEffect(index) => {
+                        if layer_pass.snapshot_bounds.is_some_and(|b| b.empty()) {
+                            continue;
+                        }
+                        pass.set_pipeline(&self.pairs[index].pipeline);
+                        pass.set_bind_group(
+                            1,
+                            &self.backdrop_snapshot.as_ref().unwrap().binding,
+                            &[],
+                        );
+                    }
                     Material::Pair(index) => {
                         pass.set_pipeline(&self.pairs[index].pipeline);
                         pass.set_bind_group(1, &self.layers[layer_pass.depth].binding, &[]);
@@ -1393,7 +1411,7 @@ impl Renderer {
                     }
                     Material::Composite(op) => {
                         if op.samples_backdrop()
-                            && layer_pass.blend_bounds.is_some_and(|b| b.empty())
+                            && layer_pass.snapshot_bounds.is_some_and(|b| b.empty())
                         {
                             continue;
                         }
@@ -1409,7 +1427,7 @@ impl Renderer {
                         if op.samples_backdrop() {
                             pass.set_bind_group(
                                 2,
-                                &self.blend_snapshot.as_ref().unwrap().binding,
+                                &self.backdrop_snapshot.as_ref().unwrap().binding,
                                 &[],
                             );
                         }
@@ -1566,12 +1584,14 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
     };
     for draw in draws {
         match draw {
-            Draw::LayerPair { origin, size, .. } => include(
-                origin.x.get(),
-                origin.y.get(),
-                (origin.x + size.width).get(),
-                (origin.y + size.height).get(),
-            ),
+            Draw::LayerPair { origin, size, .. } | Draw::BackdropEffect { origin, size, .. } => {
+                include(
+                    origin.x.get(),
+                    origin.y.get(),
+                    (origin.x + size.width).get(),
+                    (origin.y + size.height).get(),
+                )
+            }
             Draw::Masked { mask, content, .. } => {
                 if let (Some((m, ms)), Some((c, cs))) = (
                     logical_draw_bounds(mask, scale),
@@ -1704,6 +1724,7 @@ fn draw_name(draw: &Draw) -> &'static str {
         Draw::Border { .. } => "Border",
         Draw::Group { .. } => "Group",
         Draw::LayerPair { .. } => "LayerPair",
+        Draw::BackdropEffect { .. } => "BackdropEffect",
         Draw::Masked { .. } => "Masked",
         Draw::BackdropBlur { .. } => "BackdropBlur",
         Draw::Polygon { .. } => "Polygon",

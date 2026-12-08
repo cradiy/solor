@@ -123,7 +123,7 @@ pub(super) struct Pass {
     pub depth: usize,
     pub region: Option<Clip>,
     pub load: wgpu::LoadOp<wgpu::Color>,
-    pub blend_bounds: Option<Clip>,
+    pub snapshot_bounds: Option<Clip>,
     pub blur: Option<super::backdrop::Blur>,
     pub batches: Vec<Batch>,
 }
@@ -137,7 +137,7 @@ impl Pass {
             region: None,
             load,
             blur: None,
-            blend_bounds: None,
+            snapshot_bounds: None,
             batches: Vec::new(),
         }
     }
@@ -181,7 +181,14 @@ pub(super) fn restrict_capture(
     original: Clip,
     output: Clip,
 ) -> Clip {
-    if passes.iter().any(|p| p.depth == depth && p.blur.is_some()) {
+    if passes.iter().any(|p| {
+        p.depth == depth
+            && (p.blur.is_some()
+                || (p.snapshot_bounds.is_some()
+                    && p.batches
+                        .iter()
+                        .any(|b| matches!(b.material, super::Material::BackdropEffect(_)))))
+    }) {
         return original;
     }
     for pass in passes.iter_mut().filter(|p| p.depth == depth) {

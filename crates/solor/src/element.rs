@@ -314,6 +314,19 @@ pub enum Draw {
         /// Independent inputs in sampling order.
         inputs: [Vec<Draw>; 2],
     },
+    /// Filters previously painted pixels in the current render target.
+    BackdropEffect {
+        /// Ancestor clip applied to the output.
+        clip: Option<Arc<ContentClip>>,
+        /// Upper-left corner of the sampling domain.
+        origin: Origin,
+        /// Logical size of the sampling domain and output.
+        size: Size,
+        /// WGSL defining the filter function.
+        shader: Arc<str>,
+        /// Per-draw shader parameters.
+        params: [f32; 4],
+    },
     /// Composites content through the alpha of an independently painted mask.
     Masked {
         /// Ancestor clip applied to the result.
@@ -451,7 +464,8 @@ impl Draw {
             Self::LayerPair { clip, .. } | Self::Group { clip, .. } | Self::Masked { clip, .. } => {
                 clip.as_deref()
             }
-            Self::WavyUnderline { clip, .. }
+            Self::BackdropEffect { clip, .. }
+            | Self::WavyUnderline { clip, .. }
             | Self::BackdropBlur { clip, .. }
             | Self::Shadow { clip, .. }
             | Self::Border { clip, .. }
@@ -774,6 +788,20 @@ impl<'paint> PaintContext<'paint> {
             });
             Ok(())
         })
+    }
+
+    /// Filters the already painted background within the current content box on the GPU.
+    /// Define WGSL `fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f`.
+    /// `sample_backdrop(uv)` reads the nearest pixel of the box before this call, with
+    /// transparent black outside. Return premultiplied sRGB to replace the clipped output.
+    pub fn backdrop_effect(&mut self, shader: impl Into<Arc<str>>, params: [f32; 4]) {
+        self.commands.push(Draw::BackdropEffect {
+            clip: self.clip.clone(),
+            origin: self.origin,
+            size: self.size,
+            shader: shader.into(),
+            params,
+        });
     }
 
     /// Paints content through the alpha of a separate mask in the same local coordinates.

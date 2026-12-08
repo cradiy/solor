@@ -237,7 +237,7 @@ fn cutout(rect: Clip, scale: RasterScale) -> Draw {
 
 fn reads_backdrop(draw: &Draw) -> bool {
     match draw {
-        Draw::BackdropBlur { .. } => true,
+        Draw::BackdropBlur { .. } | Draw::BackdropEffect { .. } => true,
         Draw::Group {
             blend_mode, draws, ..
         } => *blend_mode != solor::BlendMode::Normal || draws.iter().any(reads_backdrop),

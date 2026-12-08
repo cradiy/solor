@@ -189,7 +189,7 @@ fn candidates(frame: &ViewFrame, size: Size, scale: RasterScale) -> Vec<Candidat
 
 fn reads_backdrop(draw: &Draw) -> bool {
     match draw {
-        Draw::BackdropBlur { .. } => true,
+        Draw::BackdropBlur { .. } | Draw::BackdropEffect { .. } => true,
         Draw::Group {
             blend_mode, draws, ..
         } => *blend_mode != solor::BlendMode::Normal || draws.iter().any(reads_backdrop),

@@ -42,24 +42,27 @@ fn reusable_input(draw: &Draw) -> bool {
 
 pub(super) struct Pipeline {
     source: Arc<str>,
+    backdrop: bool,
     pub pipeline: wgpu::RenderPipeline,
     pub used: bool,
 }
 
 impl Renderer {
-    fn pair_pipeline(&mut self, source: &Arc<str>) -> Result<usize> {
-        if let Some(i) = self
-            .pairs
-            .iter()
-            .position(|p| Arc::ptr_eq(&p.source, source) || p.source == *source)
-        {
+    fn composition_pipeline(&mut self, source: &Arc<str>, backdrop: bool) -> Result<usize> {
+        if let Some(i) = self.pairs.iter().position(|p| {
+            p.backdrop == backdrop && (Arc::ptr_eq(&p.source, source) || p.source == *source)
+        }) {
             self.pairs[i].used = true;
             return Ok(i);
         }
         let code = [
             include_str!("vertex.wgsl"),
             include_str!("coverage.wgsl"),
-            include_str!("pair.wgsl"),
+            if backdrop {
+                include_str!("backdrop_effect.wgsl")
+            } else {
+                include_str!("pair.wgsl")
+            },
             source,
         ]
         .join("\n");
@@ -79,17 +82,18 @@ impl Renderer {
                     .iter()
                     .filter(|(_, g)| g.binding.is_some())
                     .count()
-                    == 5,
-            "layer pair shader must use the provided texture and parameter bindings"
+                    == if backdrop { 4 } else { 5 },
+            "composition shader must use the provided texture and parameter bindings"
         );
+        let layouts = [
+            Some(&self.bindings),
+            Some(self.images.layout()),
+            Some(self.images.layout()),
+        ];
         let layout = self
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                bind_group_layouts: &[
-                    Some(&self.bindings),
-                    Some(self.images.layout()),
-                    Some(self.images.layout()),
-                ],
+                bind_group_layouts: if backdrop { &layouts[..2] } else { &layouts },
                 ..Default::default()
             });
         let pipeline = super::module_pipeline(
@@ -98,18 +102,23 @@ impl Renderer {
             self.format,
             code,
             "solor_",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            if backdrop {
+                wgpu::BlendState::REPLACE
+            } else {
+                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+            },
         );
         let i = self.pairs.len();
         self.pairs.push(Pipeline {
             source: source.clone(),
+            backdrop,
             pipeline,
             used: true,
         });
         Ok(i)
     }
 
-    pub(super) fn record_pair(
+    pub(super) fn record_composition(
         &mut self,
         draw: &Draw,
         canvas: DeviceSize,
@@ -118,24 +127,31 @@ impl Renderer {
         clip_id: u32,
         frame: &mut FrameData,
     ) -> Result<()> {
-        let Draw::LayerPair {
-            clip,
-            origin,
-            size,
-            shader,
-            params,
-            inputs,
-        } = draw
-        else {
-            unreachable!()
+        let (clip, origin, size, shader, params, inputs) = match draw {
+            Draw::LayerPair {
+                clip,
+                origin,
+                size,
+                shader,
+                params,
+                inputs,
+            } => (clip, origin, size, shader, params, Some(inputs)),
+            Draw::BackdropEffect {
+                clip,
+                origin,
+                size,
+                shader,
+                params,
+            } => (clip, origin, size, shader, params, None),
+            _ => unreachable!(),
         };
         let domain = scale.bounds(*origin, *size).intersect(Clip::canvas(canvas));
         if clipped_pixels(domain, clip.as_deref(), canvas, scale).empty() {
             return Ok(());
         }
-        let pipeline = self.pair_pipeline(shader)?;
+        let pipeline = self.composition_pipeline(shader, inputs.is_none())?;
         let mut regions = [[0.; 4]; 2];
-        for (i, input) in inputs.iter().enumerate() {
+        for (i, input) in inputs.into_iter().flatten().enumerate() {
             let target = depth + i + 1;
             let start = frame.passes.len();
             let first = frame.quads.len();
@@ -171,6 +187,9 @@ impl Renderer {
             });
             frame.passes.push(empty);
         }
+        if inputs.is_none() {
+            regions[0] = [domain.left, domain.top, domain.right, domain.bottom].map(|v| v as f32);
+        }
         let index = frame.quads.len() as u32;
         let unit = scale.0 as f32;
         frame.quads.push([
@@ -191,12 +210,13 @@ impl Renderer {
             regions[1],
         ]);
         let mut parent = layers::Pass::new(depth, wgpu::LoadOp::Load);
-        batch(
-            &mut parent.batches,
-            Material::Pair(pipeline),
-            clip_id,
-            index..index + 1,
-        );
+        let material = if inputs.is_some() {
+            Material::Pair(pipeline)
+        } else {
+            parent.snapshot_bounds = Some(domain);
+            Material::BackdropEffect(pipeline)
+        };
+        batch(&mut parent.batches, material, clip_id, index..index + 1);
         frame.passes.push(parent);
         Ok(())
     }

@@ -127,6 +127,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     draw_gpu_only_effect(&device, &queue, &mut renderer)?;
     compare_shadows(&device, &queue, &mut renderer)?;
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
+    check_backdrop_effects(&device, &queue, &mut renderer)?;
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
     compare_resizing_mask(&device, &queue, &mut renderer)?;
@@ -511,6 +512,78 @@ fn compare_resizing_mask(
                 "width {w}, scale {}",
                 scale.0
             );
+        }
+    }
+    Ok(())
+}
+
+fn check_backdrop_effects(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let at = |x, y| Origin { x: px(x), y: px(y) };
+    let rect = |w, h| Size {
+        width: px(w),
+        height: px(h),
+    };
+    let mut ui = Ui::new();
+    let canvas = rect(40., 20.);
+    let opacity = ui.context().signal(1.);
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().child(
+            div()
+                .absolute()
+                .left(px(8.))
+                .top(px(4.))
+                .w(px(24.))
+                .h(px(12.))
+                .opacity(opacity)
+                .paint(move |cx| {
+                    cx.fill(cx.size, rgb(0x0000ff));
+                    cx.fill_rect(at(0., 0.), rect(8., 12.), rgb(0xff0000))?;
+                    let shader = "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
+                        let c = sample_backdrop(uv - vec2f(p.x / size.x, 0.));
+                        return vec4f(c.brg, c.a) * p.y;
+                    }";
+                    for (x, strength) in [(8., 1.), (16., 0.5)] {
+                        cx.with_clip(at(x, 0.), rect(8., 12.), |cx| {
+                            cx.backdrop_effect(shader, [8., strength, 0., 0.]);
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                }),
+        )
+    }))?;
+    ui.layout(view, canvas)?;
+    for alpha in [1., 0.5] {
+        ui.context().set(opacity, alpha)?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        for scale in [1., 1.25, 2.].map(RasterScale) {
+            let size = scale.buffer_size(canvas)?;
+            let pixels = pixels_with_clear(
+                device,
+                queue,
+                renderer,
+                &frame,
+                size,
+                scale,
+                wgpu::Color::TRANSPARENT,
+            )?;
+            for (x, color) in [
+                (4., [0; 4]),
+                (12., [255, 0, 0, 255]),
+                (20., [0, 255, 0, 255]),
+                (28., [0, 0, 128, 128]),
+                (36., [0; 4]),
+            ] {
+                let i =
+                    (scale.edge(8.) as usize * size.width as usize + scale.edge(x) as usize) * 4;
+                let expected = color.map(|channel| (channel as f32 * alpha).round() as u8);
+                assert_eq!(&pixels[i..i + 4], &expected);
+            }
         }
     }
     Ok(())

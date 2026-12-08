@@ -277,6 +277,7 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
                 continue;
             }
             Draw::WavyUnderline { origin, .. }
+            | Draw::BackdropEffect { origin, .. }
             | Draw::BackdropBlur { origin, .. }
             | Draw::Shadow { origin, .. }
             | Draw::Border { origin, .. }
@@ -339,6 +340,7 @@ pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
                 shift_draws(draws, offset)?;
             }
             Draw::WavyUnderline { clip, origin, .. }
+            | Draw::BackdropEffect { clip, origin, .. }
             | Draw::BackdropBlur { clip, origin, .. }
             | Draw::Shadow { clip, origin, .. }
             | Draw::Border { clip, origin, .. }

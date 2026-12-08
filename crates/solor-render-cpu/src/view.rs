@@ -279,10 +279,10 @@ impl Surface {
             .map(|corners| SavedEdges::capture(self, bounds, scale, corners));
         let result = (|| -> Result<()> {
             match draw {
-                Draw::LayerPair { .. } => {
+                Draw::LayerPair { .. } | Draw::BackdropEffect { .. } => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Unsupported,
-                        "layer pair requires GPU rendering",
+                        "shader composition requires GPU rendering",
                     ));
                 }
                 Draw::Masked { mask, content, .. } => {
@@ -1012,7 +1012,9 @@ fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
 
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
-        Draw::LayerPair { origin, size, .. } => Ok(scale.bounds(*origin, *size)),
+        Draw::LayerPair { origin, size, .. } | Draw::BackdropEffect { origin, size, .. } => {
+            Ok(scale.bounds(*origin, *size))
+        }
         Draw::Masked { mask, content, .. } => {
             Ok(draw_bounds(content, scale).intersect(draw_bounds(mask, scale)))
         }
