@@ -203,10 +203,13 @@ impl PaintGroups<'_> {
                     if let Some((start, split)) = group.pair_inputs {
                         let second = draws.split_off(split.unwrap_or(draws.len()));
                         let first = draws.split_off(start);
-                        if let Some(Draw::LayerPair { inputs, .. }) =
-                            draws[group.start..].last_mut()
-                        {
-                            *inputs = [first, second];
+                        match draws[group.start..].last_mut() {
+                            Some(Draw::LayerPair { inputs, .. }) => *inputs = [first, second],
+                            Some(Draw::Masked { mask, content, .. }) => {
+                                *mask = first;
+                                *content = second;
+                            }
+                            _ => {}
                         }
                     }
                     let node = &instance.bodies[&group.owner];

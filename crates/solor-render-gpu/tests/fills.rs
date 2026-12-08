@@ -177,6 +177,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_resizing_mask(&device, &queue, &mut renderer)?;
     check_pixelated_pair(&device, &queue, &mut renderer)?;
     compare_alpha_masks(&device, &queue, &mut renderer)?;
+    compare_mounted_path_mask(&device, &queue, &mut renderer)?;
     compare_transparent_blending(&device, &queue, &mut renderer)?;
     compare_paths(&device, &queue, &mut renderer)?;
     compare_borders(&device, &queue, &mut renderer)?;
@@ -750,6 +751,67 @@ fn compare_alpha_masks(
                     }
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+fn compare_mounted_path_mask(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    let mut cpu_renderer = solor_render_cpu::CpuRenderer::from(WindowBackground::Transparent);
+    let mut ui = Ui::new();
+    let hole = ui.context().signal(false);
+    let view = ui.mount(component(move |_| {
+        let mask = div().w_full().h_full().paint(move |cx| {
+            let square = |lo, hi| {
+                [(lo, lo), (hi, lo), (hi, hi), (lo, hi)].map(|(x, y)| Origin { x: px(x), y: px(y) })
+            };
+            let rings =
+                std::iter::once(square(2., 14.)).chain(cx.read(hole)?.then(|| square(6., 10.)));
+            cx.fill_contours(rings, rgb(0xffffff), solor::FillRule::EvenOdd)
+        });
+        solor::alpha_mask(
+            mask,
+            div()
+                .w_full()
+                .h_full()
+                .child(div().w_full().h_full().bg(rgb(0xff0000))),
+        )
+    }))?;
+    let size = Size {
+        width: px(16.),
+        height: px(16.),
+    };
+    ui.layout(view, size)?;
+    for cut in [false, true, false] {
+        ui.context().set(hole, cut)?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let scale = RasterScale(1.);
+        let physical = scale.buffer_size(size)?;
+        let gpu = pixels_with_clear(
+            device,
+            queue,
+            renderer,
+            &frame,
+            physical,
+            scale,
+            wgpu::Color::TRANSPARENT,
+        )?;
+        let cpu = cpu_renderer.render(frame, size, scale, false)?;
+        for x in [0, 4, 8] {
+            let i = (8 * 16 + x) * 4;
+            let expected = if x == 0 || (x == 8 && cut) {
+                [0; 4]
+            } else {
+                [255, 0, 0, 255]
+            };
+            assert_eq!(&gpu[i..i + 4], &expected);
+            assert_eq!(&cpu.rgba[i..i + 4], &expected);
         }
     }
     Ok(())

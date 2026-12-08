@@ -2829,6 +2829,40 @@ pub fn layer_pair(
 ) -> impl IntoElement {
     let shader = shader.into();
     let params = params.into();
+    paired_subtrees(first, second, false, move |cx| {
+        let params = cx.read_property(&params)?;
+        cx.commands.push(Draw::LayerPair {
+            clip: cx.clip.clone(),
+            origin: cx.origin,
+            size: cx.size,
+            shader: shader.clone(),
+            params,
+            inputs: Default::default(),
+        });
+        Ok(())
+    })
+}
+
+/// Displays the content subtree through the alpha of the mask subtree.
+/// Both inputs fill the same bounds. The mask is inert, and its pixels only
+/// affect painting. Content retains its usual pointer hit geometry.
+pub fn alpha_mask(mask: impl IntoElement, content: impl IntoElement) -> impl IntoElement {
+    paired_subtrees(mask, content, true, |cx| {
+        cx.commands.push(Draw::Masked {
+            clip: cx.clip.clone(),
+            mask: Vec::new(),
+            content: Vec::new(),
+        });
+        Ok(())
+    })
+}
+
+fn paired_subtrees(
+    first: impl IntoElement,
+    second: impl IntoElement,
+    inert_first: bool,
+    paint: impl Fn(&mut PaintContext<'_>) -> Result<()> + 'static,
+) -> impl IntoElement {
     let input = || div().absolute().inset(px(0.)).items_stretch();
     let mut second = input().child(second);
     second.layer_pair_role = LayerPairRole::SecondInput;
@@ -2837,19 +2871,8 @@ pub fn layer_pair(
         .w_full()
         .h_full()
         .overflow_hidden()
-        .paint(move |cx| {
-            let params = cx.read_property(&params)?;
-            cx.commands.push(Draw::LayerPair {
-                clip: cx.clip.clone(),
-                origin: cx.origin,
-                size: cx.size,
-                shader: shader.clone(),
-                params,
-                inputs: Default::default(),
-            });
-            Ok(())
-        })
-        .child(input().child(first))
+        .paint(paint)
+        .child(input().inert(inert_first).child(first))
         .child(second);
     owner.layer_pair_role = LayerPairRole::Owner;
     owner
