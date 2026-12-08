@@ -1167,13 +1167,23 @@ fn blend_layer(dst: &mut [u8; 4], src: [u8; 4], mode: solor::BlendMode) {
                 *channel = ((u16::from(*channel) * remaining + 127) / 255) as u8;
             }
         }
-        solor::BlendMode::Multiply => {
-            let uncovered_dst = u32::from(255 - dst[3]);
-            let uncovered_src = u32::from(255 - src[3]);
+        solor::BlendMode::Multiply
+        | solor::BlendMode::Darken
+        | solor::BlendMode::Lighten
+        | solor::BlendMode::Overlay => {
+            let sa = u32::from(src[3]);
+            let da = u32::from(dst[3]);
             for (dst, src) in dst.iter_mut().zip(src) {
                 let d = u32::from(*dst);
                 let s = u32::from(src);
-                *dst = ((s * d + s * uncovered_dst + d * uncovered_src + 127) / 255) as u8;
+                let overlap = match mode {
+                    solor::BlendMode::Darken => (s * da).min(d * sa),
+                    solor::BlendMode::Lighten => (s * da).max(d * sa),
+                    solor::BlendMode::Overlay if 2 * d <= da => 2 * d * s,
+                    solor::BlendMode::Overlay => da * sa - 2 * (da - d) * (sa - s),
+                    _ => s * d,
+                };
+                *dst = ((overlap + s * (255 - da) + d * (255 - sa) + 127) / 255) as u8;
             }
         }
     }

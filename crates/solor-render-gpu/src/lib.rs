@@ -37,6 +37,7 @@ pub struct Renderer {
     path: Option<wgpu::RenderPipeline>,
     image_path: Option<wgpu::RenderPipeline>,
     composite: [Option<wgpu::RenderPipeline>; layers::Composite::DestinationOut as usize + 1],
+    blend_snapshot: Option<layers::Layer>,
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
     underline: Option<wgpu::RenderPipeline>,
@@ -275,6 +276,7 @@ impl Renderer {
             image_path: None,
             composite: Default::default(),
             backdrop: None,
+            blend_snapshot: None,
             layers: Vec::new(),
             masks: Default::default(),
             rasterizer: Default::default(),
@@ -645,6 +647,17 @@ impl Renderer {
                 composite[1][2..].copy_from_slice(&source_origin);
                 frame.quads.push(composite);
                 let mut parent = layers::Pass::new(depth, wgpu::LoadOp::Load);
+                if matches!(
+                    blend_mode,
+                    solor::BlendMode::Overlay
+                        | solor::BlendMode::Darken
+                        | solor::BlendMode::Lighten
+                ) {
+                    parent.blend_bounds = layers::paint_bounds(std::iter::once(&composite), size);
+                    if parent.blend_bounds.is_none() {
+                        continue;
+                    }
+                }
                 for &op in layers::Composite::operations(*blend_mode) {
                     batch(
                         &mut parent.batches,
@@ -1108,11 +1121,11 @@ impl Renderer {
             passes: vec![layers::Pass::new(0, wgpu::LoadOp::Clear(clear))],
         };
         self.record_draws(frame.draws(), size, scale, 0, &mut frame_data);
-        // A presentation view may be render-only. A root blur needs a sampleable backdrop.
+        // Presentation views may be render-only. Backdrop reads need an intermediate target.
         if frame_data
             .passes
             .iter()
-            .any(|p| p.depth == 0 && p.blur.is_some())
+            .any(|p| p.depth == 0 && (p.blur.is_some() || p.blend_bounds.is_some()))
         {
             for p in &mut frame_data.passes {
                 p.depth += 1;
@@ -1162,6 +1175,47 @@ impl Renderer {
             let slot = &mut sizes[pass.depth - 1];
             slot.width = slot.width.max(extent.width);
             slot.height = slot.height.max(extent.height);
+        }
+        let mut snapshot_size = DeviceSize {
+            width: 0,
+            height: 0,
+        };
+        for pass in &mut passes {
+            if let Some(bounds) = &mut pass.blend_bounds {
+                *bounds = bounds.intersect(pass.region.unwrap_or(Clip::canvas(size)));
+                if !bounds.empty() {
+                    snapshot_size.width =
+                        snapshot_size.width.max((bounds.right - bounds.left) as u32);
+                    snapshot_size.height = snapshot_size
+                        .height
+                        .max((bounds.bottom - bounds.top) as u32);
+                }
+            }
+        }
+        if snapshot_size.width == 0 {
+            self.blend_snapshot = None;
+        } else {
+            let previous = self.blend_snapshot.as_ref().map(|layer| layer.size);
+            let extent = DeviceSize {
+                width: layers::attachment_axis(
+                    snapshot_size.width,
+                    size.width,
+                    previous.map(|s| s.width),
+                ),
+                height: layers::attachment_axis(
+                    snapshot_size.height,
+                    size.height,
+                    previous.map(|s| s.height),
+                ),
+            };
+            if previous != Some(extent) {
+                self.blend_snapshot = Some(layers::Layer::new(
+                    &self.device,
+                    &self.images,
+                    extent,
+                    self.format,
+                ));
+            }
         }
         self.layers.truncate(sizes.len());
         for (index, extent) in sizes.into_iter().enumerate() {
@@ -1269,6 +1323,28 @@ impl Renderer {
                 }
                 layer.capture = capture;
             }
+            if let Some(bounds) = layer_pass.blend_bounds
+                && !bounds.empty()
+            {
+                let region = layer_pass.region.unwrap_or(Clip::canvas(size));
+                let source = &self.layers[layer_pass.depth - 1].texture;
+                let mut from = source.as_image_copy();
+                from.origin.x = (bounds.left - region.left) as u32;
+                from.origin.y = (bounds.top - region.top) as u32;
+                encoder.copy_texture_to_texture(
+                    from,
+                    self.blend_snapshot
+                        .as_ref()
+                        .unwrap()
+                        .texture
+                        .as_image_copy(),
+                    wgpu::Extent3d {
+                        width: (bounds.right - bounds.left) as u32,
+                        height: (bounds.bottom - bounds.top) as u32,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
             if let Some(blur) = &layer_pass.blur {
                 self.backdrop
                     .as_ref()
@@ -1315,24 +1391,27 @@ impl Renderer {
                         pass.set_bind_group(2, &self.layers[layer_pass.depth + 1].binding, &[]);
                     }
                     Material::Composite(op) => {
+                        if op.samples_backdrop()
+                            && layer_pass.blend_bounds.is_some_and(|b| b.empty())
+                        {
+                            continue;
+                        }
                         pass.set_pipeline(self.composite[op as usize].get_or_insert_with(|| {
-                            module_pipeline(
+                            op.pipeline(
                                 &self.device,
+                                &self.bindings,
                                 &self.texture_layout,
+                                self.images.layout(),
                                 self.format,
-                                concat!(
-                                    include_str!("vertex.wgsl"),
-                                    include_str!("coverage.wgsl"),
-                                    "\n",
-                                    include_str!("gradient.wgsl"),
-                                    "\n",
-                                    include_str!("layer.wgsl")
-                                )
-                                .to_owned(),
-                                "solor_",
-                                op.blend(),
                             )
                         }));
+                        if op.samples_backdrop() {
+                            pass.set_bind_group(
+                                2,
+                                &self.blend_snapshot.as_ref().unwrap().binding,
+                                &[],
+                            );
+                        }
                         pass.set_bind_group(1, &self.layers[layer_pass.depth].binding, &[]);
                     }
                     Material::Path => {

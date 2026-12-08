@@ -269,6 +269,12 @@ pub enum BlendMode {
     Screen,
     /// Multiply overlapping colors, preserving the contributions from uncovered areas.
     Multiply,
+    /// Multiply dark backdrop channels and screen light backdrop channels.
+    Overlay,
+    /// Keep the darker color in each overlapping channel.
+    Darken,
+    /// Keep the lighter color in each overlapping channel.
+    Lighten,
     /// Erase the backdrop in proportion to the composited layer's alpha.
     DestinationOut,
     /// Paint over the backdrop in proportion to its alpha, preserving that alpha.

@@ -13,6 +13,9 @@ pub(super) enum Composite {
     MultiplyUncovered,
     Mask,
     SourceAtop,
+    Overlay,
+    Darken,
+    Lighten,
     DestinationOut,
 }
 
@@ -20,6 +23,9 @@ impl Composite {
     pub fn operations(mode: solor::BlendMode) -> &'static [Self] {
         match mode {
             solor::BlendMode::SourceAtop => &[Self::SourceAtop],
+            solor::BlendMode::Overlay => &[Self::Overlay],
+            solor::BlendMode::Darken => &[Self::Darken],
+            solor::BlendMode::Lighten => &[Self::Lighten],
             solor::BlendMode::Normal => &[Self::Normal],
             solor::BlendMode::DestinationOut => &[Self::DestinationOut],
             solor::BlendMode::Screen => &[Self::Screen],
@@ -27,10 +33,58 @@ impl Composite {
         }
     }
 
+    pub fn samples_backdrop(self) -> bool {
+        matches!(self, Self::Overlay | Self::Darken | Self::Lighten)
+    }
+
+    pub fn pipeline(
+        self,
+        device: &wgpu::Device,
+        bindings: &wgpu::BindGroupLayout,
+        texture_layout: &wgpu::PipelineLayout,
+        image_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let mut source = concat!(
+            include_str!("vertex.wgsl"),
+            include_str!("coverage.wgsl"),
+            "\n",
+            include_str!("gradient.wgsl"),
+            "\n",
+            include_str!("layer.wgsl")
+        )
+        .to_owned();
+        let blend_layout = self.samples_backdrop().then(|| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                bind_group_layouts: &[Some(bindings), Some(image_layout), Some(image_layout)],
+                ..Default::default()
+            })
+        });
+        if blend_layout.is_some() {
+            source.push_str(match self {
+                Self::Darken => "const mode = darken;",
+                Self::Lighten => "const mode = lighten;",
+                _ => "const mode = overlay;",
+            });
+            source.push_str(include_str!("blend_layer.wgsl"));
+        } else {
+            source.push_str("@fragment fn solor_fragment(v: solor_Vertex) -> @location(0) vec4f { return layer_pixel(v); }");
+        }
+        super::module_pipeline(
+            device,
+            blend_layout.as_ref().unwrap_or(texture_layout),
+            format,
+            source,
+            "solor_",
+            self.blend(),
+        )
+    }
+
     pub fn blend(self) -> wgpu::BlendState {
         use wgpu::BlendFactor::{Dst, DstAlpha, One, OneMinusDstAlpha, OneMinusSrc, Zero};
         let mut state = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
         match self {
+            Self::Overlay | Self::Darken | Self::Lighten => return wgpu::BlendState::REPLACE,
             Self::Normal => {}
             Self::Mask => {
                 state.color.src_factor = Zero;
@@ -69,6 +123,7 @@ pub(super) struct Pass {
     pub depth: usize,
     pub region: Option<Clip>,
     pub load: wgpu::LoadOp<wgpu::Color>,
+    pub blend_bounds: Option<Clip>,
     pub blur: Option<super::backdrop::Blur>,
     pub batches: Vec<Batch>,
 }
@@ -82,6 +137,7 @@ impl Pass {
             region: None,
             load,
             blur: None,
+            blend_bounds: None,
             batches: Vec::new(),
         }
     }
@@ -175,6 +231,7 @@ pub(super) fn attachment_axis(required: u32, canvas: u32, previous: Option<u32>)
 pub(super) struct Layer {
     pub capture: Option<super::pair::Capture>,
     pub size: DeviceSize,
+    pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub binding: wgpu::BindGroup,
 }
@@ -197,7 +254,10 @@ impl Layer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         Self {
@@ -205,6 +265,7 @@ impl Layer {
             capture: None,
             view: texture.create_view(&Default::default()),
             binding: images.bind(device, &texture),
+            texture,
         }
     }
 }

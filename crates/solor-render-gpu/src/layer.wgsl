@@ -1,4 +1,4 @@
-@fragment fn solor_fragment(v: solor_Vertex) -> @location(0) vec4f {
+fn layer_pixel(v: solor_Vertex) -> vec4f {
     let frame_point = v.pos.xy + v.origin;
     let q = solor_quads[v.index];
     if solor_outside_clip(frame_point, q) {
