@@ -4,32 +4,13 @@ use solor::{
     Transition, TransitionProperty,
     clipboard::Clipboard,
     component, div,
-    keyboard::{Key, KeyDownContext},
+    keyboard::Key,
     layout::Origin,
     px, rgb, rgba,
     style::{Distribution, FontFeature},
     text,
     text::{CaretMove, TextInputState},
 };
-
-fn paste(clipboard: &Clipboard, input: Signal<TextInputState>, cx: &mut KeyDownContext<'_>) {
-    let read = clipboard.read_text();
-    let focus = cx.focus_session();
-    cx.spawn(move |cx| async move {
-        match read.await {
-            Ok(Some(text))
-                if focus.is_current()
-                    && !text.is_empty()
-                    && cx.read(input, |s| s.preedit().is_none())? =>
-            {
-                cx.update_in_place(input, |s| s.commit(&text))?;
-            }
-            Err(e) => log::warn!("Could not paste text: {e}"),
-            _ => {}
-        }
-        Ok(())
-    });
-}
 
 pub(super) fn typography(
     spacing: Selection<3>,
@@ -59,11 +40,9 @@ pub(super) fn typography(
                     if cx.read(input)?.preedit().is_some() {
                         return Ok(());
                     }
-                    let primary_shortcut = (mods.control && !mods.meta && !mods.alt)
-                        || (cfg!(target_os = "macos") && mods.meta && !mods.control && !mods.alt);
-                    let word_jump = mods.control || (cfg!(target_os = "macos") && mods.alt);
-                    let line_jump =
-                        cfg!(target_os = "macos") && mods.meta && !mods.control && !mods.alt;
+                    let primary_shortcut = mods.is_secondary_shortcut();
+                    let word_jump = mods.is_word_modifier();
+                    let line_jump = mods.is_line_modifier();
 
                     if primary_shortcut && !matches!(key.key, Key::ArrowLeft | Key::ArrowRight) {
                         if mods.shift {
@@ -85,7 +64,12 @@ pub(super) fn typography(
                                     }
                                 }
                             }
-                            Key::Character('v') => paste(&clipboard, input, cx),
+                            Key::Character('v') => cx.paste_text(move |text, cx| {
+                                if cx.read(input)?.preedit().is_none() {
+                                    cx.update_in_place(input, |s| s.commit(&text))?;
+                                }
+                                Ok(())
+                            })?,
                             _ => return Ok(()),
                         }
                         cx.prevent_default();

@@ -21,17 +21,28 @@ use solor_widgets::{
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
 
 #[derive(Default)]
-struct FakeClipboard(RefCell<String>);
+struct FakeClipboard {
+    text: RefCell<String>,
+    delayed: bool,
+}
 
 impl PlatformClipboard for FakeClipboard {
     fn write_text(&self, text: String) -> Result<()> {
-        *self.0.borrow_mut() = text;
+        *self.text.borrow_mut() = text;
         Ok(())
     }
 
     fn read_text(&self, _: Option<usize>) -> Result<ClipboardRead> {
-        let value = self.0.borrow().clone();
-        Ok(Box::pin(std::future::ready(Ok(Some(value)))))
+        let value = self.text.borrow().clone();
+        let mut delayed = self.delayed;
+        Ok(Box::pin(std::future::poll_fn(move |cx| {
+            if std::mem::take(&mut delayed) {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(Ok(Some(value.clone())))
+            }
+        })))
     }
 }
 
@@ -161,18 +172,33 @@ fn text_input_typing_max_length_submit_and_clear_button() -> Result<()> {
 
 #[test]
 fn text_input_undo_redo_and_clipboard_strip_newlines_on_paste() -> Result<()> {
+    for delayed in [false, true] {
+        check_editing_and_paste(delayed)?;
+    }
+    Ok(())
+}
+
+fn check_editing_and_paste(delayed: bool) -> Result<()> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
-    let clipboard = Rc::new(FakeClipboard(RefCell::new(" pasted\nline ".into())));
+    let clipboard = Rc::new(FakeClipboard {
+        delayed,
+        ..Default::default()
+    });
     ui.set_clipboard(clipboard.clone());
     let state = ui.context().signal(TextInputState::new(""));
 
+    let changes = ui.context().signal(Vec::<String>::new());
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
         provide_theme(
             runtime,
-            div()
-                .p(px(16.0))
-                .child(TextInput::new(state).transition_duration(Duration::ZERO)),
+            div().p(px(16.0)).child(
+                TextInput::new(state)
+                    .transition_duration(Duration::ZERO)
+                    .on_change(move |text, cx| {
+                        cx.update_in_place(changes, |changes| changes.push(text.to_owned()))
+                    }),
+            ),
         )
     }))?;
     accept(&mut ui, view, 400.0, 120.0)?;
@@ -209,19 +235,25 @@ fn text_input_undo_redo_and_clipboard_strip_newlines_on_paste() -> Result<()> {
     // Select all and copy.
     ui.dispatch_key(view, &shortcut('a', false))?;
     ui.dispatch_key(view, &shortcut('c', false))?;
-    assert_eq!(clipboard.0.borrow().as_str(), "abc");
+    assert_eq!(clipboard.text.borrow().as_str(), "abc");
 
     // Cut moves selection to clipboard and empties input; undo restores it.
     ui.dispatch_key(view, &shortcut('x', false))?;
     assert_eq!(ui.context().read(state)?.text(), "");
-    assert_eq!(clipboard.0.borrow().as_str(), "abc");
+    assert_eq!(clipboard.text.borrow().as_str(), "abc");
     ui.dispatch_key(view, &shortcut('z', false))?;
     assert_eq!(ui.context().read(state)?.text(), "abc");
 
     // Paste multiline clipboard content strips '\n'/'\r' in single-line TextInput.
-    *clipboard.0.borrow_mut() = "line1\r\nline2".into();
+    *clipboard.text.borrow_mut() = "line1\r\nline2".into();
     ui.dispatch_key(view, &shortcut('a', false))?;
+    let before = ui.context().read(changes)?.len();
     ui.dispatch_key(view, &shortcut('v', false))?;
+    if delayed {
+        assert_eq!(ui.context().read(state)?.text(), "abc");
+        ui.poll_tasks(std::task::Waker::noop())?;
+    }
+    assert_eq!(&ui.context().read(changes)?[before..], ["line1line2"]);
     assert_eq!(ui.context().read(state)?.text(), "line1line2");
     Ok(())
 }
@@ -229,7 +261,10 @@ fn text_input_undo_redo_and_clipboard_strip_newlines_on_paste() -> Result<()> {
 #[test]
 fn password_input_masks_text_blocks_copy_while_masked_and_keeps_toggle_accessible() -> Result<()> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
-    let clipboard = Rc::new(FakeClipboard(RefCell::new("initial".into())));
+    let clipboard = Rc::new(FakeClipboard {
+        text: RefCell::new("initial".into()),
+        ..Default::default()
+    });
     ui.set_clipboard(clipboard.clone());
     let state = ui.context().signal(TextInputState::new("secret"));
 
@@ -261,7 +296,7 @@ fn password_input_masks_text_blocks_copy_while_masked_and_keeps_toggle_accessibl
     ui.dispatch_key(view, &shortcut('a', false))?;
     ui.dispatch_key(view, &shortcut('c', false))?;
     ui.dispatch_key(view, &shortcut('x', false))?;
-    assert_eq!(clipboard.0.borrow().as_str(), "initial");
+    assert_eq!(clipboard.text.borrow().as_str(), "initial");
     assert_eq!(ui.context().read(state)?.text(), "secret");
 
     // Toggle button must be a sibling of PasswordInput with an unredacted semantic label.
@@ -289,14 +324,17 @@ fn password_input_masks_text_blocks_copy_while_masked_and_keeps_toggle_accessibl
     // Once unmasked, copy works cleanly.
     ui.dispatch_key(view, &shortcut('a', false))?;
     ui.dispatch_key(view, &shortcut('c', false))?;
-    assert_eq!(clipboard.0.borrow().as_str(), "secret");
+    assert_eq!(clipboard.text.borrow().as_str(), "secret");
     Ok(())
 }
 
 #[test]
 fn disabled_and_read_only_block_edits_while_read_only_allows_copy() -> Result<()> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
-    let clipboard = Rc::new(FakeClipboard(RefCell::new("clip".into())));
+    let clipboard = Rc::new(FakeClipboard {
+        text: RefCell::new("clip".into()),
+        ..Default::default()
+    });
     ui.set_clipboard(clipboard.clone());
     let ro_state = ui.context().signal(TextInputState::new("fixed"));
     let dis_state = ui.context().signal(TextInputState::new("locked"));
@@ -342,7 +380,7 @@ fn disabled_and_read_only_block_edits_while_read_only_allows_copy() -> Result<()
 
     ui.dispatch_key(view, &shortcut('a', false))?;
     ui.dispatch_key(view, &shortcut('c', false))?;
-    assert_eq!(clipboard.0.borrow().as_str(), "fixed");
+    assert_eq!(clipboard.text.borrow().as_str(), "fixed");
     ui.dispatch_key(view, &shortcut('x', false))?;
     assert_eq!(ui.context().read(ro_state)?.text(), "fixed");
 

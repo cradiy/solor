@@ -201,7 +201,15 @@ impl PlatformClipboard for TextClipboard {
     }
     fn read_text(&self, _: Option<usize>) -> Result<ClipboardRead> {
         let text = self.0.borrow().clone();
-        Ok(Box::pin(async move { Ok(Some(text)) }))
+        let mut pending = true;
+        Ok(Box::pin(std::future::poll_fn(move |cx| {
+            if std::mem::take(&mut pending) {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(Ok(Some(text.clone())))
+            }
+        })))
     }
 }
 
@@ -225,26 +233,23 @@ fn cut_keeps_the_selection_until_the_clipboard_accepts_it() -> Result<()> {
     window.event(WindowEvent::TextInput(solor::text::TextInputEvent::Commit(
         "中".into(),
     )))?;
-    let ctrl = |ch| {
+    let shortcut = |ch| {
         WindowEvent::Key(KeyEvent {
             key: Key::Character(ch),
             state: KeyState::Down,
             repeat: false,
-            modifiers: solor::keyboard::Modifiers {
-                control: true,
-                ..Default::default()
-            },
+            modifiers: solor::keyboard::Modifiers::secondary_key(),
         })
     };
-    window.event(ctrl('a'))?;
+    window.event(shortcut('a'))?;
     clipboard.set_text_limit(Some(4));
-    window.event(ctrl('x'))?;
+    window.event(shortcut('x'))?;
     let selected = window.surrounding_text(32).unwrap();
     assert_eq!(selected.text(), "Aa中");
     assert_eq!(selected.selection().range(), 0.."Aa中".len());
 
     clipboard.set_text_limit(Some(5));
-    window.event(ctrl('x'))?;
+    window.event(shortcut('x'))?;
     assert_eq!(window.surrounding_text(32).unwrap().text(), "");
     assert_eq!(*contents.0.borrow(), "Aa中");
     Ok(())
@@ -269,10 +274,7 @@ fn paste_requires_the_original_text_focus_even_after_returning_to_the_field() ->
             key: Key::Character('v'),
             state: KeyState::Down,
             repeat: false,
-            modifiers: solor::keyboard::Modifiers {
-                control: true,
-                ..Default::default()
-            },
+            modifiers: solor::keyboard::Modifiers::secondary_key(),
         })
     };
     window.event(paste())?;
@@ -285,6 +287,12 @@ fn paste_requires_the_original_text_focus_even_after_returning_to_the_field() ->
     click(&mut window, 120., 275.)?;
     window.poll_tasks(Waker::noop())?;
     assert_eq!(window.surrounding_text(32).unwrap().text(), "Aa");
+    window.event(WindowEvent::Key(KeyEvent {
+        key: Key::End,
+        state: KeyState::Down,
+        repeat: false,
+        modifiers: Default::default(),
+    }))?;
     window.event(paste())?;
     window.poll_tasks(Waker::noop())?;
     assert_eq!(window.surrounding_text(32).unwrap().text(), "Aa中");

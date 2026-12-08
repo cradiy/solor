@@ -3,7 +3,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
     rc::Rc,
-    task::{Context as TaskContext, Poll, Waker},
     time::Duration,
 };
 
@@ -598,60 +597,14 @@ fn insert_text(
 }
 
 fn handle_paste(cx: &mut KeyDownContext<'_>, cfg: &KeyHandlerConfig) -> Result<()> {
-    let read = cx.clipboard().read_text();
-    let mut pinned = Box::pin(read);
-    let waker = Waker::noop();
-    let mut task_cx = TaskContext::from_waker(waker);
-    match pinned.as_mut().poll(&mut task_cx) {
-        Poll::Ready(Ok(Some(text))) => {
-            if !text.is_empty() && cx.read(cfg.state)?.preedit().is_none() {
-                insert_text(cx, cfg, &text, false)?;
-            }
+    let cfg = cfg.clone();
+    cx.paste_text(move |text, cx| {
+        if *cx.read(cfg.edit_blocked)? || cx.read(cfg.state)?.preedit().is_some() {
             return Ok(());
         }
-        Poll::Ready(Ok(None)) => return Ok(()),
-        Poll::Ready(Err(err)) => {
-            log::warn!("Clipboard paste failed: {err}");
-            return Ok(());
-        }
-        Poll::Pending => {}
-    }
-
-    let focus = cx.focus_session();
-    let state = cfg.state;
-    let multiline = cfg.multiline;
-    let max_length = cfg.max_length;
-    let history = Rc::clone(&cfg.history);
-    let preferred_x = Rc::clone(&cfg.preferred_x);
-    let edit_blocked = cfg.edit_blocked;
-    cx.spawn(move |async_cx| async move {
-        match pinned.await {
-            Ok(Some(text)) if focus.is_current() && !text.is_empty() => {
-                let editable = async_cx.read(state, |s| s.preedit().is_none())?;
-                let is_blocked = async_cx.read(edit_blocked, |b| *b)?;
-                if editable && !is_blocked {
-                    let sanitized = sanitize_for_mode(&text, multiline);
-                    let changed = async_cx.update_in_place(state, |s| {
-                        let bounded =
-                            clamp_insertion(s.text(), s.selection(), &sanitized, max_length);
-                        if bounded.is_empty() && s.selection().range().is_empty() {
-                            return false;
-                        }
-                        history
-                            .borrow_mut()
-                            .edit(s, EditKind::Insert, false, |s| s.commit(&bounded))
-                    })?;
-                    if changed {
-                        preferred_x.set(None);
-                    }
-                }
-            }
-            Err(err) => log::warn!("Async clipboard paste failed: {err}"),
-            _ => {}
-        }
-        Ok(())
-    });
-    Ok(())
+        cfg.preferred_x.set(None);
+        insert_text(cx, &cfg, &text, false)
+    })
 }
 
 fn handle_key_down(
