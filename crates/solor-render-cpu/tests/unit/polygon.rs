@@ -11,7 +11,7 @@ const SIZE: DeviceSize = DeviceSize {
 };
 
 fn render(points: &[Origin], fill: Fill, scale: RasterScale, clip: Clip) -> Result<Surface> {
-    let mut image = Surface::cleared(SIZE, scale, 255)?;
+    let mut image = Surface::cleared(SIZE, scale, 255, None)?;
     image.fill_polygon(
         point(0.5, 1.0),
         &[Rc::from(points)],
@@ -123,7 +123,7 @@ fn winding_rule_selects_the_star_center_during_full_and_clipped_replay() -> anyh
                 [255; 4]
             }
         );
-        let mut part = Surface::cleared(SIZE, scale, 255)?;
+        let mut part = Surface::cleared(SIZE, scale, 255, None)?;
         part.replay(frame.draws(), scale, crop, &mut Default::default());
         for y in crop.top..crop.bottom {
             for x in crop.left..crop.right {

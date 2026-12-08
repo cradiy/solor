@@ -18,6 +18,36 @@ fn pixel(surface: &Surface, x: usize, y: usize) -> &[u8] {
 }
 
 #[test]
+fn configured_cpu_window_renders_a_six_k_target_after_resize() -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    use solor_render_cpu::CpuRenderer;
+
+    let mut ui = Ui::new();
+    let view = ui.mount(component(|_| div()))?;
+    ui.flush()?;
+    let six_k = DeviceSize {
+        width: 6016,
+        height: 3384,
+    };
+    let pixels = u64::from(six_k.width) * u64::from(six_k.height);
+    let mut renderer = CpuRenderer::new(WindowBackground::Opaque, Some(pixels));
+    for size in [
+        DeviceSize {
+            width: 48,
+            height: 32,
+        },
+        six_k,
+    ] {
+        let logical = size.at_unit_scale();
+        ui.layout(view, logical)?;
+        let frame = renderer.render(ui.record_frame(view)?, logical, RasterScale::ONE, false)?;
+        frame.validate(size)?;
+        assert_eq!(frame.rgba.last(), Some(&255));
+    }
+    Ok(())
+}
+
+#[test]
 fn large_heading_uses_inherited_line_spacing_in_layout_and_paint() -> Result<()> {
     let font = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
     let mut ui = Ui::with_font(font.to_vec())?;

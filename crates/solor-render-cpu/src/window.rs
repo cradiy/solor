@@ -29,6 +29,13 @@ struct RetainedView {
 
 impl From<WindowBackground> for CpuRenderer {
     fn from(background: WindowBackground) -> Self {
+        Self::new(background, Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET))
+    }
+}
+
+impl CpuRenderer {
+    /// Creates a window renderer with a device-pixel budget per raster surface.
+    pub fn new(background: WindowBackground, pixel_budget: Option<u64>) -> Self {
         Self {
             clear_byte: if background == WindowBackground::Opaque {
                 255
@@ -36,7 +43,7 @@ impl From<WindowBackground> for CpuRenderer {
                 0
             },
             retained: None,
-            caches: Default::default(),
+            caches: ViewCaches::new(pixel_budget),
         }
     }
 }
@@ -75,7 +82,12 @@ impl ViewRenderer for CpuRenderer {
                     Ok(damage) => (old.surface, damage, old.index),
                     Err(error) => {
                         log::warn!("repairing CPU frame: {error}");
-                        old.surface.reset(physical, scale, self.clear_byte)?;
+                        old.surface.reset(
+                            physical,
+                            scale,
+                            self.clear_byte,
+                            self.caches.pixel_budget,
+                        )?;
                         old.surface
                             .replay(frame.draws(), scale, canvas, &mut self.caches);
                         (
@@ -87,7 +99,8 @@ impl ViewRenderer for CpuRenderer {
                 }
             }
             Some(mut old) => {
-                old.surface.reset(physical, scale, self.clear_byte)?;
+                old.surface
+                    .reset(physical, scale, self.clear_byte, self.caches.pixel_budget)?;
                 old.surface
                     .replay(frame.draws(), scale, canvas, &mut self.caches);
                 (

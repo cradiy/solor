@@ -8,7 +8,7 @@ use solor::{
 };
 use std::{rc::Rc, task::Waker, time::Instant};
 pub(super) enum WindowView {
-    Shm(Box<dyn WindowHandler<Rgba8>>),
+    Shm(Box<dyn WindowHandler<Rgba8>>, Option<u64>),
     #[cfg(feature = "gpu")]
     Gpu(Box<dyn WindowHandler<super::gpu::Native>>, u32),
 }
@@ -17,7 +17,7 @@ macro_rules! delegate {
         $(#[$meta])*
         pub(super) fn $method($($receiver)* $this $(,$arg:$ty)*) -> $ret {
             match $this {
-                Self::Shm(v)=>v.$method($($arg),*),
+                Self::Shm(v,_)=>v.$method($($arg),*),
                 #[cfg(feature="gpu")]
                 Self::Gpu(v,_)=>v.$method($($arg),*),
             }
@@ -31,7 +31,7 @@ impl WindowView {
         logical: solor::layout::Size,
     ) -> std::io::Result<Option<solor::raster::DeviceSize>> {
         match self {
-            Self::Shm(_) => super::budgeted_buffer_size(scale_120, logical),
+            Self::Shm(_, budget) => super::budgeted_buffer_size(scale_120, logical, *budget),
             #[cfg(feature = "gpu")]
             Self::Gpu(_, max) => {
                 let size =
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn window_view_delegates_semantic_host_methods() -> Result<()> {
-        let mut view = WindowView::Shm(Box::new(MockSemanticHandler::default()));
+        let mut view = WindowView::Shm(Box::new(MockSemanticHandler::default()), None);
         assert!(view.take_semantic_updates()?.is_none());
         let tree = view.semantic_tree()?.expect("baseline tree");
         assert_eq!(tree.generation, 1);

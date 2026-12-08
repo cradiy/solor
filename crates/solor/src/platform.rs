@@ -860,6 +860,8 @@ pub enum WindowContentSize<'a> {
 pub struct WindowOptions<'a> {
     /// Overrides the platform's default renderer for this window.
     pub renderer: Option<Renderer>,
+    /// Maximum device pixels per CPU raster surface. `None` disables the application limit.
+    pub cpu_pixel_budget: Option<u64>,
     /// Optional parent for an auxiliary window in the same application.
     pub parent: Option<&'a WindowHandle>,
     /// Blocks input to the parent while this window is open. Requires an open parent.
@@ -895,6 +897,7 @@ impl<'a> WindowOptions<'a> {
     pub const fn new(title: &'a str) -> Self {
         Self {
             renderer: None,
+            cpu_pixel_budget: Some(crate::raster::DEFAULT_CPU_PIXEL_BUDGET),
             parent: None,
             modal: false,
             always_on_top: false,
@@ -918,6 +921,13 @@ impl<'a> WindowOptions<'a> {
     /// Selects the renderer for this window.
     pub const fn renderer(mut self, renderer: Renderer) -> Self {
         self.renderer = Some(renderer);
+        self
+    }
+
+    /// Sets the device-pixel budget per CPU raster surface (16,777,216 by default).
+    /// Pass `None` to use only platform and allocation limits.
+    pub fn cpu_pixel_budget(mut self, pixels: impl Into<Option<u64>>) -> Self {
+        self.cpu_pixel_budget = pixels.into();
         self
     }
 

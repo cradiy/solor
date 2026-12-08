@@ -1,5 +1,6 @@
 use std::io::{Error, Result};
 
+use solor::raster::DEFAULT_CPU_PIXEL_BUDGET;
 use solor::raster::glyphs::{GlyphMask as Image, GlyphRasterizer};
 
 use crate::frame::Frame;
@@ -13,9 +14,6 @@ pub struct Surface {
     /// Premultiplied RGBA bytes in top-to-bottom row order.
     pub rgba: Vec<u8>,
 }
-
-/// Maximum physical pixel count accepted by a single CPU raster surface (64 MiB RGBA8).
-pub const MAX_SURFACE_PIXELS: u64 = 16 * 1024 * 1024;
 
 impl Surface {
     /// Draws the clipped frame at unit scale.
@@ -74,7 +72,7 @@ impl Surface {
         scale: RasterScale,
         cache: Option<&mut GlyphMasks>,
     ) -> Result<Self> {
-        let mut surface = Self::cleared(size, scale, 255)?;
+        let mut surface = Self::cleared(size, scale, 255, Some(DEFAULT_CPU_PIXEL_BUDGET))?;
         // Sample a device-pixel crop of the document at the current scale.
         let origin = (
             origin.0,
@@ -97,24 +95,39 @@ impl Surface {
         Ok(surface)
     }
 
-    pub(super) fn cleared(size: DeviceSize, scale: RasterScale, clear_byte: u8) -> Result<Self> {
-        Ok(Self {
-            size,
-            rgba: vec![clear_byte; Self::byte_len(size, scale)?],
-        })
+    pub(super) fn cleared(
+        size: DeviceSize,
+        scale: RasterScale,
+        clear_byte: u8,
+        budget: Option<u64>,
+    ) -> Result<Self> {
+        let bytes = Self::byte_len(size, scale, budget)?;
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(bytes).map_err(Error::other)?;
+        rgba.resize(bytes, clear_byte);
+        Ok(Self { size, rgba })
     }
 
-    fn byte_len(size: DeviceSize, scale: RasterScale) -> Result<usize> {
+    fn byte_len(size: DeviceSize, scale: RasterScale, budget: Option<u64>) -> Result<usize> {
         if !scale.0.is_finite() || scale.0 <= 0.0 {
             return Err(Error::other("invalid raster scale"));
         }
         let pixels = u64::from(size.width) * u64::from(size.height);
-        if pixels == 0 || pixels > MAX_SURFACE_PIXELS {
+        if pixels == 0 {
+            return Err(Error::other("empty CPU surface"));
+        }
+        if let Some(limit) = budget
+            && pixels > limit
+        {
             return Err(Error::other(format!(
-                "surface requires 1 to {MAX_SURFACE_PIXELS} pixels"
+                "CPU surface requires {pixels} pixels, budget is {limit}"
             )));
         }
-        Ok(pixels as usize * 4)
+        usize::try_from(pixels)
+            .ok()
+            .and_then(|n| n.checked_mul(4))
+            .filter(|bytes| *bytes <= isize::MAX as usize)
+            .ok_or_else(|| Error::other("RGBA surface exceeds addressable memory"))
     }
 
     pub(super) fn reset(
@@ -122,8 +135,9 @@ impl Surface {
         size: DeviceSize,
         scale: RasterScale,
         clear_byte: u8,
+        budget: Option<u64>,
     ) -> Result<()> {
-        let bytes = Self::byte_len(size, scale)?;
+        let bytes = Self::byte_len(size, scale, budget)?;
         // Every pixel will be repainted. Resize the allocation without preserving old rows.
         self.rgba.clear();
         if bytes < self.rgba.capacity() {

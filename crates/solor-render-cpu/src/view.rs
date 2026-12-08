@@ -15,6 +15,7 @@ use solor::{
 };
 
 pub(super) struct ViewCaches {
+    pub(super) pixel_budget: Option<u64>,
     images: solor::ImageCache,
     glyphs: GlyphMasks,
     svgs: crate::svg::SvgCache,
@@ -22,7 +23,14 @@ pub(super) struct ViewCaches {
 
 impl Default for ViewCaches {
     fn default() -> Self {
+        Self::new(Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET))
+    }
+}
+
+impl ViewCaches {
+    pub(super) fn new(pixel_budget: Option<u64>) -> Self {
         Self {
+            pixel_budget,
             images: Default::default(),
             glyphs: GlyphMasks::new(64, 32 * 1024),
             svgs: Default::default(),
@@ -31,6 +39,7 @@ impl Default for ViewCaches {
 }
 
 struct Replay<'a> {
+    pixel_budget: Option<u64>,
     images: &'a mut solor::ImageCache,
     svgs: &'a mut crate::svg::SvgCache,
     masks: Option<&'a mut GlyphMasks>,
@@ -40,6 +49,7 @@ struct Replay<'a> {
 impl ViewCaches {
     fn replay(&mut self) -> Replay<'_> {
         Replay {
+            pixel_budget: self.pixel_budget,
             images: &mut self.images,
             svgs: &mut self.svgs,
             masks: Some(&mut self.glyphs),
@@ -219,7 +229,7 @@ impl Surface {
         clear_byte: u8,
         caches: &mut ViewCaches,
     ) -> Result<Self> {
-        let mut surface = Self::cleared(size, scale, clear_byte)?;
+        let mut surface = Self::cleared(size, scale, clear_byte, caches.pixel_budget)?;
         surface.replay(frame.draws(), scale, Clip::canvas(size), caches);
         Ok(surface)
     }
@@ -640,7 +650,7 @@ impl Surface {
             },
         )
         .map_err(Error::other)?;
-        let mut offscreen = Self::cleared(offscreen_size, scale, 0)?;
+        let mut offscreen = Self::cleared(offscreen_size, scale, 0, replay.pixel_budget)?;
         offscreen.replay_commands(&shifted, scale, Clip::canvas(offscreen_size), replay);
 
         let dx_dev = f64::from(shift_x) * scale.0;

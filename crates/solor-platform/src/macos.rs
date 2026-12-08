@@ -1,9 +1,9 @@
 use anyhow::Result;
-use solor::{Render, Ui, platform::WindowHandler, raster::Rgba8};
+use solor::{Render, Ui};
 use solor_macos::{MacApplication, MacOs};
 use solor_render_cpu::CpuWindow;
 
-use super::{Renderer, WindowBackground, WindowHandle, WindowOptions};
+use super::{Renderer, WindowHandle, WindowOptions};
 
 pub(super) struct Host(MacOs);
 
@@ -21,16 +21,6 @@ fn gpu_unavailable<T>() -> Result<T> {
     anyhow::bail!("GPU rendering requires the solor-platform `gpu` feature")
 }
 
-fn mount(
-    ui: Ui,
-    root: impl Render,
-    background: WindowBackground,
-) -> Result<Box<dyn WindowHandler<Rgba8>>> {
-    Ok(Box::new(CpuWindow::mount_with_background(
-        ui, root, background,
-    )?))
-}
-
 pub(super) fn open_window<R: Render>(
     renderer: Renderer,
     app: &Windows,
@@ -41,8 +31,15 @@ pub(super) fn open_window<R: Render>(
     ui.set_system_font_provider(solor_macos::system_ui_font);
     match renderer {
         Renderer::Cpu => {
-            let background = options.background;
-            app.build_window(options, |handle| mount(ui, root(handle), background))
+            let renderer =
+                solor_render_cpu::CpuRenderer::new(options.background, options.cpu_pixel_budget);
+            app.build_window(options, |handle| {
+                Ok(Box::new(CpuWindow::with_renderer(
+                    ui,
+                    root(handle),
+                    renderer,
+                )?))
+            })
         }
         #[cfg(feature = "gpu")]
         Renderer::Gpu => app.build_gpu_window(options, ui, root),

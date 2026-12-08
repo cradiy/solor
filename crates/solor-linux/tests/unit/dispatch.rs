@@ -240,31 +240,37 @@ fn exported_activation_belongs_to_the_input_window_and_completes_on_shutdown() -
 #[test]
 fn oversized_surface_waits_while_a_second_window_keeps_submitting() -> anyhow::Result<()> {
     let mut host = fixture::Host::new()?;
-    let large = host.open(Redraw::default())?;
-    let small = host.open(Redraw::default())?;
+    let app = host.application();
+    let size = Size {
+        width: px(96.),
+        height: px(64.),
+    };
+    let open = |host: &mut fixture::Host, budget| -> anyhow::Result<_> {
+        let options = WindowOptions::new("Document")
+            .size(size.width, size.height)
+            .cpu_pixel_budget(budget);
+        app.open_window(options, Box::new(Redraw::default()))?;
+        Ok(host.install_pending())
+    };
+    let limited = open(&mut host, Some(10_000))?;
+    let unlimited = open(&mut host, None)?;
     let events = &mut host.events;
-    for (id, w, h) in [(&large, 1920., 1080.), (&small, 32., 16.)] {
-        let window = events.desktop.windows.get_mut(id).unwrap();
-        window.resize(Size {
-            width: px(w),
-            height: px(h),
-        });
+    for window in events.desktop.windows.values_mut() {
         window.set_visible(true, &events.connection, &events.windows.qh);
+        assert!(window.mapping.configure());
     }
-    let fractional = events.desktop.windows[&large]
-        .fractional
-        .as_ref()
-        .unwrap()
-        .id()
-        .protocol_id();
-    for (scale, expected_large, expected_small) in [(150u32, 1, 1), (180, 1, 2), (150, 2, 3)] {
-        host.peer.write_all(&fractional.to_ne_bytes())?;
-        host.peer.write_all(&(12u32 << 16).to_ne_bytes())?;
-        host.peer.write_all(&scale.to_ne_bytes())?;
+    for (scale, expected_limited, expected_unlimited) in [(150u32, 1, 1), (180, 1, 2), (150, 2, 3)]
+    {
+        for window in events.desktop.windows.values() {
+            let fractional = window.fractional.as_ref().unwrap().id().protocol_id();
+            host.peer.write_all(&fractional.to_ne_bytes())?;
+            host.peer.write_all(&(12u32 << 16).to_ne_bytes())?;
+            host.peer.write_all(&scale.to_ne_bytes())?;
+        }
         events.queue.blocking_dispatch(&mut events.desktop)?;
         for (id, window) in &mut events.desktop.windows {
             let next = window.present_if_due(&events.windows.compositor, &events.windows.qh)?;
-            if id == &large && scale == 180 {
+            if id == &limited && scale == 180 {
                 assert!(next.is_none());
                 assert!(
                     window
@@ -280,8 +286,11 @@ fn oversized_surface_waits_while_a_second_window_keeps_submitting() -> anyhow::R
                 host.peer.write_all(&(8u32 << 16).to_ne_bytes())?;
             }
         }
-        assert_eq!(events.desktop.windows[&large].commits, expected_large);
-        assert_eq!(events.desktop.windows[&small].commits, expected_small);
+        assert_eq!(events.desktop.windows[&limited].commits, expected_limited);
+        assert_eq!(
+            events.desktop.windows[&unlimited].commits,
+            expected_unlimited
+        );
     }
     Ok(())
 }

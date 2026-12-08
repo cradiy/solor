@@ -948,8 +948,12 @@ impl WindowFactory {
         control: Option<Binding>,
         build: impl FnOnce(WindowHandle) -> anyhow::Result<Box<dyn WindowHandler<Rgba8>>>,
     ) -> anyhow::Result<WindowHandle> {
+        let budget = match &request {
+            Request::Toplevel(options) => options.cpu_pixel_budget,
+            _ => Some(super::SHELL_PIXEL_BUDGET),
+        };
         self.open_with_surface(request, control, |life, _| {
-            build(life.handle()).map(WindowView::Shm)
+            build(life.handle()).map(|view| WindowView::Shm(view, budget))
         })
     }
 

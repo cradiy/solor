@@ -115,7 +115,7 @@ fn clipped_gradient_uses_the_full_retraced_stroke_box() -> anyhow::Result<()> {
     let scale = RasterScale(1.5);
     let physical = scale.buffer_size(size)?;
     let full = Surface::draw_view(&frame, physical, scale)?;
-    let mut partial = Surface::cleared(physical, scale, 255)?;
+    let mut partial = Surface::cleared(physical, scale, 255, None)?;
     let crop = Clip {
         left: 6,
         right: 29,
@@ -168,7 +168,7 @@ fn retraced_translucent_stroke_blends_once_and_clipped_replay_preserves_coverage
     for scale in [RasterScale::ONE, RasterScale(1.5)] {
         let origin = point(3.0, 2.0);
         let render = |clip| -> std::io::Result<Surface> {
-            let mut image = Surface::cleared(size, scale, 255)?;
+            let mut image = Surface::cleared(size, scale, 255, None)?;
             image.stroke_polyline(
                 origin,
                 StrokeContours {

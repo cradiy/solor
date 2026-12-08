@@ -30,7 +30,7 @@ fn content_refits_from_its_original_pixels_as_output_bounds_and_scale_change() {
 }
 
 #[test]
-fn four_k_content_stays_within_the_shm_budget_on_a_large_output() {
+fn four_k_content_fits_the_window_cpu_budget_on_a_large_output() {
     let options = WindowOptions::new("Player").fixed_content_size(DeviceSize {
         width: 3840,
         height: 2160,
@@ -38,11 +38,14 @@ fn four_k_content_stays_within_the_shm_budget_on_a_large_output() {
     let mut fit = ToplevelSizing::new(&options).unwrap().fit.unwrap();
     fit.pending_bounds = Some(logical(3840., 2160.));
     fit.configure();
-    let size = fit.renderable_size(RasterScale(1.5), |size| {
-        super::super::buffer_size(180, size).is_ok()
-    });
-    assert!(super::super::buffer_size(180, size).is_ok());
-    assert!(size.width > px(1700.));
+    let fitted = |budget| {
+        fit.renderable_size(RasterScale(1.5), |size| {
+            super::super::budgeted_buffer_size(180, size, budget).is_ok_and(|s| s.is_some())
+        })
+    };
+    assert_eq!(fitted(options.cpu_pixel_budget), logical(2560., 1440.));
+    let size = fitted(Some(4 * 1024 * 1024));
+    assert!(size.width > px(1700.) && size.width < px(2560.));
     assert!((size.height.get() - size.width.get() * 9. / 16.).abs() <= 1.);
 }
 

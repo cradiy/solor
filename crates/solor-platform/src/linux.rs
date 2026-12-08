@@ -42,7 +42,13 @@ pub(super) fn open_window<R: Render>(
     ui.set_system_font_provider(solor_linux::system_ui_font);
     match renderer {
         Renderer::Cpu => app.build_window(options, |handle| {
-            mount(ui, root(handle), options.background)
+            let renderer =
+                solor_render_cpu::CpuRenderer::new(options.background, options.cpu_pixel_budget);
+            Ok(Box::new(CpuWindow::with_renderer(
+                ui,
+                root(handle),
+                renderer,
+            )?))
         }),
         #[cfg(feature = "gpu")]
         Renderer::Gpu => app.build_gpu_window(options, ui, root),

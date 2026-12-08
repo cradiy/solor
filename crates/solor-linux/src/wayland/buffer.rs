@@ -37,8 +37,13 @@ pub(super) struct Buffer {
     pending: PendingDamage,
 }
 
+// The wl_shm pool size and buffer stride are signed 32-bit byte counts.
+pub(super) fn shm_bytes(size: DeviceSize) -> Option<i32> {
+    let pixels = u64::from(size.width) * u64::from(size.height);
+    (pixels > 0 && pixels <= i32::MAX as u64 / 4).then(|| (pixels * 4) as i32)
+}
+
 impl Buffer {
-    // DeviceSize has already passed the rasterizer's pixel budget.
     pub fn new(
         size: DeviceSize,
         slot: (wayland_client::backend::ObjectId, usize),
@@ -48,9 +53,10 @@ impl Buffer {
         qh: &QueueHandle<Desktop>,
     ) -> io::Result<Self> {
         let file = File::from(memfd_create("solor-text", MemfdFlags::CLOEXEC)?);
-        let bytes = size.width * size.height * 4;
-        file.set_len(bytes.into())?;
-        let pool = shm.create_pool(file.as_fd(), bytes as i32, qh, ());
+        let bytes =
+            shm_bytes(size).ok_or_else(|| io::Error::other("buffer exceeds wl_shm pool size"))?;
+        file.set_len(bytes as u64)?;
+        let pool = shm.create_pool(file.as_fd(), bytes, qh, ());
         let handle = pool.create_buffer(
             0,
             size.width as i32,

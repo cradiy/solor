@@ -283,7 +283,7 @@ pub fn run_window<R: Render>(
     *life.pending_a11y_title.borrow_mut() = Some(options.title.to_owned());
     ui.set_clipboard(Rc::new(services::ActivityClipboard(Rc::downgrade(&life))));
     let platform: Rc<dyn PlatformWindow> = life.clone();
-    let renderer = CpuRenderer::from(options.background);
+    let renderer = CpuRenderer::new(options.background, options.cpu_pixel_budget);
     #[cfg(feature = "video")]
     let renderer = video_layers::Renderer::new(renderer, life.wake.clone());
     let view = AndroidWindow::with_renderer(

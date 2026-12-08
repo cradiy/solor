@@ -909,7 +909,7 @@ mod tests {
     fn pump_frame(view: &mut WindowView, size: Size, scale_120: u32) -> Result<()> {
         let scale = RasterScale(f64::from(scale_120) / 120.0);
         match view {
-            WindowView::Shm(handler) => {
+            WindowView::Shm(handler, _) => {
                 let _ = handler.frame(size, scale)?;
                 handler.frame_submitted()?;
             }
@@ -991,7 +991,7 @@ mod tests {
             }),
             NullShmRenderer,
         )?;
-        let mut view = WindowView::Shm(Box::new(ui_window));
+        let mut view = WindowView::Shm(Box::new(ui_window), None);
         pump_frame(
             &mut view,
             Size {
@@ -1121,7 +1121,7 @@ mod tests {
             }),
             NullShmRenderer,
         )?;
-        let mut view = WindowView::Shm(Box::new(ui_window));
+        let mut view = WindowView::Shm(Box::new(ui_window), None);
         pump_frame(
             &mut view,
             Size {
@@ -1249,7 +1249,7 @@ mod tests {
             }),
             NullShmRenderer,
         )?;
-        let mut view = WindowView::Shm(Box::new(ui_window));
+        let mut view = WindowView::Shm(Box::new(ui_window), None);
         pump_frame(
             &mut view,
             Size {

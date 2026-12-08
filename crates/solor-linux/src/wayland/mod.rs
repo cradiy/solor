@@ -203,14 +203,23 @@ impl DamageAudit {
 }
 
 pub(crate) fn buffer_size(scale_120: u32, logical: Size) -> io::Result<DeviceSize> {
-    budgeted_buffer_size(scale_120, logical)?
+    budgeted_buffer_size(scale_120, logical, Some(SHELL_PIXEL_BUDGET))?
         .ok_or_else(|| io::Error::other("buffer exceeds raster budget"))
 }
 
-fn budgeted_buffer_size(scale_120: u32, logical: Size) -> io::Result<Option<DeviceSize>> {
+const SHELL_PIXEL_BUDGET: u64 = 4 * 1024 * 1024;
+
+fn budgeted_buffer_size(
+    scale_120: u32,
+    logical: Size,
+    budget: Option<u64>,
+) -> io::Result<Option<DeviceSize>> {
     let size = RasterScale(f64::from(scale_120) / 120.0).buffer_size(logical)?;
     let pixels = u64::from(size.width) * u64::from(size.height);
-    Ok((pixels <= 4 * 1024 * 1024).then_some(size))
+    Ok(
+        (budget.is_none_or(|limit| pixels <= limit) && buffer::shm_bytes(size).is_some())
+            .then_some(size),
+    )
 }
 
 impl Platform for Wayland {
@@ -515,7 +524,7 @@ impl Window {
         let region_changed = matches!(self.role, Role::Popup { .. } | Role::Menu(_))
             && self.apply_input_region(compositor, qh);
         let mut frame = match &mut self.view {
-            WindowView::Shm(view) => view.frame(self.size, scale)?,
+            WindowView::Shm(view, _) => view.frame(self.size, scale)?,
             #[cfg(feature = "gpu")]
             WindowView::Gpu(..) => unreachable!(),
         };

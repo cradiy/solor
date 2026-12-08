@@ -1,9 +1,10 @@
 use super::{
-    MAX_CPU_SURFACE_PIXELS, anchor_frame_top, blur_rect_to_view_frame, budgeted_raster_target,
+    anchor_frame_top, blur_rect_to_view_frame, budgeted_raster_target,
     compute_traffic_light_layout, style_mask_for,
 };
 use objc2_app_kit::NSWindowStyleMask;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
+use solor::raster::DEFAULT_CPU_PIXEL_BUDGET;
 use solor::{layout::Size, platform::SurfaceRect, px, raster::RasterScale};
 
 #[test]
@@ -82,10 +83,10 @@ fn budgeted_raster_target_preserves_retina_5k_and_clamps_oversized_extents() {
             height: px(h),
         };
         let (scale, physical) =
-            budgeted_raster_target(size, RasterScale(2.0), MAX_CPU_SURFACE_PIXELS)
+            budgeted_raster_target(size, RasterScale(2.0), Some(DEFAULT_CPU_PIXEL_BUDGET))
                 .expect("retina target fits within CPU budget");
         assert_eq!(scale, RasterScale(2.0));
-        assert!(u64::from(physical.width) * u64::from(physical.height) <= MAX_CPU_SURFACE_PIXELS);
+        assert!(u64::from(physical.width) * u64::from(physical.height) <= DEFAULT_CPU_PIXEL_BUDGET);
     }
 
     for (w, h) in [(3008.0, 1692.0), (8000.0, 4000.0)] {
@@ -94,10 +95,10 @@ fn budgeted_raster_target_preserves_retina_5k_and_clamps_oversized_extents() {
             height: px(h),
         };
         let (scale, physical) =
-            budgeted_raster_target(size, RasterScale(2.0), MAX_CPU_SURFACE_PIXELS)
+            budgeted_raster_target(size, RasterScale(2.0), Some(DEFAULT_CPU_PIXEL_BUDGET))
                 .expect("oversized window clamps within CPU budget");
         assert!(scale.0 > 0.0 && scale.0 < 2.0);
-        assert!(u64::from(physical.width) * u64::from(physical.height) <= MAX_CPU_SURFACE_PIXELS);
+        assert!(u64::from(physical.width) * u64::from(physical.height) <= DEFAULT_CPU_PIXEL_BUDGET);
     }
 }
 

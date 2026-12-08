@@ -57,7 +57,6 @@ use std::{
     time::Instant,
 };
 
-const MAX_CPU_SURFACE_PIXELS: u64 = 16 * 1024 * 1024;
 const DEFAULT_INTEGRATED_TITLEBAR_HEIGHT: f64 = 52.0;
 const DEFAULT_TRAFFIC_LIGHT_LEFT_INSET: f64 = 16.0;
 
@@ -85,7 +84,7 @@ struct ResizeDrag {
 }
 
 pub(crate) enum WindowView {
-    Cpu(Box<dyn WindowHandler<Rgba8>>),
+    Cpu(Box<dyn WindowHandler<Rgba8>>, Option<u64>),
     #[cfg(feature = "gpu")]
     Gpu {
         handler: Box<dyn WindowHandler<crate::gpu::Native>>,
@@ -96,7 +95,7 @@ pub(crate) enum WindowView {
 macro_rules! dispatch_view_mut {
     ($self:expr, $handler:ident => $expr:expr) => {
         match $self {
-            WindowView::Cpu($handler) => $expr,
+            WindowView::Cpu($handler, _) => $expr,
             #[cfg(feature = "gpu")]
             WindowView::Gpu {
                 handler: $handler, ..
@@ -108,7 +107,7 @@ macro_rules! dispatch_view_mut {
 macro_rules! dispatch_view_ref {
     ($self:expr, $handler:ident => $expr:expr) => {
         match $self {
-            WindowView::Cpu($handler) => $expr,
+            WindowView::Cpu($handler, _) => $expr,
             #[cfg(feature = "gpu")]
             WindowView::Gpu {
                 handler: $handler, ..
@@ -1058,7 +1057,7 @@ impl WindowRecord {
         );
         life.initialize_appearance(mtm);
         let handle = life.handle();
-        let mut view = WindowView::Cpu(build(handle)?);
+        let mut view = WindowView::Cpu(build(handle)?, options.cpu_pixel_budget);
         view.set_clipboard(Rc::new(MacClipboard));
         view.set_window_resizable(options.resizable)?;
 
@@ -1400,9 +1399,8 @@ impl WindowRecord {
         };
 
         let present_result: Result<PresentOutcome> = (|| match v {
-            WindowView::Cpu(h) => {
-                let (effective_scale, physical) =
-                    budgeted_raster_target(size, scale, MAX_CPU_SURFACE_PIXELS)?;
+            WindowView::Cpu(h, budget) => {
+                let (effective_scale, physical) = budgeted_raster_target(size, scale, *budget)?;
                 let mut frame = h.frame(size, effective_scale)?;
                 let force_upload = full_damage || !record.borrow().presented_once;
                 if force_upload {
@@ -2138,27 +2136,29 @@ fn window_scale(window: &NSWindow) -> RasterScale {
 fn budgeted_raster_target(
     size: Size,
     preferred: RasterScale,
-    max_pixels: u64,
+    budget: Option<u64>,
 ) -> Result<(RasterScale, DeviceSize)> {
     let physical = preferred.buffer_size(size)?;
-    if u64::from(physical.width) * u64::from(physical.height) <= max_pixels {
+    let Some(limit) = budget else {
+        return Ok((preferred, physical));
+    };
+    anyhow::ensure!(limit > 0, "CPU pixel budget must allow a nonempty surface");
+    let fits = |s: DeviceSize| u64::from(s.width) * u64::from(s.height) <= limit;
+    if fits(physical) {
         return Ok((preferred, physical));
     }
-    let logical_area = f64::from(size.width).max(1.0) * f64::from(size.height).max(1.0);
-    let mut factor = ((max_pixels as f64) / logical_area)
-        .sqrt()
-        .min(preferred.0)
-        .max(f64::EPSILON);
-    for _ in 0..16 {
-        let candidate = RasterScale(factor);
-        let candidate_size = candidate.buffer_size(size)?;
-        if u64::from(candidate_size.width) * u64::from(candidate_size.height) <= max_pixels {
-            return Ok((candidate, candidate_size));
+    let mut low = preferred.0 / f64::from(physical.width.max(physical.height));
+    let mut high = preferred.0;
+    for _ in 0..48 {
+        let mid = (low + high) * 0.5;
+        if fits(RasterScale(mid).buffer_size(size)?) {
+            low = mid;
+        } else {
+            high = mid;
         }
-        factor *= 0.98;
     }
-    let fallback = RasterScale(factor);
-    Ok((fallback, fallback.buffer_size(size)?))
+    let scale = RasterScale(low);
+    Ok((scale, scale.buffer_size(size)?))
 }
 
 fn apply_resize_drag(record: &Rc<RefCell<WindowRecord>>, drag: ResizeDrag) {

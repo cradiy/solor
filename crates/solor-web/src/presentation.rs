@@ -40,6 +40,7 @@ impl CanvasRenderer {
     pub(super) fn cpu(
         canvas: HtmlCanvasElement,
         background: WindowBackground,
+        budget: Option<u64>,
     ) -> BrowserResult<Self> {
         let context = canvas
             .get_context("2d")?
@@ -51,7 +52,7 @@ impl CanvasRenderer {
             pixels: Vec::new(),
             transparent: background == WindowBackground::Transparent,
             video: video::Layers::default(),
-            renderer: CpuRenderer::from(background),
+            renderer: CpuRenderer::new(background, budget),
         })))
     }
 }

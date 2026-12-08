@@ -51,8 +51,8 @@ use solor::{
     Instant, Render, Ui,
     layout::{Origin, Size},
     platform::{
-        ColorScheme, PlatformWindow, Renderer, UiWindow, WindowBackground, WindowEvent,
-        WindowHandle, WindowHandler, WindowOptions, WindowState, WindowSubscription,
+        ColorScheme, PlatformWindow, Renderer, UiWindow, WindowEvent, WindowHandle, WindowHandler,
+        WindowOptions, WindowState, WindowSubscription,
     },
     px,
     raster::RasterScale,
@@ -85,7 +85,7 @@ thread_local! {
 /// Call this from the application's entry point.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub fn run_web(ui: Ui, root: impl Render) -> BrowserResult<()> {
-    mount_page(None, WindowBackground::Opaque, Renderer::Cpu, ui, |_| root)
+    mount_page(None, WindowOptions::new(""), ui, |_| root)
 }
 
 /// Builds the root with its browser window handle, then mounts the page view.
@@ -97,20 +97,13 @@ pub fn run_web_with_options<R: Render>(
     ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
 ) -> BrowserResult<()> {
-    mount_page(
-        Some(options.title),
-        options.background,
-        options.renderer.unwrap_or(Renderer::Cpu),
-        ui,
-        root,
-    )
+    mount_page(Some(options.title), options, ui, root)
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn mount_page<R: Render>(
     title: Option<&str>,
-    background: WindowBackground,
-    renderer: Renderer,
+    options: WindowOptions<'_>,
     ui: Ui,
     root: impl FnOnce(WindowHandle) -> R,
 ) -> BrowserResult<()> {
@@ -131,12 +124,12 @@ fn mount_page<R: Render>(
         let renderer = match canvas.get_attribute("data-solor-renderer").as_deref() {
             Some("cpu") => Renderer::Cpu,
             Some("gpu") => Renderer::Gpu,
-            None => renderer,
+            None => options.renderer.unwrap_or(Renderer::Cpu),
             Some(_) => {
                 return Err(JsError::new("expected cpu or gpu for data-solor-renderer").into());
             }
         };
-        let mounted = WebView::mount_with_renderer(canvas, ui, root, title, background, renderer)?;
+        let mounted = WebView::mount_with_renderer(canvas, ui, root, title, options, renderer)?;
         *view = Some(mounted);
         Ok(())
     })
@@ -296,7 +289,7 @@ impl WebView {
             ui,
             |_| root,
             None,
-            WindowBackground::Opaque,
+            WindowOptions::new(""),
             Renderer::Cpu,
         )
     }
@@ -306,9 +299,11 @@ impl WebView {
         mut ui: Ui,
         root: impl FnOnce(WindowHandle) -> R,
         title: Option<&str>,
-        background: WindowBackground,
+        options: WindowOptions<'_>,
         renderer: Renderer,
     ) -> BrowserResult<Self> {
+        let background = options.background;
+        let budget = options.cpu_pixel_budget;
         logging::install_default_logger();
         let (document, window) = canvas
             .owner_document()
@@ -317,7 +312,7 @@ impl WebView {
         solor::keyboard::set_uses_command_modifier(input::is_apple_browser(&window));
         let presenter = match renderer {
             Renderer::Cpu => {
-                let cpu = CanvasRenderer::cpu(canvas.clone(), background)?;
+                let cpu = CanvasRenderer::cpu(canvas.clone(), background, budget)?;
                 log::info!("Web renderer: CPU");
                 cpu
             }
@@ -453,7 +448,9 @@ impl WebView {
             let weak = Rc::downgrade(&view.state);
             wasm_bindgen_futures::spawn_local(async move {
                 let startup = gpu::Startup::new().await;
-                dispatch(&weak, |state| state.finish_gpu_startup(startup, background));
+                dispatch(&weak, |state| {
+                    state.finish_gpu_startup(startup, background, budget)
+                });
             });
         }
         let state = Rc::downgrade(&view.state);
@@ -608,7 +605,8 @@ impl State {
     fn finish_gpu_startup(
         &mut self,
         startup: anyhow::Result<gpu::Startup>,
-        background: WindowBackground,
+        background: solor::platform::WindowBackground,
+        budget: Option<u64>,
     ) -> BrowserResult<()> {
         let renderer = match startup.and_then(|gpu| gpu.attach(self.canvas.clone(), background)) {
             Ok(gpu) => {
@@ -617,7 +615,7 @@ impl State {
             }
             Err(error) => {
                 log::warn!("WebGPU initialization failed, using CPU: {error:#}");
-                CanvasRenderer::cpu(self.canvas.clone(), background)?
+                CanvasRenderer::cpu(self.canvas.clone(), background, budget)?
             }
         };
         *self.mounted.renderer_mut() = renderer;
