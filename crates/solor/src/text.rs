@@ -11,7 +11,7 @@ mod platform;
 mod surrounding;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
-pub use edit::{CaretMove, Preedit, TextInputState, TextSelection};
+pub use edit::{CaretMove, Preedit, TextInputState, TextRuns, TextSelection};
 use family::FamilyPreferences;
 pub use family::{FontFamily, GenericFontFamily};
 use fonts::sans_query;
@@ -87,8 +87,39 @@ pub struct FontRun {
     pub range: std::ops::Range<usize>,
     /// Primary font family for this range.
     pub family: Option<FontFamily>,
+    /// OpenType weight from 1 to 1000.
+    pub weight: Option<u16>,
+    /// Requested upright, italic or oblique face.
+    pub style: Option<FontStyle>,
+    /// Additional advance per shaped glyph in logical pixels.
+    pub letter_spacing: Option<Pixels>,
     /// Font and line metrics for this range.
     pub metrics: Option<TextStyle>,
+}
+
+impl FontRun {
+    fn validate(runs: &[Self], text: &str) -> Result<()> {
+        let mut end = 0;
+        for run in runs {
+            if run.range.is_empty()
+                || run.range.start < end
+                || text.get(run.range.clone()).is_none()
+            {
+                return Err(LayoutError::Node("invalid font run range"));
+            }
+            if run.weight.is_some_and(|w| !(1..=1000).contains(&w)) {
+                return Err(LayoutError::Node("invalid font weight"));
+            }
+            if run.letter_spacing.is_some_and(|s| !s.get().is_finite()) {
+                return Err(LayoutError::InvalidSize);
+            }
+            if let Some(metrics) = run.metrics {
+                metrics.validate()?;
+            }
+            end = run.range.end;
+        }
+        Ok(())
+    }
 }
 
 /// Paint applied to a range of original UTF-8 source bytes.
@@ -251,17 +282,35 @@ struct ParagraphStyle {
     overflow: TextOverflow,
 }
 
+impl From<FontStyle> for fontdb::Style {
+    fn from(style: FontStyle) -> Self {
+        match style {
+            FontStyle::Normal => Self::Normal,
+            FontStyle::Italic => Self::Italic,
+            FontStyle::Oblique => Self::Oblique,
+        }
+    }
+}
+
+fn spacing_em(spacing: Pixels, size: f32) -> Result<f32> {
+    let em = spacing.get() / size;
+    if em.is_finite() {
+        Ok(em)
+    } else {
+        Err(LayoutError::InvalidSize)
+    }
+}
+
 impl ParagraphStyle {
     fn from_attributes(attrs: Option<&TextAttributes>, letter_spacing: Pixels) -> Self {
         Self {
             family: attrs.and_then(|a| a.font_family.clone()),
             fallbacks: attrs.and_then(|a| a.font_fallbacks.clone()),
             weight: fontdb::Weight(attrs.and_then(|a| a.font_weight).unwrap_or(400)),
-            slant: match attrs.and_then(|a| a.font_style) {
-                Some(crate::style::FontStyle::Italic) => fontdb::Style::Italic,
-                Some(crate::style::FontStyle::Oblique) => fontdb::Style::Oblique,
-                _ => fontdb::Style::Normal,
-            },
+            slant: attrs
+                .and_then(|a| a.font_style)
+                .unwrap_or(FontStyle::Normal)
+                .into(),
             features: attrs.and_then(|a| a.font_features.clone()),
             letter_spacing,
             alignment: attrs.and_then(|a| a.text_align).unwrap_or(TextAlign::Start),
@@ -675,11 +724,7 @@ impl Engine {
             .weight(paragraph.weight)
             .style(paragraph.slant);
         if paragraph.letter_spacing != px(0.0) {
-            let spacing_em = paragraph.letter_spacing.get() / style.size.get();
-            if !spacing_em.is_finite() {
-                return Err(LayoutError::InvalidSize);
-            }
-            attrs = attrs.letter_spacing(spacing_em);
+            attrs = attrs.letter_spacing(spacing_em(paragraph.letter_spacing, style.size.get())?);
         }
         if let Some(features) = &paragraph.features {
             for feature in features.iter() {
@@ -821,7 +866,13 @@ struct PreparedText {
 }
 
 impl PreparedText {
-    fn apply_runs(&mut self, runs: &[FontRun], preferences: &FamilyPreferences, spacing: Pixels) {
+    fn apply_runs(
+        &mut self,
+        runs: &[FontRun],
+        preferences: &FamilyPreferences,
+        spacing: Pixels,
+    ) -> Result<()> {
+        let base_size = self.buffer.metrics().font_size;
         self.max_line_height = runs
             .iter()
             .filter_map(|r| r.metrics)
@@ -862,14 +913,26 @@ impl PreparedText {
                         if let Some(family) = &run.family {
                             font = font.family(preferences.resolve(Some(family)));
                         }
+                        if let Some(weight) = run.weight {
+                            font = font.weight(fontdb::Weight(weight));
+                        }
+                        if let Some(style) = run.style {
+                            font = font.style(style.into());
+                        }
                         if let Some(metrics) = run.metrics {
                             font = font.metrics(cosmic_text::Metrics::new(
                                 metrics.size.get(),
                                 metrics.line_height.get(),
                             ));
-                            if spacing != px(0.) {
-                                font = font.letter_spacing(spacing.get() / metrics.size.get());
-                            }
+                        }
+                        if run.letter_spacing.is_some()
+                            || (run.metrics.is_some() && spacing != px(0.))
+                        {
+                            let size = run.metrics.map_or(base_size, |m| m.size.get());
+                            font = font.letter_spacing(spacing_em(
+                                run.letter_spacing.unwrap_or(spacing),
+                                size,
+                            )?);
                         }
                         attrs.add_span(left..stop, &font);
                         left = stop;
@@ -879,6 +942,7 @@ impl PreparedText {
             line.set_attrs_list(attrs);
             start = end + line.ending().as_str().len();
         }
+        Ok(())
     }
 }
 
@@ -901,10 +965,11 @@ pub struct Text {
 }
 
 pub(crate) struct InputLabel {
+    pub(crate) runs: Option<std::sync::Arc<TextRuns>>,
     pub(crate) source: crate::Signal<TextInputState>,
     pub(crate) selection_color: Option<crate::Rgba>,
     pub(crate) caret_color: Option<crate::Rgba>,
-    pub(crate) caret_width: Option<Pixels>,
+    pub(crate) caret_width: Pixels,
     scroll: std::cell::Cell<Pixels>,
     scrolled_position: std::cell::Cell<Option<(usize, Pixels)>>,
 }
@@ -917,12 +982,17 @@ pub(crate) struct InputHorizontalScroll {
 }
 
 impl Text {
-    pub(crate) fn bind_input(&mut self, source: crate::Signal<TextInputState>) {
+    pub(crate) fn bind_input(
+        &mut self,
+        source: crate::Signal<TextInputState>,
+        runs: Option<std::sync::Arc<TextRuns>>,
+    ) {
         self.input = Some(Box::new(InputLabel {
+            runs,
             source,
             selection_color: None,
             caret_color: None,
-            caret_width: None,
+            caret_width: px(1.),
             scroll: Default::default(),
             scrolled_position: Default::default(),
         }));
@@ -940,7 +1010,7 @@ impl Text {
         {
             return None;
         }
-        let visible = width.saturating_sub(px(1.));
+        let visible = width.saturating_sub(input.caret_width);
         let limit = paragraph.content.width.saturating_sub(visible);
         let mut left = input.scroll.get().min(limit);
         if input.scrolled_position.get() != Some((position, width)) {
@@ -1067,7 +1137,8 @@ impl Text {
 
     /// Resolves a paragraph for the requested width, reusing recently shaped text across widths.
     pub fn resolve(&self, query: Query) -> Result<Rc<Paragraph>> {
-        self.resolve_runs(query, &[])
+        let runs = self.input.as_ref().and_then(|i| i.runs.as_deref());
+        self.resolve_runs(query, runs.map_or(&[], |r| r.fonts.as_slice()))
     }
 
     pub(crate) fn resolve_runs(&self, query: Query, runs: &[FontRun]) -> Result<Rc<Paragraph>> {
@@ -1080,20 +1151,16 @@ impl Text {
         }
         let mut engine = self.engine.borrow_mut();
         engine.counts.requests += 1;
+        let mut cache = self.cache.borrow_mut();
+        if let Some(cached) = cache
+            .iter()
+            .find(|c| c.width_independent || c.width == width)
+        {
+            engine.counts.hits += 1;
+            return Ok(Rc::clone(&cached.paragraph));
+        }
         if !runs.is_empty() {
-            let mut end = 0;
-            for run in runs {
-                if run.range.is_empty()
-                    || run.range.start < end
-                    || self.content.get(run.range.clone()).is_none()
-                {
-                    return Err(LayoutError::Node("invalid font run range"));
-                }
-                if let Some(metrics) = run.metrics {
-                    metrics.validate()?;
-                }
-                end = run.range.end;
-            }
+            FontRun::validate(runs, &self.content)?;
             if engine.host_text(self.paragraph.family.as_ref()).is_some()
                 || runs
                     .iter()
@@ -1104,27 +1171,6 @@ impl Text {
                     "font runs require locally available fonts",
                 ));
             }
-            let mut prepared = engine.prepare(&self.content, self.style, &self.paragraph)?;
-            prepared.apply_runs(runs, &engine.preferences, self.paragraph.letter_spacing);
-            let allow_notdef = engine.allow_missing_glyphs;
-            return Ok(engine
-                .reflow(
-                    &mut prepared,
-                    &self.content,
-                    self.style,
-                    &self.paragraph,
-                    width,
-                    allow_notdef,
-                )?
-                .paragraph);
-        }
-        let mut cache = self.cache.borrow_mut();
-        if let Some(cached) = cache
-            .iter()
-            .find(|c| c.width_independent || c.width == width)
-        {
-            engine.counts.hits += 1;
-            return Ok(Rc::clone(&cached.paragraph));
         }
         if let Some((platform, family)) = engine.host_text(self.paragraph.family.as_ref()) {
             let shaped =
@@ -1151,7 +1197,17 @@ impl Text {
         });
         let mut prepared = match reusable {
             Some(prepared) => prepared,
-            None => engine.prepare(&self.content, self.style, &self.paragraph)?,
+            None => {
+                let mut prepared = engine.prepare(&self.content, self.style, &self.paragraph)?;
+                if !runs.is_empty() {
+                    prepared.apply_runs(
+                        runs,
+                        &engine.preferences,
+                        self.paragraph.letter_spacing,
+                    )?;
+                }
+                prepared
+            }
         };
         let allow_notdef = self.input.is_some() || engine.allow_missing_glyphs;
         let shaped = engine.reflow(

@@ -1266,6 +1266,45 @@ impl Instance {
         }
     }
 
+    fn update_input_label(&mut self, node: NodeId, state: &text::TextInputState) -> Result<()> {
+        let content = state.label_content();
+        let runs = state.display_runs();
+        let leaf = &self.scene.body::<StyledBody<Text>>(node)?.content;
+        let previous = &leaf.input.as_ref().expect("input label").runs;
+        let same_runs = match (previous, &runs) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let fonts_changed = !same_runs
+            && previous.as_ref().map_or(&[][..], |r| &r.fonts)
+                != runs.as_ref().map_or(&[][..], |r| &r.fonts);
+        if fonts_changed || leaf.content() != content.as_ref() {
+            self.scene.edit_layout::<StyledBody<Text>>(node, |body| {
+                let leaf = &mut body.content;
+                if leaf.content() != content.as_ref() {
+                    leaf.replace_content(content.as_ref().into());
+                } else {
+                    leaf.release_cache();
+                }
+                leaf.input.as_mut().expect("input label").runs = runs;
+            })?;
+            self.mark_semantic_node_dirty(node);
+        } else if !same_runs {
+            self.scene
+                .body_mut::<StyledBody<Text>>(node)?
+                .content
+                .input
+                .as_mut()
+                .expect("input label")
+                .runs = runs;
+        }
+        if self.bodies[&node].visible {
+            self.repaints.borrow_mut().invalidate(node);
+        }
+        Ok(())
+    }
+
     fn update_label(
         &mut self,
         node: NodeId,
@@ -2232,12 +2271,10 @@ impl Ui {
             let instance = self.instances.get_mut(&view).expect("live content view");
             let state = self.state.get_mut();
             let result = match source {
-                ContentUpdate::InputText(source) => state.read(*source).ok().map(|input| {
-                    if instance.bodies[&id].visible {
-                        instance.repaints.borrow_mut().invalidate(id);
-                    }
-                    instance.update_label(id, input.label_content().as_ref())
-                }),
+                ContentUpdate::InputText(source) => state
+                    .read(*source)
+                    .ok()
+                    .map(|input| instance.update_input_label(id, input)),
                 ContentUpdate::Text(source) => state
                     .read(*source)
                     .ok()

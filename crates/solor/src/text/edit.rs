@@ -1,9 +1,13 @@
+use super::{FontRun, InkRun};
 use anyhow::{Result, ensure};
 use std::{
     borrow::Cow,
     num::NonZeroU64,
     ops::Range,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
@@ -69,10 +73,54 @@ pub struct Preedit {
     pub selection: Option<TextSelection>,
 }
 
+/// Independent style ranges in committed UTF-8 text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextRuns {
+    /// Font overrides used when shaping the paragraph.
+    pub fonts: Vec<FontRun>,
+    /// Foregrounds used to paint the shaped glyphs.
+    pub foregrounds: Vec<InkRun>,
+    /// Backgrounds painted behind the text.
+    pub backgrounds: Vec<InkRun>,
+}
+
+impl TextRuns {
+    fn is_empty(&self) -> bool {
+        self.fonts.is_empty() && self.foregrounds.is_empty() && self.backgrounds.is_empty()
+    }
+
+    fn replace(&mut self, removed: &Range<usize>, inserted: usize) {
+        let update = |range: &mut Range<usize>| {
+            // Typing continues the preceding style, except at the start of the document.
+            // Replacing a selection inherits the style of its first byte.
+            let inherits = if removed.is_empty() && removed.start > 0 {
+                range.contains(&(removed.start - 1))
+            } else {
+                range.contains(&removed.start)
+            };
+            let after = removed.start + inserted;
+            if range.end <= removed.start && !inherits {
+                return true;
+            }
+            range.start = if inherits || range.start < removed.start {
+                range.start.min(removed.start)
+            } else {
+                after + range.start.saturating_sub(removed.end)
+            };
+            range.end = after + range.end.saturating_sub(removed.end);
+            range.start < range.end
+        };
+        self.fonts.retain_mut(|run| update(&mut run.range));
+        self.foregrounds.retain_mut(|run| update(&mut run.range));
+        self.backgrounds.retain_mut(|run| update(&mut run.range));
+    }
+}
+
 /// Editable UTF-8 text with a directed selection and optional IME composition.
 #[derive(Debug)]
 pub struct TextInputState {
     text: String,
+    runs: Option<Arc<TextRuns>>,
     text_revision: NonZeroU64,
     selection: TextSelection,
     preedit: Option<Preedit>,
@@ -243,6 +291,19 @@ impl TextInputState {
         )
     }
 
+    pub(crate) fn display_runs(&self) -> Option<Arc<TextRuns>> {
+        if self.masked {
+            return None;
+        }
+        let runs = self.runs.as_ref()?;
+        if let Some(preedit) = &self.preedit {
+            let mut preview = (**runs).clone();
+            preview.replace(&self.selection.range(), preedit.text.len());
+            return (!preview.is_empty()).then(|| Arc::new(preview));
+        }
+        Some(runs.clone())
+    }
+
     pub(crate) fn label_content(&self) -> Cow<'_, str> {
         let segments = self.display_segments();
         if segments[1].is_empty() && segments[2].is_empty() {
@@ -258,6 +319,7 @@ impl TextInputState {
         Self {
             selection: TextSelection::caret(text.len()),
             text,
+            runs: None,
             text_revision: next_text_revision(),
             preedit: None,
             display_selection: None,
@@ -379,6 +441,40 @@ impl TextInputState {
     /// Returns the committed value throughout composition.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Borrows style ranges in the committed value, including during composition.
+    pub fn runs(&self) -> Option<&TextRuns> {
+        self.runs.as_deref()
+    }
+
+    /// Sets the committed text's style ranges. Each layer must be sorted and disjoint.
+    /// Typing inherits the preceding byte's style (the following byte at offset zero).
+    /// Replacement text inherits the first selected byte's style.
+    pub fn set_runs(&mut self, runs: TextRuns) -> Result<()> {
+        FontRun::validate(&runs.fonts, &self.text)?;
+        InkRun::validate(&runs.foregrounds, &self.text)?;
+        InkRun::validate(&runs.backgrounds, &self.text)?;
+        self.runs = (!runs.is_empty()).then(|| Arc::new(runs));
+        Ok(())
+    }
+
+    fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
+        if range.is_empty() && text.is_empty() {
+            return false;
+        }
+        if let Some(runs) = &mut self.runs {
+            Arc::make_mut(runs).replace(&range, text.len());
+            if runs.is_empty() {
+                self.runs = None;
+            }
+        }
+        if self.text[range.clone()] != *text {
+            self.text.replace_range(range, text);
+            true
+        } else {
+            false
+        }
     }
 
     /// Identifies the committed text for host input sessions. Selection and
@@ -545,8 +641,7 @@ impl TextInputState {
     pub fn commit(&mut self, text: &str) {
         let range = self.selection.range();
         let start = range.start;
-        if self.text[range.clone()] != *text {
-            self.text.replace_range(range, text);
+        if self.replace_range(range, text) {
             self.text_revision = next_text_revision();
             self.rebuild_masked_text();
         }
@@ -568,8 +663,8 @@ impl TextInputState {
             "surrounding deletion must end at UTF-8 boundaries within the text"
         );
         if before != 0 || after != 0 {
-            self.text.replace_range(selected.end..end, "");
-            self.text.replace_range(start..selected.start, "");
+            self.replace_range(selected.end..end, "");
+            self.replace_range(start..selected.start, "");
             self.text_revision = next_text_revision();
             self.rebuild_masked_text();
         }

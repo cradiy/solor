@@ -97,27 +97,60 @@ fn context_exposes_clipboard_inside_event_handlers() -> Result<()> {
 #[test]
 fn caret_color_and_caret_width_apply_to_focused_caret_draw_command() -> Result<()> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
-    let input = ui.context().signal(TextInputState::new("abc"));
+    let mut state = TextInputState::new("abc");
+    state.select(TextSelection::caret(0))?;
+    let input = ui.context().signal(state);
     let focus = FocusHandle::new();
     let custom_caret: Rgba = rgba(0xe11d48ff);
     let view = ui.mount(component(move |_| {
         div()
-            .w(px(200.0))
+            .w_full()
             .h(px(40.0))
             .text_input(input)
             .track_focus(focus)
             .auto_focus()
-            .child(text(input).caret_color(custom_caret).caret_width(px(3.0)))
+            .child(
+                text(input)
+                    .w_full()
+                    .white_space(solor::style::WhiteSpace::Pre)
+                    .caret_color(custom_caret)
+                    .caret_width(px(3.0)),
+            )
     }))?;
-    accept(&mut ui, view, 200.0, 40.0)?;
+    for (width, expected) in [(200., 3.), (2., 2.)] {
+        accept(&mut ui, view, width, 40.0)?;
 
-    let frame = ui.record_frame(view)?;
-    let caret_fill = frame.draws().iter().find_map(|draw| match draw {
-        Draw::Fill { fill, size, .. } if *fill == Fill::Solid(custom_caret) => Some(*size),
-        _ => None,
-    });
-    let caret_size = caret_fill.expect("focused input should paint caret with custom caret_color");
-    assert!((caret_size.width.get() - 3.0).abs() < 0.01);
+        let frame = ui.record_frame(view)?;
+        let caret_fill = frame.draws().iter().find_map(|draw| match draw {
+            Draw::Fill { fill, size, .. } if *fill == Fill::Solid(custom_caret) => Some(*size),
+            _ => None,
+        });
+        let caret_size =
+            caret_fill.expect("focused input should paint caret with custom caret_color");
+        assert_eq!(caret_size.width, px(expected));
+        assert_eq!(frame.caret_bounds().unwrap().size, caret_size);
+    }
+    ui.context()
+        .update_in_place(input, |state| state.move_caret(CaretMove::End))?;
+    assert!(ui.dispatch_text_input(view, TextInputEvent::Commit("中".into()))?);
+    for width in [2., 12.] {
+        accept(&mut ui, view, width, 40.)?;
+        let frame = ui.record_frame(view)?;
+        let (origin, paragraph) = frame
+            .draws()
+            .iter()
+            .find_map(|draw| match draw {
+                Draw::Text {
+                    origin, paragraph, ..
+                } => Some((origin, paragraph)),
+                _ => None,
+            })
+            .unwrap();
+        let local = paragraph.caret_bounds("abc中".len(), px(3.)).unwrap();
+        let visible = frame.caret_bounds().unwrap();
+        assert_eq!(visible.origin.x, origin.x + local.origin.x);
+        assert_eq!(visible.origin.x + visible.size.width, px(width));
+    }
     Ok(())
 }
 
@@ -475,5 +508,98 @@ fn line_selection_at_selects_logical_lines_and_handles_crlf_and_empty_lines() ->
     // Non-char boundary rejects cleanly.
     let utf8 = TextInputState::new("你好\n世界");
     assert_eq!(utf8.line_selection_at(1), None);
+    Ok(())
+}
+
+#[test]
+fn input_styles_follow_composition_and_recolor_without_reflow() -> Result<()> {
+    use solor::text::{FontRun, InkRun, TextRuns, TextStyle};
+
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let mut state = TextInputState::new("A中Z");
+    let foreground = rgba(0x884433ff);
+    let background = rgba(0x336699aa);
+    let runs = TextRuns {
+        fonts: vec![FontRun {
+            range: 1..4,
+            metrics: Some(TextStyle {
+                size: px(28.),
+                line_height: px(38.),
+            }),
+            ..Default::default()
+        }],
+        foregrounds: vec![InkRun {
+            range: 1..4,
+            ink: foreground.into(),
+        }],
+        backgrounds: vec![InkRun {
+            range: 1..4,
+            ink: background.into(),
+        }],
+    };
+    state.set_runs(runs.clone())?;
+    state.select(TextSelection { anchor: 4, head: 1 })?;
+    let input = ui.context().signal(state);
+    let view = ui.mount(component(move |_| {
+        div().auto_focus().text_input(input).child(text(input))
+    }))?;
+    let check =
+        |ui: &mut Ui, expected: &str, bytes: std::ops::Range<usize>, color: Rgba| -> Result<_> {
+            accept(ui, view, 200., 60.)?;
+            let frame = ui.record_frame(view)?;
+            assert!(
+                frame.draws().iter().any(
+                    |d| matches!(d, Draw::Fill { fill, .. } if *fill == Fill::Solid(background))
+                )
+            );
+            let shaped = frame
+                .draws()
+                .iter()
+                .find_map(|d| match d {
+                    Draw::Text {
+                        paragraph,
+                        span: Some(span),
+                        color: ink,
+                        ..
+                    } if *ink == color.into() => {
+                        assert_eq!(paragraph.text.as_str(), expected);
+                        let glyphs = &paragraph.lines[span.line].glyphs[span.glyphs.clone()];
+                        assert_eq!(
+                            glyphs.first().unwrap().start..glyphs.last().unwrap().end,
+                            bytes
+                        );
+                        assert!(glyphs.iter().all(|glyph| glyph.font_size == px(28.)));
+                        Some(paragraph.clone())
+                    }
+                    _ => None,
+                })
+                .expect("colored glyphs in the input frame");
+            assert!(frame.caret_bounds().is_some());
+            Ok(shaped)
+        };
+    let initial = check(&mut ui, "A中Z", 1..4, foreground)?;
+    let blue = rgba(0x3344aaff);
+    ui.context().update_in_place(input, move |state| {
+        let mut runs = runs;
+        runs.foregrounds[0].ink = blue.into();
+        state.set_runs(runs)
+    })??;
+    assert!(Rc::ptr_eq(&initial, &check(&mut ui, "A中Z", 1..4, blue)?));
+    ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: "ab".into(),
+            selection: Some(TextSelection::caret(2)),
+        }),
+    )?;
+    check(&mut ui, "AabZ", 1..3, blue)?;
+    ui.dispatch_text_input(
+        view,
+        TextInputEvent::Preedit(Preedit {
+            text: String::new(),
+            selection: None,
+        }),
+    )?;
+    check(&mut ui, "A中Z", 1..4, blue)?;
     Ok(())
 }

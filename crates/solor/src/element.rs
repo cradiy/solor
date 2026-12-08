@@ -144,7 +144,11 @@ impl Element for Text {
             let attrs = style.text.attributes.as_ref();
             input.selection_color = attrs.and_then(|a| a.selection_color);
             input.caret_color = attrs.and_then(|a| a.caret_color);
-            input.caret_width = style.text.caret_width;
+            input.caret_width = style
+                .text
+                .caret_width
+                .unwrap_or(crate::px(1.))
+                .max(crate::px(0.5));
         }
         self.set_decorations(&style.text)?;
         Ok(())
@@ -226,6 +230,10 @@ impl Text {
                 (line.top, line.top + line.height)
             })?;
         }
+        let runs = self.input.as_ref().and_then(|i| i.runs.as_deref());
+        if let Some(runs) = runs {
+            cx.highlight_text_ranges(&paragraph, cx.size, &runs.backgrounds)?;
+        }
         if let Some((stroke, kind)) = decorations.and_then(|d| d.underline.as_ref()) {
             if *kind == crate::style::UnderlineStyle::Wavy {
                 cx.wavy_underline(&paragraph, stroke, &color)?;
@@ -233,7 +241,12 @@ impl Text {
                 cx.text_stroke(&paragraph, stroke, &color)?;
             }
         }
-        cx.draw_paragraph(paragraph.clone(), cx.size, color.clone());
+        cx.draw_paragraph_runs(
+            paragraph.clone(),
+            cx.size,
+            color.clone(),
+            runs.map_or(&[], |r| r.foregrounds.as_slice()),
+        )?;
         if let Some(stroke) = decorations.and_then(|d| d.strike.as_ref()) {
             cx.text_stroke(&paragraph, stroke, &color)?;
         }
@@ -2609,7 +2622,7 @@ impl IntoElement for Label {
                 true,
             )?;
             if let Some(input) = input {
-                leaf.bind_input(input);
+                leaf.bind_input(input, cx.read(input)?.display_runs());
             }
             let mut node = element(leaf);
             node.style = self.style;

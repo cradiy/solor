@@ -1385,13 +1385,28 @@ fn compare_text_runs(
     queue: &wgpu::Queue,
     renderer: &mut Renderer,
 ) -> Result<()> {
-    use solor::{Ink, layout::Query, text::InkRun};
+    use solor::{
+        Ink,
+        layout::Query,
+        style::FontStyle,
+        text::{FontRun, InkRun},
+    };
     let mut ui = Ui::with_font(
         include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
     )?;
-    let paragraph =
-        ui.context()
-            .shape_text("A中 B中", &Default::default(), Query::Exact(px(36.)))?;
+    let run = FontRun {
+        range: 1..4,
+        weight: Some(650),
+        style: Some(FontStyle::Italic),
+        letter_spacing: Some(px(1.5)),
+        ..Default::default()
+    };
+    let paragraph = ui.context().shape_text_runs(
+        "A中 B中",
+        &Default::default(),
+        &[run],
+        Query::Exact(px(36.)),
+    )?;
     assert!(paragraph.lines.len() > 1);
     let size = Size {
         width: px(40.),

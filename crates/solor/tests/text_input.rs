@@ -300,3 +300,53 @@ fn keyboard_editor_action_commits_composition_and_checks_the_focus_session() -> 
     assert!(*ui.context().read(completed)?);
     Ok(())
 }
+
+#[test]
+fn committed_edits_keep_font_and_paint_ranges_aligned() -> Result<()> {
+    use solor::text::{FontRun, InkRun, TextRuns};
+    let mut editor = TextInputState::new("A中文Z");
+    let ink = |range| InkRun {
+        range,
+        ink: solor::rgb(0x445566).into(),
+    };
+    editor.set_runs(TextRuns {
+        fonts: vec![FontRun {
+            range: 1..7,
+            family: Some("Serif".into()),
+            ..Default::default()
+        }],
+        foregrounds: vec![ink(0..1), ink(1..4), ink(4..7)],
+        backgrounds: vec![ink(4..8)],
+    })?;
+    editor.select(TextSelection::caret(4))?;
+    editor.commit("字");
+    let runs = editor.runs().unwrap();
+    assert_eq!(runs.fonts[0].range, 1..10);
+    assert_eq!(runs.foregrounds[1].range, 1..7);
+    assert_eq!(runs.foregrounds[2].range, 7..10);
+    assert_eq!(runs.backgrounds[0].range, 7..11);
+
+    editor.select(TextSelection {
+        anchor: 10,
+        head: 1,
+    })?;
+    editor.set_preedit("xy", None)?;
+    assert_eq!(editor.runs().unwrap().fonts[0].range, 1..10);
+    editor.finish_preedit()?;
+    assert_eq!(editor.text(), "AxyZ");
+    let runs = editor.runs().unwrap();
+    assert_eq!(runs.fonts[0].range, 1..3);
+    assert_eq!(runs.foregrounds.len(), 2);
+    assert_eq!(runs.foregrounds[1].range, 1..3);
+    assert_eq!(runs.backgrounds[0].range, 3..4);
+
+    editor.select(TextSelection { anchor: 3, head: 1 })?;
+    editor.delete_surrounding(1, 1)?;
+    assert_eq!(editor.text(), "xy");
+    assert_eq!(editor.runs().unwrap().fonts[0].range, 0..2);
+    assert!(editor.runs().unwrap().backgrounds.is_empty());
+    editor.backspace();
+    assert_eq!(editor.text(), "");
+    assert!(editor.runs().is_none());
+    Ok(())
+}

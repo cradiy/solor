@@ -15,7 +15,7 @@ use crate::{
     state::{Runtime, SignalId},
     style::Property,
     styled_body::{ContentInsets, StyledBody},
-    text::{CaretBounds, Text, TextSelection, TextSelectionBounds},
+    text::{Text, TextSelection, TextSelectionBounds},
     tree::TreeError,
     uniform_list::RowLayout,
 };
@@ -1426,12 +1426,12 @@ impl Instance {
             .content
             .input
             .as_ref()
-            .and_then(|input| input.caret_width)
+            .map(|input| input.caret_width)
             .unwrap_or(crate::px(1.));
         let bounds_at = |byte| {
-            paragraph.caret_position(byte).and_then(|(x, line)| {
-                CaretBounds::clipped(x, line, draw_origin, draw_size, clip.as_ref(), caret_width)
-            })
+            paragraph
+                .caret_bounds(byte, caret_width)
+                .and_then(|bounds| bounds.clipped(draw_origin, draw_size, clip.as_ref()))
         };
         let head_bounds = bounds_at(head);
         let anchor_bounds = if anchor == head {

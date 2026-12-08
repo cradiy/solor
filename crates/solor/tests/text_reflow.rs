@@ -75,6 +75,8 @@ fn font_runs_wrap_with_shared_caret_and_highlight_geometry() -> anyhow::Result<(
             line_height: px(48.),
         }),
         family: Some("Noto Sans CJK SC".into()),
+        letter_spacing: Some(px(3.)),
+        ..Default::default()
     };
     let layout = ui.context().shape_text_runs(
         content,
@@ -86,6 +88,14 @@ fn font_runs_wrap_with_shared_caret_and_highlight_geometry() -> anyhow::Result<(
     layout.visit_range_bounds(3..9, layout.content, |at, size| bounds.push((at, size)));
     assert_eq!(bounds.len(), 2);
     for ((at, size), byte) in bounds.into_iter().zip([3, 6]) {
+        assert_eq!(
+            layout.closest_caret(Origin {
+                x: at.x + px(1.),
+                y: at.y
+            }),
+            Some(byte)
+        );
+        assert_eq!(size.width, px(35.));
         assert!(size.height >= px(48.));
         assert_eq!(
             layout.closest_caret(Origin {
@@ -101,5 +111,27 @@ fn font_runs_wrap_with_shared_caret_and_highlight_geometry() -> anyhow::Result<(
             assert_eq!(glyph.font_size, px(if large { 32. } else { 16. }));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn local_caret_bounds_follow_wrapped_and_empty_lines() -> anyhow::Result<()> {
+    let mut ui = solor::Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let paragraph =
+        ui.context()
+            .shape_text("中中\n\nA", &Default::default(), Query::Exact(px(17.)))?;
+    for (index, offset) in [0, 3, 7, 8].into_iter().enumerate() {
+        let caret = paragraph.caret_bounds(offset, px(1.5)).unwrap();
+        let line = &paragraph.lines[index];
+        assert_eq!(caret.origin.y, px(line.top));
+        assert_eq!(caret.size.height, px(line.height));
+        assert_eq!(caret.size.width, px(1.5));
+        assert_eq!(paragraph.closest_caret(caret.origin), Some(offset));
+    }
+    let end = paragraph.caret_bounds(9, px(1.)).unwrap();
+    assert_eq!(paragraph.closest_caret(end.origin), Some(9));
+    assert!(paragraph.caret_bounds(1, px(1.)).is_none());
     Ok(())
 }

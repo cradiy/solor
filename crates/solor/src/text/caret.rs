@@ -7,12 +7,12 @@ use crate::{
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Bounds of the insertion point in logical window coordinates.
+/// Insertion rectangle in logical pixels, relative to the paragraph or window that returned it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CaretBounds {
-    /// Top-left corner of the visible caret.
+    /// Top-left corner of the caret.
     pub origin: Origin,
-    /// Width and line height after clipping.
+    /// Extent of the caret.
     pub size: Size,
 }
 
@@ -192,11 +192,34 @@ impl Paragraph {
     /// Returns the nearest insertion byte offset for a paragraph-local point.
     pub fn closest_caret(&self, point: Origin) -> Option<usize> {
         let y = point.y.get();
-        let line = self.lines.iter().min_by(|a, b| {
-            let distance = |l: &Line| (l.top - y).max(y - l.top - l.height).max(0.);
-            distance(a).total_cmp(&distance(b))
-        })?;
+        let next = self.lines.partition_point(|line| line.top <= y);
+        let (above, below) = self.lines.split_at(next);
+        let line = match (above.last(), below.first()) {
+            (Some(prev), Some(next)) if next.top - y < y - (prev.top + prev.height) => next,
+            (Some(prev), _) => prev,
+            (None, next) => next?,
+        };
         Some(line.closest_caret(&self.text, point.x.get()))
+    }
+
+    /// Returns the paragraph-local caret rectangle at a UTF-8 byte boundary.
+    /// A shared soft-wrap boundary belongs to the following line. The width must
+    /// be positive and finite. Offsets outside the shaped text have no rectangle.
+    pub fn caret_bounds(&self, offset: usize, width: Pixels) -> Option<CaretBounds> {
+        if !self.text.is_char_boundary(offset) || !width.get().is_finite() || width <= px(0.) {
+            return None;
+        }
+        let (x, line) = self.caret_position(offset)?;
+        Some(CaretBounds {
+            origin: Origin {
+                x: px(x),
+                y: px(line.top),
+            },
+            size: Size {
+                width,
+                height: px(line.height),
+            },
+        })
     }
 
     pub(crate) fn text_run_for_line(
@@ -310,7 +333,7 @@ impl FrameCaret {
         input: &TextInputState,
         selection_color: crate::Rgba,
         caret_color: Option<crate::Rgba>,
-        caret_width: Option<Pixels>,
+        caret_width: Pixels,
     ) -> Self {
         let selection = input.display_selection();
         let head = selection.map_or_else(|| input.reveal_offset(), |s| s.head);
@@ -319,7 +342,7 @@ impl FrameCaret {
             selected: head.min(anchor)..head.max(anchor),
             selection_color,
             caret_color,
-            caret_width: caret_width.unwrap_or(px(1.)).max(px(0.5)),
+            caret_width,
             label,
             head,
             anchor,
@@ -378,9 +401,9 @@ impl FrameCaret {
         };
         let width = self.caret_width;
         let bounds_at = |byte| {
-            paragraph.caret_position(byte).and_then(|(x, line)| {
-                CaretBounds::clipped(x, line, *origin, *size, clip.as_deref(), width)
-            })
+            paragraph
+                .caret_bounds(byte, width)
+                .and_then(|bounds| bounds.clipped(*origin, *size, clip.as_deref()))
         };
         let caret = bounds_at(self.head);
         self.bounds = TextSelectionBounds {
@@ -412,21 +435,24 @@ impl FrameCaret {
 
 impl CaretBounds {
     pub(crate) fn clipped(
-        x: f32,
-        line: &Line,
+        self,
         origin: Origin,
         size: Size,
         clip: Option<&crate::ContentClip>,
-        caret_width: Pixels,
     ) -> Option<Self> {
-        if x > size.width.get() {
+        if self.origin.x > size.width {
             return None;
         }
-        let width = caret_width.max(px(0.5));
-        let mut left = origin.x + px(x).max(px(0.)).min(size.width.saturating_sub(width));
-        let mut top = origin.y + px(line.top);
+        let width = self.size.width.min(size.width);
+        let mut left = origin.x
+            + self
+                .origin
+                .x
+                .max(px(0.))
+                .min(size.width.saturating_sub(width));
+        let mut top = origin.y + self.origin.y;
         let mut right = left + width;
-        let mut bottom = (top + px(line.height)).min(origin.y + size.height);
+        let mut bottom = (top + self.size.height).min(origin.y + size.height);
         top = top.max(origin.y);
         if let Some(clip) = clip {
             if let Some(x) = &clip.x {
