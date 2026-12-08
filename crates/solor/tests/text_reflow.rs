@@ -41,3 +41,22 @@ fn width_probes_match_fresh_paragraphs_after_source_and_metrics_change() -> anyh
     }
     Ok(())
 }
+
+#[test]
+fn short_text_in_a_wide_container_keeps_its_intrinsic_line_metrics() -> anyhow::Result<()> {
+    let font = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
+    let text = Text::new(
+        Engine::from_font(font.to_vec())?,
+        "Title",
+        TextStyle::default(),
+        false,
+    )?;
+    let natural = text.resolve(Query::Natural)?;
+    let width = px(2_000_000.0);
+    for query in [Query::Exact(width), Query::AtMost(width)] {
+        let paragraph = text.resolve(query)?;
+        assert_eq!(paragraph.lines, natural.lines);
+        assert_eq!(paragraph.metrics(query), natural.metrics(query));
+    }
+    Ok(())
+}

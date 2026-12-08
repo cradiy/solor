@@ -44,7 +44,6 @@ use crate::layout::{
 
 /// Maximum number of shaped widths retained by one text node.
 pub const CACHE_SLOTS: usize = 3;
-const MAX_WIDTH: Pixels = px((1 << 20) as f32);
 
 /// Font metrics used to shape a paragraph.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -955,7 +954,7 @@ impl Text {
             Query::Natural => None,
             Query::AtMost(w) | Query::Exact(w) => Some(w),
         };
-        if width.is_some_and(|w| !w.is_extent() || w > MAX_WIDTH) {
+        if width.is_some_and(|w| !w.is_extent()) {
             return Err(LayoutError::InvalidSize);
         }
         let mut engine = self.engine.borrow_mut();
