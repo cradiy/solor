@@ -1,9 +1,10 @@
 //! Symbolic theme definitions, scoped lookup context, and atomic theme store.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
 };
 
+use smallvec::SmallVec;
 use solor::{Pixels, Rgba};
 
 use crate::style::{MaterialMode, StyleType, StyleValue};
@@ -411,11 +412,14 @@ impl<'a> ResolveContext<'a> {
 
     fn find_token_expression<'b, T: StyleType>(
         &'b self,
-        style: &'b str,
-        token: &'b str,
-        qualified: bool,
         frame: &ResolveFrame<'b>,
     ) -> Result<&'b StyleValue<T>, StyleError> {
+        let ResolveFrame {
+            style,
+            token,
+            qualified,
+            ..
+        } = *frame;
         let mut found_any = false;
 
         if !qualified {
@@ -486,87 +490,119 @@ impl<'a> ResolveContext<'a> {
 
     /// Resolves a symbolic [`StyleValue`] to a validated concrete value.
     pub fn resolve<T: StyleType>(&self, value: &StyleValue<T>) -> Result<T, StyleError> {
-        let mut frames = [const { None }; MAX_RESOLVE_DEPTH];
-        self.resolve_inner(value, self.style_set, false, &mut frames, 0)
-    }
+        let mut pending = SmallVec::<[ResolveStep<T>; 8]>::new();
+        let mut tokens: HashMap<_, Option<T>> = HashMap::new();
+        let mut style = self.style_set;
+        let mut qualified = false;
+        let mut next = value;
 
-    fn resolve_inner<'b, T: StyleType>(
-        &'b self,
-        value: &'b StyleValue<T>,
-        style: &'b str,
-        qualified: bool,
-        frames: &mut [Option<ResolveFrame<'b>>; MAX_RESOLVE_DEPTH],
-        depth: usize,
-    ) -> Result<T, StyleError> {
-        if depth >= MAX_RESOLVE_DEPTH {
-            return Err(StyleError::new(
-                format_trace(&frames[..depth]),
-                "style expression exceeds nesting limit",
-            ));
-        }
-        let result = match value {
-            StyleValue::Literal { value } => value.clone(),
-            StyleValue::Mix { from, to, weight } => {
-                if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
-                    return Err(StyleError::new(
-                        format_trace(&frames[..depth]),
-                        "mix weight must be in 0..=1",
+        'evaluate: loop {
+            let mut result = match next {
+                StyleValue::Literal { value } => value.clone(),
+                StyleValue::Derived { source, transform } => {
+                    pending.push(ResolveStep::Transform(transform));
+                    next = source;
+                    continue;
+                }
+                StyleValue::Mix { from, to, weight } => {
+                    if !weight.is_finite() || !(0.0..=1.0).contains(weight) {
+                        return Err(resolve_error(
+                            &pending,
+                            StyleError::new("", "mix weight must be in 0..=1"),
+                        ));
+                    }
+                    pending.push(ResolveStep::Right {
+                        to,
+                        weight: *weight,
+                        style,
+                        qualified,
+                    });
+                    next = from;
+                    continue;
+                }
+                StyleValue::Token { token } => {
+                    style = token.style_set.as_deref().unwrap_or(style);
+                    qualified |= token.style_set.is_some();
+                    let frame = ResolveFrame {
+                        style,
+                        token: &token.name,
+                        mode: self.mode,
+                        qualified,
+                    };
+                    if let Some(cached) = tokens.get(&frame) {
+                        cached.clone().ok_or_else(|| {
+                            resolve_error(
+                                &pending,
+                                StyleError::new(format_frame_key(&frame), "token reference cycle"),
+                            )
+                        })?
+                    } else {
+                        let expression = self
+                            .find_token_expression::<T>(&frame)
+                            .map_err(|error| resolve_error(&pending, error))?;
+                        if let StyleValue::Literal { value } = expression
+                            && value.validate()
+                        {
+                            value.clone()
+                        } else {
+                            // An unfinished token on this path denotes a cycle if visited again.
+                            tokens.insert(frame, None);
+                            pending.push(ResolveStep::Token(frame));
+                            next = expression;
+                            continue;
+                        }
+                    }
+                }
+            };
+            loop {
+                if !result.validate() {
+                    return Err(resolve_error(
+                        &pending,
+                        StyleError::new("", "invalid style value"),
                     ));
                 }
-                self.resolve_inner(from, style, qualified, frames, depth + 1)?
-                    .mix(
-                        self.resolve_inner(to, style, qualified, frames, depth + 1)?,
-                        *weight,
-                    )
-            }
-            StyleValue::Derived { source, transform } => self
-                .resolve_inner(source, style, qualified, frames, depth + 1)?
-                .transform(transform)
-                .ok_or_else(|| {
-                    StyleError::new(format_trace(&frames[..depth]), "invalid transformation")
-                })?,
-            StyleValue::Token { token } => {
-                let selected = token.style_set.as_deref().unwrap_or(style);
-                let qualified = qualified || token.style_set.is_some();
-                let frame = ResolveFrame {
-                    style: selected,
-                    token: &token.name,
-                    mode: self.mode,
-                    qualified,
-                };
-                if frames[..depth].iter().flatten().any(|f| {
-                    f.style == frame.style
-                        && f.token == frame.token
-                        && f.qualified == frame.qualified
-                }) {
-                    return Err(StyleError::new(
-                        format_frame_key(&frame),
-                        "token reference cycle",
-                    ));
+                match pending.pop() {
+                    None => return Ok(result),
+                    Some(ResolveStep::Token(frame)) => {
+                        tokens.insert(frame, Some(result.clone()));
+                    }
+                    Some(ResolveStep::Transform(transform)) => {
+                        result = result.transform(transform).ok_or_else(|| {
+                            resolve_error(&pending, StyleError::new("", "invalid transformation"))
+                        })?;
+                    }
+                    Some(ResolveStep::Right {
+                        to,
+                        weight,
+                        style: parent_style,
+                        qualified: parent_qualified,
+                    }) => {
+                        pending.push(ResolveStep::Mix(result, weight));
+                        next = to;
+                        style = parent_style;
+                        qualified = parent_qualified;
+                        continue 'evaluate;
+                    }
+                    Some(ResolveStep::Mix(left, weight)) => result = left.mix(result, weight),
                 }
-                let expression =
-                    self.find_token_expression::<T>(selected, &token.name, qualified, &frame)?;
-                frames[depth] = Some(frame);
-                let resolved = self
-                    .resolve_inner(expression, selected, qualified, frames, depth + 1)
-                    .map_err(|e| StyleError::new(format_frame_key(&frame), e.to_string()));
-                frames[depth] = None;
-                resolved?
             }
-        };
-        if !result.validate() {
-            return Err(StyleError::new(
-                format_trace(&frames[..depth]),
-                "invalid style value",
-            ));
         }
-        Ok(result)
     }
 }
 
-const MAX_RESOLVE_DEPTH: usize = 64;
+enum ResolveStep<'a, T: StyleType> {
+    Token(ResolveFrame<'a>),
+    Transform(&'a T::Transform),
+    Right {
+        to: &'a StyleValue<T>,
+        weight: f32,
+        style: &'a str,
+        qualified: bool,
+    },
+    Mix(T, f32),
+}
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ResolveFrame<'a> {
     style: &'a str,
     token: &'a str,
@@ -586,15 +622,25 @@ fn format_frame_key(frame: &ResolveFrame<'_>) -> String {
 }
 
 #[cold]
-fn format_trace(frames: &[Option<ResolveFrame<'_>>]) -> String {
-    let mut out = String::new();
-    for frame in frames.iter().flatten() {
-        if !out.is_empty() {
-            out.push_str(" -> ");
-        }
-        out.push_str(&format_frame_key(frame));
+fn resolve_error<T: StyleType>(pending: &[ResolveStep<'_, T>], error: StyleError) -> StyleError {
+    let mut frames = pending.iter().filter_map(|step| match step {
+        ResolveStep::Token(frame) => Some(frame),
+        _ => None,
+    });
+    let Some(first) = frames.next() else {
+        return error;
+    };
+    let mut message = String::new();
+    for frame in frames {
+        message.push_str(&format_frame_key(frame));
+        message.push_str(": ");
     }
-    out
+    if !error.path.is_empty() {
+        message.push_str(&error.path);
+        message.push_str(": ");
+    }
+    message.push_str(&error.message);
+    StyleError::new(format_frame_key(first), message)
 }
 
 /// Validated theme state with atomic replacement and monotonic revision tracking.

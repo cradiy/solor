@@ -509,6 +509,42 @@ fn style_patch_is_empty_and_resolve_layers_matches_resolve() {
 }
 
 #[test]
+fn deep_shared_token_expressions_resolve_per_scope_and_report_cycles() {
+    let mut theme = test_theme();
+    let tokens = &mut theme.style_sets.get_mut("base").unwrap().tokens;
+    let mut name = String::from("coefficient");
+    for i in 0..128 {
+        let previous = Token::<f32>::new(&name);
+        let expression = StyleValue::from(previous.clone()).mix(previous, 0.5);
+        name = format!("level_{i}");
+        tokens.insert(
+            name.clone(),
+            TokenDefinition::Number(ModeValues::constant(expression)),
+        );
+    }
+
+    let root = Token::<f32>::new(&name);
+    let scope = ThemeScope::default().number("coefficient", 0.3);
+    theme.validate().unwrap();
+    let context = ResolveContext::new(&theme, "a", "base")
+        .unwrap()
+        .scoped(&scope)
+        .unwrap();
+    let mix = StyleValue::from(root.clone().in_style_set("base")).mix(root.clone(), 0.5);
+    assert_eq!(mix.resolve(&context).unwrap(), 0.5);
+
+    theme.style_sets.get_mut("base").unwrap().tokens.insert(
+        "coefficient".into(),
+        TokenDefinition::Number(ModeValues::constant(root.clone())),
+    );
+    let context = ResolveContext::new(&theme, "a", "base").unwrap();
+    let error = StyleValue::from(root).resolve(&context).unwrap_err();
+    assert_eq!(error.path, format!("base.{name}.a@scope"));
+    assert!(error.message.contains("base.coefficient.a@scope"));
+    assert!(error.message.contains("token reference cycle"));
+}
+
+#[test]
 fn resolve_context_deep_inheritance_and_cycle_errors() {
     let mut theme = test_theme();
     // Chain 18 style sets (> STACK_VISITED = 16) to exercise the overflow visited-set path.
