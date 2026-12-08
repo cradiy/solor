@@ -1,7 +1,7 @@
-use super::brush::Brush;
+use super::{FrameImages, Material, Renderer, TextureSource, brush::Brush, effect};
 use anyhow::{Result, ensure};
 use solor::{
-    ContentClip, Draw, Fill, FillRule, Ink, Rgba,
+    ContentClip, Fill, FillRule, Ink, Rgba,
     layout::{Origin, Size},
     px,
     raster::{Clip, DeviceSize, RasterScale},
@@ -16,6 +16,7 @@ enum Kind {
 enum Paint<'a> {
     Solid(Rgba),
     Brush(Brush<'a>),
+    Image(&'a solor::ImageFill),
     Shader(&'a solor::ShaderFill),
 }
 
@@ -28,71 +29,68 @@ pub(super) struct Path<'a> {
 }
 
 impl<'a> Path<'a> {
-    pub(super) fn from_draw(draw: &'a Draw) -> Result<Option<Self>, &'static str> {
-        let (origin, contours, clip, paint, kind) = match draw {
-            Draw::Polygon {
-                origin,
-                contours,
-                clip,
-                fill,
-                rule,
-            } => {
-                let paint = match fill {
-                    Fill::Solid(color) => Paint::Solid(*color),
-                    Fill::Shader(fill) => Paint::Shader(fill),
-                    other => {
-                        Paint::Brush(Brush::from_fill(other).ok_or("unsupported polygon fill")?)
-                    }
-                };
-                (
-                    *origin,
-                    contours.as_slice(),
-                    clip.as_deref(),
-                    paint,
-                    Kind::Fill(*rule),
-                )
-            }
-            Draw::Polyline {
-                origin,
-                contours,
-                clip,
-                ink,
-                width,
-                closed,
-            } => {
-                let paint = match ink {
-                    Ink::Solid(color) => Paint::Solid(*color),
-                    Ink::Gradient(gradient) => Paint::Brush(Brush::Gradient(gradient)),
-                    Ink::Shader(fill) => Paint::Shader(fill),
-                    _ => return Err("unsupported polyline ink"),
-                };
-                (
-                    *origin,
-                    contours.as_slice(),
-                    clip.as_deref(),
-                    paint,
-                    Kind::Stroke {
-                        width: width.get(),
-                        closed: *closed,
-                    },
-                )
-            }
-            _ => return Ok(None),
+    pub(super) fn polygon(
+        origin: Origin,
+        contours: &'a [Rc<[Origin]>],
+        clip: Option<&'a ContentClip>,
+        fill: &'a Fill,
+        rule: FillRule,
+    ) -> Result<Self> {
+        let paint = match fill {
+            Fill::Solid(color) => Paint::Solid(*color),
+            Fill::Shader(fill) => Paint::Shader(fill),
+            Fill::Image(image) => Paint::Image(image),
+            other => Paint::Brush(
+                Brush::from_fill(other)
+                    .ok_or_else(|| anyhow::anyhow!("unsupported polygon fill"))?,
+            ),
         };
-        Ok(Some(Self {
+        Ok(Self {
             origin,
             contours,
             clip,
             paint,
-            kind,
-        }))
+            kind: Kind::Fill(rule),
+        })
     }
 
-    pub(super) fn shader(&self) -> Option<&solor::EffectShader> {
-        match self.paint {
-            Paint::Shader(fill) => Some(&fill.shader),
-            _ => None,
-        }
+    pub(super) fn stroke(
+        origin: Origin,
+        contours: &'a [Rc<[Origin]>],
+        clip: Option<&'a ContentClip>,
+        ink: &'a Ink,
+        width: f32,
+        closed: bool,
+    ) -> Result<Self> {
+        let paint = match ink {
+            Ink::Solid(color) => Paint::Solid(*color),
+            Ink::Gradient(gradient) => Paint::Brush(Brush::Gradient(gradient)),
+            Ink::Shader(fill) => Paint::Shader(fill),
+            _ => anyhow::bail!("unsupported polyline ink"),
+        };
+        Ok(Self {
+            origin,
+            contours,
+            clip,
+            paint,
+            kind: Kind::Stroke { width, closed },
+        })
+    }
+
+    pub(super) fn material(
+        &self,
+        renderer: &mut Renderer,
+        images: &mut FrameImages,
+    ) -> Result<Material> {
+        Ok(match self.paint {
+            Paint::Image(image) => {
+                Material::ImagePath(images.index(TextureSource::Bitmap(image.asset().clone())))
+            }
+            Paint::Shader(fill) => {
+                Material::Effect(renderer.effect_pipeline(&fill.shader, effect::Target::Path)?)
+            }
+            Paint::Solid(_) | Paint::Brush(_) => Material::Path,
+        })
     }
 
     pub(super) fn record(
@@ -196,6 +194,18 @@ impl<'a> Path<'a> {
                 let index = edges.len();
                 edges.push([ramp, [scale.0 as f32, kind, 0., 0.]]);
                 (color, index as f32)
+            }
+            Paint::Image(image) => {
+                let extent = Size {
+                    width: px(paint_box[2]),
+                    height: px(paint_box[3]),
+                };
+                let Some(params) = super::images::ImageParams::new(image, extent)? else {
+                    return Ok(());
+                };
+                let index = edges.len();
+                edges.push([params.source, [scale.0 as f32, params.nearest, 0., 0.]]);
+                (params.fit, index as f32)
             }
             Paint::Shader(fill) => (fill.params, scale.0 as f32),
         };

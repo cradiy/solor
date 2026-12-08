@@ -9,6 +9,37 @@ use std::collections::{HashMap, hash_map::Entry};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod browser_upload;
 
+pub(super) struct ImageParams {
+    pub fit: [f32; 4],
+    pub source: [f32; 4],
+    pub nearest: f32,
+}
+
+impl ImageParams {
+    pub fn new(image: &solor::ImageFill, extent: solor::layout::Size) -> Result<Option<Self>> {
+        let (offset, fit) = image.bounds(extent)?;
+        if fit.width.get() == 0. || fit.height.get() == 0. {
+            return Ok(None);
+        }
+        let src = image.source_bounds();
+        Ok(Some(Self {
+            fit: [
+                offset.x.get(),
+                offset.y.get(),
+                fit.width.get(),
+                fit.height.get(),
+            ],
+            source: [
+                src.left as f32,
+                src.top as f32,
+                src.right as f32,
+                src.bottom as f32,
+            ],
+            nearest: f32::from(image.sampling() == solor::ImageSampling::Nearest),
+        }))
+    }
+}
+
 pub(super) struct Images {
     bindings: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,

@@ -861,6 +861,27 @@ fn compare_replaced_images(
             .child(div().w_full().h_full().paint(move |cx| {
                 for (y, sampling) in [(3., ImageSampling::Linear), (17., ImageSampling::Nearest)] {
                     let region: ImageFill = tile.clone().with_sampling(sampling);
+                    let at = |x, dy| Origin {
+                        x: px(x),
+                        y: px(y + dy),
+                    };
+                    cx.with_clip(
+                        at(2., 0.),
+                        Size {
+                            width: px(24.),
+                            height: px(11.),
+                        },
+                        |cx| {
+                            cx.fill_contours(
+                                [
+                                    [at(-3., 1.), at(28., -1.), at(26., 12.), at(0., 9.)],
+                                    [at(9., 2.), at(16., 2.), at(16., 8.), at(9., 8.)],
+                                ],
+                                region.clone(),
+                                solor::FillRule::EvenOdd,
+                            )
+                        },
+                    )?;
                     cx.paint_image(
                         Origin {
                             x: px(32.),

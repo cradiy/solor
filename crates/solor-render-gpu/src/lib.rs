@@ -34,6 +34,7 @@ pub struct Renderer {
     border: [Option<wgpu::RenderPipeline>; 2],
     shadow: Option<wgpu::RenderPipeline>,
     path: Option<wgpu::RenderPipeline>,
+    image_path: Option<wgpu::RenderPipeline>,
     composite: Option<wgpu::RenderPipeline>,
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
@@ -59,6 +60,7 @@ enum Material {
     Underline,
     Effect(usize),
     Image(usize),
+    ImagePath(usize),
     Mask { page: usize, effect: Option<usize> },
 }
 
@@ -225,7 +227,10 @@ impl Renderer {
             device,
             &texture_layout,
             format,
-            include_str!("image.wgsl"),
+            concat!(
+                include_str!("image_sample.wgsl"),
+                include_str!("image.wgsl")
+            ),
             effect::Target::Fill,
         );
         let mask_pipeline = pipeline(
@@ -247,6 +252,7 @@ impl Renderer {
             border: [None, None],
             shadow: None,
             path: None,
+            image_path: None,
             composite: None,
             backdrop: None,
             layers: Vec::new(),
@@ -490,21 +496,49 @@ impl Renderer {
                     }
                     return Ok(());
                 }
-                if let Draw::Polygon { fill, .. } = cmd
-                    && self.files.resolve_for_paint(fill).is_none()
-                {
-                    return Ok(());
-                }
-                if let Some(path) = path::Path::from_draw(cmd).map_err(anyhow::Error::msg)? {
+                let resolved_fill;
+                let path = match cmd {
+                    Draw::Polygon {
+                        origin,
+                        contours,
+                        clip,
+                        fill,
+                        rule,
+                    } => {
+                        let Some(fill) = self.files.resolve_for_paint(fill) else {
+                            return Ok(());
+                        };
+                        resolved_fill = fill;
+                        Some(path::Path::polygon(
+                            *origin,
+                            contours,
+                            clip.as_deref(),
+                            &resolved_fill,
+                            *rule,
+                        )?)
+                    }
+                    Draw::Polyline {
+                        origin,
+                        contours,
+                        clip,
+                        ink,
+                        width,
+                        closed,
+                    } => Some(path::Path::stroke(
+                        *origin,
+                        contours,
+                        clip.as_deref(),
+                        ink,
+                        width.get(),
+                        *closed,
+                    )?),
+                    _ => None,
+                };
+                if let Some(path) = path {
                     let first = quads.len();
                     path.record(size, scale, quads, stops)?;
                     if quads.len() > first {
-                        let material = match path.shader() {
-                            Some(shader) => Material::Effect(
-                                self.effect_pipeline(shader, effect::Target::Path)?,
-                            ),
-                            None => Material::Path,
-                        };
+                        let material = path.material(self, frame_images)?;
                         batch(batches, material, clip_id, first as u32..quads.len() as u32);
                     }
                     return Ok(());
@@ -803,31 +837,13 @@ impl Renderer {
                         (f.params, [0.; 4], 0.)
                     }
                     Fill::Image(image) => {
-                        let (offset, fit) = image.bounds(*extent)?;
-                        if fit.width.get() == 0. || fit.height.get() == 0. {
+                        let Some(params) = images::ImageParams::new(image, *extent)? else {
                             return Ok(());
-                        }
-                        let src = image.source_bounds();
-                        let ramp = [
-                            src.left as f32,
-                            src.top as f32,
-                            src.right as f32,
-                            src.bottom as f32,
-                        ];
-                        let nearest = f32::from(image.sampling() == solor::ImageSampling::Nearest);
+                        };
                         material = Material::Image(
                             frame_images.index(TextureSource::Bitmap(image.asset().clone())),
                         );
-                        (
-                            [
-                                offset.x.get(),
-                                offset.y.get(),
-                                fit.width.get(),
-                                fit.height.get(),
-                            ],
-                            ramp,
-                            nearest,
-                        )
+                        (params.fit, params.source, params.nearest)
                     }
                     other => {
                         let brush = brush::Brush::from_fill(other)
@@ -1128,6 +1144,24 @@ impl Renderer {
                             effect.map_or(&self.mask_pipeline, |i| &self.effects[i].pipeline),
                         );
                         pass.set_bind_group(1, self.masks.group(page), &[]);
+                    }
+                    Material::ImagePath(i) => {
+                        let Some(group) = &image_groups[i] else {
+                            continue;
+                        };
+                        pass.set_pipeline(self.image_path.get_or_insert_with(|| {
+                            pipeline(
+                                &self.device,
+                                &self.texture_layout,
+                                self.format,
+                                concat!(
+                                    include_str!("image_sample.wgsl"),
+                                    include_str!("path_image.wgsl")
+                                ),
+                                effect::Target::Path,
+                            )
+                        }));
+                        pass.set_bind_group(1, group, &[]);
                     }
                     Material::Image(i) => {
                         let Some(group) = &image_groups[i] else {
