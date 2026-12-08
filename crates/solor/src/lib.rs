@@ -131,8 +131,9 @@ pub use bitmap::{
 pub use element::image::{ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 pub use element::{
-    AnyElement, BlendMode, Children, Div, Draw, Element, FillRule, IntoElement, Node, PaintContext,
-    ParentElement, RefreshMode, RefreshPolicy, Render, TextContent, div, element, text,
+    AnyElement, BlendMode, Children, Div, Draw, Element, FillRule, IntoElement, LineCap, LineJoin,
+    Node, PaintContext, ParentElement, RefreshMode, RefreshPolicy, Render, Stroke, TextContent,
+    div, element, text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,

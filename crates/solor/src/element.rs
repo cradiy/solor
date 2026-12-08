@@ -2,6 +2,8 @@
 pub(crate) mod image;
 mod outline;
 mod shadow;
+mod stroke;
+pub use stroke::{LineCap, LineJoin, Stroke};
 mod style_binding;
 pub(crate) mod svg;
 
@@ -809,50 +811,58 @@ impl<'paint> PaintContext<'paint> {
         Ok(())
     }
 
-    /// Strokes consecutive local points with round caps and joins.
+    /// Strokes consecutive local points with the specified stroke. A width alone uses round caps and joins.
     /// Gradients span the unclipped bounds of the stroke, including its width.
     /// Fewer than two points or a zero-width stroke produces no drawing.
     pub fn stroke_polyline(
         &mut self,
         points: impl Into<Rc<[Origin]>>,
-        width: Pixels,
+        stroke: impl Into<Stroke>,
         ink: impl Into<crate::Ink>,
     ) -> Result<()> {
-        self.record_stroke([points], width, ink.into(), false)
+        self.record_stroke([points], stroke.into(), ink.into(), false)
     }
 
-    /// Strokes a polygon with round joins, connecting the final vertex to the first.
+    /// Strokes a polygon with the specified joins, connecting the final vertex to the first.
     /// At least three vertices are required to draw the outline.
     pub fn stroke_polygon(
         &mut self,
         points: impl Into<Rc<[Origin]>>,
-        width: Pixels,
+        stroke: impl Into<Stroke>,
         ink: impl Into<crate::Ink>,
     ) -> Result<()> {
-        self.stroke_contours([points], width, ink)
+        self.stroke_contours([points], stroke, ink)
     }
 
-    /// Strokes independently closed contours with round joins and one shared ink.
+    /// Strokes independently closed contours with one shared ink.
     /// Overlapping outlines composite once. Each contour needs at least three vertices.
     pub fn stroke_contours(
         &mut self,
         contours: impl IntoIterator<Item = impl Into<Rc<[Origin]>>>,
-        width: Pixels,
+        stroke: impl Into<Stroke>,
         ink: impl Into<crate::Ink>,
     ) -> Result<()> {
-        self.record_stroke(contours, width, ink.into(), true)
+        self.record_stroke(contours, stroke.into(), ink.into(), true)
     }
 
     fn record_stroke(
         &mut self,
         contours: impl IntoIterator<Item = impl Into<Rc<[Origin]>>>,
-        width: Pixels,
+        stroke: Stroke,
         ink: crate::Ink,
         closed: bool,
     ) -> Result<()> {
-        anyhow::ensure!(width.is_extent(), "invalid stroke width");
+        stroke.validate()?;
+        let width = stroke.width;
         let contours = collect_contours(contours, if closed { 3 } else { 2 })?;
         if !contours.is_empty() && width.get() > 0.0 && !ink.is_clear_solid() {
+            if stroke.join != LineJoin::Round || (!closed && stroke.cap != LineCap::Round) {
+                return self.fill_contours(
+                    stroke.outlines(&contours, closed),
+                    ink,
+                    FillRule::NonZero,
+                );
+            }
             self.commands.push(Draw::Polyline {
                 origin: self.origin,
                 clip: self.clip.clone(),

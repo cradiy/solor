@@ -3337,6 +3337,7 @@ dependencies = [
  "image-webp",
  "js-sys",
  "keyboard-types",
+ "kurbo",
  "log",
  "pastey",
  "read-fonts 0.37.0",

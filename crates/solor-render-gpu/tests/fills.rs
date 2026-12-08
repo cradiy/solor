@@ -533,7 +533,7 @@ fn compare_paths(
 ) -> Result<()> {
     let size = Size {
         width: px(80.),
-        height: px(48.),
+        height: px(80.),
     };
     let gradient = linear_gradient(
         33.,
@@ -617,6 +617,41 @@ fn compare_paths(
                         rgba(0xdf513680),
                     )
                 },
+            )?;
+            for (x, cap, join) in [
+                (
+                    0.,
+                    solor::LineCap::Square,
+                    solor::LineJoin::Miter { limit: 4. },
+                ),
+                (
+                    26.,
+                    solor::LineCap::Butt,
+                    solor::LineJoin::Miter { limit: 1. },
+                ),
+                (52., solor::LineCap::Round, solor::LineJoin::Bevel),
+            ] {
+                cx.stroke_polyline(
+                    [at(x + 10., 70.), at(x + 10., 58.), at(x + 18., 58.)],
+                    solor::Stroke {
+                        width: px(8.),
+                        cap,
+                        join,
+                    },
+                    rgba(0xff000080),
+                )?;
+            }
+            let ring = [at(30., 68.), at(48., 68.), at(48., 77.), at(30., 77.)];
+            let mut reversed = ring;
+            reversed.reverse();
+            cx.stroke_contours(
+                [ring, reversed],
+                solor::Stroke {
+                    width: px(4.),
+                    cap: solor::LineCap::Butt,
+                    join: solor::LineJoin::Bevel,
+                },
+                rgba(0xff000080),
             )
         })
     }))?;
@@ -626,6 +661,25 @@ fn compare_paths(
         let physical = scale.buffer_size(size)?;
         let cpu = Surface::draw_view(&frame, physical, scale)?;
         let gpu = pixels(device, queue, renderer, &frame, physical, scale)?;
+        for (x, y, painted) in [
+            (6., 54., true),
+            (32., 54., false),
+            (58., 54., false),
+            (20., 55., true),
+            (46., 58., false),
+            (72., 58., true),
+            (43., 68., true),
+            (43., 72., false),
+        ] {
+            let i = (scale.edge(y) as usize * physical.width as usize + scale.edge(x) as usize) * 4;
+            let green = if painted { 127 } else { 255 };
+            assert!(
+                gpu[i + 1].abs_diff(green) <= 1,
+                "stroke at ({x}, {y}) with scale {}: {}",
+                scale.0,
+                gpu[i + 1]
+            );
+        }
         for (i, (a, b)) in gpu.iter().zip(&cpu.rgba).enumerate() {
             assert!(
                 a.abs_diff(*b) <= 2,
