@@ -64,6 +64,8 @@ impl Composite {
 }
 
 pub(super) struct Pass {
+    pub incomplete: bool,
+    pub pair_input: Option<Box<[solor::Draw]>>,
     pub depth: usize,
     pub region: Option<Clip>,
     pub load: wgpu::LoadOp<wgpu::Color>,
@@ -75,6 +77,8 @@ impl Pass {
     pub fn new(depth: usize, load: wgpu::LoadOp<wgpu::Color>) -> Self {
         Self {
             depth,
+            incomplete: false,
+            pair_input: None,
             region: None,
             load,
             blur: None,
@@ -169,6 +173,7 @@ pub(super) fn attachment_axis(required: u32, canvas: u32, previous: Option<u32>)
 }
 
 pub(super) struct Layer {
+    pub capture: Option<super::pair::Capture>,
     pub size: DeviceSize,
     pub view: wgpu::TextureView,
     pub binding: wgpu::BindGroup,
@@ -197,6 +202,7 @@ impl Layer {
         });
         Self {
             size,
+            capture: None,
             view: texture.create_view(&Default::default()),
             binding: images.bind(device, &texture),
         }

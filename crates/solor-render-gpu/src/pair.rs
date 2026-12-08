@@ -1,6 +1,43 @@
 use super::*;
 use std::sync::Arc;
 
+#[derive(PartialEq)]
+pub(super) struct Capture {
+    pub input: Box<[Draw]>,
+    pub canvas: DeviceSize,
+    pub scale: RasterScale,
+    pub region: Option<Clip>,
+}
+
+fn reusable_ink(ink: &solor::Ink) -> bool {
+    matches!(ink, solor::Ink::Solid(_) | solor::Ink::Gradient(_))
+}
+
+fn reusable_input(draw: &Draw) -> bool {
+    match draw {
+        Draw::Shadow { .. } => true,
+        Draw::Border { paint, .. } => paint
+            .visible_fills()
+            .into_iter()
+            .flatten()
+            .all(|fill| matches!(fill, Fill::Solid(_) | Fill::Gradient(_))),
+        Draw::Polyline { ink, .. } => reusable_ink(ink),
+        Draw::Svg { tint, .. } => tint.as_ref().is_none_or(reusable_ink),
+        Draw::Text {
+            paragraph, color, ..
+        } => paragraph.platform_raster.is_none() && reusable_ink(color),
+        Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => match fill {
+            Fill::Solid(_)
+            | Fill::Gradient(_)
+            | Fill::Checkerboard(_)
+            | Fill::DiagonalStripes(_) => true,
+            Fill::Image(image) => matches!(image.asset(), solor::DisplayImage::Bitmap(_)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub(super) struct Pipeline {
     source: Arc<str>,
     pub pipeline: wgpu::RenderPipeline,
@@ -109,6 +146,12 @@ impl Renderer {
                         bounds,
                         visible,
                     );
+                    if let [pass] = &mut frame.passes[start..]
+                        && !pass.incomplete
+                        && input.iter().all(reusable_input)
+                    {
+                        pass.pair_input = Some(input.clone().into_boxed_slice());
+                    }
                     regions[i] =
                         [region.left, region.top, region.right, region.bottom].map(|x| x as f32);
                     continue;

@@ -184,9 +184,11 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_gradients(&device, &queue, &mut renderer)?;
     compare_replaced_images(&device, &queue, &mut renderer)?;
     compare_text(&device, &queue, &mut renderer)?;
+    check_text_pair(&device, &queue, &mut renderer)?;
     compare_text_runs(&device, &queue, &mut renderer)?;
     compare_host_text(&device, &queue, &mut renderer)?;
-    compare_svg(&device, &queue, &mut renderer)
+    compare_svg(&device, &queue, &mut renderer)?;
+    check_svg_pair(&device, &queue, &mut renderer)
 }
 
 fn draw_gpu_only_effect(
@@ -243,8 +245,18 @@ fn compare_shadows(
             .rounded_bl(px(3.5))
     };
     let mut ui = Ui::new();
-    let view = ui.mount(component(move |_| {
-        div().bg(rgb(0xf2ecdc)).child(
+    let border = ui.context().signal(rgb(0x763955));
+    let shadows = |color| {
+        std::rc::Rc::<[BoxShadow]>::from([
+            BoxShadow::new(px(6.5), px(4.), color).spread(px(-2.)),
+            BoxShadow::new(px(-3.5), px(2.), rgba(0x463f64b0))
+                .spread(px(1.25))
+                .inset(),
+        ])
+    };
+    let shadow = ui.context().signal(shadows(rgb(0x2d7253)));
+    let scene = move || {
+        div().w_full().h_full().bg(rgb(0xf2ecdc)).child(
             div()
                 .absolute()
                 .left(px(4.))
@@ -264,12 +276,10 @@ fn compare_shadows(
                     ]),
                 )
                 .child(
-                    card(31.5, 5.25).shadow([
-                        BoxShadow::new(px(6.5), px(4.), rgb(0x2d7253)).spread(px(-2.)),
-                        BoxShadow::new(px(-3.5), px(2.), rgba(0x463f64b0))
-                            .spread(px(1.25))
-                            .inset(),
-                    ]),
+                    card(31.5, 5.25)
+                        .shadow(shadow)
+                        .border(px(2.))
+                        .border_color(border),
                 )
                 .child(
                     card(23., 31.).shadow([BoxShadow::new(px(2.), px(0.), rgba(0x16345590))
@@ -277,24 +287,49 @@ fn compare_shadows(
                         .inset()]),
                 ),
         )
+    };
+    let reference = ui.mount(component(move |_| scene()))?;
+    let pair = ui.mount(component(move |_| {
+        solor::layer_pair(
+            "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f { return sample_first(uv); }",
+            [0.; 4],
+            scene(),
+            div(),
+        )
     }))?;
     let logical = DeviceSize {
         width: 70,
         height: 50,
     }
     .at_unit_scale();
-    ui.layout(view, logical)?;
-    let frame = ui.record_frame(view)?;
+    ui.layout(reference, logical)?;
+    ui.layout(pair, logical)?;
     for scale in [1., 1.25, 2.].map(RasterScale) {
         let size = scale.buffer_size(logical)?;
-        let cpu = Surface::draw_view(&frame, size, scale)?;
-        let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
-        for (offset, (&c, &g)) in cpu.rgba.iter().zip(&gpu).enumerate() {
-            assert!(
-                c.abs_diff(g) <= 2,
-                "shadow scale {}, byte {offset}: {c} / {g}",
-                scale.0
-            );
+        for (edge, shade) in [
+            (0x763955, 0x2d7253),
+            (0x112288, 0x2d7253),
+            (0x112288, 0xdd6622),
+        ] {
+            ui.context().set(border, rgb(edge))?;
+            ui.context().set(shadow, shadows(rgb(shade)))?;
+            ui.flush()?;
+            let cpu = Surface::draw_view(&ui.record_frame(reference)?, size, scale)?;
+            let gpu = pixels(
+                device,
+                queue,
+                renderer,
+                &ui.record_frame(pair)?,
+                size,
+                scale,
+            )?;
+            for (offset, (&c, &g)) in cpu.rgba.iter().zip(&gpu).enumerate() {
+                assert!(
+                    c.abs_diff(g) <= 2,
+                    "shadow scale {}, byte {offset}: {c} / {g}",
+                    scale.0
+                );
+            }
         }
     }
     Ok(())
@@ -534,6 +569,11 @@ fn check_pixelated_pair(
     };
     let mut ui = Ui::new();
     let phase = ui.context().signal(0.);
+    let tint = ui.context().signal(rgba(0xff000080));
+    let blue = solor::ImageAsset::from_rgba8(1, 1, vec![0, 0, 255, 255])?;
+    let red = solor::ImageAsset::from_rgba8(1, 1, vec![255, 0, 0, 255])?;
+    let image = ui.context().signal(blue.clone());
+    let line_y = ui.context().signal(6.);
     let view = ui.mount(component(move |_| {
         div()
             .w_full()
@@ -546,7 +586,7 @@ fn check_pixelated_pair(
                     return mix(sample_first(at), sample_second(at), p.x);
                 }",
                 solor::style::Property::from_signal(phase, |p| [*p, 0., 0., 0.]),
-                div().w_full().h_full().paint(|cx| {
+                div().w_full().h_full().paint(move |cx| {
                     cx.fill_rect(
                         Origin {
                             x: px(3.),
@@ -556,10 +596,10 @@ fn check_pixelated_pair(
                             width: px(16.),
                             height: px(16.),
                         },
-                        rgba(0xff000080),
+                        *cx.read(tint)?,
                     )
                 }),
-                div().w_full().h_full().paint(|cx| {
+                div().w_full().h_full().paint(move |cx| {
                     cx.fill_rect(
                         Origin {
                             x: px(12.),
@@ -569,7 +609,14 @@ fn check_pixelated_pair(
                             width: px(12.),
                             height: px(16.),
                         },
-                        rgb(0x0000ff),
+                        cx.read(image)?.clone(),
+                    )?;
+                    let at = |x, y| Origin { x: px(x), y: px(y) };
+                    let y = *cx.read(line_y)?;
+                    cx.stroke_polyline(
+                        [at(34., 6.), at(39., y), at(45., y), at(52., 22.)],
+                        px(3.),
+                        rgb(0xffffff),
                     )
                 }),
             )))
@@ -577,12 +624,18 @@ fn check_pixelated_pair(
     ui.layout(view, canvas)?;
     for scale in [1., 1.25, 2.].map(RasterScale) {
         let size = scale.buffer_size(canvas)?;
-        for (progress, expected) in [
-            (0., [128, 0, 0, 128]),
-            (0.5, [64, 0, 128, 192]),
-            (1., [0, 0, 255, 255]),
+        for (progress, color, bitmap, y, expected) in [
+            (0., 0xff000080, &blue, 6., [128, 0, 0, 128]),
+            (0.5, 0xff000080, &blue, 6., [64, 0, 128, 192]),
+            (0.5, 0x00ff0080, &blue, 6., [0, 64, 128, 192]),
+            (1., 0x00ff0080, &blue, 6., [0, 0, 255, 255]),
+            (1., 0x00ff0080, &red, 6., [255, 0, 0, 255]),
+            (1., 0x00ff0080, &red, 22., [255, 0, 0, 255]),
         ] {
+            ui.context().set(line_y, y)?;
+            ui.context().set(image, bitmap.clone())?;
             ui.context().set(phase, progress)?;
+            ui.context().set(tint, rgba(color))?;
             ui.flush()?;
             let frame = ui.record_frame(view)?;
             let data = pixels_with_clear(
@@ -610,7 +663,11 @@ fn check_pixelated_pair(
                 pixel(x, 14.),
                 scale.0
             );
-            assert_eq!(pixel(48., 14.), [0; 4]);
+            assert_eq!(pixel(68., 14.), [0; 4]);
+            if progress == 1. {
+                assert_eq!(pixel(50., 8. + f64::from(y)), [255; 4]);
+                assert_eq!(pixel(50., 8. + f64::from(28. - y)), [0; 4]);
+            }
         }
     }
     Ok(())
@@ -1384,6 +1441,72 @@ fn compare_replaced_images(
     Ok(())
 }
 
+fn check_text_pair(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let label = ui.context().signal(solor::SharedString::from("Ag"));
+    let tint = ui.context().signal(solor::Ink::Solid(rgb(0xff0000)));
+    let text = move || {
+        solor::text(label)
+            .w_full()
+            .text_size(px(20.))
+            .text_color(tint)
+    };
+    let pair = ui.mount(component(move |_| {
+        solor::layer_pair(
+            "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f { return sample_first(uv); }",
+            [0.; 4],
+            text(),
+            div(),
+        )
+    }))?;
+    let reference = ui.mount(component(move |_| div().w_full().h_full().child(text())))?;
+    let size = Size {
+        width: px(80.),
+        height: px(32.),
+    };
+    let scale = RasterScale(1.25);
+    let dims = scale.buffer_size(size)?;
+    let edits = [("Ag", 0xff0000), ("Ag", 0x0000ff), ("gA", 0x0000ff)];
+    let mut expected = Vec::new();
+    for (value, color) in edits {
+        ui.context().set(label, value.into())?;
+        ui.context().set(tint, solor::Ink::Solid(rgb(color)))?;
+        ui.flush()?;
+        ui.layout(reference, size)?;
+        expected.push(pixels(
+            device,
+            queue,
+            renderer,
+            &ui.record_frame(reference)?,
+            dims,
+            scale,
+        )?);
+    }
+    assert!(expected.windows(2).all(|frames| frames[0] != frames[1]));
+    for ((value, color), expected) in edits.into_iter().zip(expected) {
+        ui.context().set(label, value.into())?;
+        ui.context().set(tint, solor::Ink::Solid(rgb(color)))?;
+        ui.flush()?;
+        ui.layout(pair, size)?;
+        let actual = pixels(
+            device,
+            queue,
+            renderer,
+            &ui.record_frame(pair)?,
+            dims,
+            scale,
+        )?;
+        assert!(actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1));
+    }
+    Ok(())
+}
+
 fn compare_text(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Renderer) -> Result<()> {
     let mut ui = Ui::with_font(
         include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
@@ -1670,6 +1793,58 @@ fn compare_host_text(
                 .all(|(a, b)| a.abs_diff(*b) <= 2)
         );
     }
+    Ok(())
+}
+
+fn check_svg_pair(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor::{SvgAsset, svg};
+    let left = SvgAsset::from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="10" height="20" fill="red"/></svg>"#)?;
+    let right = SvgAsset::from_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect x="10" width="10" height="20" fill="blue"/></svg>"#)?;
+    let mut ui = Ui::new();
+    let asset = ui.context().signal(left);
+    let tint = ui.context().signal(solor::Ink::from(rgb(0x00ff00)));
+    let view = ui.mount(component(move |_| {
+        solor::layer_pair(
+            "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
+            return mix(sample_first(uv), sample_second(uv), 0.5);
+        }",
+            [0.; 4],
+            svg(asset).size(px(20.)).text_color(tint),
+            svg(asset).size(px(20.)).preserve_colors(),
+        )
+    }))?;
+    let size = Size {
+        width: px(20.),
+        height: px(20.),
+    };
+    let scale = RasterScale(1.25);
+    let dims = scale.buffer_size(size)?;
+    let mut sample = |ui: &mut Ui, x: usize| -> Result<[u8; 4]> {
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let data = pixels(
+            device,
+            queue,
+            renderer,
+            &ui.record_frame(view)?,
+            dims,
+            scale,
+        )?;
+        let pos = 4 * (10 * dims.width as usize + x);
+        Ok(data[pos..pos + 4].try_into()?)
+    };
+    let yellow = sample(&mut ui, 5)?;
+    assert!(yellow[0].abs_diff(128) <= 1 && yellow[1].abs_diff(128) <= 1 && yellow[2] == 0);
+    ui.context().set(tint, solor::Ink::from(rgb(0xff0000)))?;
+    assert_eq!(sample(&mut ui, 5)?, [255, 0, 0, 255]);
+    ui.context().set(asset, right)?;
+    assert_eq!(sample(&mut ui, 5)?, [255; 4]);
+    let purple = sample(&mut ui, 20)?;
+    assert!(purple[0].abs_diff(128) <= 1 && purple[1] == 0 && purple[2].abs_diff(128) <= 1);
     Ok(())
 }
 

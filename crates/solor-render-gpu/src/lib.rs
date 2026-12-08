@@ -650,7 +650,8 @@ impl Renderer {
                 images: frame_images,
                 passes,
             } = frame;
-            let batches = &mut passes.last_mut().expect("active paint pass").batches;
+            let active_pass = passes.last_mut().expect("active paint pass");
+            let batches = &mut active_pass.batches;
             let quad_start = quads.len();
             let stop_start = stops.len();
             let batch_start = batches.len();
@@ -1057,6 +1058,7 @@ impl Renderer {
             })()
             .with_context(|| format!("GPU draw #{} (Draw::{})", index + 1, draw_name(cmd)));
             if let Err(error) = result {
+                active_pass.incomplete = true;
                 quads.truncate(quad_start);
                 stops.truncate(stop_start);
                 batches.truncate(batch_start);
@@ -1173,6 +1175,15 @@ impl Renderer {
             filter.prepare(&self.device, &passes, size);
         }
         let image_groups = self.images.prepare(&self.device, &self.queue, frame_images);
+        if image_groups.iter().any(Option::is_none) {
+            for pass in &mut passes {
+                if pass.pair_input.is_some() && pass.batches.iter().any(|batch| {
+                    matches!(batch.material, Material::Image(i) | Material::ImagePath(i) if image_groups[i].is_none())
+                }) {
+                    pass.pair_input = None;
+                }
+            }
+        }
         let quad_bytes = bytemuck::cast_slice(&quads);
         let stop_bytes = bytemuck::cast_slice(&stops);
         let q_len = (quad_bytes.len() as u64).max(96);
@@ -1221,7 +1232,20 @@ impl Renderer {
         self.queue.write_buffer(&buffers.quads, 0, quad_bytes);
         self.queue.write_buffer(&buffers.stops, 0, stop_bytes);
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for layer_pass in passes {
+        for mut layer_pass in passes {
+            if let Some(index) = layer_pass.depth.checked_sub(1) {
+                let layer = &mut self.layers[index];
+                let capture = layer_pass.pair_input.take().map(|input| pair::Capture {
+                    input,
+                    canvas: size,
+                    scale,
+                    region: layer_pass.region,
+                });
+                if capture.is_some() && capture == layer.capture {
+                    continue;
+                }
+                layer.capture = capture;
+            }
             if let Some(blur) = &layer_pass.blur {
                 self.backdrop
                     .as_ref()
