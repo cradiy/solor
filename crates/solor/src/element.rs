@@ -263,6 +263,8 @@ pub enum BlendMode {
     Multiply,
     /// Erase the backdrop in proportion to the composited layer's alpha.
     DestinationOut,
+    /// Paint over the backdrop in proportion to its alpha, preserving that alpha.
+    SourceAtop,
 }
 
 /// A recorded drawing operation. Origins are local to the recording target.
@@ -282,6 +284,15 @@ pub enum Draw {
         alpha: u8,
         /// Commands in paint order, in the group's pre-transform coordinate space.
         draws: Vec<Draw>,
+    },
+    /// Composites content through the alpha of an independently painted mask.
+    Masked {
+        /// Ancestor clip applied to the result.
+        clip: Option<Arc<ContentClip>>,
+        /// Commands defining mask coverage.
+        mask: Vec<Draw>,
+        /// Commands supplying premultiplied color and alpha.
+        content: Vec<Draw>,
     },
     /// Draws one sinusoidal underline across a shaped line.
     WavyUnderline {
@@ -406,7 +417,7 @@ impl Draw {
     /// Effective overflow clip for this primitive. Group children carry their own clips.
     pub fn content_clip(&self) -> Option<&ContentClip> {
         match self {
-            Self::Group { clip, .. } => clip.as_deref(),
+            Self::Group { clip, .. } | Self::Masked { clip, .. } => clip.as_deref(),
             Self::WavyUnderline { clip, .. }
             | Self::BackdropBlur { clip, .. }
             | Self::Shadow { clip, .. }
@@ -550,6 +561,55 @@ impl<'paint> PaintContext<'paint> {
     /// Call on each paint while animation is active. Requests from siblings coalesce.
     pub fn request_animation_frame(&mut self) {
         self.next_frame = true;
+    }
+
+    /// Draws against transparent pixels and composites the result over the parent.
+    /// Blend modes inside the callback see only earlier drawing in this layer.
+    pub fn with_layer<R>(
+        &mut self,
+        draw: impl FnOnce(&mut PaintContext<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let start = self.commands.len();
+        let value = self.scoped(self.origin, self.clip.clone(), draw)?;
+        if start < self.commands.len() {
+            let draws = self.commands.split_off(start);
+            self.commands.push(Draw::Group {
+                clip: None,
+                transform: None,
+                gradient_map: None,
+                blend_mode: BlendMode::Normal,
+                alpha: 255,
+                draws,
+            });
+        }
+        Ok(value)
+    }
+
+    /// Paints content through the alpha of a separate mask in the same local coordinates.
+    /// Both callbacks draw on transparent backgrounds. The mask's color is ignored.
+    pub fn with_alpha_mask<R>(
+        &mut self,
+        mask: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
+        content: impl FnOnce(&mut PaintContext<'_>) -> Result<R>,
+    ) -> Result<R> {
+        let clip = self.clip.clone();
+        self.scoped(self.origin, None, |cx| {
+            let start = cx.commands.len();
+            mask(cx)?;
+            let mask = cx.commands.split_off(start);
+            let value = content(cx)?;
+            if mask.is_empty() {
+                cx.commands.truncate(start);
+            } else if cx.commands.len() > start {
+                let content = cx.commands.split_off(start);
+                cx.commands.push(Draw::Masked {
+                    clip,
+                    mask,
+                    content,
+                });
+            }
+            Ok(value)
+        })
     }
 
     /// Composites the callback's drawing as one layer at the given opacity.

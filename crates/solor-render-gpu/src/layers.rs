@@ -11,12 +11,15 @@ pub(super) enum Composite {
     Screen,
     MultiplyOverlap,
     MultiplyUncovered,
+    Mask,
+    SourceAtop,
     DestinationOut,
 }
 
 impl Composite {
     pub fn operations(mode: solor::BlendMode) -> &'static [Self] {
         match mode {
+            solor::BlendMode::SourceAtop => &[Self::SourceAtop],
             solor::BlendMode::Normal => &[Self::Normal],
             solor::BlendMode::DestinationOut => &[Self::DestinationOut],
             solor::BlendMode::Screen => &[Self::Screen],
@@ -25,10 +28,20 @@ impl Composite {
     }
 
     pub fn blend(self) -> wgpu::BlendState {
-        use wgpu::BlendFactor::{Dst, One, OneMinusDstAlpha, OneMinusSrc, Zero};
+        use wgpu::BlendFactor::{Dst, DstAlpha, One, OneMinusDstAlpha, OneMinusSrc, Zero};
         let mut state = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
         match self {
             Self::Normal => {}
+            Self::Mask => {
+                state.color.src_factor = Zero;
+                state.color.dst_factor = wgpu::BlendFactor::SrcAlpha;
+                state.alpha = state.color;
+            }
+            Self::SourceAtop => {
+                state.color.src_factor = DstAlpha;
+                state.alpha.src_factor = Zero;
+                state.alpha.dst_factor = One;
+            }
             Self::DestinationOut => {
                 state.color.src_factor = Zero;
                 state.alpha.src_factor = Zero;
@@ -99,6 +112,22 @@ impl Pass {
             batch.clip = index;
         }
     }
+}
+
+/// Keep backdrop filter inputs intact when narrowing a capture to the mask intersection.
+pub(super) fn restrict_capture(
+    passes: &mut [Pass],
+    depth: usize,
+    original: Clip,
+    output: Clip,
+) -> Clip {
+    if passes.iter().any(|p| p.depth == depth && p.blur.is_some()) {
+        return original;
+    }
+    for pass in passes.iter_mut().filter(|p| p.depth == depth) {
+        pass.region = Some(output);
+    }
+    output
 }
 
 /// Device-pixel footprint of the expanded rectangles emitted by the vertex shader.

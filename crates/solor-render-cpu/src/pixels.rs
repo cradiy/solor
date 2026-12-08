@@ -249,6 +249,21 @@ pub(super) fn blend_solid_span(pixels: &mut [[u8; 4]], color: solor::Rgba, cover
     }
 }
 
+// The capture and destination are both premultiplied. Round after each
+// multiplication so masking agrees with drawing the intermediate RGBA8 layer.
+pub(super) fn blend_masked_span(dst: &mut [[u8; 4]], src: &[[u8; 4]], mask: &[[u8; 4]]) {
+    fn scale_pixel(pixel: [u8; 4], factor: u32) -> u32 {
+        let rgba = u32::from_le_bytes(pixel);
+        let pair = |channels| divide_channel_pair((channels & 0x00ff00ff) * factor + 0x007f007f);
+        pair(rgba) | (pair(rgba >> 8) << 8)
+    }
+    for ((dst, &src), mask) in dst.iter_mut().zip(src).zip(mask) {
+        let source = scale_pixel(src, u32::from(mask[3]));
+        let backdrop = scale_pixel(*dst, 255 - (source >> 24));
+        *dst = (source + backdrop).to_le_bytes();
+    }
+}
+
 #[inline(always)]
 fn divide_channel_pair(value: u32) -> u32 {
     // Each 16-bit lane is at most 255 * 255 + 127. Dividing by 255

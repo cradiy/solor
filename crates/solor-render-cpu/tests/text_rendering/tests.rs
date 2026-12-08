@@ -149,7 +149,7 @@ fn rejected_input_preserves_text_and_cached_result() {
         Err(LayoutError::InvalidSize)
     );
     assert!(matches!(
-        text.resolve(Query::Exact(px(f32::MAX))),
+        text.resolve(Query::Exact(px(f32::INFINITY))),
         Err(LayoutError::InvalidSize)
     ));
     assert!(Rc::ptr_eq(

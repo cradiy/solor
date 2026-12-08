@@ -174,6 +174,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
+    compare_alpha_masks(&device, &queue, &mut renderer)?;
     compare_transparent_blending(&device, &queue, &mut renderer)?;
     compare_paths(&device, &queue, &mut renderer)?;
     compare_borders(&device, &queue, &mut renderer)?;
@@ -413,6 +414,12 @@ fn compare_groups(
     let view = ui.mount(component(move |_| {
         div().w_full().h_full().paint(move |cx| {
             cx.fill(cx.size, rgb(0x293c46));
+            cx.with_layer(|cx| {
+                cx.fill_rect(at(-29., 5.), size(6., 8.), rgb(0xabcdef))?;
+                cx.with_blend_mode(solor::BlendMode::SourceAtop, |cx| {
+                    cx.fill_rect(at(-32., 5.), size(14., 8.), rgb(0xff0000))
+                })
+            })?;
             cx.with_opacity(0.55, |cx| {
                 cx.fill_rect(at(2., 1.), size(19., 14.), rgba(0x1285e39a))?;
                 cx.with_blend_mode(solor::BlendMode::Screen, |cx| {
@@ -446,12 +453,99 @@ fn compare_groups(
                 (scale.edge(8.) as usize * physical.width as usize + scale.edge(x) as usize) * 4;
             assert_eq!(gpu[pixel..pixel + 4], expected);
         }
+        for (x, expected) in [(6., [41, 60, 70, 255]), (10., [255, 0, 0, 255])] {
+            let pixel =
+                (scale.edge(29.) as usize * physical.width as usize + scale.edge(x) as usize) * 4;
+            assert_eq!(gpu[pixel..pixel + 4], expected);
+        }
         for (offset, (&c, &g)) in cpu.rgba.iter().zip(&gpu).enumerate() {
             assert!(
                 c.abs_diff(g) <= 2,
                 "group scale {} byte {offset}: {c} / {g}",
                 scale.0
             );
+        }
+    }
+    Ok(())
+}
+
+fn compare_alpha_masks(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    let mut ui = Ui::new();
+    let enabled = ui.context().signal(true);
+    let rect = |w, h| Size {
+        width: px(w),
+        height: px(h),
+    };
+    let at = |x, y| Origin { x: px(x), y: px(y) };
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().paint(move |cx| {
+            cx.fill_rect(at(0., 0.), rect(4., 12.), rgb(0x123456))?;
+            cx.with_clip(at(8., 2.), rect(16., 8.), |cx| {
+                cx.with_alpha_mask(
+                    |cx| {
+                        if *cx.read(enabled)? {
+                            cx.fill_rect(at(4., 1.), rect(10., 10.), rgba(0xff00ff80))?;
+                            cx.fill_rect(at(18., 1.), rect(10., 10.), rgb(0x00ff00))?;
+                        }
+                        Ok(())
+                    },
+                    |cx| {
+                        cx.with_alpha_mask(
+                            |cx| cx.fill_rect(at(0., 0.), rect(40., 12.), rgba(0xffff0080)),
+                            |cx| cx.fill_rect(at(1., 4.), rect(30., 8.), rgba(0xff000080)),
+                        )
+                    },
+                )
+            })
+        })
+    }))?;
+    let size = rect(40., 12.);
+    ui.layout(view, size)?;
+    for scale in [1., 1.25, 2.].map(RasterScale) {
+        let mut cpu = solor_render_cpu::CpuRenderer::from(WindowBackground::Transparent);
+        for visible in [true, false, true] {
+            ui.context().set(enabled, visible)?;
+            ui.flush()?;
+            let frame = ui.record_frame(view)?;
+            let physical = scale.buffer_size(size)?;
+            let gpu = pixels_with_clear(
+                device,
+                queue,
+                renderer,
+                &frame,
+                physical,
+                scale,
+                wgpu::Color::TRANSPARENT,
+            )?;
+            let cpu = cpu.render(frame, size, scale, false)?;
+            for (a, b) in gpu.iter().zip(cpu.rgba.iter()) {
+                assert!(a.abs_diff(*b) <= 1);
+            }
+            for (x, expected) in [
+                (2., [18, 52, 86, 255]),
+                (6., [0; 4]),
+                (10., [32, 0, 0, 32]),
+                (16., [0; 4]),
+                (20., [64, 0, 0, 64]),
+                (26., [0; 4]),
+            ] {
+                let i = (scale.edge(6.) as usize * physical.width as usize
+                    + scale.edge(x) as usize)
+                    * 4;
+                assert_eq!(
+                    &gpu[i..i + 4],
+                    if visible || x == 2. {
+                        &expected
+                    } else {
+                        &[0; 4]
+                    }
+                );
+            }
         }
     }
     Ok(())
@@ -506,6 +600,10 @@ fn compare_transparent_blending(
         (
             solor::BlendMode::Multiply,
             [[128u8, 0, 128, 128], [64, 64, 192, 192], [0, 127, 255, 255]],
+        ),
+        (
+            solor::BlendMode::SourceAtop,
+            [[0, 0, 0, 0], [64, 64, 128, 128], [128, 127, 255, 255]],
         ),
         (
             solor::BlendMode::DestinationOut,

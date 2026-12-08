@@ -234,6 +234,11 @@ pub(super) fn wrap_group(
 fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         let origin = match draw {
+            Draw::Masked { mask, content, .. } => {
+                translate_draws(mask, offset)?;
+                translate_draws(content, offset)?;
+                continue;
+            }
             Draw::Group { draws, .. } => {
                 translate_draws(draws, offset)?;
                 continue;
@@ -259,6 +264,17 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
 pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         match draw {
+            Draw::Masked {
+                clip,
+                mask,
+                content,
+            } => {
+                if let Some(c) = clip {
+                    *c = Arc::new(c.translate(offset)?);
+                }
+                shift_draws(mask, offset)?;
+                shift_draws(content, offset)?;
+            }
             Draw::Group {
                 clip,
                 transform,

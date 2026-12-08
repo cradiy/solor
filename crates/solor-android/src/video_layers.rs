@@ -120,6 +120,10 @@ fn video(fill: &Fill) -> Option<&AndroidVideoFrame> {
 fn collect_sessions(draws: &[Draw], sessions: &mut BTreeMap<i64, usize>) {
     for draw in draws {
         match draw {
+            Draw::Masked { mask, content, .. } => {
+                collect_sessions(mask, sessions);
+                collect_sessions(content, sessions);
+            }
             Draw::Group { draws, .. } => collect_sessions(draws, sessions),
             Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => {
                 if let Some(frame) = video(fill) {
@@ -240,6 +244,10 @@ fn reads_backdrop(draw: &Draw) -> bool {
 fn remove_empty_images(draws: &mut [Draw]) {
     for draw in draws {
         match draw {
+            Draw::Masked { mask, content, .. } => {
+                remove_empty_images(mask);
+                remove_empty_images(content);
+            }
             Draw::Group { draws, .. } => remove_empty_images(draws),
             Draw::Fill { fill, .. } | Draw::Polygon { fill, .. }
                 if video(fill).is_some_and(|frame| frame.rgba.is_none()) =>

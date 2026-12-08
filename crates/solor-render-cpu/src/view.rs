@@ -276,6 +276,9 @@ impl Surface {
             .map(|corners| SavedEdges::capture(self, bounds, scale, corners));
         let result = (|| -> Result<()> {
             match draw {
+                Draw::Masked { mask, content, .. } => {
+                    self.composite_masked_layer(mask, content, scale, bounds, replay)?;
+                }
                 Draw::Group {
                     transform,
                     alpha,
@@ -456,6 +459,57 @@ impl Surface {
             edges.apply(self);
         }
         result
+    }
+
+    fn composite_masked_layer(
+        &mut self,
+        mask: &[Draw],
+        content: &[Draw],
+        scale: RasterScale,
+        bounds: Clip,
+        replay: &mut Replay<'_>,
+    ) -> Result<()> {
+        let capture = |draws: &[Draw], replay: &mut Replay<'_>| -> Result<_> {
+            let region = if draws.iter().any(backdrop::reads_backdrop) {
+                draw_bounds(draws, scale).intersect(Clip::canvas(self.size))
+            } else {
+                bounds
+            };
+            let size = DeviceSize {
+                width: (region.right - region.left) as u32,
+                height: (region.bottom - region.top) as u32,
+            };
+            let mut surface = Self::cleared(size, scale, 0, replay.pixel_budget)?;
+            let mut shifted = draws.to_vec();
+            shift_draws(
+                &mut shifted,
+                Origin {
+                    x: px((-region.left as f64 / scale.0) as f32),
+                    y: px((-region.top as f64 / scale.0) as f32),
+                },
+            )
+            .map_err(Error::other)?;
+            surface.replay_commands(&shifted, scale, Clip::canvas(size), replay);
+            Ok((surface, region))
+        };
+        let (mask, mask_region) = capture(mask, replay)?;
+        let (content, content_region) = capture(content, replay)?;
+        let width = (bounds.right - bounds.left) as usize;
+        let offset = |region: Clip, y| {
+            ((y - region.top) * (region.right - region.left) + bounds.left - region.left) as usize
+                * 4
+        };
+        for y in bounds.top..bounds.bottom {
+            let m = offset(mask_region, y);
+            let c = offset(content_region, y);
+            let d = offset(Clip::canvas(self.size), y);
+            crate::pixels::blend_masked_span(
+                self.rgba[d..d + width * 4].as_chunks_mut::<4>().0,
+                content.rgba[c..c + width * 4].as_chunks::<4>().0,
+                mask.rgba[m..m + width * 4].as_chunks::<4>().0,
+            );
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -936,6 +990,9 @@ fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
 
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
+        Draw::Masked { mask, content, .. } => {
+            Ok(draw_bounds(content, scale).intersect(draw_bounds(mask, scale)))
+        }
         Draw::Group {
             draws, transform, ..
         } => {
@@ -1072,6 +1129,13 @@ fn blend_layer(dst: &mut [u8; 4], src: [u8; 4], mode: solor::BlendMode) {
         solor::BlendMode::Screen => {
             for (dst, src) in dst.iter_mut().zip(src) {
                 *dst = src + ((u16::from(*dst) * u16::from(255 - src) + 127) / 255) as u8;
+            }
+        }
+        solor::BlendMode::SourceAtop => {
+            let mask = u32::from(dst[3]);
+            let remaining = u32::from(255 - src[3]);
+            for (d, s) in dst[..3].iter_mut().zip(src) {
+                *d = ((u32::from(s) * mask + u32::from(*d) * remaining + 127) / 255) as u8;
             }
         }
         solor::BlendMode::DestinationOut => {

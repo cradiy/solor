@@ -319,6 +319,52 @@ impl Renderer {
         Ok(index)
     }
 
+    fn capture_layer(
+        &mut self,
+        draws: &[Draw],
+        size: DeviceSize,
+        scale: RasterScale,
+        depth: usize,
+        frame: &mut FrameData,
+    ) -> Option<Clip> {
+        let start = frame.passes.len();
+        let first = frame.quads.len();
+        frame.passes.push(layers::Pass::new(
+            depth,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+        ));
+        self.record_draws(draws, size, scale, depth, frame);
+        let passes = &mut frame.passes[start..];
+        let batches = passes
+            .iter()
+            .filter(|p| p.depth == depth)
+            .flat_map(|p| &p.batches);
+        let quads = batches
+            .flat_map(|b| &frame.quads[b.instances.start as usize..b.instances.end as usize]);
+        let samples = passes
+            .iter()
+            .filter(|p| p.depth == depth)
+            .filter_map(|p| p.blur.as_ref().map(|blur| blur.sample_bounds));
+        let Some(region) = layers::paint_bounds(quads, size)
+            .into_iter()
+            .chain(samples)
+            .reduce(Clip::union)
+        else {
+            frame.passes.truncate(start);
+            frame.quads.truncate(first);
+            return None;
+        };
+        if region != Clip::canvas(size) {
+            for pass in passes.iter_mut().filter(|p| p.depth == depth) {
+                pass.region = Some(region);
+                if let Some(blur) = &pass.blur {
+                    blur.set_source_region(&mut frame.quads, region);
+                }
+            }
+        }
+        Some(region)
+    }
+
     fn record_draws(
         &mut self,
         draws: &[Draw],
@@ -330,6 +376,118 @@ impl Renderer {
         let mut clips = ClipTable::default();
         for (index, cmd) in draws.iter().enumerate() {
             let clip_id = clips.index(cmd.content_clip(), scale, &mut frame.stops);
+            if let Draw::Masked {
+                mask,
+                content,
+                clip,
+            } = cmd
+            {
+                let start = frame.passes.len();
+                let first = frame.quads.len();
+                let Some(color) = self.capture_layer(content, size, scale, depth + 1, frame) else {
+                    continue;
+                };
+                let mask_start = frame.passes.len();
+                let coverage = self.capture_layer(mask, size, scale, depth + 2, frame);
+                let Some((coverage, output)) = coverage
+                    .map(|m| (m, m.intersect(color)))
+                    .filter(|(_, r)| !r.empty())
+                else {
+                    frame.passes.truncate(start);
+                    frame.quads.truncate(first);
+                    continue;
+                };
+                let unit = scale.0 as f32;
+                let bounds = [
+                    output.left as f32 / unit,
+                    output.top as f32 / unit,
+                    output.right as f32 / unit,
+                    output.bottom as f32 / unit,
+                ];
+                let clip_rect = clip_to_logical(
+                    clip.as_deref(),
+                    size.width as f32 / unit,
+                    size.height as f32 / unit,
+                );
+                let visible = [
+                    bounds[0].max(clip_rect[0]),
+                    bounds[1].max(clip_rect[1]),
+                    bounds[2].min(clip_rect[2]),
+                    bounds[3].min(clip_rect[3]),
+                ];
+                let clipped = output.intersect(Clip {
+                    left: scale.edge(f64::from(visible[0])),
+                    top: scale.edge(f64::from(visible[1])),
+                    right: scale.edge(f64::from(visible[2])),
+                    bottom: scale.edge(f64::from(visible[3])),
+                });
+                if clipped.empty() {
+                    frame.passes.truncate(start);
+                    frame.quads.truncate(first);
+                    continue;
+                }
+                let color = layers::restrict_capture(
+                    &mut frame.passes[start..mask_start],
+                    depth + 1,
+                    color,
+                    clipped,
+                );
+                let coverage = layers::restrict_capture(
+                    &mut frame.passes[mask_start..],
+                    depth + 2,
+                    coverage,
+                    clipped,
+                );
+                let rect = [
+                    clipped.left as f32 / unit,
+                    clipped.top as f32 / unit,
+                    (clipped.right - clipped.left) as f32 / unit,
+                    (clipped.bottom - clipped.top) as f32 / unit,
+                ];
+                for (op, target, source, target_region, limits, clip_index) in [
+                    (
+                        layers::Composite::Mask,
+                        depth + 1,
+                        coverage,
+                        Some(color),
+                        bounds,
+                        0,
+                    ),
+                    (
+                        layers::Composite::Normal,
+                        depth,
+                        color,
+                        None,
+                        visible,
+                        clip_id,
+                    ),
+                ] {
+                    let index = frame.quads.len() as u32;
+                    let mut quad = layers::composite_quad(
+                        size,
+                        scale,
+                        rect,
+                        limits,
+                        None,
+                        Origin::default(),
+                        255,
+                        None,
+                        &mut frame.stops,
+                    );
+                    quad[1][2..].copy_from_slice(&[source.left as f32, source.top as f32]);
+                    frame.quads.push(quad);
+                    let mut pass = layers::Pass::new(target, wgpu::LoadOp::Load);
+                    pass.region = target_region;
+                    batch(
+                        &mut pass.batches,
+                        Material::Composite(op),
+                        clip_index,
+                        index..index + 1,
+                    );
+                    frame.passes.push(pass);
+                }
+                continue;
+            }
             if let Draw::Group {
                 clip,
                 transform,
@@ -426,49 +584,14 @@ impl Renderer {
                     )
                 };
 
-                let parent_passes = frame.passes.len();
-                let first = frame.quads.len();
-                frame.passes.push(layers::Pass::new(
-                    depth + 1,
-                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                ));
                 let child_draws = shifted_buf.as_deref().unwrap_or(draws);
-                self.record_draws(child_draws, size, scale, depth + 1, frame);
-                if frame.quads.len() == first {
-                    frame.passes.truncate(parent_passes);
-                    continue;
-                }
-                let mut source_origin = [0.; 2];
-                let mut dest_rect = dest_rect;
-                let passes = &mut frame.passes[parent_passes..];
-                let child_depth = depth + 1;
-                let draws = passes
-                    .iter()
-                    .filter(|p| p.depth == child_depth)
-                    .flat_map(|p| &p.batches)
-                    .flat_map(|b| {
-                        &frame.quads[b.instances.start as usize..b.instances.end as usize]
-                    });
-                let samples = passes
-                    .iter()
-                    .filter(|p| p.depth == child_depth)
-                    .filter_map(|p| p.blur.as_ref().map(|blur| blur.sample_bounds));
-                let Some(region) = layers::paint_bounds(draws, size)
-                    .into_iter()
-                    .chain(samples)
-                    .reduce(Clip::union)
+                let Some(region) = self.capture_layer(child_draws, size, scale, depth + 1, frame)
                 else {
-                    frame.passes.truncate(parent_passes);
-                    frame.quads.truncate(first);
                     continue;
                 };
+                let mut source_origin = [0.; 2];
+                let mut dest_rect = dest_rect;
                 if region != Clip::canvas(size) {
-                    for pass in passes.iter_mut().filter(|p| p.depth == child_depth) {
-                        pass.region = Some(region);
-                        if let Some(blur) = &pass.blur {
-                            blur.set_source_region(&mut frame.quads, region);
-                        }
-                    }
                     source_origin = [region.left as f32, region.top as f32];
                     if transform.is_none() {
                         let scale = scale.0 as f32;
@@ -1291,6 +1414,19 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
     };
     for draw in draws {
         match draw {
+            Draw::Masked { mask, content, .. } => {
+                if let (Some((m, ms)), Some((c, cs))) = (
+                    logical_draw_bounds(mask, scale),
+                    logical_draw_bounds(content, scale),
+                ) {
+                    include(
+                        m.x.max(c.x).get(),
+                        m.y.max(c.y).get(),
+                        (m.x + ms.width).min(c.x + cs.width).get(),
+                        (m.y + ms.height).min(c.y + cs.height).get(),
+                    );
+                }
+            }
             Draw::Group {
                 clip,
                 transform,
@@ -1409,6 +1545,7 @@ fn draw_name(draw: &Draw) -> &'static str {
         Draw::Shadow { .. } => "Shadow",
         Draw::Border { .. } => "Border",
         Draw::Group { .. } => "Group",
+        Draw::Masked { .. } => "Masked",
         Draw::BackdropBlur { .. } => "BackdropBlur",
         Draw::Polygon { .. } => "Polygon",
         Draw::Polyline { .. } => "Polyline",

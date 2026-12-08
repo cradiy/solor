@@ -5,6 +5,7 @@ use std::ops::Range;
 pub(super) fn reads_backdrop(draw: &Draw) -> bool {
     match draw {
         Draw::BackdropBlur { .. } => true,
+        Draw::Masked { mask, content, .. } => mask.iter().chain(content).any(reads_backdrop),
         Draw::Group { draws, .. } => draws.iter().any(reads_backdrop),
         _ => false,
     }
