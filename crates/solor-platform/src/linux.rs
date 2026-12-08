@@ -11,7 +11,7 @@ pub(super) fn select() -> Result<Host> {
     Ok(Host(Wayland {
         verify_shm: std::env::var_os("SOLOR_VERIFY_SHM").is_some(),
         trace_submissions: std::env::var_os("SOLOR_TRACE_SUBMISSIONS").is_some(),
-        gpu_memory_policy: Default::default(),
+        ..Wayland::default()
     }))
 }
 
@@ -26,9 +26,12 @@ fn mount(
     ui: Ui,
     root: impl Render,
     background: WindowBackground,
+    pixel_budget: Option<u64>,
 ) -> Result<Box<dyn WindowHandler<Rgba8>>> {
-    Ok(Box::new(CpuWindow::mount_with_background(
-        ui, root, background,
+    Ok(Box::new(CpuWindow::with_renderer(
+        ui,
+        root,
+        solor_render_cpu::CpuRenderer::new(background, pixel_budget),
     )?))
 }
 
@@ -42,13 +45,12 @@ pub(super) fn open_window<R: Render>(
     ui.set_system_font_provider(solor_linux::system_ui_font);
     match renderer {
         Renderer::Cpu => app.build_window(options, |handle| {
-            let renderer =
-                solor_render_cpu::CpuRenderer::new(options.background, options.cpu_pixel_budget);
-            Ok(Box::new(CpuWindow::with_renderer(
+            mount(
                 ui,
                 root(handle),
-                renderer,
-            )?))
+                options.background,
+                options.cpu_pixel_budget,
+            )
         }),
         #[cfg(feature = "gpu")]
         Renderer::Gpu => app.build_gpu_window(options, ui, root),
@@ -69,13 +71,16 @@ pub(super) fn lock_session<R: Render>(
         Ok((ui, root))
     };
     match renderer {
-        Renderer::Cpu => app.lock_session(
-            move |output, lock| {
-                let (ui, root) = build(output, lock)?;
-                mount(ui, root, WindowBackground::Opaque)
-            },
-            notify,
-        ),
+        Renderer::Cpu => {
+            let budget = app.shell_cpu_pixel_budget()?;
+            app.lock_session(
+                move |output, lock| {
+                    let (ui, root) = build(output, lock)?;
+                    mount(ui, root, WindowBackground::Opaque, budget)
+                },
+                notify,
+            )
+        }
         #[cfg(feature = "gpu")]
         Renderer::Gpu => app.lock_gpu_session(build, notify),
         #[cfg(not(feature = "gpu"))]
@@ -94,7 +99,10 @@ pub(super) fn open_popup<R: Render>(
     match renderer {
         Renderer::Cpu => {
             let background = options.background;
-            app.build_popup(options, |handle| mount(ui, root(handle), background))
+            let budget = app.shell_cpu_pixel_budget()?;
+            app.build_popup(options, |handle| {
+                mount(ui, root(handle), background, budget)
+            })
         }
         #[cfg(feature = "gpu")]
         Renderer::Gpu => app.build_gpu_popup(options, ui, root),
@@ -113,7 +121,12 @@ pub(super) fn open_layer_surface<R: Render>(
     ui.set_system_font_provider(solor_linux::system_ui_font);
     match renderer {
         Renderer::Cpu => app.build_layer_surface(options, |handle| {
-            mount(ui, root(handle), options.background)
+            mount(
+                ui,
+                root(handle),
+                options.background,
+                app.shell_cpu_pixel_budget()?,
+            )
         }),
         #[cfg(feature = "gpu")]
         Renderer::Gpu => app.build_gpu_layer_surface(options, ui, root),
@@ -124,6 +137,10 @@ pub(super) fn open_layer_surface<R: Render>(
 }
 
 impl Host {
+    pub(super) fn set_shell_cpu_pixel_budget(&mut self, budget: Option<u64>) {
+        self.0.shell_cpu_pixel_budget = budget;
+    }
+
     pub(super) fn set_gpu_memory_policy(&mut self, policy: super::GpuMemoryPolicy) {
         self.0.gpu_memory_policy = policy;
     }
@@ -147,7 +164,12 @@ impl Host {
                 connection,
                 control,
                 assign,
-                mount(ui, root, WindowBackground::Transparent)?,
+                mount(
+                    ui,
+                    root,
+                    WindowBackground::Transparent,
+                    self.0.shell_cpu_pixel_budget,
+                )?,
             ),
             #[cfg(feature = "gpu")]
             Renderer::Gpu => self.0.run_gpu_popup(connection, control, assign, ui, root),
@@ -164,10 +186,14 @@ pub(super) fn start_system_drag<R: Render>(
     icon: Option<(Ui, R)>,
     on_end: impl FnOnce(solor::platform::SystemDragEnd) + 'static,
 ) -> Result<solor::platform::SystemDragSession> {
-    let icon_handler = match icon {
+    let icon_handler: Option<Box<dyn WindowHandler<Rgba8>>> = match icon {
         Some((mut ui, root)) => {
             ui.set_system_font_provider(solor_linux::system_ui_font);
-            Some(mount(ui, root, WindowBackground::Transparent)?)
+            Some(Box::new(CpuWindow::mount_with_background(
+                ui,
+                root,
+                WindowBackground::Transparent,
+            )?))
         }
         None => None,
     };

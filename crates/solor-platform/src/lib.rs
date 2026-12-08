@@ -443,6 +443,15 @@ impl SystemPlatform {
         self
     }
 
+    /// Sets the device-pixel budget per Wayland layer, popup or session-lock CPU target.
+    /// Pass `None` to allow any size supported by the shared-memory transport.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn with_shell_cpu_pixel_budget(mut self, pixels: impl Into<Option<u64>>) -> Self {
+        self.host.set_shell_cpu_pixel_budget(pixels.into());
+        self
+    }
+
     /// Supplies the shared resource pack for all windows and layer surfaces on this host.
     pub fn with_assets(mut self, source: impl Into<Assets>) -> Self {
         self.assets = Some(source.into());

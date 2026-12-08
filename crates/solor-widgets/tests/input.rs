@@ -191,6 +191,21 @@ fn text_input_undo_redo_and_clipboard_strip_newlines_on_paste() -> Result<()> {
     ui.dispatch_key(view, &shortcut('z', true))?;
     assert_eq!(ui.context().read(state)?.text(), "abc");
 
+    // Typing on either side of a caret move forms two undo groups.
+    ui.dispatch_key(view, &key_down(Key::Character('d')))?;
+    ui.dispatch_key(view, &key_down(Key::ArrowLeft))?;
+    for ch in "xy".chars() {
+        ui.dispatch_key(view, &key_down(Key::Character(ch)))?;
+    }
+    ui.dispatch_key(view, &shortcut('z', false))?;
+    assert_eq!(ui.context().read(state)?.text(), "abcd");
+    assert_eq!(
+        ui.context().read(state)?.selection(),
+        TextSelection::caret(3)
+    );
+    ui.dispatch_key(view, &shortcut('z', false))?;
+    assert_eq!(ui.context().read(state)?.text(), "abc");
+
     // Select all and copy.
     ui.dispatch_key(view, &shortcut('a', false))?;
     ui.dispatch_key(view, &shortcut('c', false))?;

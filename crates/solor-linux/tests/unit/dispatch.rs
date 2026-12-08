@@ -323,7 +323,12 @@ fn windowless_application_drains_messages_from_a_disconnected_worker() -> anyhow
 
 #[test]
 fn lock_surfaces_follow_output_hotplug_and_fit_large_outputs() -> anyhow::Result<()> {
-    let mut host = fixture::Host::new()?;
+    let budget = 3840 * 2160;
+    let wayland = Wayland {
+        shell_cpu_pixel_budget: Some(budget),
+        ..Default::default()
+    };
+    let mut host = fixture::Host::configured(&wayland, &["wl_output"], &[])?;
     let events = &mut host.events;
     let globals = events.windows.globals.as_ref().unwrap();
     let registry = globals.registry().id().protocol_id();
@@ -354,11 +359,21 @@ fn lock_surfaces_follow_output_hotplug_and_fit_large_outputs() -> anyhow::Result
         width: px(3840.),
         height: px(2160.),
     });
+    assert!(first.mapping.configure());
+    first.present_if_due(&events.windows.compositor, &events.windows.qh)?;
+    assert_eq!(first.commits, 1);
+    let size = first.buffer_size.unwrap();
+    assert_eq!((size.width, size.height), (3840, 2160));
+
+    first.resize(Size {
+        width: px(7680.),
+        height: px(4320.),
+    });
     let Role::Lock { raster_scale, .. } = first.role else {
         unreachable!()
     };
     let buffer = first.buffer_size.unwrap();
-    assert!(u64::from(buffer.width) * u64::from(buffer.height) <= 4 * 1024 * 1024);
+    assert!(u64::from(buffer.width) * u64::from(buffer.height) <= budget);
     assert!(
         first
             .view

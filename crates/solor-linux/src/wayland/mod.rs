@@ -62,14 +62,27 @@ use solor::{
 };
 
 /// Wayland platform for XDG windows and desktop layer surfaces with shared-memory buffers.
-#[derive(Default)]
 pub struct Wayland {
+    /// Maximum device pixels per CPU target for layer surfaces, popups and session locks.
+    /// `None` uses only the shared-memory protocol limits.
+    pub shell_cpu_pixel_budget: Option<u64>,
     /// Allocation preference used when creating the shared GPU device.
     pub gpu_memory_policy: solor::platform::GpuMemoryPolicy,
     /// Verifies uploaded shared memory and damage on every submission.
     pub verify_shm: bool,
     /// Logs frame callbacks, buffer availability, commits and presentation feedback to stderr.
     pub trace_submissions: bool,
+}
+
+impl Default for Wayland {
+    fn default() -> Self {
+        Self {
+            shell_cpu_pixel_budget: Some(solor::raster::DEFAULT_CPU_PIXEL_BUDGET),
+            gpu_memory_policy: Default::default(),
+            verify_shm: false,
+            trace_submissions: false,
+        }
+    }
 }
 
 struct Window {
@@ -203,11 +216,11 @@ impl DamageAudit {
 }
 
 pub(crate) fn buffer_size(scale_120: u32, logical: Size) -> io::Result<DeviceSize> {
-    budgeted_buffer_size(scale_120, logical, Some(SHELL_PIXEL_BUDGET))?
+    budgeted_buffer_size(scale_120, logical, Some(DRAG_ICON_PIXEL_BUDGET))?
         .ok_or_else(|| io::Error::other("buffer exceeds raster budget"))
 }
 
-const SHELL_PIXEL_BUDGET: u64 = 4 * 1024 * 1024;
+const DRAG_ICON_PIXEL_BUDGET: u64 = 4 * 1024 * 1024;
 
 fn budgeted_buffer_size(
     scale_120: u32,

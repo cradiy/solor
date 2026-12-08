@@ -26,6 +26,14 @@ impl Host {
         omitted: &'static [&'static str],
         extra: &[(&str, u32)],
     ) -> anyhow::Result<Self> {
+        Self::configured(&Wayland::default(), omitted, extra)
+    }
+
+    pub(super) fn configured(
+        wayland: &Wayland,
+        omitted: &'static [&'static str],
+        extra: &[(&str, u32)],
+    ) -> anyhow::Result<Self> {
         let (socket, mut peer) = UnixStream::pair()?;
         let extra: Vec<(String, u32)> = extra
             .iter()
@@ -76,8 +84,7 @@ impl Host {
             peer.write_all(&0u32.to_ne_bytes())?;
             Ok(peer)
         });
-        let mut events =
-            EventLoop::new(&Wayland::default(), Connection::from_socket(socket)?, false)?;
+        let mut events = EventLoop::new(wayland, Connection::from_socket(socket)?, false)?;
         Rc::get_mut(&mut events.windows)
             .expect("unique host factory")
             .connect_accessibility = false;

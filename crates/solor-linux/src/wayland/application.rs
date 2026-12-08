@@ -86,6 +86,11 @@ pub struct WaylandApplication(Weak<WindowFactory>);
 type WindowErrorHandler = dyn Fn(WindowHandle, &anyhow::Error);
 
 impl WaylandApplication {
+    /// Returns the CPU pixel budget used when mounting shell surfaces on this host.
+    pub fn shell_cpu_pixel_budget(&self) -> anyhow::Result<Option<u64>> {
+        Ok(self.factory()?.shell_cpu_pixel_budget)
+    }
+
     /// Sets the UI-thread callback for failures that close an ordinary window.
     pub fn on_window_error(
         &self,
@@ -719,6 +724,7 @@ struct EventLoop {
 }
 
 pub(super) struct WindowFactory {
+    shell_cpu_pixel_budget: Option<u64>,
     error_handler: RefCell<Option<Rc<WindowErrorHandler>>>,
     pub(super) locks: Rc<super::session_lock::Locks>,
     wake: std::sync::Arc<super::wake::EventWake>,
@@ -879,6 +885,7 @@ impl EventLoop {
         let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=4, ())?;
         desktop.compositor_handle = Some(compositor.clone());
         let windows = WindowFactory {
+            shell_cpu_pixel_budget: host.shell_cpu_pixel_budget,
             error_handler: Default::default(),
             locks: desktop.locks.clone(),
             wake: super::wake::EventWake::new()?,
@@ -950,7 +957,7 @@ impl WindowFactory {
     ) -> anyhow::Result<WindowHandle> {
         let budget = match &request {
             Request::Toplevel(options) => options.cpu_pixel_budget,
-            _ => Some(super::SHELL_PIXEL_BUDGET),
+            _ => self.shell_cpu_pixel_budget,
         };
         self.open_with_surface(request, control, |life, _| {
             build(life.handle()).map(|view| WindowView::Shm(view, budget))

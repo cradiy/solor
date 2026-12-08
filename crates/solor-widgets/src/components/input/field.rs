@@ -36,7 +36,7 @@ use crate::{
 
 use super::{
     adornment::InputAdornment,
-    history::{EditKind, HistorySnapshot, InputHistory},
+    history::{EditKind, InputHistory},
     resize::{ResizeLimits, ResizeTracker, ResizedSize, TextAreaResize},
 };
 use crate::components::shared::{
@@ -565,18 +565,16 @@ fn clamp_insertion(
 fn apply_committed_edit(
     cx: &mut Context<'_>,
     cfg: &KeyHandlerConfig,
-    snapshot: HistorySnapshot,
     kind: EditKind,
     coalesce: bool,
+    edit: impl FnOnce(&mut TextInputState),
 ) -> Result<()> {
-    let after = cx.read(cfg.state)?.text().to_owned();
-    if after != snapshot.text {
-        cfg.history
-            .borrow_mut()
-            .record_before_edit(snapshot, kind, coalesce);
-        if let Some(cb) = &cfg.on_change {
-            cb(&after, cx)?;
-        }
+    let changed = cx.update_in_place(cfg.state, |s| {
+        cfg.history.borrow_mut().edit(s, kind, coalesce, edit)
+    })?;
+    if changed && let Some(cb) = &cfg.on_change {
+        let after = cx.read(cfg.state)?.text().to_owned();
+        cb(&after, cx)?;
     }
     Ok(())
 }
@@ -591,19 +589,12 @@ fn insert_text(
     if text.is_empty() {
         return Ok(());
     }
-    let snapshot = {
-        let s = cx.read(cfg.state)?;
-        HistorySnapshot {
-            text: s.text().to_owned(),
-            selection: s.selection(),
-        }
-    };
-    let bounded = clamp_insertion(&snapshot.text, snapshot.selection, &text, cfg.max_length);
-    if bounded.is_empty() && snapshot.selection.range().is_empty() {
+    let state = cx.read(cfg.state)?;
+    let bounded = clamp_insertion(state.text(), state.selection(), &text, cfg.max_length);
+    if bounded.is_empty() && state.selection().range().is_empty() {
         return Ok(());
     }
-    cx.update_in_place(cfg.state, |s| s.commit(&bounded))?;
-    apply_committed_edit(cx, cfg, snapshot, EditKind::Insert, coalesce)
+    apply_committed_edit(cx, cfg, EditKind::Insert, coalesce, |s| s.commit(&bounded))
 }
 
 fn handle_paste(cx: &mut KeyDownContext<'_>, cfg: &KeyHandlerConfig) -> Result<()> {
@@ -636,35 +627,22 @@ fn handle_paste(cx: &mut KeyDownContext<'_>, cfg: &KeyHandlerConfig) -> Result<(
     cx.spawn(move |async_cx| async move {
         match pinned.await {
             Ok(Some(text)) if focus.is_current() && !text.is_empty() => {
-                let mut changed_text: Option<(HistorySnapshot, String)> = None;
                 let editable = async_cx.read(state, |s| s.preedit().is_none())?;
                 let is_blocked = async_cx.read(edit_blocked, |b| *b)?;
                 if editable && !is_blocked {
                     let sanitized = sanitize_for_mode(&text, multiline);
-                    async_cx.update_in_place(state, |s| {
-                        let snapshot = HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        };
-                        let bounded = clamp_insertion(
-                            &snapshot.text,
-                            snapshot.selection,
-                            &sanitized,
-                            max_length,
-                        );
-                        if !bounded.is_empty() || !snapshot.selection.range().is_empty() {
-                            s.commit(&bounded);
-                            let after = s.text().to_owned();
-                            if after != snapshot.text {
-                                changed_text = Some((snapshot, after));
-                            }
+                    let changed = async_cx.update_in_place(state, |s| {
+                        let bounded =
+                            clamp_insertion(s.text(), s.selection(), &sanitized, max_length);
+                        if bounded.is_empty() && s.selection().range().is_empty() {
+                            return false;
                         }
-                    })?;
-                    if let Some((snapshot, _)) = changed_text {
-                        preferred_x.set(None);
                         history
                             .borrow_mut()
-                            .record_before_edit(snapshot, EditKind::Insert, false);
+                            .edit(s, EditKind::Insert, false, |s| s.commit(&bounded))
+                    })?;
+                    if changed {
+                        preferred_x.set(None);
                     }
                 }
             }
@@ -723,15 +701,9 @@ fn handle_key_down(
                         cx.spawn(move |_| write);
                         if ch == 'x' && !read_only {
                             cfg.preferred_x.set(None);
-                            let snapshot = {
-                                let s = cx.read(cfg.state)?;
-                                HistorySnapshot {
-                                    text: s.text().to_owned(),
-                                    selection: s.selection(),
-                                }
-                            };
-                            cx.update_in_place(cfg.state, |s| s.commit(""))?;
-                            apply_committed_edit(cx, cfg, snapshot, EditKind::Delete, false)?;
+                            apply_committed_edit(cx, cfg, EditKind::Delete, false, |s| {
+                                s.commit("")
+                            })?;
                         }
                     }
                 }
@@ -742,63 +714,24 @@ fn handle_key_down(
                     handle_paste(cx, cfg)?;
                 }
             }
-            Key::Character('z') => {
+            Key::Character(ch @ ('z' | 'y')) if !mods.shift || ch == 'z' => {
                 if !read_only {
                     cfg.preferred_x.set(None);
-                    let current = {
-                        let s = cx.read(cfg.state)?;
-                        HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        }
-                    };
-                    let restored = if mods.shift {
-                        cfg.history.borrow_mut().redo(current.clone())
+                    let state = cx.read(cfg.state)?;
+                    let restored = if mods.shift || ch == 'y' {
+                        cfg.history.borrow_mut().redo(state)
                     } else {
-                        cfg.history.borrow_mut().undo(current.clone())
+                        cfg.history.borrow_mut().undo(state)
                     };
                     if let Some(target) = restored {
-                        let changed = target.text != current.text;
-                        let target_text = target.text.clone();
+                        let changed = target.text != state.text();
                         cx.update_in_place(cfg.state, |s| {
-                            let len = s.text().len();
-                            let _ = s.select(TextSelection {
-                                anchor: 0,
-                                head: len,
-                            });
+                            s.select_all();
                             s.commit(&target.text);
-                            let _ = s.select(target.selection);
-                        })?;
+                            s.select(target.selection)
+                        })??;
                         if changed && let Some(cb) = &cfg.on_change {
-                            cb(&target_text, cx)?;
-                        }
-                    }
-                }
-            }
-            Key::Character('y') if !mods.shift => {
-                if !read_only {
-                    cfg.preferred_x.set(None);
-                    let current = {
-                        let s = cx.read(cfg.state)?;
-                        HistorySnapshot {
-                            text: s.text().to_owned(),
-                            selection: s.selection(),
-                        }
-                    };
-                    if let Some(target) = cfg.history.borrow_mut().redo(current.clone()) {
-                        let changed = target.text != current.text;
-                        let target_text = target.text.clone();
-                        cx.update_in_place(cfg.state, |s| {
-                            let len = s.text().len();
-                            let _ = s.select(TextSelection {
-                                anchor: 0,
-                                head: len,
-                            });
-                            s.commit(&target.text);
-                            let _ = s.select(target.selection);
-                        })?;
-                        if changed && let Some(cb) = &cfg.on_change {
-                            cb(&target_text, cx)?;
+                            cb(&target.text, cx)?;
                         }
                     }
                 }
@@ -977,14 +910,7 @@ fn handle_key_down(
         &Key::Backspace if line_jump || word_jump || (!mods.control && !mods.meta && !mods.alt) => {
             if !read_only {
                 cfg.preferred_x.set(None);
-                let snapshot = {
-                    let s = cx.read(cfg.state)?;
-                    HistorySnapshot {
-                        text: s.text().to_owned(),
-                        selection: s.selection(),
-                    }
-                };
-                cx.update_in_place(cfg.state, |s| {
+                apply_committed_edit(cx, cfg, EditKind::Delete, !word_jump && !line_jump, |s| {
                     if s.selection().range().is_empty() {
                         if line_jump {
                             s.extend_selection(if cfg.multiline {
@@ -998,26 +924,12 @@ fn handle_key_down(
                     }
                     s.backspace();
                 })?;
-                apply_committed_edit(
-                    cx,
-                    cfg,
-                    snapshot,
-                    EditKind::Delete,
-                    !word_jump && !line_jump,
-                )?;
             }
         }
         &Key::Delete if line_jump || word_jump || (!mods.control && !mods.meta && !mods.alt) => {
             if !read_only {
                 cfg.preferred_x.set(None);
-                let snapshot = {
-                    let s = cx.read(cfg.state)?;
-                    HistorySnapshot {
-                        text: s.text().to_owned(),
-                        selection: s.selection(),
-                    }
-                };
-                cx.update_in_place(cfg.state, |s| {
+                apply_committed_edit(cx, cfg, EditKind::Delete, !word_jump && !line_jump, |s| {
                     if s.selection().range().is_empty() {
                         if line_jump {
                             s.extend_selection(if cfg.multiline {
@@ -1031,13 +943,6 @@ fn handle_key_down(
                     }
                     s.delete_forward();
                 })?;
-                apply_committed_edit(
-                    cx,
-                    cfg,
-                    snapshot,
-                    EditKind::Delete,
-                    !word_jump && !line_jump,
-                )?;
             }
         }
         _ => return Ok(()),
@@ -1056,21 +961,13 @@ fn clear_input_state(
     focus_handle: FocusHandle,
 ) -> Result<()> {
     preferred_x.set(None);
-    let snapshot = {
-        let s = cx.read(state)?;
-        HistorySnapshot {
-            text: s.text().to_owned(),
-            selection: s.selection(),
-        }
-    };
-    if !snapshot.text.is_empty() {
+    if !cx.read(state)?.text().is_empty() {
         cx.update_in_place(state, |s| {
-            s.select_all();
-            s.commit("");
+            history.borrow_mut().edit(s, EditKind::Other, false, |s| {
+                s.select_all();
+                s.commit("");
+            })
         })?;
-        history
-            .borrow_mut()
-            .record_before_edit(snapshot, EditKind::Other, false);
         if let Some(cb) = on_change {
             cb("", cx)?;
         }
