@@ -80,6 +80,51 @@ impl TextStyle {
     }
 }
 
+/// Font overrides for a UTF-8 byte range in a shaped paragraph.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FontRun {
+    /// Nonempty range in the original source. Runs must be ordered and disjoint.
+    pub range: std::ops::Range<usize>,
+    /// Primary font family for this range.
+    pub family: Option<FontFamily>,
+    /// Font and line metrics for this range.
+    pub metrics: Option<TextStyle>,
+}
+
+/// Paint applied to a range of original UTF-8 source bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InkRun {
+    /// Nonempty source range, in ascending order without overlap.
+    pub range: std::ops::Range<usize>,
+    /// Solid or spatial paint for this range.
+    pub ink: crate::Ink,
+}
+
+impl InkRun {
+    pub(crate) fn validate(runs: &[Self], text: &str) -> anyhow::Result<()> {
+        let mut end = 0;
+        for run in runs {
+            anyhow::ensure!(
+                !run.range.is_empty()
+                    && run.range.start >= end
+                    && text.get(run.range.clone()).is_some(),
+                "invalid text paint range"
+            );
+            end = run.range.end;
+        }
+        Ok(())
+    }
+}
+
+/// Consecutive glyphs in visual order within one laid-out line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlyphSpan {
+    /// Visual line index in the paragraph.
+    pub line: usize,
+    /// Glyph indices within that line.
+    pub glyphs: std::ops::Range<usize>,
+}
+
 /// Shaped glyph and the source cluster it represents.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
@@ -91,6 +136,8 @@ pub struct Glyph {
     pub face: usize,
     /// Whether the source cluster advances from right to left.
     pub rtl: bool,
+    /// Shaped em size in logical pixels.
+    pub font_size: Pixels,
     /// Glyph index in the selected face.
     pub id: u16,
     /// Horizontal position within the line.
@@ -476,6 +523,7 @@ impl Engine {
                 start: offset(glyph.start),
                 end: offset(glyph.end),
                 id: glyph.glyph_id,
+                font_size: px(glyph.font_size),
                 rtl: glyph.level.is_rtl(),
                 x: glyph.x,
                 y: glyph.y,
@@ -666,7 +714,11 @@ impl Engine {
             self.monospace.apply(self.fonts.db(), &mut buffer, &attrs);
         }
         self.counts.shapes += 1;
-        Ok(PreparedText { buffer, collapsed })
+        Ok(PreparedText {
+            buffer,
+            collapsed,
+            max_line_height: style.line_height,
+        })
     }
 
     fn reflow(
@@ -678,7 +730,10 @@ impl Engine {
         width: Option<Pixels>,
         allow_notdef: bool,
     ) -> Result<Cached> {
-        let PreparedText { buffer, collapsed } = prepared;
+        let max_line_height = prepared.max_line_height;
+        let PreparedText {
+            buffer, collapsed, ..
+        } = prepared;
         let nowrap = matches!(paragraph.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
         if nowrap {
             let limit = EllipsizeHeightLimit::Lines(1);
@@ -694,8 +749,7 @@ impl Engine {
             !nowrap && paragraph.overflow == TextOverflow::Ellipsis && line_clamp.is_some();
         // One line of lookahead distinguishes an exact fit from hidden content.
         let height = line_clamp.map(|count| {
-            (count.get().saturating_add(usize::from(mark_overflow)) as f32)
-                * style.line_height.get()
+            (count.get().saturating_add(usize::from(mark_overflow)) as f32) * max_line_height.get()
         });
         buffer.set_size(width.map(Pixels::get), height);
         buffer.shape_until_scroll(&mut self.fonts, false);
@@ -761,8 +815,71 @@ impl Engine {
 }
 
 struct PreparedText {
+    max_line_height: Pixels,
     buffer: Buffer,
     collapsed: Option<CollapsedText>,
+}
+
+impl PreparedText {
+    fn apply_runs(&mut self, runs: &[FontRun], preferences: &FamilyPreferences, spacing: Pixels) {
+        self.max_line_height = runs
+            .iter()
+            .filter_map(|r| r.metrics)
+            .fold(self.max_line_height, |height, metrics| {
+                height.max(metrics.line_height)
+            });
+        let display_offset = |source| {
+            self.collapsed.as_ref().map_or(source, |c| {
+                c.offsets
+                    .partition_point(|&offset| offset < source)
+                    .min(c.display.len())
+            })
+        };
+        let mut start = 0;
+        let mut remaining = runs;
+        for line in &mut self.buffer.lines {
+            let end = start + line.text().len();
+            remaining =
+                &remaining[remaining.partition_point(|r| display_offset(r.range.end) <= start)..];
+            let original = line.attrs_list();
+            let mut attrs = original.clone();
+            {
+                let mut boundaries = original
+                    .spans_iter()
+                    .flat_map(|(r, _)| [r.start, r.end])
+                    .peekable();
+                for run in remaining
+                    .iter()
+                    .take_while(|r| display_offset(r.range.start) < end)
+                {
+                    let mut left = display_offset(run.range.start).max(start) - start;
+                    let right = display_offset(run.range.end).min(end) - start;
+                    // Preserve any explicit fallback face selected inside this run.
+                    while left < right {
+                        while boundaries.next_if(|&x| x <= left).is_some() {}
+                        let stop = boundaries.peek().copied().unwrap_or(right).min(right);
+                        let mut font = original.get_span(left);
+                        if let Some(family) = &run.family {
+                            font = font.family(preferences.resolve(Some(family)));
+                        }
+                        if let Some(metrics) = run.metrics {
+                            font = font.metrics(cosmic_text::Metrics::new(
+                                metrics.size.get(),
+                                metrics.line_height.get(),
+                            ));
+                            if spacing != px(0.) {
+                                font = font.letter_spacing(spacing.get() / metrics.size.get());
+                            }
+                        }
+                        attrs.add_span(left..stop, &font);
+                        left = stop;
+                    }
+                }
+            }
+            line.set_attrs_list(attrs);
+            start = end + line.ending().as_str().len();
+        }
+    }
 }
 
 struct Cached {
@@ -950,6 +1067,10 @@ impl Text {
 
     /// Resolves a paragraph for the requested width, reusing recently shaped text across widths.
     pub fn resolve(&self, query: Query) -> Result<Rc<Paragraph>> {
+        self.resolve_runs(query, &[])
+    }
+
+    pub(crate) fn resolve_runs(&self, query: Query, runs: &[FontRun]) -> Result<Rc<Paragraph>> {
         let width = match query {
             Query::Natural => None,
             Query::AtMost(w) | Query::Exact(w) => Some(w),
@@ -959,6 +1080,44 @@ impl Text {
         }
         let mut engine = self.engine.borrow_mut();
         engine.counts.requests += 1;
+        if !runs.is_empty() {
+            let mut end = 0;
+            for run in runs {
+                if run.range.is_empty()
+                    || run.range.start < end
+                    || self.content.get(run.range.clone()).is_none()
+                {
+                    return Err(LayoutError::Node("invalid font run range"));
+                }
+                if let Some(metrics) = run.metrics {
+                    metrics.validate()?;
+                }
+                end = run.range.end;
+            }
+            if engine.host_text(self.paragraph.family.as_ref()).is_some()
+                || runs
+                    .iter()
+                    .filter_map(|r| r.family.as_ref())
+                    .any(|f| engine.host_text(Some(f)).is_some())
+            {
+                return Err(LayoutError::Node(
+                    "font runs require locally available fonts",
+                ));
+            }
+            let mut prepared = engine.prepare(&self.content, self.style, &self.paragraph)?;
+            prepared.apply_runs(runs, &engine.preferences, self.paragraph.letter_spacing);
+            let allow_notdef = engine.allow_missing_glyphs;
+            return Ok(engine
+                .reflow(
+                    &mut prepared,
+                    &self.content,
+                    self.style,
+                    &self.paragraph,
+                    width,
+                    allow_notdef,
+                )?
+                .paragraph);
+        }
         let mut cache = self.cache.borrow_mut();
         if let Some(cached) = cache
             .iter()

@@ -183,6 +183,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_gradients(&device, &queue, &mut renderer)?;
     compare_replaced_images(&device, &queue, &mut renderer)?;
     compare_text(&device, &queue, &mut renderer)?;
+    compare_text_runs(&device, &queue, &mut renderer)?;
     compare_host_text(&device, &queue, &mut renderer)?;
     compare_svg(&device, &queue, &mut renderer)
 }
@@ -1375,6 +1376,100 @@ fn compare_text(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Rende
                 );
             }
         }
+    }
+    Ok(())
+}
+
+fn compare_text_runs(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor::{Ink, layout::Query, text::InkRun};
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let paragraph =
+        ui.context()
+            .shape_text("A中 B中", &Default::default(), Query::Exact(px(36.)))?;
+    assert!(paragraph.lines.len() > 1);
+    let size = Size {
+        width: px(40.),
+        height: px(64.),
+    };
+    let neutral = Ink::from(rgb(0x181818));
+    let tint = ui.context().signal(neutral.clone());
+    let highlight = ui.context().signal(false);
+    let mut rectangles = Vec::new();
+    paragraph.visit_range_bounds(1..6, size, |at, extent| rectangles.push((at, extent)));
+    assert_eq!(rectangles.len(), 2);
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().paint(move |cx| {
+            if *cx.read(highlight)? {
+                cx.highlight_text_ranges(
+                    &paragraph,
+                    size,
+                    &[
+                        InkRun {
+                            range: 1..6,
+                            ink: rgba(0x33cc667f).into(),
+                        },
+                        InkRun {
+                            range: 6..9,
+                            ink: rgb(0xffaa33).into(),
+                        },
+                    ],
+                )?;
+            }
+            let run = InkRun {
+                range: 1..6,
+                ink: cx.read(tint)?.clone(),
+            };
+            cx.draw_paragraph_runs(paragraph.clone(), size, neutral.clone(), &[run])
+        })
+    }))?;
+    ui.layout(view, size)?;
+    let gradient = linear_gradient(
+        75.,
+        [color_stop(rgb(0xff2040), 0.), color_stop(rgb(0x9020ff), 1.)],
+    )?;
+    let before = ui.record_frame(view)?;
+    ui.context().set(tint, gradient.into())?;
+    ui.flush()?;
+    let after = ui.record_frame(view)?;
+    ui.context().set(highlight, true)?;
+    ui.flush()?;
+    let highlighted = ui.record_frame(view)?;
+    let (backgrounds, glyphs) = highlighted.draws().split_at(3);
+    assert_eq!(glyphs, after.draws());
+    for (draw, (at, extent)) in backgrounds.iter().zip(&rectangles) {
+        assert!(
+            matches!(draw, solor::Draw::Fill { origin, size, .. } if origin == at && size == extent)
+        );
+    }
+    for scale in [1., 1.25, 2.].map(RasterScale) {
+        let physical = scale.buffer_size(size)?;
+        let plain = Surface::draw_view(&before, physical, scale)?;
+        let cpu = Surface::draw_view(&after, physical, scale)?;
+        let gpu = pixels(device, queue, renderer, &after, physical, scale)?;
+        assert!(gpu.iter().zip(&cpu.rgba).all(|(a, b)| a.abs_diff(*b) <= 2));
+        let highlighted_cpu = Surface::draw_view(&highlighted, physical, scale)?;
+        let highlighted_gpu = pixels(device, queue, renderer, &highlighted, physical, scale)?;
+        assert!(
+            highlighted_gpu
+                .iter()
+                .zip(&highlighted_cpu.rgba)
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
+        assert_ne!(cpu.rgba, highlighted_cpu.rgba);
+        let pairs = plain
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(cpu.rgba.as_chunks::<4>().0);
+        assert!(pairs.clone().any(|(a, b)| a != b));
+        assert!(pairs.clone().any(|(a, b)| a == b && a[0] < 100));
     }
     Ok(())
 }

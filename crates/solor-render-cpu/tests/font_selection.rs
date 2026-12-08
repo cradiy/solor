@@ -94,6 +94,7 @@ impl PlatformText for TestPlatformText {
                     start: 2,
                     end: 3,
                     face: 0,
+                    font_size: request.style.size,
                     id: 0,
                     rtl: false,
                     x: 6.0,
@@ -191,6 +192,22 @@ fn inherited_family_falls_back_and_a_child_can_override_it() -> Result<()> {
     fonts.set_default_family(&cjk)?;
     fonts.set_generic_font_family(GenericFontFamily::Serif, Some(cjk.clone()));
     let mut ui = Ui::with_fonts(fonts);
+    let paragraph = ui.context().shape_text_runs(
+        "AA",
+        &Default::default(),
+        &[text::FontRun {
+            range: 1..2,
+            family: Some(latin.clone().into()),
+            ..Default::default()
+        }],
+        solor::layout::Query::Natural,
+    )?;
+    let pair = &paragraph.lines[0].glyphs;
+    assert_eq!(
+        paragraph.faces[pair[0].face].data(),
+        std::fs::read(fixture())?
+    );
+    assert_eq!(paragraph.faces[pair[1].face].data(), latin_bytes);
     let root = ui.mount(component(move |_| {
         div()
             .font_family(latin)
@@ -356,6 +373,7 @@ fn rasterizer_skips_glyphs_without_outline_or_bitmap_instead_of_failing_frame() 
     let mut visited = 0usize;
     rasterizer.visit(
         &missing,
+        None,
         solor::layout::Origin {
             x: px(0.0),
             y: px(0.0),
@@ -372,5 +390,52 @@ fn rasterizer_skips_glyphs_without_outline_or_bitmap_instead_of_failing_frame() 
         },
     )?;
     assert_eq!(visited, 1);
+    Ok(())
+}
+
+#[test]
+fn run_metrics_rasterize_at_the_shaped_size() -> Result<()> {
+    use solor::{
+        layout::Query,
+        style::Typography,
+        text::{FontRun, TextStyle},
+    };
+    let mut ui = Ui::with_font(std::fs::read(fixture())?)?;
+    let large = Typography {
+        size: px(32.),
+        line_height: px(48.),
+        ..Typography::default()
+    };
+    let reference = ui.context().shape_text("Ag", &large, Query::Natural)?;
+    let run = FontRun {
+        range: 0..2,
+        metrics: Some(TextStyle {
+            size: large.size,
+            line_height: large.line_height,
+        }),
+        ..Default::default()
+    };
+    let mixed =
+        ui.context()
+            .shape_text_runs("Ag", &Typography::default(), &[run], Query::Natural)?;
+    let mut images = Vec::new();
+    for paragraph in [reference, mixed] {
+        let view = ui.mount(component(move |_| {
+            div().w_full().h_full().paint(move |cx| {
+                cx.draw_paragraph(paragraph.clone(), SIZE.at_unit_scale(), rgb(0x143a91));
+                Ok(())
+            })
+        }))?;
+        ui.layout(view, SIZE.at_unit_scale())?;
+        images.push(Surface::draw_view(&ui.record_frame(view)?, SIZE, RasterScale::ONE)?.rgba);
+    }
+    assert!(
+        images[0]
+            .as_chunks::<4>()
+            .0
+            .windows(2)
+            .any(|p| p[0] != p[1])
+    );
+    assert_eq!(images[0], images[1]);
     Ok(())
 }

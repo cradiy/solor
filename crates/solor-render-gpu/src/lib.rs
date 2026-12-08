@@ -850,7 +850,10 @@ impl Renderer {
                                 tile.uv[1] as f32 + (rect[1] - bounds.top as f32),
                             ],
                         );
-                    } else if let Draw::Text { paragraph, .. } = cmd {
+                    } else if let Draw::Text {
+                        paragraph, span, ..
+                    } = cmd
+                    {
                         if let Some(raster) = &paragraph.platform_raster {
                             let masks = self.masks.platform_text(
                                 &self.device,
@@ -876,6 +879,7 @@ impl Renderer {
                         }
                         self.rasterizer.visit(
                             paragraph,
+                            span.as_ref(),
                             *origin,
                             scale,
                             bounds,

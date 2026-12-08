@@ -258,6 +258,18 @@ impl Context<'_> {
         typography: &style::Typography,
         query: layout::Query,
     ) -> Result<Rc<text::Paragraph>> {
+        self.shape_text_runs(content, typography, &[], query)
+    }
+
+    /// Shapes ordered font ranges together, inheriting paragraph typography in the gaps.
+    /// Mixed fonts require a local shaping engine with fonts available.
+    pub fn shape_text_runs(
+        &self,
+        content: impl Into<SharedString>,
+        typography: &style::Typography,
+        runs: &[text::FontRun],
+        query: layout::Query,
+    ) -> Result<Rc<text::Paragraph>> {
         let mut text = text::Text::new(
             self.engine.engine().clone(),
             content.into(),
@@ -268,7 +280,7 @@ impl Context<'_> {
             false,
         )?;
         text.set_paragraph_style(typography.attributes.as_deref(), typography.letter_spacing);
-        Ok(text.resolve(query)?)
+        Ok(text.resolve_runs(query, runs)?)
     }
 
     /// Creates a typed signal owned by the active mount or application.

@@ -110,7 +110,87 @@ impl Line {
 }
 
 impl Paragraph {
-    pub(crate) fn closest_caret(&self, point: Origin) -> Option<usize> {
+    /// Visits the visible rectangles of a UTF-8 source range in paragraph-local coordinates.
+    /// A wrapped or bidirectional range can occupy multiple rectangles.
+    pub fn visit_range_bounds(
+        &self,
+        range: Range<usize>,
+        size: Size,
+        mut visit: impl FnMut(Origin, Size),
+    ) {
+        if range.is_empty() || self.text.get(range.clone()).is_none() {
+            return;
+        }
+        self.visit_ranges(
+            std::slice::from_ref(&range),
+            size,
+            |r| r,
+            |_, at, size| visit(at, size),
+        );
+    }
+
+    pub(crate) fn visit_ranges<T>(
+        &self,
+        runs: &[T],
+        size: Size,
+        range_of: impl Fn(&T) -> &Range<usize>,
+        mut visit: impl FnMut(&T, Origin, Size),
+    ) {
+        for line in &self.lines {
+            let top = px(line.top).max(px(0.));
+            let bottom = px(line.top + line.height).min(size.height);
+            if bottom <= top {
+                continue;
+            }
+            let mut pending: Option<(usize, Range<f32>)> = None;
+            let mut emit = |(index, span): (usize, Range<f32>)| {
+                visit(
+                    &runs[index],
+                    Origin {
+                        x: px(span.start),
+                        y: top,
+                    },
+                    Size {
+                        width: px(span.end - span.start),
+                        height: bottom - top,
+                    },
+                );
+            };
+            for cluster in line.caret_clusters() {
+                let first = runs.partition_point(|run| range_of(run).end <= cluster.bytes.start);
+                for (i, run) in runs[first..].iter().enumerate() {
+                    let range = range_of(run);
+                    if range.start >= cluster.bytes.end {
+                        break;
+                    }
+                    let a = cluster.x_at(&self.text, range.start);
+                    let b = cluster.x_at(&self.text, range.end);
+                    let start = a.min(b).max(0.);
+                    let end = a.max(b).min(size.width.get());
+                    if start >= end {
+                        continue;
+                    }
+                    let index = first + i;
+                    if let Some((last_index, last)) = &mut pending
+                        && *last_index == index
+                        && start <= last.end
+                        && end >= last.start
+                    {
+                        last.start = last.start.min(start);
+                        last.end = last.end.max(end);
+                    } else if let Some(previous) = pending.replace((index, start..end)) {
+                        emit(previous);
+                    }
+                }
+            }
+            if let Some(last) = pending {
+                emit(last);
+            }
+        }
+    }
+
+    /// Returns the nearest insertion byte offset for a paragraph-local point.
+    pub fn closest_caret(&self, point: Origin) -> Option<usize> {
         let y = point.y.get();
         let line = self.lines.iter().min_by(|a, b| {
             let distance = |l: &Line| (l.top - y).max(y - l.top - l.height).max(0.);
@@ -256,55 +336,21 @@ impl FrameCaret {
         clip: &Option<std::sync::Arc<crate::ContentClip>>,
     ) -> smallvec::SmallVec<[Draw; 1]> {
         let mut fills = smallvec::SmallVec::new();
-        let mut spans = smallvec::SmallVec::<[Range<f32>; 8]>::new();
-        for line in &paragraph.lines {
-            let top = px(line.top).max(px(0.));
-            let bottom = px(line.top + line.height).min(size.height);
-            if bottom <= top {
-                continue;
+        paragraph.visit_range_bounds(self.selected.clone(), size, |local, size| {
+            let origin = Origin {
+                x: origin.x + local.x,
+                y: origin.y + local.y,
+            };
+            if clip.as_ref().is_none_or(|c| c.intersects(origin, size)) {
+                fills.push(Draw::Fill {
+                    origin,
+                    size,
+                    clip: clip.clone(),
+                    fill: self.selection_color.into(),
+                    corner_radii: Default::default(),
+                });
             }
-            for cluster in line.caret_clusters() {
-                if self.selected.start >= cluster.bytes.end
-                    || self.selected.end <= cluster.bytes.start
-                {
-                    continue;
-                }
-                let a = cluster.x_at(&paragraph.text, self.selected.start);
-                let b = cluster.x_at(&paragraph.text, self.selected.end);
-                let start = a.min(b).max(0.);
-                let end = a.max(b).min(size.width.get());
-                if start < end {
-                    if let Some(last) = spans.last_mut()
-                        && start <= last.end
-                        && end >= last.start
-                    {
-                        last.start = last.start.min(start);
-                        last.end = last.end.max(end);
-                    } else {
-                        spans.push(start..end);
-                    }
-                }
-            }
-            for span in spans.drain(..) {
-                let origin = Origin {
-                    x: origin.x + px(span.start),
-                    y: origin.y + top,
-                };
-                let size = Size {
-                    width: px(span.end - span.start),
-                    height: bottom - top,
-                };
-                if clip.as_ref().is_none_or(|c| c.intersects(origin, size)) {
-                    fills.push(Draw::Fill {
-                        origin,
-                        size,
-                        clip: clip.clone(),
-                        fill: self.selection_color.into(),
-                        corner_radii: Default::default(),
-                    });
-                }
-            }
-        }
+        });
         fills
     }
 
@@ -325,6 +371,7 @@ impl FrameCaret {
             size,
             clip,
             color,
+            ..
         } = &commands[index]
         else {
             return;

@@ -36,6 +36,7 @@ impl GlyphRasterizer {
     pub fn visit(
         &mut self,
         paragraph: &Paragraph,
+        span: Option<&crate::text::GlyphSpan>,
         at: Origin,
         scale: RasterScale,
         bounds: Clip,
@@ -46,11 +47,27 @@ impl GlyphRasterizer {
         ) -> Result<()>,
     ) -> Result<()> {
         const Y_PHASES: i64 = 32;
-        let em = paragraph.style.size.get();
         let factor = scale.0 as f32;
-        let device_em = em * factor;
-        for line in &paragraph.lines {
-            for run in line.glyphs.chunk_by(|a, b| a.face == b.face) {
+        let lines = match span {
+            Some(s) => std::slice::from_ref(
+                paragraph
+                    .lines
+                    .get(s.line)
+                    .ok_or_else(|| Error::other("invalid glyph line"))?,
+            ),
+            None => paragraph.lines.as_slice(),
+        };
+        for line in lines {
+            let glyphs = match span {
+                Some(s) => line
+                    .glyphs
+                    .get(s.glyphs.clone())
+                    .ok_or_else(|| Error::other("invalid glyph span"))?,
+                None => &line.glyphs,
+            };
+            for run in glyphs.chunk_by(|a, b| a.face == b.face && a.font_size == b.font_size) {
+                let em = run[0].font_size.get();
+                let device_em = em * factor;
                 let face = paragraph
                     .faces
                     .get(run[0].face)

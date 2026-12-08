@@ -159,11 +159,18 @@ impl<'a> LineLayout<'a> {
                 };
                 let top = lines.len() as f32 * line_height;
                 let glyphs = if let Some(probe) = &probe {
-                    probe.geometry(&display, x, rtl, word_spacing)?
+                    probe.geometry(&display, x, rtl, word_spacing, self.request.style.size)?
                 } else if display.text.is_empty() {
                     Vec::new()
                 } else {
-                    vec![cluster(0, shown.len(), x, advance, rtl)]
+                    vec![cluster(
+                        0,
+                        shown.len(),
+                        x,
+                        advance,
+                        rtl,
+                        self.request.style.size,
+                    )]
                 };
                 lines.push(Line {
                     source_line,
@@ -306,11 +313,19 @@ fn fitting(maximum: usize, mut fits: impl FnMut(usize) -> Result<bool>) -> Resul
     Ok(low)
 }
 
-fn cluster(start: usize, end: usize, x: f32, width: f32, rtl: bool) -> Glyph {
+fn cluster(
+    start: usize,
+    end: usize,
+    x: f32,
+    width: f32,
+    rtl: bool,
+    font_size: solor::Pixels,
+) -> Glyph {
     Glyph {
         start,
         end,
         face: 0,
+        font_size,
         id: 0,
         x,
         y: 0.0,
@@ -360,6 +375,7 @@ impl Probe {
         x: f32,
         rtl: bool,
         word_spacing: f32,
+        font_size: solor::Pixels,
     ) -> Result<Vec<Glyph>> {
         let dom_error = |_| LayoutError::Node("browser caret layout failed");
         if display.text.is_empty() {
@@ -403,6 +419,7 @@ impl Probe {
                 x + (rect.left() - origin) as f32,
                 rect.width() as f32,
                 bidi.levels[byte].is_rtl(),
+                font_size,
             ));
             utf16 = next;
         }

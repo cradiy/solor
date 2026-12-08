@@ -8,7 +8,11 @@ use std::{ops::Range, rc::Rc};
 #[derive(PartialEq)]
 enum Mask<'a> {
     Box(Size, &'a solor::style::Corners<Pixels>),
-    Glyphs(Size, *const solor::text::Paragraph),
+    Glyphs(
+        Size,
+        *const solor::text::Paragraph,
+        Option<&'a solor::text::GlyphSpan>,
+    ),
     Svg(Size, &'a solor::SvgAsset, Option<&'a solor::RoundedClip>),
     Wave(Size),
     Polygon(&'a [Rc<[Origin]>], FillRule),
@@ -32,9 +36,10 @@ impl Geometry<'_> {
             Mask::Stroke(contours, width, _) => {
                 crate::polyline::paint_box(self.origin, contours, width)?
             }
-            Mask::Box(size, _) | Mask::Glyphs(size, _) | Mask::Svg(size, ..) | Mask::Wave(size) => {
-                (self.origin, size)
-            }
+            Mask::Box(size, _)
+            | Mask::Glyphs(size, ..)
+            | Mask::Svg(size, ..)
+            | Mask::Wave(size) => (self.origin, size),
         };
         Ok((
             [f64::from(origin.x) * scale.0, f64::from(origin.y) * scale.0],
@@ -57,11 +62,12 @@ fn shader_paint(draw: &Draw) -> Option<(Geometry<'_>, &ShaderFill)> {
             size,
             clip,
             paragraph,
+            span,
             color: Ink::Shader(shader),
         } => (
             origin,
             clip,
-            Mask::Glyphs(*size, Rc::as_ptr(paragraph)),
+            Mask::Glyphs(*size, Rc::as_ptr(paragraph), span.as_ref()),
             shader,
         ),
         Draw::Svg {

@@ -238,6 +238,7 @@ impl ActiveTooltip {
                 y: origin.y + padding.top,
             },
             size: content,
+            span: None,
             paragraph,
             clip: None,
             color: style.text_color.into(),

@@ -408,6 +408,8 @@ pub enum Draw {
         size: Size,
         /// Shaped text retained for this command.
         paragraph: Rc<Paragraph>,
+        /// Visual glyph span to paint, or the whole paragraph.
+        span: Option<crate::text::GlyphSpan>,
         /// Foreground applied to the glyphs.
         color: crate::Ink,
     },
@@ -497,8 +499,89 @@ impl<'paint> PaintContext<'paint> {
             origin: self.origin,
             size,
             paragraph,
+            span: None,
             color: color.into(),
         });
+    }
+
+    /// Paints range backgrounds using the paragraph's caret geometry. Call before drawing the glyphs.
+    /// Ranges are ordered and disjoint. Each visible rectangle has its own gradient coordinates.
+    pub fn highlight_text_ranges(
+        &mut self,
+        paragraph: &Paragraph,
+        size: Size,
+        runs: &[crate::text::InkRun],
+    ) -> Result<()> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        size.validate()?;
+        crate::text::InkRun::validate(runs, &paragraph.text)?;
+        paragraph.visit_ranges(
+            runs,
+            size,
+            |run| &run.range,
+            |run, at, extent| {
+                let origin = Origin {
+                    x: self.origin.x + at.x,
+                    y: self.origin.y + at.y,
+                };
+                self.record_fill(origin, extent, run.ink.clone().into(), Corners::default());
+            },
+        );
+        Ok(())
+    }
+
+    /// Paints a locally shaped paragraph with foreground overrides in source order.
+    /// Gaps use the default ink. Each glyph cluster takes the ink at its first source byte.
+    pub fn draw_paragraph_runs(
+        &mut self,
+        paragraph: Rc<Paragraph>,
+        size: Size,
+        default: impl Into<crate::Ink>,
+        runs: &[crate::text::InkRun],
+    ) -> Result<()> {
+        let default = default.into();
+        if runs.is_empty() {
+            self.draw_paragraph(paragraph, size, default);
+            return Ok(());
+        }
+        anyhow::ensure!(
+            paragraph.platform_raster.is_none(),
+            "foreground runs require locally shaped glyphs"
+        );
+        crate::text::InkRun::validate(runs, &paragraph.text)?;
+        for (line_index, line) in paragraph.lines.iter().enumerate() {
+            let ink_at = |glyph: &crate::text::Glyph| {
+                let byte = line.source_start + glyph.start;
+                let index = runs.partition_point(|run| run.range.end <= byte);
+                runs.get(index)
+                    .filter(|run| run.range.start <= byte)
+                    .map(|_| index)
+            };
+            let mut start = 0;
+            while start < line.glyphs.len() {
+                let ink = ink_at(&line.glyphs[start]);
+                let len = 1 + line.glyphs[start + 1..]
+                    .iter()
+                    .take_while(|g| ink_at(g) == ink)
+                    .count();
+                let end = start + len;
+                self.commands.push(Draw::Text {
+                    clip: self.clip.clone(),
+                    origin: self.origin,
+                    size,
+                    span: Some(crate::text::GlyphSpan {
+                        line: line_index,
+                        glyphs: start..end,
+                    }),
+                    paragraph: paragraph.clone(),
+                    color: ink.map_or(&default, |i| &runs[i].ink).clone(),
+                });
+                start = end;
+            }
+        }
+        Ok(())
     }
 
     /// The element's current corner radii fitted to the local drawing size.

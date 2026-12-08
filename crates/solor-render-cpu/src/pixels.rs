@@ -87,7 +87,7 @@ impl Surface {
                 &mut surface,
                 draw.origin,
                 draw.allocated,
-                &draw.paragraph,
+                (&draw.paragraph, None),
                 &draw.color.into(),
                 viewport,
             )?;
@@ -300,7 +300,7 @@ impl<'a> TextRaster<'a> {
         surface: &mut Surface,
         at: solor::layout::Origin,
         allocated: solor::layout::Size,
-        paragraph: &solor::text::Paragraph,
+        (paragraph, span): (&solor::text::Paragraph, Option<&solor::text::GlyphSpan>),
         color: &solor::Ink,
         viewport: Clip,
     ) -> Result<()> {
@@ -349,6 +349,7 @@ impl<'a> TextRaster<'a> {
         }
         self.glyphs.visit(
             paragraph,
+            span,
             at,
             scale,
             document_clip,

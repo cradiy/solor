@@ -438,6 +438,7 @@ impl Surface {
                 Draw::Text {
                     origin,
                     size: allocated,
+                    span,
                     paragraph,
                     color,
                     ..
@@ -450,7 +451,14 @@ impl Surface {
                                 .insert(TextRaster::new(scale, (0, 0), replay.masks.take()))
                         }
                     };
-                    raster.draw(self, *origin, *allocated, paragraph, color, bounds)?;
+                    raster.draw(
+                        self,
+                        *origin,
+                        *allocated,
+                        (paragraph, span.as_ref()),
+                        color,
+                        bounds,
+                    )?;
                 }
             }
             Ok(())
@@ -1190,6 +1198,7 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
                 size,
                 color,
                 paragraph,
+                span,
                 clip,
             },
             Draw::Text {
@@ -1197,6 +1206,7 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
                 size: extent,
                 color: ink,
                 paragraph: shaped,
+                span: other_span,
                 clip: other_clip,
             },
         ) => {
@@ -1204,6 +1214,7 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
                 && size == extent
                 && color == ink
                 && clip == other_clip
+                && span == other_span
                 && Rc::ptr_eq(paragraph, shaped)
         }
         _ => a == b,

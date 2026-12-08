@@ -52,6 +52,7 @@ impl FixedLabel {
                 origin,
                 size,
                 paragraph,
+                span: None,
                 color,
             },
         ] = commands
@@ -74,6 +75,7 @@ impl FixedLabel {
             origin: self.origin,
             size: self.size,
             paragraph: self.paragraph.clone(),
+            span: None,
             color: self.color.clone(),
         }
     }
