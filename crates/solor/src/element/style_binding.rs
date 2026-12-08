@@ -594,6 +594,7 @@ impl crate::Instance {
         node.scroll_axes = scroll_axes;
         let was_group = node.is_group();
         let transform_changed = node.transform != next_transform;
+        node.blend_mode = appearance.and_then(|a| a.blend_mode).unwrap_or_default();
         node.gradient_map = gradient_map(&style);
         node.transform = next_transform;
         let radii = self.transitions.radii.retarget(

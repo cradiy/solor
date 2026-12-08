@@ -141,6 +141,8 @@ properties! {
         z_index: i32,
         /// Opacity of the composited subtree, from zero to one.
         opacity: f32,
+        /// How the composited subtree blends with its backdrop.
+        blend_mode: crate::BlendMode,
         /// Luminance remapping applied to the composited subtree before group opacity.
         gradient_map: crate::GradientMap,
         /// Ordered shadow layers. An empty list clears all layers.

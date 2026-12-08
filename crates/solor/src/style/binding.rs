@@ -107,6 +107,7 @@ converted!(
     Rc<[GridTrack]>
 );
 exact!(
+    crate::BlendMode,
     Display,
     Position,
     BoxSizing,

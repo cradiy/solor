@@ -470,26 +470,34 @@ fn compare_multiply(
     }
     .at_unit_scale();
     let view = ui.mount(component(move |_| {
-        div().w_full().h_full().paint(move |cx| {
-            let tile = Size {
-                width: px(4.),
-                height: size.height,
-            };
-            for (x, color) in [(4., rgba(0x00ffff80)), (8., rgb(0x00ffff))] {
-                cx.fill_rect(
-                    Origin {
-                        x: px(x),
-                        y: px(0.),
-                    },
-                    tile,
-                    color,
-                )?;
-            }
-            cx.with_blend_mode(solor::BlendMode::Multiply, |cx| {
-                cx.fill(cx.size, rgba(0xff00ff80));
+        div()
+            .w_full()
+            .h_full()
+            .paint(move |cx| {
+                let tile = Size {
+                    width: px(4.),
+                    height: size.height,
+                };
+                for (x, color) in [(4., rgba(0x00ffff80)), (8., rgb(0x00ffff))] {
+                    cx.fill_rect(
+                        Origin {
+                            x: px(x),
+                            y: px(0.),
+                        },
+                        tile,
+                        color,
+                    )?;
+                }
                 Ok(())
             })
-        })
+            .child(
+                div()
+                    .absolute()
+                    .w_full()
+                    .h_full()
+                    .blend_mode(solor::BlendMode::Multiply)
+                    .bg(rgba(0xff00ff80)),
+            )
     }))?;
     ui.layout(view, size)?;
     let mut cpu = solor_render_cpu::CpuRenderer::from(WindowBackground::Transparent);

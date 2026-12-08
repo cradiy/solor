@@ -191,7 +191,7 @@ impl PaintGroups<'_> {
                         group.start,
                         node.alpha(),
                         node.gradient_map.as_ref(),
-                        crate::BlendMode::Normal,
+                        node.blend_mode,
                         group.clip,
                         group.transform,
                     );
@@ -439,15 +439,13 @@ impl Ui {
                 .bodies
                 .get_mut(&id)
                 .expect("mounted transition owner");
+            let was_group = node.is_group();
             let previous = node.alpha();
             node.opacity = opacity;
             let alpha = node.alpha();
             if previous != alpha {
                 instance.repaints.borrow_mut().dirty.insert(id);
-                if node.gradient_map.is_none()
-                    && node.transform.is_none()
-                    && (previous == 255 || alpha == 255)
-                {
+                if was_group != node.is_group() {
                     instance.pointer.invalidate_geometry();
                 }
             }

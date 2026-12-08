@@ -2416,7 +2416,7 @@ impl Ui {
             start,
             body.alpha(),
             body.gradient_map.as_ref(),
-            BlendMode::Normal,
+            body.blend_mode,
             None,
             None,
         );

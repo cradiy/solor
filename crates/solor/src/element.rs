@@ -1125,6 +1125,7 @@ pub(super) struct MountedNode {
     pub(super) owned: crate::Owned,
     pub(crate) handlers: Option<Box<Handlers>>,
     pub(super) opacity: f32,
+    pub(super) blend_mode: BlendMode,
     pub(super) gradient_map: Option<crate::GradientMap>,
     pub(super) transform: Option<Box<TransformSpec>>,
     pub(super) z_index: i32,
@@ -1258,7 +1259,10 @@ impl MountedNode {
     }
 
     pub(super) fn is_group(&self) -> bool {
-        self.alpha() < 255 || self.gradient_map.is_some() || self.transform.is_some()
+        self.alpha() < 255
+            || self.blend_mode != BlendMode::Normal
+            || self.gradient_map.is_some()
+            || self.transform.is_some()
     }
 
     pub(crate) fn resolve_transform(
@@ -1361,6 +1365,11 @@ impl MountedNode {
             binding_target: None,
             handlers,
             opacity: mounted.opacity,
+            blend_mode: style
+                .appearance
+                .as_deref()
+                .and_then(|a| a.blend_mode)
+                .unwrap_or_default(),
             gradient_map: style_binding::gradient_map(&style),
             transform: mounted.transform,
             z_index: style
@@ -1439,6 +1448,7 @@ impl MountedNode {
             binding_target: None,
             handlers: None,
             opacity: 1.0,
+            blend_mode: BlendMode::Normal,
             gradient_map: None,
             transform: None,
             z_index,
