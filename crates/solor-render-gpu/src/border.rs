@@ -23,24 +23,24 @@ pub(super) fn quad(
             continue;
         };
         let fill = fill.as_ref();
-        edge_paints[side] = match fill {
-            Fill::Solid(color) => {
-                let [r, g, b, a] = rgba(*color);
-                [r * a, g * a, b * a, a]
-            }
-            Fill::Gradient(gradient) => {
-                gradient_mask |= 1 << side;
-                if let Some(previous) = fills[..side].iter().position(|f| *f == Some(fill)) {
-                    edge_paints[previous]
-                } else {
-                    let brush = GradientBrush::prepare(gradient, extent, stops);
-                    let index = stops.len();
-                    stops.push([brush.params, brush.ramp]);
-                    [index as f32, brush.oklab, 0., 0.]
-                }
-            }
+        if let Fill::Solid(color) = fill {
+            let [r, g, b, a] = rgba(*color);
+            edge_paints[side] = [r * a, g * a, b * a, a];
+            continue;
+        }
+        gradient_mask |= 1 << side;
+        if let Some(previous) = fills[..side].iter().position(|f| *f == Some(fill)) {
+            edge_paints[side] = edge_paints[previous];
+            continue;
+        }
+        let brush = match fill {
+            Fill::Gradient(g) => GradientBrush::prepare(g, extent, stops),
+            Fill::PointGradient(g) => GradientBrush::points(g, stops),
             _ => return Err("unsupported border fill"),
         };
+        let index = stops.len();
+        stops.push([brush.params, brush.ramp]);
+        edge_paints[side] = [index as f32, brush.oklab, 0., 0.];
     }
 
     let paints_start = stops.len() as f32;

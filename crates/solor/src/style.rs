@@ -114,6 +114,8 @@ background_sources! {
     Bound(Fill),
     /// Gradient sampled during paint.
     Gradient(crate::Gradient),
+    /// Four color fields sampled during paint.
+    PointGradient(crate::PointGradient),
     /// Checkerboard sampled during paint.
     Checkerboard(crate::Checkerboard),
     /// Diagonal stripes sampled during paint.

@@ -45,6 +45,23 @@ fn oklab_to_srgb(lab: vec3f) -> vec3f {
                   linear > vec3f(0.0031308));
 }
 
+fn point_gradient(local: vec2f, size: vec2f, first: u32) -> vec4f {
+    var distances: vec4f;
+    for (var i = 0u; i < 4u; i++) {
+        let point = solor_stops[first + i].segment;
+        let delta = (local - size * point.xy) * (point.z / min(size.x, size.y));
+        distances[i] = 2. * dot(delta, delta);
+    }
+    let nearest = min(min(distances.x, distances.y), min(distances.z, distances.w));
+    let weights = exp(vec4f(nearest) - distances);
+    var color = vec4f(0.);
+    for (var i = 0u; i < 4u; i++) {
+        color += solor_stops[first + i].color * weights[i];
+    }
+    if color.a == 0. { return vec4f(0.); }
+    return vec4f(color.rgb / color.a, color.a / dot(weights, vec4f(1.)));
+}
+
 fn gradient_color(local: vec2f, size: vec2f, params: vec4f, ramp: vec4f, oklab: bool) -> vec4f {
     let centered = local - size * 0.5;
     let unit = (2. * centered) / size;
@@ -56,6 +73,7 @@ fn gradient_color(local: vec2f, size: vec2f, params: vec4f, ramp: vec4f, oklab: 
             if any(unit != vec2f(0.)) { angle = atan2(unit.y, unit.x); }
             t = fract((angle - params.x) / 6.28318530718);
         }
+        case 4u: { return point_gradient(local, size, u32(ramp.x)); }
         case 3u: {
             let axis = params.xy;
             t = abs(dot(unit, axis)) + abs(dot(unit, vec2f(-axis.y, axis.x)));

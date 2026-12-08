@@ -1,6 +1,8 @@
 //! Immutable sRGB colors and fills for local drawing commands.
 use std::{error::Error, fmt, sync::Arc};
 
+mod points;
+pub use points::{GradientPoint, PointGradient};
 mod sampler;
 pub use sampler::OpaqueLinearGradient;
 
@@ -650,6 +652,8 @@ pub enum Fill {
     DiagonalStripes(DiagonalStripes),
     /// Samples a gradient in the bounds of the region.
     Gradient(Gradient),
+    /// Blends four independently positioned color fields.
+    PointGradient(PointGradient),
     /// Samples shared bitmap pixels within the painted bounds.
     Image(crate::ImageFill),
     /// Samples an application-rendered image within the painted bounds.

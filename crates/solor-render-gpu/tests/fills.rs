@@ -1237,7 +1237,7 @@ fn compare_gradients(
     };
     let viewport = Size {
         width: tile.width * 8.,
-        height: tile.height * 4.,
+        height: tile.height * 4. + px(20.),
     };
     let mut tiles = Vec::new();
     let rows = [
@@ -1279,12 +1279,59 @@ fn compare_gradients(
             }
         }
     }
+    let points = solor::PointGradient::new(
+        [
+            ([0.1, 0.3], rgba(0xf02010ff), 0.6),
+            ([0.7, 0.1], rgba(0x40ff1080), 0.4),
+            ([0.2, 0.9], rgba(0x0088ff00), 0.8),
+            ([0.9, 0.7], rgba(0x6020b0bf), 0.5),
+        ]
+        .map(|(position, color, radius)| solor::GradientPoint {
+            position,
+            color,
+            radius,
+        }),
+    )?;
+    let equal_weights = solor::PointGradient::new(
+        [
+            rgb(0xff0000),
+            rgba(0x00ff0000),
+            rgba(0x00ff0000),
+            rgba(0x00ff0000),
+        ]
+        .map(|color| solor::GradientPoint {
+            position: [0.5; 2],
+            color,
+            radius: 0.5,
+        }),
+    )?;
     let mut ui = Ui::new();
     let view = ui.mount(component(move |_| {
         div().w_full().h_full().paint(move |cx| {
             for (origin, gradient) in &tiles {
                 cx.fill_rect(*origin, tile, gradient.clone())?;
             }
+            let at = |x, y| Origin { x: px(x), y: px(y) };
+            cx.fill_rect(
+                at(0., 84.),
+                Size {
+                    width: px(40.),
+                    height: px(20.),
+                },
+                points.clone(),
+            )?;
+            cx.fill_polygon(
+                [at(44., 84.), at(84., 84.), at(84., 104.), at(44., 104.)],
+                points.clone(),
+            )?;
+            cx.fill_rect(
+                at(88., 84.),
+                Size {
+                    width: px(40.),
+                    height: px(20.),
+                },
+                equal_weights.clone(),
+            )?;
             Ok(())
         })
     }))?;
@@ -1293,6 +1340,15 @@ fn compare_gradients(
     for scale in [1., 1.25, 2.].map(RasterScale) {
         let size = scale.buffer_size(viewport)?;
         let cpu = Surface::draw_view(&frame, size, scale)?;
+        // Rectangles and contours use the same local paint box.
+        let pixel = |x: f64, y: f64| {
+            let offset =
+                4 * ((y * scale.0) as usize * size.width as usize + (x * scale.0) as usize);
+            &cpu.rgba[offset..offset + 4]
+        };
+        assert_eq!(pixel(100., 90.), [255, 191, 191, 255]);
+        assert_eq!(pixel(4., 90.), pixel(48., 90.));
+        assert_ne!(pixel(4., 90.), pixel(36., 98.));
         let gpu = pixels(device, queue, renderer, &frame, size, scale)?;
         for (i, (actual, expected)) in gpu.iter().zip(&cpu.rgba).enumerate() {
             assert!(

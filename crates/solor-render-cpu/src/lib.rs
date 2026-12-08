@@ -11,6 +11,7 @@ mod mask;
 mod path;
 /// CPU pixel surfaces.
 pub mod pixels;
+mod point_gradient;
 mod polygon;
 mod polyline;
 mod rounded_clip;

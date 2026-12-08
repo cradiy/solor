@@ -137,9 +137,9 @@ pub use element::{
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,
-    GradientError, GradientKind, GradientMap, Ink, Rgba, checkerboard, color_stop,
-    diagonal_stripes, gradient_bottom_to_top, gradient_left_to_right, gradient_right_to_left,
-    gradient_top_to_bottom, linear_gradient, rgb, rgba,
+    GradientError, GradientKind, GradientMap, GradientPoint, Ink, PointGradient, Rgba,
+    checkerboard, color_stop, diagonal_stripes, gradient_bottom_to_top, gradient_left_to_right,
+    gradient_right_to_left, gradient_top_to_bottom, linear_gradient, rgb, rgba,
 };
 pub use keyboard::FocusHandle;
 use length::UnitResolver;

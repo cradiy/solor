@@ -16,11 +16,12 @@ fn reusable_ink(ink: &solor::Ink) -> bool {
 fn reusable_input(draw: &Draw) -> bool {
     match draw {
         Draw::Shadow { .. } => true,
-        Draw::Border { paint, .. } => paint
-            .visible_fills()
-            .into_iter()
-            .flatten()
-            .all(|fill| matches!(fill, Fill::Solid(_) | Fill::Gradient(_))),
+        Draw::Border { paint, .. } => paint.visible_fills().into_iter().flatten().all(|fill| {
+            matches!(
+                fill,
+                Fill::Solid(_) | Fill::Gradient(_) | Fill::PointGradient(_)
+            )
+        }),
         Draw::Polyline { ink, .. } => reusable_ink(ink),
         Draw::Svg { tint, .. } => tint.as_ref().is_none_or(reusable_ink),
         Draw::Text {
@@ -29,6 +30,7 @@ fn reusable_input(draw: &Draw) -> bool {
         Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => match fill {
             Fill::Solid(_)
             | Fill::Gradient(_)
+            | Fill::PointGradient(_)
             | Fill::Checkerboard(_)
             | Fill::DiagonalStripes(_) => true,
             Fill::Image(image) => matches!(image.asset(), solor::DisplayImage::Bitmap(_)),

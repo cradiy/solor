@@ -62,6 +62,7 @@ enum Brush<'a, F> {
     Solid(solor::Rgba),
     Checkerboard(crate::checkerboard::CheckerBrush),
     Stripes(crate::stripes::StripeBrush),
+    Points(crate::point_gradient::PointBrush),
     Region(crate::bitmap::RegionSampler),
     Image(crate::bitmap::ImageSampler<'a>),
     Gradient(F, GradientSpan<'a>),
@@ -108,6 +109,7 @@ impl<F: SampleGradient> Brush<'_, F> {
         let dy = (y as f64 - origin[1] + 0.5) / scale.0;
         match self {
             Self::Solid(c) => blend(pixel, *c, coverage),
+            Self::Points(p) => blend(pixel, p.sample(dx as f32, dy as f32), coverage),
             Self::Stripes(pattern) => {
                 pattern.blend_span(std::slice::from_mut(pixel), x, y, coverage)
             }
@@ -152,6 +154,7 @@ fn brush(
     let top = f64::from(origin.y) * scale.0;
     Ok(Some(match fill {
         Fill::Solid(color) => Brush::Solid(*color),
+        Fill::PointGradient(g) => Brush::Points(crate::point_gradient::PointBrush::new(g, size)),
         Fill::DiagonalStripes(pattern) => {
             Brush::Stripes(crate::stripes::StripeBrush::new(*pattern, left, top, scale))
         }
@@ -857,6 +860,11 @@ impl Surface {
                 }
                 Brush::Checkerboard(pattern) => pattern.blend_span(middle, from, y, 255),
                 Brush::Stripes(pattern) => pattern.blend_span(middle, from, y, 255),
+                Brush::Points(p) => {
+                    for (x, pixel) in (from..to).zip(middle) {
+                        blend(pixel, p.sample(local_x(x), local_y), 255);
+                    }
+                }
                 Brush::Region(image) => image.blend_span(middle, from, y, scale),
                 Brush::Image(image) => image.blend_span(middle, from, y, [left, top], scale),
                 Brush::Gradient(_, GradientSpan::Opaque(linear)) => linear

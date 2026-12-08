@@ -208,6 +208,29 @@ impl Surface {
                     },
                 )
             }
+            Fill::PointGradient(gradient) => {
+                let bounds = PathBounds::new(origin, contours, scale)?;
+                if bounds.left == bounds.right || bounds.top == bounds.bottom {
+                    return Ok(());
+                }
+                let brush =
+                    crate::point_gradient::PointBrush::new(gradient, bounds.logical_size(scale));
+                for_each_span(
+                    contours,
+                    rule,
+                    origin,
+                    scale,
+                    clip,
+                    |row, from, to, coverage| {
+                        let y = ((row as f64 + 0.5 - bounds.top) / scale.0) as f32;
+                        for (x, pixel) in (from..to).zip(self.span_pixels(row, from, to)) {
+                            let x = ((x as f64 + 0.5 - bounds.left) / scale.0) as f32;
+                            blend(pixel, brush.sample(x, y), coverage);
+                        }
+                        Ok(())
+                    },
+                )
+            }
             Fill::Gradient(gradient) => {
                 let bounds = PathBounds::new(origin, contours, scale)?;
                 if bounds.left == bounds.right || bounds.top == bounds.bottom {

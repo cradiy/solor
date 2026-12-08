@@ -140,6 +140,22 @@ struct GradientBrush {
 }
 
 impl GradientBrush {
+    fn points(g: &solor::PointGradient, stops: &mut Vec<[[f32; 4]; 2]>) -> Self {
+        let first = stops.len();
+        for p in g.points() {
+            let [r, g, b, a] = rgba(p.color);
+            stops.push([
+                [r * a, g * a, b * a, a],
+                [p.position[0], p.position[1], 1. / p.radius, 0.],
+            ]);
+        }
+        Self {
+            params: [0., 0., 1., 4.],
+            ramp: [first as f32, 4., 0., 0.],
+            oklab: 0.,
+        }
+    }
+
     fn prepare(
         g: &solor::Gradient,
         size: solor::layout::Size,

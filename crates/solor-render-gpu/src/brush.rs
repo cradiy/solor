@@ -4,6 +4,7 @@ use solor::{Checkerboard, DiagonalStripes, Fill, Gradient, layout::Size, raster:
 #[derive(Clone, Copy)]
 pub(super) enum Brush<'a> {
     Gradient(&'a Gradient),
+    Points(&'a solor::PointGradient),
     Checkerboard(Checkerboard),
     DiagonalStripes(DiagonalStripes),
 }
@@ -11,6 +12,7 @@ pub(super) enum Brush<'a> {
 impl<'a> Brush<'a> {
     pub(super) fn from_fill(fill: &'a Fill) -> Option<Self> {
         match fill {
+            Fill::PointGradient(g) => Some(Self::Points(g)),
             Fill::Gradient(g) => Some(Self::Gradient(g)),
             Fill::Checkerboard(p) => Some(Self::Checkerboard(*p)),
             Fill::DiagonalStripes(p) => Some(Self::DiagonalStripes(*p)),
@@ -27,6 +29,10 @@ impl<'a> Brush<'a> {
         match self {
             Self::Gradient(g) => {
                 let brush = GradientBrush::prepare(g, size, stops);
+                (brush.params, brush.ramp, brush.oklab)
+            }
+            Self::Points(g) => {
+                let brush = GradientBrush::points(g, stops);
                 (brush.params, brush.ramp, brush.oklab)
             }
             Self::Checkerboard(pattern) => {
