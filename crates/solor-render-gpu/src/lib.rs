@@ -440,36 +440,42 @@ impl Renderer {
                 let mut dest_rect = dest_rect;
                 let passes = &mut frame.passes[parent_passes..];
                 let child_depth = depth + 1;
-                if !passes
+                let draws = passes
                     .iter()
-                    .any(|p| p.depth == child_depth && p.blur.is_some())
-                {
-                    let draws = passes
-                        .iter()
-                        .filter(|p| p.depth == child_depth)
-                        .flat_map(|p| &p.batches)
-                        .flat_map(|b| {
-                            &frame.quads[b.instances.start as usize..b.instances.end as usize]
-                        });
-                    let Some(region) = layers::paint_bounds(draws, size) else {
-                        frame.passes.truncate(parent_passes);
-                        frame.quads.truncate(first);
-                        continue;
-                    };
-                    if region != Clip::canvas(size) {
-                        for pass in passes.iter_mut().filter(|p| p.depth == child_depth) {
-                            pass.region = Some(region);
+                    .filter(|p| p.depth == child_depth)
+                    .flat_map(|p| &p.batches)
+                    .flat_map(|b| {
+                        &frame.quads[b.instances.start as usize..b.instances.end as usize]
+                    });
+                let samples = passes
+                    .iter()
+                    .filter(|p| p.depth == child_depth)
+                    .filter_map(|p| p.blur.as_ref().map(|blur| blur.sample_bounds));
+                let Some(region) = layers::paint_bounds(draws, size)
+                    .into_iter()
+                    .chain(samples)
+                    .reduce(Clip::union)
+                else {
+                    frame.passes.truncate(parent_passes);
+                    frame.quads.truncate(first);
+                    continue;
+                };
+                if region != Clip::canvas(size) {
+                    for pass in passes.iter_mut().filter(|p| p.depth == child_depth) {
+                        pass.region = Some(region);
+                        if let Some(blur) = &pass.blur {
+                            blur.set_source_region(&mut frame.quads, region);
                         }
-                        source_origin = [region.left as f32, region.top as f32];
-                        if transform.is_none() {
-                            let scale = scale.0 as f32;
-                            dest_rect = [
-                                source_origin[0] / scale,
-                                source_origin[1] / scale,
-                                (region.right - region.left) as f32 / scale,
-                                (region.bottom - region.top) as f32 / scale,
-                            ];
-                        }
+                    }
+                    source_origin = [region.left as f32, region.top as f32];
+                    if transform.is_none() {
+                        let scale = scale.0 as f32;
+                        dest_rect = [
+                            source_origin[0] / scale,
+                            source_origin[1] / scale,
+                            (region.right - region.left) as f32 / scale,
+                            (region.bottom - region.top) as f32 / scale,
+                        ];
                     }
                 }
                 let index = frame.quads.len() as u32;

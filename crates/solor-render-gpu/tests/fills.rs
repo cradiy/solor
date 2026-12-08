@@ -285,13 +285,16 @@ fn compare_backdrop_blur(
         height: 24,
     }
     .at_unit_scale();
-    for opacity in [1., 0.55] {
+    for (opacity, inset) in [(1., 0.), (0.55, 0.), (0.55, 12.)] {
         let mut ui = Ui::new();
         let view = ui.mount(component(move |_| {
             div().bg(rgb(0x18426a)).child(
                 div()
-                    .w_full()
-                    .h_full()
+                    .absolute()
+                    .left(px(inset))
+                    .top(px(inset * 0.5))
+                    .w(px(40. - inset))
+                    .h(px(24. - inset * 0.5))
                     .opacity(opacity)
                     .child(
                         div()

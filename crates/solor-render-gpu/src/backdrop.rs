@@ -7,6 +7,7 @@ use solor::{
 pub(super) struct Blur {
     size: DeviceSize,
     quad: u32,
+    pub sample_bounds: Clip,
 }
 
 impl Blur {
@@ -57,7 +58,7 @@ impl Blur {
         ];
         frame.quads.push([
             [0., 0., work.width as f32, work.height as f32],
-            [0.; 4],
+            [canvas.width as f32, 0., 0., 0.],
             [0.; 4],
             params,
             [work.width as f32, work.height as f32, 1., 0.],
@@ -88,7 +89,16 @@ impl Blur {
             [0.; 4],
         ]);
         let mut resume = Pass::new(depth, wgpu::LoadOp::Load);
-        resume.blur = Some(Self { size: work, quad });
+        resume.blur = Some(Self {
+            size: work,
+            quad,
+            sample_bounds: Clip {
+                left: (output.left - halo).max(0),
+                top,
+                right: (output.right + halo).min(i64::from(canvas.width)),
+                bottom,
+            },
+        });
         super::batch(
             &mut resume.batches,
             Material::Blur,
@@ -96,6 +106,13 @@ impl Blur {
             quad + 1..quad + 2,
         );
         frame.passes.push(resume);
+    }
+
+    pub fn set_source_region(&self, quads: &mut [[[f32; 4]; 6]], region: Clip) {
+        let horizontal = &mut quads[self.quad as usize];
+        horizontal[1][0] = (region.right - region.left) as f32;
+        horizontal[3][0] -= region.left as f32;
+        horizontal[3][1] -= region.top as f32;
     }
 }
 
