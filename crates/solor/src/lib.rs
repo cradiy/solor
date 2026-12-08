@@ -131,7 +131,7 @@ pub use bitmap::{
 pub use element::image::{ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 pub use element::{
-    AnyElement, Children, Div, Draw, Element, FillRule, IntoElement, Node, PaintContext,
+    AnyElement, BlendMode, Children, Div, Draw, Element, FillRule, IntoElement, Node, PaintContext,
     ParentElement, RefreshMode, RefreshPolicy, Render, TextContent, div, element, text,
 };
 pub use fill::{
@@ -2416,6 +2416,7 @@ impl Ui {
             start,
             body.alpha(),
             body.gradient_map.as_ref(),
+            BlendMode::Normal,
             None,
             None,
         );

@@ -249,6 +249,16 @@ pub enum FillRule {
     NonZero,
 }
 
+/// How a composited layer combines with the pixels behind it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlendMode {
+    /// Draw the layer over its backdrop using source alpha.
+    #[default]
+    Normal,
+    /// Lighten the backdrop by multiplying the complementary colors.
+    Screen,
+}
+
 /// A recorded drawing operation. Origins are local to the recording target.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
@@ -260,6 +270,8 @@ pub enum Draw {
         transform: Option<crate::Transform2D>,
         /// Optional luminance mapping applied before group opacity.
         gradient_map: Option<crate::GradientMap>,
+        /// Blend operation used when drawing the group onto its backdrop.
+        blend_mode: BlendMode,
         /// Group opacity, with 255 representing full coverage.
         alpha: u8,
         /// Commands in paint order, in the group's pre-transform coordinate space.
@@ -541,7 +553,12 @@ impl<'paint> PaintContext<'paint> {
         opacity: f32,
         draw: impl FnOnce(&mut PaintContext<'_>) -> Result<R>,
     ) -> Result<R> {
-        self.with_group(opacity_alpha(normalized_opacity(opacity)?), None, draw)
+        self.with_group(
+            opacity_alpha(normalized_opacity(opacity)?),
+            None,
+            BlendMode::Normal,
+            draw,
+        )
     }
 
     /// Recolors the callback's composited pixels by sampling the map at their luminance.
@@ -550,18 +567,33 @@ impl<'paint> PaintContext<'paint> {
         map: &crate::GradientMap,
         draw: impl FnOnce(&mut PaintContext<'_>) -> Result<R>,
     ) -> Result<R> {
-        self.with_group(255, (map.strength() > 0.).then_some(map), draw)
+        self.with_group(
+            255,
+            (map.strength() > 0.).then_some(map),
+            BlendMode::Normal,
+            draw,
+        )
+    }
+
+    /// Composites the callback's drawing onto its backdrop with the selected blend mode.
+    pub fn with_blend_mode<R>(
+        &mut self,
+        mode: BlendMode,
+        draw: impl FnOnce(&mut PaintContext<'_>) -> Result<R>,
+    ) -> Result<R> {
+        self.with_group(255, None, mode, draw)
     }
 
     fn with_group<R>(
         &mut self,
         alpha: u8,
         map: Option<&crate::GradientMap>,
+        mode: BlendMode,
         draw: impl FnOnce(&mut PaintContext<'_>) -> Result<R>,
     ) -> Result<R> {
         let start = self.commands.len();
         let value = self.scoped(self.origin, self.clip.clone(), draw)?;
-        crate::frame::wrap_group(self.commands, start, alpha, map, None, None);
+        crate::frame::wrap_group(self.commands, start, alpha, map, mode, None, None);
         Ok(value)
     }
 

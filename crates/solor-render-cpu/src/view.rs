@@ -280,6 +280,7 @@ impl Surface {
                     transform,
                     alpha,
                     gradient_map,
+                    blend_mode,
                     draws,
                     ..
                 } => {
@@ -288,6 +289,7 @@ impl Surface {
                         *transform,
                         *alpha,
                         gradient_map.as_ref(),
+                        *blend_mode,
                         scale,
                         bounds,
                         replay,
@@ -463,6 +465,7 @@ impl Surface {
         transform: Option<Transform2D>,
         alpha: u8,
         gradient_map: Option<&solor::GradientMap>,
+        blend_mode: solor::BlendMode,
         scale: RasterScale,
         bounds: Clip,
         replay: &mut Replay<'_>,
@@ -473,6 +476,7 @@ impl Surface {
                 transform,
                 alpha,
                 gradient_map,
+                blend_mode,
                 scale,
                 bounds,
                 replay,
@@ -520,13 +524,13 @@ impl Surface {
                     return Err(error);
                 }
                 for (pixel, &background) in pixels.iter_mut().zip(saved.as_chunks::<4>().0) {
-                    if alpha == 255 && pixel[3] == 255 {
+                    if blend_mode == solor::BlendMode::Normal && alpha == 255 && pixel[3] == 255 {
                         continue;
                     }
                     let layer =
                         pixel.map(|v| ((u16::from(v) * u16::from(alpha) + 127) / 255) as u8);
                     *pixel = background;
-                    crate::pixels::blend_premultiplied(pixel, layer);
+                    blend_layer(pixel, layer, blend_mode);
                 }
             }
         }
@@ -540,11 +544,16 @@ impl Surface {
         transform: Transform2D,
         alpha: u8,
         gradient_map: Option<&solor::GradientMap>,
+        blend_mode: solor::BlendMode,
         scale: RasterScale,
         bounds: Clip,
         replay: &mut Replay<'_>,
     ) -> Result<()> {
-        if alpha == 255 && gradient_map.is_none() && is_pure_translation(transform) {
+        if blend_mode == solor::BlendMode::Normal
+            && alpha == 255
+            && gradient_map.is_none()
+            && is_pure_translation(transform)
+        {
             let mut shifted = draws.to_vec();
             if shift_draws(
                 &mut shifted,
@@ -561,7 +570,8 @@ impl Surface {
         }
         let is_axis_scale_translate =
             transform.b == 0.0 && transform.c == 0.0 && transform.a > 0.0 && transform.d > 0.0;
-        if is_axis_scale_translate
+        if blend_mode == solor::BlendMode::Normal
+            && is_axis_scale_translate
             && gradient_map.is_none()
             && let Some(direct) = extract_direct_svg(draws)
         {
@@ -655,7 +665,10 @@ impl Surface {
 
         let dx_dev = f64::from(shift_x) * scale.0;
         let dy_dev = f64::from(shift_y) * scale.0;
-        if is_axis_scale_translate && gradient_map.is_none() {
+        if blend_mode == solor::BlendMode::Normal
+            && is_axis_scale_translate
+            && gradient_map.is_none()
+        {
             let step_x = 1.0 / f64::from(transform.a);
             let step_y = 1.0 / f64::from(transform.d);
             let off_x = (-f64::from(transform.tx) * scale.0) * step_x + dx_dev - 0.5;
@@ -705,7 +718,7 @@ impl Surface {
                 }
                 let layer =
                     src_pixel.map(|v| ((u16::from(v) * u16::from(alpha) + 127) / 255) as u8);
-                crate::pixels::blend_premultiplied(dst_pixel, layer);
+                blend_layer(dst_pixel, layer, blend_mode);
             }
         }
         Ok(())
@@ -1053,6 +1066,17 @@ fn map_colors(
     Ok(())
 }
 
+fn blend_layer(dst: &mut [u8; 4], src: [u8; 4], mode: solor::BlendMode) {
+    match mode {
+        solor::BlendMode::Normal => crate::pixels::blend_premultiplied(dst, src),
+        solor::BlendMode::Screen => {
+            for (dst, src) in dst.iter_mut().zip(src) {
+                *dst = src + ((u16::from(*dst) * u16::from(255 - src) + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 fn same_draw(a: &Draw, b: &Draw) -> bool {
     match (a, b) {
         (
@@ -1061,12 +1085,14 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
                 transform,
                 alpha,
                 gradient_map,
+                blend_mode,
                 draws,
             },
             Draw::Group {
                 clip: other_clip,
                 transform: other_transform,
                 alpha: other,
+                blend_mode: other_mode,
                 gradient_map: other_map,
                 draws: children,
             },
@@ -1074,6 +1100,7 @@ fn same_draw(a: &Draw, b: &Draw) -> bool {
             clip == other_clip
                 && transform == other_transform
                 && alpha == other
+                && blend_mode == other_mode
                 && gradient_map == other_map
                 && draws.len() == children.len()
                 && draws.iter().zip(children).all(|(a, b)| same_draw(a, b))
@@ -1178,12 +1205,14 @@ fn include_changes(
                     transform,
                     alpha,
                     gradient_map,
+                    blend_mode,
                     draws,
                 },
                 Draw::Group {
                     clip: other_clip,
                     transform: other_transform,
                     alpha: other,
+                    blend_mode: other_mode,
                     gradient_map: other_map,
                     draws: children,
                 },
@@ -1192,6 +1221,7 @@ fn include_changes(
                 && transform.is_none()
                 && other_transform.is_none()
                 && alpha == other
+                && blend_mode == other_mode
                 && gradient_map == other_map
             {
                 if include_changes(draws, children, scale, canvas, area, &mut |_, _| Ok(()))? {
@@ -1324,6 +1354,7 @@ fn extract_direct_svg<'a>(draws: &'a [Draw]) -> Option<DirectSvg<'a>> {
             transform: None,
             alpha: 255,
             gradient_map: None,
+            blend_mode: solor::BlendMode::Normal,
             draws: inner,
         },
     ] = current

@@ -191,6 +191,7 @@ impl PaintGroups<'_> {
                         group.start,
                         node.alpha(),
                         node.gradient_map.as_ref(),
+                        crate::BlendMode::Normal,
                         group.clip,
                         group.transform,
                     );
@@ -205,18 +206,24 @@ pub(super) fn wrap_group(
     start: usize,
     alpha: u8,
     gradient_map: Option<&crate::GradientMap>,
+    blend_mode: crate::BlendMode,
     clip: Option<Arc<ContentClip>>,
     transform: Option<crate::Transform2D>,
 ) {
     if alpha == 0 || transform.is_some_and(|t| !t.is_invertible()) {
         draws.truncate(start);
-    } else if (alpha < 255 || gradient_map.is_some() || transform.is_some()) && start < draws.len()
+    } else if (alpha < 255
+        || gradient_map.is_some()
+        || transform.is_some()
+        || blend_mode != crate::BlendMode::Normal)
+        && start < draws.len()
     {
         let children = draws.split_off(start);
         draws.push(Draw::Group {
             clip,
             transform,
             gradient_map: gradient_map.cloned(),
+            blend_mode,
             alpha,
             draws: children,
         });

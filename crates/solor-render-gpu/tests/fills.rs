@@ -394,6 +394,9 @@ fn compare_groups(
             cx.fill(cx.size, rgb(0x293c46));
             cx.with_opacity(0.55, |cx| {
                 cx.fill_rect(at(2., 1.), size(19., 14.), rgba(0x1285e39a))?;
+                cx.with_blend_mode(solor::BlendMode::Screen, |cx| {
+                    cx.fill_rect(at(4., 2.), size(8., 8.), rgba(0xb349ce80))
+                })?;
                 cx.with_gradient_map(&map, |cx| {
                     cx.fill_rect(at(5., 5.), size(17., 11.), rgb(0xecb250))?;
                     cx.fill_rect(at(9., 1.), size(16., 10.), rgba(0x62c83582))
@@ -402,6 +405,11 @@ fn compare_groups(
             cx.fill_rect(at(6., 7.), size(5., 7.), rgb(0x714c63))?;
             cx.with_opacity(0.4, |cx| {
                 cx.fill_rect(at(1., 9.), size(12., 8.), rgb(0xff7540))
+            })?;
+            cx.fill_rect(at(-30., -15.), size(14., 10.), rgb(0x0000ff))?;
+            cx.with_blend_mode(solor::BlendMode::Screen, |cx| {
+                cx.fill_rect(at(-30., -15.), size(14., 10.), rgb(0xff0000))?;
+                cx.fill_rect(at(-24., -15.), size(8., 10.), rgb(0x00ff00))
             })
         })
     }))?;
@@ -412,6 +420,11 @@ fn compare_groups(
         let physical = scale.buffer_size(logical)?;
         let cpu = Surface::draw_view(&frame, physical, scale)?;
         let gpu = pixels(device, queue, renderer, &frame, physical, scale)?;
+        for (x, expected) in [(9., [255, 0, 255, 255]), (15., [0, 255, 255, 255])] {
+            let pixel =
+                (scale.edge(8.) as usize * physical.width as usize + scale.edge(x) as usize) * 4;
+            assert_eq!(gpu[pixel..pixel + 4], expected);
+        }
         for (offset, (&c, &g)) in cpu.rgba.iter().zip(&gpu).enumerate() {
             assert!(
                 c.abs_diff(g) <= 2,
