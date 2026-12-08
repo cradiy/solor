@@ -124,18 +124,16 @@ struct TextHit {
 }
 
 impl TextHit {
-    fn offset(&self, input: &crate::text::TextInputState, point: Origin) -> Option<usize> {
-        if self.composing
-            || input.preedit().is_some()
-            || input.display_segments()[0] != self.paragraph.text.as_str()
-        {
-            return None;
+    fn matches(&self, input: &crate::text::TextInputState) -> bool {
+        if self.composing != input.preedit().is_some() {
+            return false;
         }
-        let display_byte = self.paragraph.closest_caret(Origin {
-            x: point.x - self.origin.x,
-            y: point.y - self.origin.y,
-        })?;
-        input.display_offset_to_text_offset(display_byte)
+        let [prefix, preedit, suffix] = input.display_segments();
+        self.paragraph
+            .text
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_prefix(preedit))
+            == Some(suffix)
     }
 }
 
@@ -207,7 +205,26 @@ impl PointerFrame {
         let Ok(input) = state.read(field.source) else {
             return Ok(None);
         };
-        let Some(byte) = self.text_input_offset(owner, input, point) else {
+        let Some(display_byte) = self.display_offset(owner, input, point) else {
+            return Ok(None);
+        };
+        if input.preedit().is_some() {
+            let visible = input.display_selection();
+            let anchor = if shift && already_focused {
+                visible.map_or(display_byte, |s| s.anchor)
+            } else {
+                display_byte
+            };
+            let selection = crate::text::TextSelection {
+                anchor,
+                head: display_byte,
+            };
+            if visible != Some(selection) {
+                state.update_in_place(field.source, |s| s.set_display_selection(selection))??;
+            }
+            return Ok(None);
+        }
+        let Some(byte) = input.display_offset_to_text_offset(display_byte) else {
             return Ok(None);
         };
         let (selection, anchor_range, granularity) = if shift && already_focused {
@@ -336,9 +353,25 @@ impl PointerFrame {
         input: &crate::text::TextInputState,
         point: Origin,
     ) -> Option<usize> {
+        input.display_offset_to_text_offset(self.display_offset(owner, input, point)?)
+    }
+
+    fn display_offset(
+        &self,
+        owner: NodeId,
+        input: &crate::text::TextInputState,
+        point: Origin,
+    ) -> Option<usize> {
         let field = self.geometry.fields.get(&owner)?;
         let local = self.map_view_point(self.geometry.entries[field.entry].transform, point)?;
-        self.text_hits.as_ref()?.get(&owner)?.offset(input, local)
+        let hit = self.text_hits.as_ref()?.get(&owner)?;
+        if !hit.matches(input) {
+            return None;
+        }
+        hit.paragraph.closest_caret(Origin {
+            x: local.x - hit.origin.x,
+            y: local.y - hit.origin.y,
+        })
     }
 
     pub(crate) fn move_text_input_vertical(
@@ -350,9 +383,6 @@ impl PointerFrame {
         extend: bool,
         preferred_x: Option<f32>,
     ) -> Result<Option<f32>> {
-        if input.preedit().is_some() {
-            return Ok(None);
-        }
         let Some((owner, _)) = self
             .geometry
             .fields
@@ -372,28 +402,35 @@ impl PointerFrame {
         let Some(hit) = self.text_hits.as_ref().and_then(|hits| hits.get(&owner)) else {
             return Ok(None);
         };
-        if hit.composing || input.display_segments()[0] != hit.paragraph.text.as_str() {
+        if !hit.matches(input) {
             return Ok(None);
         }
-        let display_head = input.text_offset_to_display_offset(input.selection().head);
-        let Some((local_target, kept_x)) =
+        let Some(selection) = input.display_selection() else {
+            return Ok(None);
+        };
+        let Some((target, kept_x)) =
             hit.paragraph
-                .vertical_caret(display_head, delta_lines, preferred_x)
+                .vertical_caret(selection.head, delta_lines, preferred_x)
         else {
             return Ok(None);
         };
-        let Some(next_head) = input.display_offset_to_text_offset(local_target) else {
-            return Ok(None);
-        };
-        let selection = if extend {
-            crate::text::TextSelection {
-                anchor: input.selection().anchor,
-                head: next_head,
-            }
+        if hit.composing {
+            input.set_display_selection(crate::text::TextSelection {
+                anchor: if extend { selection.anchor } else { target },
+                head: target,
+            })?;
+        } else if let Some(head) = input.display_offset_to_text_offset(target) {
+            input.select(crate::text::TextSelection {
+                anchor: if extend {
+                    input.selection().anchor
+                } else {
+                    head
+                },
+                head,
+            })?;
         } else {
-            crate::text::TextSelection::caret(next_head)
-        };
-        input.select(selection)?;
+            return Ok(None);
+        }
         Ok(Some(kept_x))
     }
 

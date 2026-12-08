@@ -249,6 +249,47 @@ fn password_masking_preserves_utf8_text_pointer_hit_and_unmasked_preedit() -> Re
         ui.context().read(input)?.display_segments(),
         ["•••", "ni", ""]
     );
+    accept(&mut ui, view, 240., 40.)?;
+    let frame = ui.record_frame(view)?;
+    let middle = "•••n".len();
+    let click = frame
+        .draws()
+        .iter()
+        .find_map(|draw| {
+            let Draw::Text {
+                paragraph, origin, ..
+            } = draw
+            else {
+                return None;
+            };
+            let caret = paragraph.caret_bounds(middle, px(1.))?;
+            Some(pointer_sample(
+                (origin.x + caret.origin.x).get(),
+                (origin.y + caret.origin.y + caret.size.height * 0.5).get(),
+            ))
+        })
+        .unwrap();
+    ui.dispatch_pointer(view, PointerInput::Down(click, Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(click, Primary))?;
+    assert_eq!(
+        ui.context().read(input)?.display_selection(),
+        Some(TextSelection::caret(middle))
+    );
+    assert_eq!(
+        ui.context().read(input)?.selection(),
+        TextSelection::caret("a😀b".len())
+    );
+    let mut extend = pointer_sample(0., 16.);
+    extend.modifiers.shift = true;
+    ui.dispatch_pointer(view, PointerInput::Down(extend, Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(extend, Primary))?;
+    assert_eq!(
+        ui.context().read(input)?.display_selection(),
+        Some(TextSelection {
+            anchor: middle,
+            head: 0
+        })
+    );
     ui.dispatch_text_input(view, TextInputEvent::Commit("你".into()))?;
     assert_eq!(ui.context().read(input)?.text(), "a😀b你");
     assert_eq!(
@@ -321,6 +362,23 @@ fn line_and_vertical_caret_navigation_work_across_multiline_lines() -> Result<()
             head: 16
         }
     );
+    ui.context().update_in_place(memo, |s| {
+        s.select(TextSelection::caret(7))?;
+        s.set_preedit("xy", Some(TextSelection::caret(2)))
+    })??;
+    accept(&mut ui, view, 260., 120.)?;
+    ui.dispatch_key(view, &shift_down)?;
+    let cx = ui.context();
+    let state = cx.read(memo)?;
+    assert_eq!(state.selection(), TextSelection::caret(7));
+    assert_eq!(
+        state.display_selection(),
+        Some(TextSelection {
+            anchor: 9,
+            head: 18
+        })
+    );
+    assert_eq!(state.preedit().unwrap().text, "xy");
     Ok(())
 }
 

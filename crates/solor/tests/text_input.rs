@@ -350,3 +350,49 @@ fn committed_edits_keep_font_and_paint_ranges_aligned() -> Result<()> {
     assert!(editor.runs().is_none());
     Ok(())
 }
+
+#[test]
+fn masked_composition_keeps_selection_when_graphemes_join() -> Result<()> {
+    let mut editor = TextInputState::new("aX文");
+    editor.set_masked(true);
+    editor.select(TextSelection { anchor: 1, head: 2 })?;
+    let accent = "\u{301}";
+    editor.set_preedit(accent, None)?;
+    let [prefix, preview, suffix] = editor.display_segments();
+    editor.set_display_selection(TextSelection {
+        anchor: prefix.len() + preview.len() + suffix.len(),
+        head: prefix.len(),
+    })?;
+    editor.finish_preedit()?;
+    assert_eq!(editor.text(), "a\u{301}文");
+    assert_eq!(
+        editor.selection(),
+        TextSelection {
+            anchor: editor.text().len(),
+            head: 1
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn composition_selection_tracks_password_visibility_and_mask_width() -> Result<()> {
+    let mut editor = TextInputState::new("aX文b");
+    editor.select(TextSelection { anchor: 1, head: 2 })?;
+    editor.set_preedit("输入", None)?;
+    let selection = |prefix: &str, suffix: &str| TextSelection {
+        anchor: prefix.len() + "输入".len() + suffix.len(),
+        head: prefix.len() + "输".len(),
+    };
+    let plain = selection("a", "文b");
+    editor.set_display_selection(plain)?;
+    editor.set_masked(true);
+    assert_eq!(editor.display_selection(), Some(selection("•", "••")));
+    editor.set_mask_char(Some('*'));
+    assert_eq!(editor.display_selection(), Some(selection("*", "**")));
+    editor.set_masked(false);
+    assert_eq!(editor.display_selection(), Some(plain));
+    editor.finish_preedit()?;
+    assert_eq!(editor.selection(), plain);
+    Ok(())
+}

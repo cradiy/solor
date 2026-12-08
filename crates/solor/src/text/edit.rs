@@ -124,7 +124,8 @@ pub struct TextInputState {
     text_revision: NonZeroU64,
     selection: TextSelection,
     preedit: Option<Preedit>,
-    display_selection: Option<TextSelection>,
+    // Byte offsets in the unmasked text with the provisional replacement applied.
+    preview_selection: Option<TextSelection>,
     reveal_anchor: bool,
     masked: bool,
     mask_char: char,
@@ -322,7 +323,7 @@ impl TextInputState {
             runs: None,
             text_revision: next_text_revision(),
             preedit: None,
-            display_selection: None,
+            preview_selection: None,
             reveal_anchor: false,
             masked: false,
             mask_char: DEFAULT_MASK_CHAR,
@@ -404,6 +405,10 @@ impl TextInputState {
         if self.preedit.is_some() {
             return None;
         }
+        self.committed_offset(display_offset)
+    }
+
+    fn committed_offset(&self, display_offset: usize) -> Option<usize> {
         if !self.masked {
             return self
                 .text
@@ -527,13 +532,30 @@ impl TextInputState {
     /// Returns the visible selection, using byte offsets in the displayed text.
     pub fn display_selection(&self) -> Option<TextSelection> {
         match &self.preedit {
-            Some(preedit) => self.display_selection.or_else(|| {
-                let start = self.text_offset_to_display_offset(self.selection.range().start);
-                preedit.selection.map(|selection| TextSelection {
-                    anchor: start + selection.anchor,
-                    head: start + selection.head,
+            Some(preedit) => {
+                let selection = self.preview_selection(preedit)?;
+                if !self.masked {
+                    return Some(selection);
+                }
+                let range = self.selection.range();
+                let start = self.text_offset_to_display_offset(range.start);
+                let end = range.start + preedit.text.len();
+                let map = |offset: usize| {
+                    if offset < range.start {
+                        self.text_offset_to_display_offset(offset)
+                    } else if offset <= end {
+                        start + (offset - range.start)
+                    } else {
+                        let tail = self.text_offset_to_display_offset(range.end);
+                        let pos = self.text_offset_to_display_offset(range.end + (offset - end));
+                        start + preedit.text.len() + (pos - tail)
+                    }
+                };
+                Some(TextSelection {
+                    anchor: map(selection.anchor),
+                    head: map(selection.head),
                 })
-            }),
+            }
             None => Some(TextSelection {
                 anchor: self.text_offset_to_display_offset(self.selection.anchor),
                 head: self.text_offset_to_display_offset(self.selection.head),
@@ -555,21 +577,31 @@ impl TextInputState {
                 .ok_or_else(|| anyhow::anyhow!("invalid display selection"))?;
             return self.select(TextSelection { anchor, head });
         }
-        let segments = self.display_segments();
-        let valid = |mut offset: usize| {
-            for segment in segments {
-                if offset <= segment.len() {
-                    return segment.is_char_boundary(offset);
-                }
-                offset -= segment.len();
+        let [prefix, preview, suffix] = self.display_segments();
+        let range = self.selection.range();
+        let map = |offset: usize| -> Option<usize> {
+            if offset < prefix.len() {
+                return self.committed_offset(offset);
             }
-            false
+            let local = offset - prefix.len();
+            if local <= preview.len() {
+                return preview
+                    .is_char_boundary(local)
+                    .then_some(range.start + local);
+            }
+            let local = local - preview.len();
+            if !suffix.is_char_boundary(local) {
+                return None;
+            }
+            let tail = self.text_offset_to_display_offset(range.end);
+            let pos = self.committed_offset(tail + local)?;
+            Some(range.start + preview.len() + (pos - range.end))
         };
-        ensure!(
-            valid(selection.anchor) && valid(selection.head),
-            "invalid display selection"
-        );
-        self.display_selection = Some(selection);
+        let invalid = || anyhow::anyhow!("invalid display selection");
+        self.preview_selection = Some(TextSelection {
+            anchor: map(selection.anchor).ok_or_else(invalid)?,
+            head: map(selection.head).ok_or_else(invalid)?,
+        });
         Ok(())
     }
 
@@ -589,49 +621,34 @@ impl TextInputState {
 
     pub(super) fn replace_preedit(&mut self, preedit: Preedit) {
         self.preedit = (!preedit.text.is_empty()).then_some(preedit);
-        self.display_selection = None;
+        self.preview_selection = None;
         self.reveal_anchor = false;
     }
 
     /// Discards provisional input and reveals the original text and selection.
     pub fn cancel_preedit(&mut self) {
         self.preedit = None;
-        self.display_selection = None;
+        self.preview_selection = None;
         self.reveal_anchor = false;
+    }
+
+    fn preview_selection(&self, preedit: &Preedit) -> Option<TextSelection> {
+        self.preview_selection.or_else(|| {
+            let start = self.selection.range().start;
+            preedit.selection.map(|local| TextSelection {
+                anchor: start + local.anchor,
+                head: start + local.head,
+            })
+        })
     }
 
     /// Commits the provisional text and preserves its visible selection.
     pub fn finish_preedit(&mut self) -> Result<()> {
-        let selection = self.display_selection();
         if let Some(preedit) = self.preedit.take() {
-            let range_start = self.selection.range().start;
-            let display_preedit_start = self.text_offset_to_display_offset(range_start);
-            let preedit_len = preedit.text.len();
+            let selection = self.preview_selection(&preedit);
             self.commit(&preedit.text);
             if let Some(selection) = selection {
-                let mapped = if !self.masked {
-                    selection
-                } else {
-                    let map_offset = |offset: usize| -> usize {
-                        if offset <= display_preedit_start {
-                            self.display_offset_to_text_offset(offset).unwrap_or(0)
-                        } else if offset <= display_preedit_start + preedit_len {
-                            let local = (offset - display_preedit_start).min(preedit_len);
-                            range_start + preedit.text.floor_char_boundary(local)
-                        } else {
-                            let display_tail_start =
-                                self.text_offset_to_display_offset(range_start + preedit_len);
-                            let delta = offset - (display_preedit_start + preedit_len);
-                            self.display_offset_to_text_offset(display_tail_start + delta)
-                                .unwrap_or(self.text.len())
-                        }
-                    };
-                    TextSelection {
-                        anchor: map_offset(selection.anchor),
-                        head: map_offset(selection.head),
-                    }
-                };
-                self.select(mapped)?;
+                self.select(selection)?;
             }
         }
         Ok(())
