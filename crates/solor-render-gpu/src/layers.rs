@@ -5,6 +5,45 @@ use solor::{
     raster::{Clip, DeviceSize, RasterScale},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Composite {
+    Normal,
+    Screen,
+    MultiplyOverlap,
+    MultiplyUncovered,
+}
+
+impl Composite {
+    pub fn operations(mode: solor::BlendMode) -> &'static [Self] {
+        match mode {
+            solor::BlendMode::Normal => &[Self::Normal],
+            solor::BlendMode::Screen => &[Self::Screen],
+            solor::BlendMode::Multiply => &[Self::MultiplyOverlap, Self::MultiplyUncovered],
+        }
+    }
+
+    pub fn blend(self) -> wgpu::BlendState {
+        use wgpu::BlendFactor::{Dst, One, OneMinusDstAlpha, OneMinusSrc, Zero};
+        let mut state = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        match self {
+            Self::Normal => {}
+            Self::Screen => state.color.dst_factor = OneMinusSrc,
+            Self::MultiplyOverlap => {
+                // D * S + D * (1 - Sa). Preserve Da for the second draw.
+                state.color.src_factor = Dst;
+                state.alpha.src_factor = Zero;
+                state.alpha.dst_factor = One;
+            }
+            Self::MultiplyUncovered => {
+                // Add S * (1 - Da) and finish with source-over alpha.
+                state.color.src_factor = OneMinusDstAlpha;
+                state.color.dst_factor = One;
+            }
+        }
+        state
+    }
+}
+
 pub(super) struct Pass {
     pub depth: usize,
     pub region: Option<Clip>,

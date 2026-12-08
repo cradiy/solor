@@ -62,6 +62,26 @@ fn pixels(
     size: DeviceSize,
     scale: RasterScale,
 ) -> Result<Vec<u8>> {
+    pixels_with_clear(
+        device,
+        queue,
+        renderer,
+        frame,
+        size,
+        scale,
+        wgpu::Color::WHITE,
+    )
+}
+
+fn pixels_with_clear(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+    frame: &ViewFrame,
+    size: DeviceSize,
+    scale: RasterScale,
+    clear: wgpu::Color,
+) -> Result<Vec<u8>> {
     let extent = wgpu::Extent3d {
         width: size.width,
         height: size.height,
@@ -82,7 +102,7 @@ fn pixels(
         &texture.create_view(&Default::default()),
         size,
         scale,
-        wgpu::Color::WHITE,
+        clear,
     )?;
     let stride = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -154,6 +174,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
+    compare_multiply(&device, &queue, &mut renderer)?;
     compare_paths(&device, &queue, &mut renderer)?;
     compare_borders(&device, &queue, &mut renderer)?;
     compare_patterns(&device, &queue, &mut renderer)?;
@@ -431,6 +452,67 @@ fn compare_groups(
                 "group scale {} byte {offset}: {c} / {g}",
                 scale.0
             );
+        }
+    }
+    Ok(())
+}
+
+fn compare_multiply(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor::platform::{ViewRenderer, WindowBackground};
+    let mut ui = Ui::new();
+    let size = DeviceSize {
+        width: 12,
+        height: 4,
+    }
+    .at_unit_scale();
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().paint(move |cx| {
+            let tile = Size {
+                width: px(4.),
+                height: size.height,
+            };
+            for (x, color) in [(4., rgba(0x00ffff80)), (8., rgb(0x00ffff))] {
+                cx.fill_rect(
+                    Origin {
+                        x: px(x),
+                        y: px(0.),
+                    },
+                    tile,
+                    color,
+                )?;
+            }
+            cx.with_blend_mode(solor::BlendMode::Multiply, |cx| {
+                cx.fill(cx.size, rgba(0xff00ff80));
+                Ok(())
+            })
+        })
+    }))?;
+    ui.layout(view, size)?;
+    let mut cpu = solor_render_cpu::CpuRenderer::from(WindowBackground::Transparent);
+    for scale in [1., 1.25, 2.].map(RasterScale) {
+        let frame = ui.record_frame(view)?;
+        let gpu = pixels_with_clear(
+            device,
+            queue,
+            renderer,
+            &frame,
+            scale.buffer_size(size)?,
+            scale,
+            wgpu::Color::TRANSPARENT,
+        )?;
+        let cpu = cpu.render(frame, size, scale, true)?;
+        let expected = [[128, 0, 128, 128], [64, 64, 192, 192], [0, 127, 255, 255]];
+        let tile_width = scale.edge(4.) as usize;
+        for (i, pixel) in gpu.as_chunks::<4>().0.iter().enumerate() {
+            let tile = (i % cpu.size.width as usize) / tile_width;
+            for (channel, value) in pixel.iter().enumerate() {
+                assert!(value.abs_diff(expected[tile][channel]) <= 1);
+                assert!(value.abs_diff(cpu.rgba[4 * i + channel]) <= 1);
+            }
         }
     }
     Ok(())

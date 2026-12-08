@@ -35,7 +35,7 @@ pub struct Renderer {
     shadow: Option<wgpu::RenderPipeline>,
     path: Option<wgpu::RenderPipeline>,
     image_path: Option<wgpu::RenderPipeline>,
-    composite: [Option<wgpu::RenderPipeline>; 2],
+    composite: [Option<wgpu::RenderPipeline>; 4],
     backdrop: Option<backdrop::Filter>,
     layers: Vec<layers::Layer>,
     underline: Option<wgpu::RenderPipeline>,
@@ -52,7 +52,7 @@ pub struct Renderer {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Material {
     Brush,
-    Composite(solor::BlendMode),
+    Composite(layers::Composite),
     Blur,
     Border { patterned: bool },
     Shadow,
@@ -254,7 +254,7 @@ impl Renderer {
             shadow: None,
             path: None,
             image_path: None,
-            composite: [None, None],
+            composite: Default::default(),
             backdrop: None,
             layers: Vec::new(),
             masks: Default::default(),
@@ -495,12 +495,14 @@ impl Renderer {
                 composite[1][2..].copy_from_slice(&source_origin);
                 frame.quads.push(composite);
                 let mut parent = layers::Pass::new(depth, wgpu::LoadOp::Load);
-                batch(
-                    &mut parent.batches,
-                    Material::Composite(*blend_mode),
-                    clip_id,
-                    index..index + 1,
-                );
+                for &op in layers::Composite::operations(*blend_mode) {
+                    batch(
+                        &mut parent.batches,
+                        Material::Composite(op),
+                        clip_id,
+                        index..index + 1,
+                    );
+                }
                 frame.passes.push(parent);
                 continue;
             }
@@ -969,7 +971,7 @@ impl Renderer {
             let mut present = layers::Pass::new(0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             batch(
                 &mut present.batches,
-                Material::Composite(solor::BlendMode::Normal),
+                Material::Composite(layers::Composite::Normal),
                 0,
                 index..index + 1,
             );
@@ -1117,13 +1119,8 @@ impl Renderer {
                         pass.set_pipeline(&filter.vertical);
                         pass.set_bind_group(1, filter.rows(), &[]);
                     }
-                    Material::Composite(mode) => {
-                        let index = usize::from(mode == solor::BlendMode::Screen);
-                        pass.set_pipeline(self.composite[index].get_or_insert_with(|| {
-                            let mut blend = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-                            if mode == solor::BlendMode::Screen {
-                                blend.color.dst_factor = wgpu::BlendFactor::OneMinusSrc;
-                            }
+                    Material::Composite(op) => {
+                        pass.set_pipeline(self.composite[op as usize].get_or_insert_with(|| {
                             module_pipeline(
                                 &self.device,
                                 &self.texture_layout,
@@ -1138,7 +1135,7 @@ impl Renderer {
                                 )
                                 .to_owned(),
                                 "solor_",
-                                blend,
+                                op.blend(),
                             )
                         }));
                         pass.set_bind_group(1, &self.layers[layer_pass.depth].binding, &[]);

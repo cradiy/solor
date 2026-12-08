@@ -1074,6 +1074,15 @@ fn blend_layer(dst: &mut [u8; 4], src: [u8; 4], mode: solor::BlendMode) {
                 *dst = src + ((u16::from(*dst) * u16::from(255 - src) + 127) / 255) as u8;
             }
         }
+        solor::BlendMode::Multiply => {
+            let uncovered_dst = u32::from(255 - dst[3]);
+            let uncovered_src = u32::from(255 - src[3]);
+            for (dst, src) in dst.iter_mut().zip(src) {
+                let d = u32::from(*dst);
+                let s = u32::from(src);
+                *dst = ((s * d + s * uncovered_dst + d * uncovered_src + 127) / 255) as u8;
+            }
+        }
     }
 }
 

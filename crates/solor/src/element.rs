@@ -257,6 +257,8 @@ pub enum BlendMode {
     Normal,
     /// Lighten the backdrop by multiplying the complementary colors.
     Screen,
+    /// Multiply overlapping colors, preserving the contributions from uncovered areas.
+    Multiply,
 }
 
 /// A recorded drawing operation. Origins are local to the recording target.
