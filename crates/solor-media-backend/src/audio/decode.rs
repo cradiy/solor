@@ -51,7 +51,12 @@ impl DecodedAudio {
         local_file: bool,
     ) -> Result<Self> {
         let stream = MediaSourceStream::new(input, Default::default());
-        let mut format = symphonia::default::get_probe()
+        let probe = if local_file {
+            &*audio_metadata::PROBE
+        } else {
+            symphonia::default::get_probe()
+        };
+        let mut format = probe
             .probe(
                 &Default::default(),
                 stream,

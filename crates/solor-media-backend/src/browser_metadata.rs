@@ -183,7 +183,7 @@ fn probe(source: Box<dyn MediaSource + '_>, track_type: TrackType) -> Option<Tra
     let stream = MediaSourceStream::new(source, Default::default());
     let options =
         MetadataOptions::default().limit_visual_bytes(Limit::Maximum(crate::MAX_COVER_BYTES));
-    let mut format = symphonia::default::get_probe()
+    let mut format = crate::audio_metadata::PROBE
         .probe(&Default::default(), stream, Default::default(), options)
         .ok()?;
     let track = format.default_track(track_type).map(|track| track.id);

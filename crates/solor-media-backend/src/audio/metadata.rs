@@ -1,3 +1,7 @@
+#[path = "id3.rs"]
+mod id3;
+pub(crate) use id3::PROBE;
+
 use solor_media_core::TrackMetadata;
 use symphonia::core::meta::{Metadata, StandardTag, StandardVisualKey};
 
