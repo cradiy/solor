@@ -18,8 +18,8 @@ use solor::{
     platform::{
         AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, SystemDragEnd,
         SystemDragEvent, SystemDragId, SystemDragOptions, SystemDragResponse, SystemDragSession,
-        WindowBackground, WindowHandle, WindowHandler, WindowListeners, WindowOptions, WindowState,
-        WindowSubscription,
+        TitleBarControls, WindowBackground, WindowHandle, WindowHandler, WindowListeners,
+        WindowOptions, WindowState, WindowSubscription,
     },
     raster::Rgba8,
 };
@@ -569,6 +569,14 @@ impl WaylandWindowExt for WindowHandle {
 }
 
 impl PlatformWindow for WindowLife {
+    fn title_bar_controls(&self) -> TitleBarControls {
+        if self.toplevel.get().is_some() {
+            TitleBarControls::Application
+        } else {
+            TitleBarControls::None
+        }
+    }
+
     fn set_title(&self, title: &str) -> io::Result<()> {
         let toplevel = self.toplevel.get().ok_or(io::ErrorKind::Unsupported)?;
         toplevel.set_title(title.to_owned());

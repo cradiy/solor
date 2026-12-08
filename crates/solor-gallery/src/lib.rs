@@ -17,7 +17,7 @@ use solor::{
     keyboard::{Key, KeyBinding},
     layout::{Origin, Size},
     linear_gradient,
-    platform::WindowHandle,
+    platform::{TitleBarControls, WindowHandle},
     px, rgb, rgba, text,
 };
 use std::{cell::RefCell, rc::Rc, task::Waker};
@@ -294,11 +294,9 @@ impl Gallery {
         ))
     }
 
-    /// Consumes the prepared gallery into an unmounted root component, adapting the header
-    /// for integrated macOS titlebars when a host window handle is supplied on macOS.
+    /// Creates the root component with a header adapted to the supplied window.
     pub fn into_root(self, window: Option<WindowHandle>) -> impl Render {
-        let mac_titlebar = cfg!(target_os = "macos") && window.is_some();
-        build_root(self, window, mac_titlebar)
+        build_root(self, window)
     }
 }
 
@@ -308,7 +306,7 @@ pub fn gallery(ui: Ui) -> Result<(Ui, impl Render)> {
     Ok((ui, prepared.into_root(None)))
 }
 
-fn bind_traffic_light_inset(cx: &mut Context<'_>, window: &WindowHandle) -> Signal<bool> {
+fn bind_native_controls_inset(cx: &mut Context<'_>, window: &WindowHandle) -> Signal<bool> {
     let initial_csd = window.client_decorations();
     let initial_fullscreen = window.state().is_some_and(|state| state.fullscreen);
     let initial_inset = initial_csd && !initial_fullscreen;
@@ -423,7 +421,7 @@ fn page_navigation(
     (pages, buttons)
 }
 
-fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool) -> impl Render {
+fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
     let Gallery {
         #[cfg(feature = "media")]
         player,
@@ -460,7 +458,11 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
         let alignment = Selection::new(cx, 1, false);
 
         let root = div().items_stretch().bg(PAPER).text_color(INK);
-        let root = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+        let controls = window.as_ref().map_or(
+            TitleBarControls::Application,
+            WindowHandle::title_bar_controls,
+        );
+        let root = if controls == TitleBarControls::None {
             root.child(
                 div()
                     .flex_row()
@@ -472,11 +474,10 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                     .child(brand())
                     .child(page_buttons),
             )
-        } else if mac_titlebar {
-            let traffic_light_inset = window
-                .as_ref()
-                .map(|handle| bind_traffic_light_inset(cx, handle))
-                .unwrap_or_else(|| cx.signal(false));
+        } else if let (Some(handle), TitleBarControls::NativeLeading { inset }) =
+            (&window, controls)
+        {
+            let show_inset = bind_native_controls_inset(cx, handle);
             let header = div()
                 .window_drag_region()
                 .flex_row()
@@ -489,7 +490,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>, mac_titlebar: bool
                     div()
                         .flex_row()
                         .items_center()
-                        .child_when(traffic_light_inset, || div().w(px(70.0)))
+                        .child_when(show_inset, move || div().w(inset))
                         .child(
                             div()
                                 .flex_row()

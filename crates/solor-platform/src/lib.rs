@@ -58,9 +58,9 @@ pub use solor::platform::{
     InsetHandling, MemoryTrimLevel, PendingContentSize, PickerOptions, PopupAdjustment,
     PopupAnchor, PopupOptions, Renderer, ResizeEdge, ScreenOrientation, SurfaceRect,
     SystemBarAppearance, SystemBarStyle, SystemDragEnd, SystemDragEvent, SystemDragId,
-    SystemDragOptions, SystemDragResponse, SystemDragSession, ThermalState, WindowBackground,
-    WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions, WindowState,
-    WindowSubscription,
+    SystemDragOptions, SystemDragResponse, SystemDragSession, ThermalState, TitleBarControls,
+    WindowBackground, WindowContentSize, WindowControl, WindowHandle, WindowInsets, WindowOptions,
+    WindowState, WindowSubscription,
 };
 #[cfg(target_os = "linux")]
 pub use solor_linux::{WaylandWindowExt, layer_shell, popup, session_lock};

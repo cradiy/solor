@@ -6,8 +6,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSArray;
 use solor::platform::{
-    ColorScheme, PlatformWindow, SurfaceRect, WindowHandle, WindowListeners, WindowState,
-    WindowSubscription,
+    ColorScheme, PlatformWindow, SurfaceRect, TitleBarControls, WindowHandle, WindowListeners,
+    WindowState, WindowSubscription,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -207,6 +207,12 @@ impl WindowLife {
 }
 
 impl PlatformWindow for WindowLife {
+    fn title_bar_controls(&self) -> TitleBarControls {
+        TitleBarControls::NativeLeading {
+            inset: solor::px(72.0),
+        }
+    }
+
     fn is_open(&self) -> bool {
         self.open.get()
     }

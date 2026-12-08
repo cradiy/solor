@@ -307,6 +307,21 @@ pub trait VideoOutput: Send + Sync {
     ) -> anyhow::Result<crate::DisplayImage>;
 }
 
+/// How a window presents its controls when the application draws the title bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TitleBarControls {
+    /// The surface has no window controls.
+    #[default]
+    None,
+    /// The application draws the controls.
+    Application,
+    /// The host draws controls at the leading edge of the content.
+    NativeLeading {
+        /// Suggested width to reserve while client decorations are active outside fullscreen.
+        inset: Pixels,
+    },
+}
+
 /// Host-side lifecycle of a window on its event thread.
 pub trait PlatformWindow: std::any::Any {
     /// Returns true while the window accepts input and frame requests, including during startup.
@@ -356,6 +371,10 @@ pub trait PlatformWindow: std::any::Any {
     /// Requests compositor blur behind the given surface-local rectangles when supported.
     fn set_background_blur_region(&self, _rects: &[SurfaceRect]) -> std::io::Result<()> {
         Ok(())
+    }
+    /// Reports the control layout for a custom title bar, independently of decoration visibility.
+    fn title_bar_controls(&self) -> TitleBarControls {
+        TitleBarControls::None
     }
     /// Returns whether the window should draw client-side decorations.
     fn client_decorations(&self) -> bool {
@@ -544,6 +563,14 @@ impl WindowHandle {
             .filter(|window| window.is_open())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "window closed"))?;
         window.set_background_blur_region(rects)
+    }
+
+    /// Reports the control layout to use when drawing this window's title bar.
+    pub fn title_bar_controls(&self) -> TitleBarControls {
+        self.0
+            .upgrade()
+            .filter(|w| w.is_open())
+            .map_or(TitleBarControls::None, |w| w.title_bar_controls())
     }
 
     /// Returns whether this window should render client-side decorations.

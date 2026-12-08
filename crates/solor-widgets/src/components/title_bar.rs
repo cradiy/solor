@@ -16,7 +16,7 @@ use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pixels, ReadContext, Render,
     ResizeEdge, Rgba, Signal, TextContent, component, div,
-    platform::{WindowHandle, WindowState},
+    platform::{TitleBarControls, WindowHandle, WindowState},
     px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, Property, Styled},
@@ -111,14 +111,14 @@ impl TitleBarPlatform {
     pub fn resolve(self) -> Self {
         match self {
             Self::Auto => {
-                if cfg!(target_arch = "wasm32") {
-                    Self::None
-                } else if cfg!(target_os = "macos") {
+                if cfg!(target_os = "macos") {
                     Self::MacOs
                 } else if cfg!(target_os = "windows") {
                     Self::Windows
-                } else {
+                } else if cfg!(target_os = "linux") {
                     Self::Linux
+                } else {
+                    Self::None
                 }
             }
             explicit => explicit,
@@ -744,7 +744,7 @@ pub struct TitleBar {
     closable: bool,
     drag_region: bool,
     top_resize_edge: bool,
-    traffic_light_inset: Pixels,
+    native_controls_inset: Option<Pixels>,
     icons: WidgetIcons,
     theme: Option<ThemeRuntime>,
     scopes: Vec<ThemeScope>,
@@ -778,7 +778,7 @@ impl TitleBar {
             closable: true,
             drag_region: true,
             top_resize_edge: false,
-            traffic_light_inset: px(DEFAULT_TRAFFIC_LIGHT_INSET_PX),
+            native_controls_inset: None,
             icons: WidgetIcons::default(),
             theme: None,
             scopes: Vec::new(),
@@ -868,9 +868,9 @@ impl TitleBar {
         self
     }
 
-    /// Sets the leading width reserved for macOS traffic-light controls in CSD mode (default: `72px`).
-    pub fn traffic_light_inset(mut self, width: Pixels) -> Self {
-        self.traffic_light_inset = width.max(px(0.0));
+    /// Overrides the leading inset recommended for native title-bar controls.
+    pub fn native_controls_inset(mut self, width: Pixels) -> Self {
+        self.native_controls_inset = Some(width.max(px(0.0)));
         self
     }
 
@@ -944,7 +944,19 @@ impl WidgetStyled for TitleBar {
 
 impl Render for TitleBar {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let resolved_platform = self.platform.resolve();
+        let controls = self.window.as_ref().map(WindowHandle::title_bar_controls);
+        let resolved_platform = match (self.platform, controls) {
+            (TitleBarPlatform::Auto, Some(TitleBarControls::None)) => TitleBarPlatform::None,
+            (TitleBarPlatform::Auto, Some(TitleBarControls::NativeLeading { .. })) => {
+                TitleBarPlatform::MacOs
+            }
+            (TitleBarPlatform::Auto, Some(TitleBarControls::Application))
+                if !cfg!(target_os = "windows") =>
+            {
+                TitleBarPlatform::Linux
+            }
+            _ => self.platform.resolve(),
+        };
         let runtime = resolve_runtime(cx, self.theme);
         let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
         let icons = resolve_icons(cx, &self.icons);
@@ -1004,7 +1016,7 @@ impl Render for TitleBar {
         let top_resize_enabled = self.top_resize_edge;
         let show_top_resize = cx
             .derived(move |r| {
-                if !top_resize_enabled {
+                if !top_resize_enabled || resolved_platform == TitleBarPlatform::None {
                     return Ok(false);
                 }
                 let csd = *r.read(show_csd)?;
@@ -1090,7 +1102,12 @@ impl Render for TitleBar {
         });
 
         // macOS CSD traffic-light safe area.
-        let mac_inset = self.traffic_light_inset;
+        let mac_inset = self
+            .native_controls_inset
+            .unwrap_or_else(|| match controls {
+                Some(TitleBarControls::NativeLeading { inset }) => inset,
+                _ => px(DEFAULT_TRAFFIC_LIGHT_INSET_PX),
+            });
         root = root.child_when(show_mac_inset, move || {
             div().flex_shrink(0.0).w(mac_inset).h_full()
         });

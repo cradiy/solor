@@ -87,6 +87,10 @@ impl MockWindowState {
 struct MockPlatformWindow(Rc<RefCell<MockWindowState>>);
 
 impl PlatformWindow for MockPlatformWindow {
+    fn title_bar_controls(&self) -> solor::platform::TitleBarControls {
+        solor::platform::TitleBarControls::NativeLeading { inset: px(88.0) }
+    }
+
     fn is_open(&self) -> bool {
         true
     }
@@ -281,8 +285,6 @@ fn title_bar_adapts_controls_and_mac_inset_to_window_state_and_csd() -> Result<(
     let mac_view = mac_ui.mount(component(move |_| {
         TitleBar::new()
             .window(handle_mac.clone())
-            .platform(TitleBarPlatform::MacOs)
-            .traffic_light_inset(px(72.0))
             .title_alignment(TitleAlignment::Auto)
             .leading(Button::new("Leading").accessible_label("Leading Action"))
             .title("macOS App")
@@ -291,7 +293,7 @@ fn title_bar_adapts_controls_and_mac_inset_to_window_state_and_csd() -> Result<(
 
     let leading_csd = find_button_bounds(&mut mac_ui, mac_view, "Leading Action")?
         .expect("leading button in macOS CSD");
-    assert!(leading_csd.origin.x >= px(72.0));
+    assert!(leading_csd.origin.x >= px(88.0));
     assert!(find_button_bounds(&mut mac_ui, mac_view, "Close window")?.is_none());
 
     MockWindowState::update_state(&mock_mac, |s| s.fullscreen = true);

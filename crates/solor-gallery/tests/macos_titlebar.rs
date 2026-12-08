@@ -1,5 +1,4 @@
 //! Integration checks for the macOS integrated titlebar adaptation in `solor-gallery`.
-#![cfg(target_os = "macos")]
 use anyhow::Result;
 use solor::{
     WindowControl,
@@ -89,6 +88,10 @@ impl MockMacWindow {
 struct MockPlatformWindow(Rc<RefCell<MockMacWindow>>);
 
 impl PlatformWindow for MockPlatformWindow {
+    fn title_bar_controls(&self) -> solor::platform::TitleBarControls {
+        solor::platform::TitleBarControls::NativeLeading { inset: px(144.0) }
+    }
+
     fn is_open(&self) -> bool {
         true
     }
@@ -193,18 +196,16 @@ fn macos_titlebar_adapts_header_and_collapses_traffic_light_spacer() -> Result<(
         Some(WindowControl::Close)
     );
 
-    // With integrated titlebar active (70px spacer), "Toggle frame" starts past x = 160.
-    // Specifically, clicking at x = 140 lands on the brand/drag region, while x = 215 hits "Toggle frame".
     assert_eq!(
         press_at(&mut window, 140.0, 26.0)?,
         Some(WindowControl::Drag)
     );
     assert_eq!(
-        press_at(&mut window, 215.0, 26.0)?,
+        press_at(&mut window, 287.0, 26.0)?,
         Some(WindowControl::ToggleDecorations)
     );
 
-    // Switching to native decorations collapses the 70px traffic-light spacer.
+    // Switching to native decorations collapses the leading inset.
     MockMacWindow::set_client_decorations(&mock, false);
     window.poll_tasks(Waker::noop())?;
     render_window(&mut window)?;
@@ -234,13 +235,14 @@ fn macos_titlebar_adapts_header_and_collapses_traffic_light_spacer() -> Result<(
     window.poll_tasks(Waker::noop())?;
     render_window(&mut window)?;
     assert_eq!(
-        press_at(&mut window, 215.0, 26.0)?,
+        press_at(&mut window, 287.0, 26.0)?,
         Some(WindowControl::ToggleDecorations)
     );
 
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn typography_sample_supports_macos_command_and_option_shortcuts() -> Result<()> {
     use solor::clipboard::{ClipboardRead, PlatformClipboard};
