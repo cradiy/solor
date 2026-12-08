@@ -119,7 +119,7 @@ pub(in crate::wayland) struct PendingDrop {
     offer: Offer,
     surface: ObjectId,
     target: NodeId,
-    result: oneshot::Receiver<Result<String>>,
+    result: oneshot::Receiver<Result<Vec<u8>>>,
 }
 
 impl Desktop {
@@ -173,7 +173,10 @@ impl Desktop {
             match drop.result.try_recv() {
                 Ok(None) => return true,
                 Ok(Some(Ok(text))) => {
-                    let paths = local_paths(&text);
+                    let Ok(list) = std::str::from_utf8(&text) else {
+                        return false;
+                    };
+                    let paths = local_paths(list);
                     if !paths.is_empty() {
                         match window.view.drop_files(drop.target, &paths) {
                             Ok(true) => {

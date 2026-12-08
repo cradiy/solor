@@ -1,4 +1,4 @@
-//! Text access to a window's system clipboard.
+//! Window-scoped access to a window's system clipboard.
 #[cfg(feature = "rich-clipboard")]
 mod rich;
 use crate::text::StyledText;
@@ -17,6 +17,33 @@ use std::{
 /// A pending clipboard transfer. An empty selection or a non-text offer yields `None`.
 pub type ClipboardRead = Pin<Box<dyn Future<Output = Result<Option<String>>>>>;
 
+/// One MIME representation of a clipboard item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardData {
+    /// MIME type identifying this representation.
+    pub mime: String,
+    /// Bytes in the declared format.
+    pub bytes: bytes::Bytes,
+}
+
+impl ClipboardData {
+    /// Creates an application-defined representation.
+    pub fn new(mime: impl Into<String>, bytes: impl Into<bytes::Bytes>) -> Self {
+        Self {
+            mime: mime.into(),
+            bytes: bytes.into(),
+        }
+    }
+
+    /// Creates the plain UTF-8 representation of the same item.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::new("text/plain", text.into())
+    }
+}
+
+/// A transfer of the highest-priority available representation.
+pub type ClipboardDataRead = Pin<Box<dyn Future<Output = Result<Option<ClipboardData>>>>>;
+
 /// The preferred representation offered by the selection owner.
 pub enum ClipboardText {
     /// Text to insert using the destination's typing style.
@@ -33,6 +60,25 @@ pub type ClipboardWrite = Pin<Box<dyn Future<Output = Result<()>>>>;
 
 /// Window-system access to the current clipboard selection.
 pub trait PlatformClipboard {
+    /// Publishes alternative representations of one item. Text-only hosts use its plain text.
+    fn write_data(&self, item: Vec<ClipboardData>) -> Result<ClipboardWrite> {
+        let text = item
+            .iter()
+            .find(|d| d.mime == "text/plain")
+            .context("clipboard host requires a plain text representation")?;
+        self.write_text_async(std::str::from_utf8(&text.bytes)?.to_owned())
+    }
+
+    /// Starts transferring the first available format in caller preference order.
+    fn read_data(&self, formats: &[&str], limit: Option<usize>) -> Result<ClipboardDataRead> {
+        if !formats.contains(&"text/plain") {
+            return Ok(Box::pin(ready(Ok(None))));
+        }
+        let read = self.read_text(limit)?;
+        Ok(Box::pin(
+            async move { Ok(read.await?.map(ClipboardData::text)) },
+        ))
+    }
     /// Offers UTF-8 text synchronously to other applications when supported.
     fn write_text(&self, _text: String) -> Result<()> {
         Err(std::io::Error::new(
@@ -81,7 +127,48 @@ impl Default for ClipboardState {
 }
 
 impl Clipboard {
-    /// Sets the maximum UTF-8 byte length for new reads and writes on this UI.
+    /// Publishes several representations of one item in a single clipboard write.
+    pub fn write_data(&self, item: impl IntoIterator<Item = ClipboardData>) -> ClipboardWrite {
+        let state = self.0.borrow().clone();
+        let start = || {
+            let item: Vec<_> = item.into_iter().collect();
+            ensure!(!item.is_empty(), "empty clipboard item");
+            for (i, data) in item.iter().enumerate() {
+                ensure!(
+                    data.mime.contains('/') && data.mime.bytes().all(|b| b.is_ascii_graphic()),
+                    "invalid clipboard MIME type"
+                );
+                ensure!(
+                    !item[..i].iter().any(|d| d.mime == data.mime),
+                    "duplicate clipboard format"
+                );
+                ensure!(
+                    state.text_limit.is_none_or(|n| data.bytes.len() <= n),
+                    "clipboard representation exceeds the byte limit"
+                );
+                if data.mime == "text/plain" {
+                    std::str::from_utf8(&data.bytes)?;
+                }
+            }
+            state
+                .platform
+                .context("clipboard unavailable")?
+                .write_data(item)
+        };
+        start().unwrap_or_else(|e| Box::pin(ready(Err(e))))
+    }
+
+    /// Reads the first offered MIME type in preference order. Only its bytes are requested.
+    pub fn read_data(&self, formats: &[&str]) -> ClipboardDataRead {
+        let state = self.0.borrow().clone();
+        state
+            .platform
+            .context("clipboard unavailable")
+            .and_then(|p| p.read_data(formats, state.text_limit))
+            .unwrap_or_else(|e| Box::pin(ready(Err(e))))
+    }
+
+    /// Sets the maximum byte length per representation for new reads and writes on this UI.
     /// The default is 16 MiB. Pass `None` for unlimited text.
     pub fn set_text_limit(&self, max_bytes: Option<usize>) {
         self.0.borrow_mut().text_limit = max_bytes;

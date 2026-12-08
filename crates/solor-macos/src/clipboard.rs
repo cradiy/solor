@@ -1,14 +1,62 @@
 //! System clipboard integration via `NSPasteboard`.
 use anyhow::{Result, ensure};
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
-use objc2_foundation::NSString;
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString};
+use objc2_foundation::{NSArray, NSData, NSString};
+use objc2_uniform_type_identifiers::UTType;
 use solor::clipboard::{
-    ClipboardRead, ClipboardText, ClipboardWrite, PlatformClipboard, StyledClipboardRead,
+    ClipboardData, ClipboardDataRead, ClipboardRead, ClipboardText, ClipboardWrite,
+    PlatformClipboard, STYLED_TEXT_MIME, StyledClipboardRead,
 };
 
 pub(crate) struct MacClipboard;
 
+fn pasteboard_type(mime: &str) -> Result<Retained<NSString>> {
+    match mime {
+        "text/plain" => Ok(NSString::from_str("public.utf8-plain-text")),
+        STYLED_TEXT_MIME => Ok(NSString::from_str("org.solor.styled-text")),
+        _ => UTType::typeWithMIMEType(&NSString::from_str(mime))
+            .map(|ty| ty.identifier())
+            .ok_or_else(|| anyhow::anyhow!("invalid clipboard MIME type: {mime}")),
+    }
+}
+
 impl PlatformClipboard for MacClipboard {
+    fn write_data(&self, formats: Vec<ClipboardData>) -> Result<ClipboardWrite> {
+        let item = NSPasteboardItem::new();
+        for data in formats {
+            let ty = pasteboard_type(&data.mime)?;
+            ensure!(
+                item.setData_forType(&NSData::with_bytes(&data.bytes), &ty),
+                "could not prepare clipboard item"
+            );
+        }
+        let items = NSArray::from_slice(&[ProtocolObject::from_ref(&*item)]);
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        ensure!(
+            pasteboard.writeObjects(&items),
+            "could not publish clipboard item"
+        );
+        Ok(Box::pin(std::future::ready(Ok(()))))
+    }
+
+    fn read_data(&self, formats: &[&str], limit: Option<usize>) -> Result<ClipboardDataRead> {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        for &mime in formats {
+            if let Some(data) = pasteboard.dataForType(&*pasteboard_type(mime)?) {
+                ensure!(
+                    limit.is_none_or(|n| data.length() <= n),
+                    "clipboard representation exceeds the byte limit"
+                );
+                return Ok(Box::pin(std::future::ready(Ok(Some(ClipboardData::new(
+                    mime,
+                    data.to_vec(),
+                ))))));
+            }
+        }
+        Ok(Box::pin(std::future::ready(Ok(None))))
+    }
     fn write_text(&self, text: String) -> Result<()> {
         let pasteboard = NSPasteboard::generalPasteboard();
         pasteboard.clearContents();
@@ -33,28 +81,22 @@ impl PlatformClipboard for MacClipboard {
             limit.is_none_or(|n| data.len() <= n),
             "styled clipboard offer exceeds the byte limit"
         );
-        self.write_text(fragment.text().to_owned())?;
-        let pasteboard = NSPasteboard::generalPasteboard();
-        ensure!(
-            pasteboard.setString_forType(
-                &NSString::from_str(&data),
-                &NSString::from_str("org.solor.styled-text")
-            ),
-            "NSPasteboard failed to write styled text"
-        );
-        Ok(Box::pin(std::future::ready(Ok(()))))
+        self.write_data(vec![
+            ClipboardData::text(fragment.text()),
+            ClipboardData::new(STYLED_TEXT_MIME, data),
+        ])
     }
 
     fn read_styled(&self, limit: Option<usize>) -> Result<StyledClipboardRead> {
         if let Some(value) = NSPasteboard::generalPasteboard()
-            .stringForType(&NSString::from_str("org.solor.styled-text"))
+            .dataForType(&NSString::from_str("org.solor.styled-text"))
         {
-            let data = value.to_string();
             ensure!(
-                limit.is_none_or(|n| data.len() <= n),
+                limit.is_none_or(|n| value.length() <= n),
                 "styled clipboard offer exceeds the byte limit"
             );
-            let fragment = solor::text::StyledText::decode_clipboard(&data)?;
+            let fragment =
+                solor::text::StyledText::decode_clipboard(std::str::from_utf8(&value.to_vec())?)?;
             return Ok(Box::pin(std::future::ready(Ok(Some(
                 ClipboardText::Styled(fragment),
             )))));

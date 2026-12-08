@@ -2,7 +2,6 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::fd::{AsFd, BorrowedFd, OwnedFd},
-    sync::Arc,
 };
 
 use anyhow::{Result, ensure};
@@ -23,12 +22,12 @@ enum Transfer {
         file: File,
         bytes: Vec<u8>,
         max_bytes: Option<usize>,
-        reply: oneshot::Sender<Result<String>>,
+        reply: oneshot::Sender<Result<Vec<u8>>>,
         focus: Option<std::rc::Weak<()>>,
     },
     Write {
         file: File,
-        text: Arc<str>,
+        text: bytes::Bytes,
         offset: usize,
     },
 }
@@ -38,7 +37,7 @@ impl Transfers {
         &mut self,
         focus: Option<std::rc::Weak<()>>,
         max_bytes: Option<usize>,
-    ) -> Result<(OwnedFd, oneshot::Receiver<Result<String>>)> {
+    ) -> Result<(OwnedFd, oneshot::Receiver<Result<Vec<u8>>>)> {
         ensure!(
             self.0.len() < MAX_PENDING,
             "too many pending clipboard transfers"
@@ -56,7 +55,7 @@ impl Transfers {
         Ok((write, result))
     }
 
-    pub(super) fn write(&mut self, fd: OwnedFd, text: Arc<str>) -> Result<()> {
+    pub(super) fn write(&mut self, fd: OwnedFd, text: bytes::Bytes) -> Result<()> {
         ensure!(
             self.0.len() < MAX_PENDING,
             "too many pending clipboard transfers"
@@ -97,12 +96,12 @@ impl Transfers {
                 } => {
                     let mut chunk = [0; CHUNK];
                     match file.read(&mut chunk) {
-                        Ok(0) => Some(String::from_utf8(std::mem::take(bytes)).map_err(Into::into)),
+                        Ok(0) => Some(Ok(std::mem::take(bytes))),
                         Ok(n) => {
                             if let Some(limit) = *max_bytes
                                 && n > limit - bytes.len()
                             {
-                                Some(Err(anyhow::anyhow!("clipboard text exceeds {limit} bytes")))
+                                Some(Err(anyhow::anyhow!("clipboard data exceeds {limit} bytes")))
                             } else if let Err(e) = bytes.try_reserve(n) {
                                 Some(Err(e.into()))
                             } else {
@@ -116,7 +115,7 @@ impl Transfers {
                 }
                 Transfer::Write { file, text, offset } => {
                     let end = (*offset + CHUNK).min(text.len());
-                    match file.write(&text.as_bytes()[*offset..end]) {
+                    match file.write(&text[*offset..end]) {
                         Ok(n) => {
                             *offset += n;
                             if n == 0 || *offset == text.len() {

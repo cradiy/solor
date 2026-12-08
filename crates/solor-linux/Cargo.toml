@@ -21,6 +21,7 @@ dbus = { version = "0.9", features = ["stdfd"] }
 accesskit.workspace = true
 accesskit_unix.workspace = true
 solor = { workspace = true, features = ["rich-clipboard"] }
+bytes.workspace = true
 smallvec.workspace = true
 anyhow.workspace = true
 log.workspace = true
