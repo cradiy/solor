@@ -150,6 +150,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_gradients(&device, &queue, &mut renderer)?;
     compare_replaced_images(&device, &queue, &mut renderer)?;
     compare_text(&device, &queue, &mut renderer)?;
+    check_timed_text(&device, &queue, &mut renderer)?;
     check_text_pair(&device, &queue, &mut renderer)?;
     compare_text_runs(&device, &queue, &mut renderer)?;
     compare_host_text(&device, &queue, &mut renderer)?;
@@ -2417,6 +2418,73 @@ fn compare_replaced_images(
             }
         }
     }
+    Ok(())
+}
+
+fn check_timed_text(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor_effects::{TimedText, TimedTextStyle, TimedTextUnit};
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    let mut ui = Ui::with_font(
+        include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf").to_vec(),
+    )?;
+    let position = ui.context().signal(ms(0));
+    let line = TimedText::new(
+        &ui.context(),
+        "Ag",
+        vec![
+            TimedTextUnit::new(0..1, ms(0)..ms(100)).group(0),
+            TimedTextUnit::new(1..2, ms(120)..ms(200)).group(0),
+        ],
+        &solor::style::Typography {
+            size: px(20.),
+            line_height: px(30.),
+            ..Default::default()
+        },
+        TimedTextStyle {
+            active: rgb(0xff1111),
+            inactive: rgb(0x181818),
+            ..Default::default()
+        },
+    )?;
+    let view = ui.mount(component(move |_| line.element(position)))?;
+    let logical = Size {
+        width: px(64.),
+        height: px(40.),
+    };
+    ui.layout(view, logical)?;
+    let scale = RasterScale(1.25);
+    let size = scale.buffer_size(logical)?;
+    let mut frames = Vec::new();
+    for t in [0, 60, 110, 200, 60] {
+        ui.context().set(position, ms(t))?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        let offsets: Vec<_> = frame
+            .draws()
+            .iter()
+            .filter_map(|draw| match draw {
+                solor::Draw::Text { origin, .. } => Some(origin.y),
+                _ => None,
+            })
+            .collect();
+        assert!(offsets.len() >= 2 && offsets.iter().all(|y| *y == offsets[0]));
+        frames.push((
+            Surface::draw_view(&frame, size, scale)?.rgba,
+            pixels(device, queue, renderer, &frame, size, scale)?,
+        ));
+    }
+    for pair in frames[..4].windows(2) {
+        assert!(pair[0].0 != pair[1].0 && pair[0].1 != pair[1].1);
+    }
+    assert!(
+        frames[1] == frames[4],
+        "seek must reproduce the earlier frame on both renderers"
+    );
     Ok(())
 }
 

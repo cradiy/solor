@@ -40,10 +40,6 @@ solor-effects.workspace = true
 solor-render-cpu.workspace = true
 
 [[example]]
-name = "timed_text"
-required-features = ["shader"]
-
-[[example]]
 name = "pool"
 required-features = ["shader"]
 

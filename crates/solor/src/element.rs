@@ -705,6 +705,36 @@ impl<'paint> PaintContext<'paint> {
         });
     }
 
+    /// Paints consecutive visual glyphs from a locally shaped line, retaining paragraph coordinates.
+    pub fn draw_glyph_span(
+        &mut self,
+        paragraph: Rc<Paragraph>,
+        span: crate::text::GlyphSpan,
+        color: impl Into<crate::Ink>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            paragraph.platform_raster.is_none(),
+            "glyph spans require local shaping"
+        );
+        anyhow::ensure!(
+            paragraph
+                .lines
+                .get(span.line)
+                .and_then(|line| line.glyphs.get(span.glyphs.clone()))
+                .is_some(),
+            "invalid visual glyph span"
+        );
+        self.commands.push(Draw::Text {
+            clip: self.clip.clone(),
+            origin: self.origin,
+            size: paragraph.content,
+            paragraph,
+            span: Some(span),
+            color: color.into(),
+        });
+        Ok(())
+    }
+
     /// Paints range backgrounds using the paragraph's caret geometry. Call before drawing the glyphs.
     /// Ranges are ordered and disjoint. Each visible rectangle has its own gradient coordinates.
     pub fn highlight_text_ranges(

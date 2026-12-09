@@ -1,19 +1,15 @@
 //! Playback-synchronized text with a soft reveal and cumulative phrase lift.
 use anyhow::{Context as _, Result};
 use solor::{
-    Div, EffectShader, PaintContext, Signal, Styled, Ui, component, div,
-    layout::{Origin, Query, Size},
-    px, rgb, rgba,
+    Div, Signal, Styled, Ui, component, div, px, rgb, rgba,
     style::{TextAttributes, Typography, WhiteSpace},
     text,
-    text::{Line, Paragraph},
 };
+use solor_effects::{TimedText, TimedTextStyle, TimedTextUnit};
 use solor_platform::{WindowOptions, run_window};
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
-const PERIOD_MS: f64 = 6000.;
 type Piece = (&'static str, u64, u64);
-
 const CHINESE: &[Piece] = &[
     ("长音符", 0, 1500),
     ("短", 1500, 1850),
@@ -41,135 +37,57 @@ const MIXED: &[Piece] = &[
     ("快", 5750, 6000),
 ];
 
-struct Phrase {
-    paragraph: Rc<Paragraph>,
-    start_ms: u64,
-    end_ms: u64,
-    start_x: f32,
-    end_x: f32,
-    origin_x: f32,
-}
-
-impl Phrase {
-    fn progress(&self, ms: f32) -> f32 {
-        ((ms - self.start_ms as f32) / (self.end_ms - self.start_ms) as f32).clamp(0., 1.)
-    }
-}
-
-fn phrases(
-    context: &solor::Context<'_>,
-    line: &'static str,
-    pieces: &[Piece],
-) -> Result<Vec<Phrase>> {
-    let typography = Typography {
-        size: px(28.),
-        line_height: px(44.),
-        attributes: Some(Rc::new(TextAttributes {
-            font_weight: Some(600),
-            white_space: Some(WhiteSpace::Pre),
-            ..Default::default()
-        })),
-        ..Default::default()
-    };
-    let shaped = context.shape_text(line, &typography, Query::Natural)?;
-    let [layout] = shaped.lines.as_slice() else {
-        anyhow::bail!("expected a single lyric line")
-    };
-    let em = typography.size.get();
+fn lyric(cx: &solor::Context<'_>, line: &str, pieces: &[Piece]) -> Result<TimedText> {
+    let mut units = Vec::new();
     let mut cursor = 0;
-    pieces
-        .iter()
-        .map(|&(piece, start_ms, end_ms)| {
-            let start = cursor + line[cursor..].find(piece).context("missing timed phrase")?;
-            cursor = start + piece.len();
-            let mut glyphs: Vec<_> = layout
-                .glyphs
-                .iter()
-                .filter(|g| (start..cursor).contains(&g.start))
-                .cloned()
-                .collect();
-            anyhow::ensure!(!glyphs.is_empty(), "unshaped timed phrase {piece}");
-            let start_x = glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
-            let end_x = glyphs
-                .iter()
-                .map(|g| g.x + g.width)
-                .fold(f32::NEG_INFINITY, f32::max);
-            // Keep the original advances and allow ink to extend beyond the timed range.
-            let origin_x = start_x - em;
-            for glyph in &mut glyphs {
-                glyph.x -= origin_x;
-            }
-            let paragraph = Paragraph {
-                lines: vec![Line {
-                    glyphs,
-                    width: end_x - start_x,
-                    ..layout.clone()
-                }],
-                content: Size {
-                    width: px(end_x - origin_x + em),
-                    height: shaped.content.height,
-                },
-                ..shaped.as_ref().clone()
-            };
-            Ok(Phrase {
-                paragraph: Rc::new(paragraph),
-                start_ms,
-                end_ms,
-                start_x,
-                end_x,
-                origin_x,
-            })
-        })
-        .collect()
-}
-
-fn draw_line(
-    cx: &mut PaintContext<'_>,
-    phrases: &[Phrase],
-    ms: f32,
-    shader: &EffectShader,
-) -> Result<()> {
-    let mut reveal = 0.;
-    for phrase in phrases {
-        if ms < phrase.start_ms as f32 {
-            break;
+    for (group, &(word, start, end)) in pieces.iter().enumerate() {
+        let offset = cursor + line[cursor..].find(word).context("missing lyric")?;
+        cursor = offset + word.len();
+        if word.is_ascii() {
+            units.push(
+                TimedTextUnit::new(
+                    offset..cursor,
+                    Duration::from_millis(start)..Duration::from_millis(end),
+                )
+                .group(group),
+            );
+            continue;
         }
-        reveal = phrase.start_x + (phrase.end_x - phrase.start_x) * phrase.progress(ms);
+        let count = word.chars().count() as u64;
+        for (i, (byte, ch)) in word.char_indices().enumerate() {
+            let time = |n| Duration::from_millis(start + (end - start) * n / count);
+            units.push(
+                TimedTextUnit::new(
+                    offset + byte..offset + byte + ch.len_utf8(),
+                    time(i as u64)..time(i as u64 + 1),
+                )
+                .group(group),
+            );
+        }
     }
-    let completed = (reveal - 12.).max(0.);
-    for phrase in phrases {
-        let t = phrase.progress(ms);
-        let lift = 3. * t * t * t * (t * (t * 6. - 15.) + 10.);
-        let origin = Origin {
-            x: px(phrase.origin_x),
-            y: px(3. - lift),
-        };
-        cx.with_offset(origin, |cx| {
-            let paragraph = &phrase.paragraph;
-            cx.draw_paragraph(paragraph.clone(), paragraph.content, rgba(0xe7edf840));
-            if reveal > 0. && completed >= phrase.origin_x + paragraph.content.width.get() {
-                cx.draw_paragraph(paragraph.clone(), paragraph.content, rgb(0x67c7e9));
-            } else if reveal > 0. && reveal + 7. > phrase.origin_x {
-                let ink = shader.with_params([
-                    reveal - phrase.origin_x,
-                    completed - phrase.origin_x,
-                    0.,
-                    0.,
-                ]);
-                cx.draw_paragraph(paragraph.clone(), paragraph.content, ink);
-            }
-            Ok(())
-        })?;
-    }
-    Ok(())
+    TimedText::new(
+        cx,
+        line.to_owned(),
+        units,
+        &Typography {
+            size: px(28.),
+            line_height: px(44.),
+            attributes: Some(Rc::new(TextAttributes {
+                font_weight: Some(600),
+                white_space: Some(WhiteSpace::Pre),
+                ..Default::default()
+            })),
+            ..Default::default()
+        },
+        TimedTextStyle {
+            active: rgb(0x67c7e9),
+            inactive: rgba(0xe7edf840),
+            ..Default::default()
+        },
+    )
 }
 
-fn row(
-    label: &'static str,
-    phrases: Vec<Phrase>,
-    position: Signal<f32>,
-    shader: EffectShader,
-) -> Div {
+fn row(label: &'static str, line: TimedText, position: Signal<Duration>) -> Div {
     div()
         .w_full()
         .flex_row()
@@ -180,29 +98,19 @@ fn row(
                 .w(px(54.))
                 .child(text(label).text_size(px(14.)).text_color(rgba(0xe7edf870))),
         )
-        .child(
-            div()
-                .flex_1()
-                .h(px(50.))
-                .overflow_hidden()
-                .paint(move |cx| {
-                    let ms = *cx.read(position)?;
-                    draw_line(cx, &phrases, ms, &shader)
-                }),
-        )
+        .child(line.element(position))
 }
 
 fn main() -> Result<()> {
-    let shader = EffectShader::wgsl(include_str!("reveal.wgsl"))?;
     let mut ui = Ui::new();
     let lines = [
         (
             "中文",
-            phrases(&ui.context(), "长音符短长旋律快长回声啪", CHINESE)?,
+            lyric(&ui.context(), "长音符短长旋律快长回声啪", CHINESE)?,
         ),
         (
             "EN",
-            phrases(
+            lyric(
                 &ui.context(),
                 "sustain  short  melody  tap  long echo  pop",
                 ENGLISH,
@@ -210,11 +118,11 @@ fn main() -> Result<()> {
         ),
         (
             "混合",
-            phrases(&ui.context(), "长音符short长旋律tap long echo快", MIXED)?,
+            lyric(&ui.context(), "长音符short长旋律tap long echo快", MIXED)?,
         ),
     ];
     let view = component(move |cx| {
-        let position = cx.signal(0.);
+        let position = cx.signal(Duration::ZERO);
         let mut start = None;
         div()
             .w_full()
@@ -252,15 +160,13 @@ fn main() -> Result<()> {
                                     .text_size(px(14.)),
                             ),
                     )
-                    .children(
-                        lines.map(|(label, phrases)| row(label, phrases, position, shader.clone())),
-                    ),
+                    .children(lines.map(|(label, line)| row(label, line, position))),
             )
             .on_frame(move |now, cx| {
                 let elapsed = now.saturating_sub(*start.get_or_insert(now));
                 cx.set(
                     position,
-                    ((elapsed.as_secs_f64() * 1000.) % PERIOD_MS) as f32,
+                    Duration::from_nanos((elapsed.as_nanos() % 6_000_000_000) as u64),
                 )
             })
     });
