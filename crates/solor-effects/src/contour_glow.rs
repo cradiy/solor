@@ -1,9 +1,10 @@
 mod blended;
+mod cpu;
 mod wide;
 
-use solor::{IntoElement, LayerShader, Pixels, Rgba, div, layer_pair};
+use solor::{IntoElement, LayerShader, Pixels, Rgba, subtree_filter};
 
-/// A GPU glow applied to the alpha silhouette of a subtree within its capture bounds.
+/// A glow applied to the alpha silhouette of a subtree within its capture bounds.
 #[derive(Clone, Copy, Debug)]
 pub enum ContourGlow {
     /// Diffuses coverage so light from nearby shapes overlaps.
@@ -34,10 +35,12 @@ pub enum ContourGlow {
 }
 
 impl ContourGlow {
-    /// Wraps content in a GPU composition filling its parent's available bounds.
+    /// Wraps content in a composition filling its parent's available bounds.
     pub fn apply(self, content: impl IntoElement) -> impl IntoElement {
         let (shader, params) = self.into_shader();
-        layer_pair(shader, params, content, div())
+        subtree_filter(content, shader, params, move |pixels, size, scale| {
+            cpu::apply(self, pixels, size, scale)
+        })
     }
 
     /// Returns the GPU pass chain and its draw parameters for custom layer composition.

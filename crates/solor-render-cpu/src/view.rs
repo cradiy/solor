@@ -326,6 +326,33 @@ impl Surface {
                         .intersect(Clip::canvas(self.size));
                     self.draw_bloom(content, *settings, domain, bounds, scale, replay)?;
                 }
+                Draw::LayerPair {
+                    origin,
+                    size,
+                    inputs,
+                    cpu: Some(filter),
+                    ..
+                } => {
+                    let domain = scale
+                        .bounds(*origin, *size)
+                        .intersect(Clip::canvas(self.size));
+                    let mut layer = Self::capture_region(&inputs[0], domain, scale, replay)?;
+                    let source = layer.rgba.as_chunks_mut::<4>().0;
+                    filter.rasterize(source, layer.size, scale);
+                    let dest = self.rgba.as_chunks_mut::<4>().0;
+                    for y in bounds.top..bounds.bottom {
+                        let start = ((y - domain.top) * i64::from(layer.size.width) + bounds.left
+                            - domain.left) as usize;
+                        let dst = (y * i64::from(self.size.width) + bounds.left) as usize;
+                        let count = (bounds.right - bounds.left) as usize;
+                        for (d, s) in dest[dst..dst + count]
+                            .iter_mut()
+                            .zip(&source[start..start + count])
+                        {
+                            crate::pixels::blend_premultiplied(d, *s);
+                        }
+                    }
+                }
                 Draw::LayerPair { .. } | Draw::BackdropEffect { .. } => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Unsupported,

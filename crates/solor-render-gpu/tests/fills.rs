@@ -137,6 +137,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
     compare_resizing_mask(&device, &queue, &mut renderer)?;
+    check_native_glow(&device, &queue, &mut renderer)?;
     check_blended_glow(&device, &queue, &mut renderer)?;
     check_contour_glow(&device, &queue, &mut renderer)?;
     check_chained_pair(&device, &queue, &mut renderer)?;
@@ -1104,6 +1105,82 @@ fn check_backdrop_effects(
 }
 
 use solor_effects::ContourGlow;
+
+fn check_native_glow(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let tint = rgba(0xe33a26c0);
+    for effect in [
+        ContourGlow::Blended {
+            spread: px(4.),
+            intensity: 2.5,
+            tint,
+        },
+        ContourGlow::Compact {
+            radius: px(9.),
+            tint,
+        },
+        ContourGlow::Wide {
+            radius_device_pixels: 32,
+            threshold: 0.35,
+            tint,
+        },
+    ] {
+        let mut ui = Ui::new();
+        let view = ui.mount(component(move |_| {
+            let shape = div().w_full().h_full().paint(|cx| {
+                for (x, y, w, h) in [
+                    (4., 6., 3., 14.),
+                    (12., 6., 3., 14.),
+                    (7., 6., 5., 2.),
+                    (7., 18., 5., 2.),
+                ] {
+                    cx.fill_rect(
+                        Origin { x: px(x), y: px(y) },
+                        Size {
+                            width: px(w),
+                            height: px(h),
+                        },
+                        rgba(0x46528099),
+                    )?;
+                }
+                Ok(())
+            });
+            effect.apply(shape)
+        }))?;
+        let size = Size {
+            width: px(36.),
+            height: px(28.),
+        };
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        for scale in [RasterScale(1.), RasterScale(1.5)] {
+            let extent = scale.buffer_size(size)?;
+            let cpu = Surface::draw_view(&frame, extent, scale)?;
+            let gpu = pixels(device, queue, renderer, &frame, extent, scale)?;
+            let error = cpu
+                .rgba
+                .iter()
+                .zip(&gpu)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(
+                error <= 3,
+                "{effect:?} at {scale:?}: max channel error {error}"
+            );
+            let center =
+                (scale.edge(13.) as usize * extent.width as usize + scale.edge(9.) as usize) * 4;
+            assert!(
+                cpu.rgba[center + 1] < 250,
+                "expected light inside the contour"
+            );
+        }
+    }
+    Ok(())
+}
 
 fn check_blended_glow(
     device: &wgpu::Device,

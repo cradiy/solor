@@ -2,7 +2,7 @@
 use anyhow::Result;
 use solor::{Styled, Ui, component, div, px, rgb, text};
 use solor_effects::ContourGlow;
-use solor_platform::{Renderer, WindowOptions, run_window};
+use solor_platform::{WindowOptions, run_window};
 
 fn main() -> Result<()> {
     let tint = rgb(0xff4214);
@@ -61,9 +61,7 @@ fn main() -> Result<()> {
             )
     });
     run_window(
-        WindowOptions::new("Contour glow · Click to switch glow")
-            .renderer(Renderer::Gpu)
-            .size(px(480.), px(240.)),
+        WindowOptions::new("Contour glow · Click to switch glow").size(px(480.), px(240.)),
         ui,
         scene,
     )

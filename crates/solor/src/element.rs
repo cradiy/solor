@@ -294,6 +294,36 @@ struct LayerPass {
     downsample: Option<u32>,
 }
 
+type RasterFilter = dyn Fn(&mut [[u8; 4]], crate::raster::DeviceSize, crate::raster::RasterScale);
+
+/// CPU implementation of a captured subtree effect.
+#[derive(Clone)]
+pub struct CpuSubtreeFilter(Rc<RasterFilter>);
+
+impl CpuSubtreeFilter {
+    /// Transforms tightly packed premultiplied RGBA8 pixels in place.
+    pub fn rasterize(
+        &self,
+        pixels: &mut [[u8; 4]],
+        size: crate::raster::DeviceSize,
+        scale: crate::raster::RasterScale,
+    ) {
+        (self.0)(pixels, size, scale)
+    }
+}
+
+impl PartialEq for CpuSubtreeFilter {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for CpuSubtreeFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CpuSubtreeFilter")
+    }
+}
+
 /// An ordered GPU composition over the same element bounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerShader {
@@ -464,6 +494,8 @@ pub enum Draw {
         shader: LayerShader,
         /// Per-draw shader parameters.
         params: [f32; 4],
+        /// Native pixel filter for single-subtree compositions.
+        cpu: Option<CpuSubtreeFilter>,
         /// Independent inputs in sampling order.
         inputs: [Vec<Draw>; 2],
     },
@@ -973,6 +1005,7 @@ impl<'paint> PaintContext<'paint> {
                 size: cx.size,
                 shader: shader.into(),
                 params,
+                cpu: None,
                 inputs: [first, second],
             });
             Ok(())
@@ -3093,6 +3126,31 @@ pub fn layer_pair(
             size: cx.size,
             shader: shader.clone(),
             params,
+            cpu: None,
+            inputs: Default::default(),
+        });
+        Ok(())
+    })
+}
+
+/// Filters a mounted subtree with a GPU pass chain or its equivalent native CPU filter.
+/// The CPU callback receives the visible capture in row-major device pixels. It must
+/// preserve premultiplied alpha and produce its result solely from its input and settings.
+pub fn subtree_filter(
+    content: impl IntoElement,
+    shader: LayerShader,
+    params: [f32; 4],
+    cpu: impl Fn(&mut [[u8; 4]], crate::raster::DeviceSize, crate::raster::RasterScale) + 'static,
+) -> impl IntoElement {
+    let cpu = CpuSubtreeFilter(Rc::new(cpu));
+    filtered_subtree(content, move |cx| {
+        cx.commands.push(Draw::LayerPair {
+            clip: cx.clip.clone(),
+            origin: cx.origin,
+            size: cx.size,
+            shader: shader.clone(),
+            params,
+            cpu: Some(cpu.clone()),
             inputs: Default::default(),
         });
         Ok(())

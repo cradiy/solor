@@ -203,6 +203,7 @@ impl Renderer {
                 shader,
                 params,
                 inputs,
+                ..
             } => (
                 clip,
                 origin,

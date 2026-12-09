@@ -60,9 +60,5 @@ name = "layer_transition"
 required-features = ["gpu"]
 
 [[example]]
-name = "contour_glow"
-required-features = ["gpu"]
-
-[[example]]
 name = "backdrop_glass"
 required-features = ["gpu"]
