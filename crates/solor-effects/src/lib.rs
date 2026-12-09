@@ -19,3 +19,6 @@ pub use chromatic_aberration::ChromaticAberration;
 
 mod motion_path;
 pub use motion_path::{MotionPath, PathPose};
+
+mod path_morph;
+pub use path_morph::PathMorph;
