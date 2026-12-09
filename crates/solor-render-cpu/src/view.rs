@@ -78,6 +78,7 @@ enum GradientSpan<'a> {
 mod backdrop;
 mod bloom;
 mod border;
+mod pixelate;
 mod repair;
 
 #[cfg(feature = "shader")]
@@ -280,6 +281,22 @@ impl Surface {
             .map(|corners| SavedEdges::capture(self, bounds, scale, corners));
         let result = (|| -> Result<()> {
             match draw {
+                Draw::Pixelate {
+                    origin,
+                    size,
+                    content,
+                    settings,
+                    ..
+                } => {
+                    self.draw_pixelated(
+                        content,
+                        (*origin, *size),
+                        *settings,
+                        bounds,
+                        scale,
+                        replay,
+                    )?;
+                }
                 Draw::Bloom {
                     origin,
                     size,
@@ -1045,7 +1062,8 @@ fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
 
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
-        Draw::Bloom { origin, size, .. }
+        Draw::Pixelate { origin, size, .. }
+        | Draw::Bloom { origin, size, .. }
         | Draw::LayerPair { origin, size, .. }
         | Draw::BackdropEffect { origin, size, .. } => Ok(scale.bounds(*origin, *size)),
         Draw::Masked { mask, content, .. } => {

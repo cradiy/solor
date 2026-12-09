@@ -206,7 +206,9 @@ impl PaintGroups<'_> {
                         let second = draws.split_off(split.unwrap_or(draws.len()));
                         let first = draws.split_off(start);
                         match draws[group.start..].last_mut() {
-                            Some(Draw::Bloom { content, .. }) => *content = first,
+                            Some(Draw::Bloom { content, .. } | Draw::Pixelate { content, .. }) => {
+                                *content = first
+                            }
                             Some(Draw::LayerPair { inputs, .. }) => *inputs = [first, second],
                             Some(Draw::Masked { mask, content, .. }) => {
                                 *mask = first;
@@ -264,7 +266,10 @@ pub(super) fn wrap_group(
 fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         let origin = match draw {
-            Draw::Bloom {
+            Draw::Pixelate {
+                origin, content, ..
+            }
+            | Draw::Bloom {
                 origin, content, ..
             } => {
                 translate_draws(content, offset)?;
@@ -307,7 +312,13 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
 pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         match draw {
-            Draw::Bloom {
+            Draw::Pixelate {
+                origin,
+                clip,
+                content,
+                ..
+            }
+            | Draw::Bloom {
                 origin,
                 clip,
                 content,
@@ -318,7 +329,7 @@ pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
                 }
                 *origin = offset
                     .checked_add(*origin)
-                    .context("invalid bloom origin")?;
+                    .context("invalid subtree effect origin")?;
                 shift_draws(content, offset)?;
             }
             Draw::LayerPair {

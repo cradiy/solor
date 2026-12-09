@@ -1,5 +1,7 @@
 //! Composition, conversion at attachment, and retained element behavior.
 mod bloom;
+mod pixelate;
+pub use pixelate::{Pixelate, pixelate};
 pub(crate) mod image;
 pub use bloom::{Bloom, bloom};
 mod outline;
@@ -422,6 +424,19 @@ pub enum Draw {
         /// Subtree commands in paint order.
         content: Vec<Draw>,
     },
+    /// Mixes an isolated subtree with its cell-center samples.
+    Pixelate {
+        /// Ancestor clip applied to the output.
+        clip: Option<Arc<ContentClip>>,
+        /// Top-left corner of the effect bounds.
+        origin: Origin,
+        /// Logical extent of the effect.
+        size: Size,
+        /// Cell size and mix strength.
+        settings: Pixelate,
+        /// Subtree commands in paint order.
+        content: Vec<Draw>,
+    },
     /// Samples two independent paint layers with a GPU fragment effect.
     LayerPair {
         /// Ancestor clip on the output.
@@ -584,7 +599,8 @@ impl Draw {
     /// Effective overflow clip for this primitive. Group children carry their own clips.
     pub fn content_clip(&self) -> Option<&ContentClip> {
         match self {
-            Self::Bloom { clip, .. }
+            Self::Pixelate { clip, .. }
+            | Self::Bloom { clip, .. }
             | Self::LayerPair { clip, .. }
             | Self::Group { clip, .. }
             | Self::Masked { clip, .. } => clip.as_deref(),
@@ -3049,6 +3065,22 @@ pub fn alpha_mask(mask: impl IntoElement, content: impl IntoElement) -> impl Int
         });
         Ok(())
     })
+}
+
+fn filtered_subtree(
+    content: impl IntoElement,
+    paint: impl Fn(&mut PaintContext) -> Result<()> + 'static,
+) -> impl IntoElement {
+    let mut owner = div()
+        .relative()
+        .w_full()
+        .h_full()
+        .overflow_hidden()
+        .items_stretch()
+        .paint(paint)
+        .child(content);
+    owner.layer_pair_role = LayerPairRole::Owner;
+    owner
 }
 
 fn paired_subtrees(

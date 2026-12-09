@@ -129,6 +129,25 @@ impl Renderer {
         frame: &mut FrameData,
     ) -> Result<()> {
         let (clip, origin, size, shader, params, inputs) = match draw {
+            Draw::Pixelate {
+                clip,
+                origin,
+                size,
+                content,
+                settings,
+            } => {
+                static SHADER: std::sync::OnceLock<solor::LayerShader> = std::sync::OnceLock::new();
+                let shader =
+                    SHADER.get_or_init(|| solor::LayerShader::new(include_str!("pixelate.wgsl")));
+                (
+                    clip,
+                    origin,
+                    size,
+                    shader,
+                    [settings.cell_size.get(), settings.strength, 0., 0.],
+                    Some([content.as_slice(), &[][..]]),
+                )
+            }
             Draw::Bloom {
                 clip,
                 origin,

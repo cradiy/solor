@@ -4,7 +4,7 @@ use std::ops::Range;
 
 pub(super) fn needs_full_source(draw: &Draw) -> bool {
     match draw {
-        Draw::BackdropBlur { .. } | Draw::Bloom { .. } => true,
+        Draw::BackdropBlur { .. } | Draw::Pixelate { .. } | Draw::Bloom { .. } => true,
         Draw::Masked { mask, content, .. } => mask.iter().chain(content).any(needs_full_source),
         Draw::Group { draws, .. } => draws.iter().any(needs_full_source),
         _ => false,
@@ -12,7 +12,7 @@ pub(super) fn needs_full_source(draw: &Draw) -> bool {
 }
 
 pub(super) fn footprint(draw: &Draw, scale: RasterScale, canvas: Clip) -> Option<Clip> {
-    if matches!(draw, Draw::Bloom { .. }) || !needs_full_source(draw) {
+    if matches!(draw, Draw::Pixelate { .. } | Draw::Bloom { .. }) || !needs_full_source(draw) {
         return None;
     }
     let output = super::device_bounds(draw, scale).ok()?.intersect(canvas);

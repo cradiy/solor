@@ -1,5 +1,5 @@
-use super::{Draw, IntoElement, LayerPairRole, div};
-use crate::{Pixels, Styled, px, style::Property};
+use super::{Draw, IntoElement, filtered_subtree};
+use crate::{Pixels, px, style::Property};
 
 /// Highlight extraction and diffusion for a rendered subtree.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,26 +29,17 @@ impl Default for Bloom {
 /// highlights inside the element for the glow. Settings accept a value or a signal.
 pub fn bloom(content: impl IntoElement, settings: impl Into<Property<Bloom>>) -> impl IntoElement {
     let settings = settings.into();
-    let mut owner = div()
-        .relative()
-        .w_full()
-        .h_full()
-        .overflow_hidden()
-        .items_stretch()
-        .paint(move |cx| {
-            let settings = cx.read_property(&settings)?;
-            if settings.intensity > 0. && settings.radius.get() > 0. {
-                cx.commands.push(Draw::Bloom {
-                    clip: cx.clip.clone(),
-                    origin: cx.origin,
-                    size: cx.size,
-                    settings,
-                    content: Vec::new(),
-                });
-            }
-            Ok(())
-        })
-        .child(content);
-    owner.layer_pair_role = LayerPairRole::Owner;
-    owner
+    filtered_subtree(content, move |cx| {
+        let settings = cx.read_property(&settings)?;
+        if settings.intensity > 0. && settings.radius.get() > 0. {
+            cx.commands.push(Draw::Bloom {
+                clip: cx.clip.clone(),
+                origin: cx.origin,
+                size: cx.size,
+                settings,
+                content: Vec::new(),
+            });
+        }
+        Ok(())
+    })
 }

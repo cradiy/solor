@@ -132,8 +132,9 @@ pub use element::image::{ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 pub use element::{
     AnyElement, BlendMode, Bloom, Children, Div, Draw, Element, FillRule, IntoElement, LayerShader,
-    LineCap, LineJoin, Node, PaintContext, ParentElement, RefreshMode, RefreshPolicy, Render,
-    Stroke, StrokeSide, TextContent, alpha_mask, bloom, div, element, layer_pair, text,
+    LineCap, LineJoin, Node, PaintContext, ParentElement, Pixelate, RefreshMode, RefreshPolicy,
+    Render, Stroke, StrokeSide, TextContent, alpha_mask, bloom, div, element, layer_pair, pixelate,
+    text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,

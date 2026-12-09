@@ -419,7 +419,10 @@ impl Renderer {
             let clip_id = clips.index(cmd.content_clip(), scale, &mut frame.stops);
             if matches!(
                 cmd,
-                Draw::Bloom { .. } | Draw::LayerPair { .. } | Draw::BackdropEffect { .. }
+                Draw::Pixelate { .. }
+                    | Draw::Bloom { .. }
+                    | Draw::LayerPair { .. }
+                    | Draw::BackdropEffect { .. }
             ) {
                 if let Err(error) = self.record_composition(cmd, size, scale, depth, clip_id, frame)
                 {
@@ -1621,7 +1624,8 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
     };
     for draw in draws {
         match draw {
-            Draw::Bloom { origin, size, .. }
+            Draw::Pixelate { origin, size, .. }
+            | Draw::Bloom { origin, size, .. }
             | Draw::LayerPair { origin, size, .. }
             | Draw::BackdropEffect { origin, size, .. } => include(
                 origin.x.get(),
@@ -1760,6 +1764,7 @@ fn draw_name(draw: &Draw) -> &'static str {
         Draw::Shadow { .. } => "Shadow",
         Draw::Border { .. } => "Border",
         Draw::Group { .. } => "Group",
+        Draw::Pixelate { .. } => "Pixelate",
         Draw::Bloom { .. } => "Bloom",
         Draw::LayerPair { .. } => "LayerPair",
         Draw::BackdropEffect { .. } => "BackdropEffect",

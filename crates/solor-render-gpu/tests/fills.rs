@@ -128,6 +128,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_shadows(&device, &queue, &mut renderer)?;
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
     check_rotated_glass(&device, &queue, &mut renderer)?;
+    check_pixelate(&device, &queue, &mut renderer)?;
     check_bloom(&device, &queue, &mut renderer)?;
     check_offscreen_backdrop(&device, &queue, &mut renderer)?;
     check_downsampled_backdrop(&device, &queue, &mut renderer)?;
@@ -604,6 +605,75 @@ fn check_rotated_glass(
                     "pixel {i}, scale {density}, angle {radians}: {rgba:?} vs {expected}"
                 );
                 assert_eq!(rgba[3], 255);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_pixelate(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let mut ui = Ui::new();
+    let settings = ui.context().signal(solor::Pixelate {
+        cell_size: px(8.),
+        strength: 1.,
+    });
+    let view = ui.mount(component(move |_| {
+        let stripes = div().w_full().h_full().paint(|cx| {
+            for (x, width, color) in [(3., 3., rgba(0xff000080)), (16., 3., rgba(0x0000ffff))] {
+                cx.fill_rect(
+                    Origin {
+                        x: px(x),
+                        y: px(0.),
+                    },
+                    Size {
+                        width: px(width),
+                        height: cx.size.height,
+                    },
+                    color,
+                )?;
+            }
+            Ok(())
+        });
+        solor::pixelate(stripes, settings)
+    }))?;
+    let size = Size {
+        width: px(19.),
+        height: px(12.),
+    };
+    ui.layout(view, size)?;
+    for strength in [1., 0.5, 0.] {
+        ui.context().update(settings, |s| s.strength = strength)?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        for scale in [RasterScale(1.), RasterScale(1.5)] {
+            let extent = scale.buffer_size(size)?;
+            let cpu = Surface::draw_view(&frame, extent, scale)?;
+            let gpu = pixels(device, queue, renderer, &frame, extent, scale)?;
+            let pixel = |x| (extent.width as usize * 4 + scale.edge(x) as usize) * 4;
+            for (x, expected) in [
+                (
+                    1.,
+                    [
+                        255,
+                        255 - (128. * strength).round() as u8,
+                        255 - (128. * strength).round() as u8,
+                        255,
+                    ],
+                ),
+                (10., [255; 4]),
+                (17., [0, 0, 255, 255]),
+            ] {
+                for bytes in [&cpu.rgba, &gpu] {
+                    let actual = &bytes[pixel(x)..pixel(x) + 4];
+                    assert!(
+                        actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                        "x={x}, scale={scale:?}, strength={strength}: {actual:?} vs {expected:?}"
+                    );
+                }
             }
         }
     }
