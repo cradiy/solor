@@ -4,6 +4,7 @@ mod audio;
 mod files;
 mod lists;
 mod markets;
+mod notes;
 mod specimens;
 mod tone_sheet;
 mod transitions;
@@ -20,17 +21,22 @@ use solor::{
     platform::{TitleBarControls, WindowHandle},
     px, rgb, rgba, text,
 };
+use solor_widgets::{
+    Divider, ScrollArea, ScrollbarMode, ScrollbarVisibility, Select, SelectOption, ThemeRuntime,
+    provide_theme,
+};
 use std::{cell::RefCell, rc::Rc, task::Waker};
 
-const PAPER: Rgba = rgb(0xf8f7f2);
-const INK: Rgba = rgb(0x252e29);
-const MUTED: Rgba = rgb(0x526058);
-const LINE: Rgba = rgb(0xd7dbd2);
-const CITRON: Rgba = rgb(0xe0efa3);
-const PAGES: [(&str, &str); 6] = [
+const PAPER: Rgba = rgb(0xf9f8fc);
+const INK: Rgba = rgb(0x232339);
+const MUTED: Rgba = rgb(0x64637a);
+const LINE: Rgba = rgb(0xdedee8);
+const LILAC: Rgba = rgb(0xdad3ff);
+const PAGES: [(&str, &str); 7] = [
     ("files", "Files"),
     ("lists", "Lists"),
     ("markets", "Markets"),
+    ("notes", "Notebook"),
     ("typography", "Typography"),
     ("paint", "Paint"),
     ("layout", "Layout"),
@@ -54,8 +60,8 @@ fn viewport_focus_indicator(paint: &mut solor::PaintContext<'_>) -> anyhow::Resu
     )
 }
 
-fn rule() -> Div {
-    div().h(px(1.0)).bg(LINE)
+fn rule() -> impl IntoElement {
+    Divider::horizontal()
 }
 
 #[derive(Clone, Copy)]
@@ -74,9 +80,9 @@ struct Selection<const N: usize> {
 impl<const N: usize> Selection<N> {
     fn new(cx: &mut Context<'_>, initial: usize, dark: bool) -> Self {
         let colors = if dark {
-            [(INK, PAPER), (CITRON, INK)]
+            [(rgb(0xf0eff7), MUTED), (rgb(0xded9fe), rgb(0x332a6a))]
         } else {
-            [(rgb(0xedeee7), INK), (INK, PAPER)]
+            [(rgb(0xefedf5), INK), (INK, PAPER)]
         };
         let choices = std::array::from_fn(|i| {
             let selected = i == initial;
@@ -137,6 +143,7 @@ impl<const N: usize> Selection<N> {
     ) -> Div {
         div()
             .flex_row()
+            .flex_wrap()
             .gap(px(3.0))
             .children(names.into_iter().enumerate().map(|(i, name)| {
                 let choice = self.choices[i];
@@ -194,7 +201,7 @@ fn brand() -> Div {
     let mark = div()
         .size(px(26.0))
         .rounded(px(8.0))
-        .bg(CITRON)
+        .bg(LILAC)
         .items_center()
         .justify_center()
         .gap(px(2.0))
@@ -208,8 +215,8 @@ fn brand() -> Div {
             .items_center()
             .tooltip("Open the Solor repository")
             .child(mark)
-            .child(label("Solor", 19.0, 24.0).text_color(PAPER)),
-        Some(CITRON),
+            .child(label("Solor Gallery", 17.0, 24.0).text_color(INK)),
+        Some(LILAC),
         |cx| {
             cx.spawn(|_| async {
                 solor_platform::open_url("https://github.com/cradiy/solor").await
@@ -217,26 +224,6 @@ fn brand() -> Div {
             Ok(())
         },
     )
-}
-
-fn header_button(title: &'static str, hint: &'static str, cx: &mut Context<'_>) -> Div {
-    let background = cx.signal(Fill::from(MUTED));
-    div()
-        .h(px(30.0))
-        .px(px(10.0))
-        .justify_center()
-        .rounded(px(8.0))
-        .bg(background)
-        .on_hover(move |inside, cx| {
-            cx.set(
-                background,
-                Fill::from(if inside { rgb(0x687970) } else { MUTED }),
-            )
-        })
-        .cursor_pointer()
-        .tooltip(hint)
-        .text_color(PAPER)
-        .child(label(title, 13.0, 18.0))
 }
 
 struct TitlebarInsetState {
@@ -392,6 +379,7 @@ fn page_navigation(
     });
     let initial_page = page_index(route.as_deref());
     let pages = Selection::new(cx, initial_page, true);
+    let current = cx.signal(solor::SharedString::from(PAGES[initial_page].0));
     if let Some(window) = &window {
         set_page_title(window, initial_page);
         let title_window = window.clone();
@@ -402,13 +390,17 @@ fn page_navigation(
                 cx.set(choice.background, bg)?;
                 cx.set(choice.ink, ink)?;
             }
+            cx.set(current, PAGES[index].0.into())?;
             set_page_title(&title_window, index);
             Ok(())
         }) {
             log::warn!("Could not observe gallery navigation: {error}");
         }
     }
-    let buttons = pages.buttons_on_select(PAGES.map(|(_, label)| label), move |index, cx| {
+    let compact = window
+        .as_ref()
+        .is_some_and(|w| w.title_bar_controls() == TitleBarControls::None);
+    let navigate = move |index: usize, cx: &mut Context<'_>| {
         if let Some(window) = &window {
             if let Err(error) = window.push_route(PAGES[index].0) {
                 log::warn!("Could not navigate to the gallery page: {error}");
@@ -416,8 +408,73 @@ fn page_navigation(
             }
             set_page_title(window, index);
         }
+        cx.set(current, PAGES[index].0.into())?;
         pages.select(index, cx)
-    });
+    };
+    let buttons = if compact {
+        let choices = PAGES
+            .iter()
+            .map(|&(id, label)| SelectOption::new(id, label))
+            .collect();
+        div().w(px(160.)).child(
+            Select::new(current, choices)
+                .full_width()
+                .aria_label("Gallery section")
+                .on_change(move |id, cx| navigate(page_index(Some(id.as_ref())), cx)),
+        )
+    } else {
+        let mut rail = div()
+            .w(px(164.))
+            .flex_shrink(0.)
+            .items_stretch()
+            .px(px(12.))
+            .pt(px(24.))
+            .gap(px(4.))
+            .bg(rgb(0xf0eff7));
+        for (index, (_, title)) in PAGES.iter().enumerate() {
+            if index == 0 || index == 4 {
+                rail = rail.child(
+                    div()
+                        .pt(px(if index == 0 { 0. } else { 20. }))
+                        .pb(px(5.))
+                        .px(px(12.))
+                        .child(
+                            label(
+                                if index == 0 {
+                                    "Applications"
+                                } else {
+                                    "Foundations"
+                                },
+                                12.,
+                                18.,
+                            )
+                            .text_color(MUTED),
+                        ),
+                );
+            }
+            let choice = pages.choices[index];
+            let activate = navigate.clone();
+            rail = rail.child(activation_button(
+                div()
+                    .h(px(40.))
+                    .justify_center()
+                    .px(px(14.))
+                    .rounded(px(10.))
+                    .bg(choice.background)
+                    .text_color(choice.ink)
+                    .child(label(title, 15., 20.)),
+                None,
+                move |cx| {
+                    if *cx.read(choice.selected)? {
+                        Ok(())
+                    } else {
+                        activate(index, cx)
+                    }
+                },
+            ));
+        }
+        rail
+    };
     (pages, buttons)
 }
 
@@ -447,8 +504,11 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                 Ok(())
             });
         }
+        let theme = ThemeRuntime::default_in(cx);
         let (pages, page_buttons) = page_navigation(cx, window.clone());
-        let spacing = Selection::new(cx, 1, false);
+        let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
+        let note_clipboard = clipboard.clone();
+        let spacing = cx.signal(solor::SharedString::from("Natural"));
         let sample_text = cx.signal(solor::text::TextInputState::new("Aa"));
         let geometry = Selection::new(cx, 0, false);
         let map = solor::GradientMap::from(ramp.clone());
@@ -462,100 +522,41 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
             TitleBarControls::Application,
             WindowHandle::title_bar_controls,
         );
-        let root = if controls == TitleBarControls::None {
-            root.child(
-                div()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .bg(INK)
-                    .px(px(18.0))
-                    .h(px(58.0))
-                    .child(brand())
-                    .child(page_buttons),
-            )
-        } else if let (Some(handle), TitleBarControls::NativeLeading { inset }) =
-            (&window, controls)
-        {
-            let show_inset = bind_native_controls_inset(cx, handle);
-            let header = div()
-                .window_drag_region()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .bg(INK)
-                .px(px(18.0))
-                .h(px(52.0))
-                .child(
-                    div()
-                        .flex_row()
-                        .items_center()
-                        .child_when(show_inset, move || div().w(inset))
-                        .child(
-                            div()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(12.0))
-                                .child(brand())
-                                .child(
-                                    header_button(
-                                        "Toggle frame",
-                                        "Show or hide the native window frame",
-                                        cx,
-                                    )
-                                    .window_decorations_toggle(),
-                                ),
-                        ),
-                )
-                .child(page_buttons);
-            root.child(header)
+        let mut rail = None;
+        let mut header = div()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(52.))
+            .px(px(18.))
+            .bg(rgb(0xffffff));
+        let mut shell = root;
+        if controls == TitleBarControls::None {
+            header = header.child(brand()).child(page_buttons);
         } else {
-            let header = div()
-                .window_drag_region()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .bg(INK)
-                .px(px(18.0))
-                .h(px(53.0))
-                .child(
+            rail = Some(page_buttons);
+            let mut leading = div().flex_row().items_center().gap(px(12.));
+            if let (Some(handle), TitleBarControls::NativeLeading { inset }) = (&window, controls) {
+                leading = leading.child_when(bind_native_controls_inset(cx, handle), move || {
+                    div().w(inset)
+                });
+            }
+            header = header.window_drag_region().child(leading.child(brand()));
+            if controls == TitleBarControls::Application {
+                shell = shell.child(
                     div()
                         .flex_row()
-                        .items_center()
-                        .gap(px(16.0))
-                        .child(brand())
-                        .child(
-                            header_button(
-                                "Toggle frame",
-                                "Show or hide the native window frame",
-                                cx,
-                            )
-                            .window_decorations_toggle(),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(14.0))
-                        .child(page_buttons)
-                        .child(
-                            header_button("Close", "Close this window", cx).window_close_button(),
-                        ),
+                        .items_stretch()
+                        .h(px(5.))
+                        .bg(rgb(0xffffff))
+                        .child(div().w(px(14.)).window_resize_region(ResizeEdge::TopLeft))
+                        .child(div().flex_1().window_resize_region(ResizeEdge::Top))
+                        .child(div().w(px(14.)).window_resize_region(ResizeEdge::TopRight)),
                 );
-            root.child(
-                div()
-                    .flex_row()
-                    .items_stretch()
-                    .bg(INK)
-                    .h(px(5.0))
-                    .child(div().w(px(14.0)).window_resize_region(ResizeEdge::TopLeft))
-                    .child(div().flex_1().window_resize_region(ResizeEdge::Top))
-                    .child(div().w(px(14.0)).window_resize_region(ResizeEdge::TopRight)),
-            )
-            .child(header)
-        };
-
+            }
+        }
+        let shell = shell.child(header).child(div().h(px(1.)).bg(LINE));
+        let root = div().flex_1().min_w(px(0.)).min_h(px(0.)).items_stretch();
         #[cfg(feature = "media")]
         let audio_clipboard = clipboard.clone();
         #[cfg(feature = "media")]
@@ -581,18 +582,51 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
         });
         #[cfg(not(feature = "media"))]
         let root = root.child_when(pages.choices[0].selected, files::file_drop);
-        root.child_when(pages.choices[1].selected, lists::palette)
-            .child_when(pages.choices[2].selected, markets::market)
+        let root = root
+            .child_when(pages.choices[1].selected, lists::palette)
+            .child_when(pages.choices[2].selected, move || {
+                markets::market(controls == TitleBarControls::None)
+            })
             .child_when(pages.choices[3].selected, move || {
-                specimens::typography(spacing, sample_text, &clipboard)
+                notes::notebook(draft, note_clipboard.clone())
             })
             .child_when(pages.choices[4].selected, move || {
-                specimens::paint(geometry, overlay, preview, ramp, &patterns, map.clone())
+                specimen_view(specimens::typography(spacing, sample_text, &clipboard))
             })
             .child_when(pages.choices[5].selected, move || {
-                specimens::layout(alignment)
+                specimen_view(specimens::paint(
+                    geometry,
+                    overlay,
+                    preview,
+                    ramp,
+                    &patterns,
+                    map.clone(),
+                ))
             })
+            .child_when(pages.choices[6].selected, move || {
+                specimen_view(specimens::layout(alignment))
+            });
+        let mut body = div().flex_row().flex_1().min_h(px(0.)).items_stretch();
+        if let Some(rail) = rail {
+            body = body.child(rail);
+        }
+        provide_theme(theme, shell.child(body.child(root)))
     })
+}
+
+fn specimen_view(content: impl IntoElement) -> ScrollArea {
+    ScrollArea::new(
+        div()
+            .w_full()
+            .max_w(px(1080.))
+            .self_center()
+            .items_stretch()
+            .child(content),
+    )
+    .w_full()
+    .flex_1()
+    .mode(ScrollbarMode::Overlay)
+    .visibility(ScrollbarVisibility::Hover)
 }
 
 fn page(title: &'static str, control: Div, sample: impl IntoElement, details: Div) -> Div {
@@ -610,6 +644,7 @@ fn control(caption: &'static str, buttons: Div) -> Div {
     div()
         .flex_row()
         .items_center()
+        .flex_wrap()
         .gap(px(12.0))
         .child(label(caption, 13.0, 20.0).text_color(MUTED))
         .child(buttons)

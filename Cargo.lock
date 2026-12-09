@@ -3453,6 +3453,7 @@ dependencies = [
  "solor-media-backend",
  "solor-platform",
  "solor-render-cpu",
+ "solor-widgets",
 ]
 
 [[package]]

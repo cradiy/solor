@@ -1,4 +1,4 @@
-use crate::{CITRON, INK, LINE, MUTED, activation_button, label, rule};
+use crate::{INK, LILAC, LINE, MUTED, activation_button, label, rule};
 use anyhow::Result;
 use solor::{
     AsyncContext, Div, IntoElement, ListScrollHandle, ScrollAlignment, SharedString, Signal,
@@ -333,7 +333,7 @@ pub(super) fn file_drop() -> impl IntoElement {
                 .px(px(12.))
                 .py(px(6.))
                 .rounded_md()
-                .bg(CITRON)
+                .bg(LILAC)
                 .child(label("Choose images", 14., 20.)),
             None,
             move |cx| {
@@ -369,7 +369,7 @@ pub(super) fn file_drop() -> impl IntoElement {
                 .px(px(12.))
                 .py(px(6.))
                 .rounded_md()
-                .bg(CITRON)
+                .bg(LILAC)
                 .child(label("Choose folder", 14., 20.)),
             None,
             move |cx| {
@@ -415,7 +415,7 @@ pub(super) fn file_drop() -> impl IntoElement {
             .child(tray_icon())
             .child(text(prompt).text_size(px(20.)).line_height(px(28.)))
             .on_file_drop_hover(move |over, cx| {
-                cx.set(surface, if over { CITRON } else { rgb(0xe9ede3) })?;
+                cx.set(surface, if over { LILAC } else { rgb(0xe9ede3) })?;
                 cx.set(
                     prompt,
                     if over {

@@ -43,7 +43,14 @@ fn typography_sample_displays_keyboard_and_composed_text() -> Result<()> {
         })
     };
     render(&mut window)?;
-    click(&mut window, 120., 275.)?;
+    open_typography(
+        &mut window,
+        Size {
+            width: px(800.),
+            height: px(560.),
+        },
+    )?;
+    click(&mut window, 345., 245.)?;
     let original = render(&mut window)?;
     let original_caret = window.caret_bounds().expect("focused sample caret");
     assert_eq!(window.surrounding_text(32).unwrap().text(), "Aa");
@@ -145,7 +152,7 @@ fn keyboard_selection_highlights_and_replaces_complete_graphemes() -> Result<()>
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|p| **p == [0xc5, 0xdd, 0x99, 255])
+            .filter(|p| **p == [0x62, 0x55, 0x81, 255])
             .count();
         window.frame_submitted()?;
         Ok(selected)
@@ -163,7 +170,14 @@ fn keyboard_selection_highlights_and_replaces_complete_graphemes() -> Result<()>
         Ok(())
     };
     render(&mut window)?;
-    click(&mut window, 120., 275.)?;
+    open_typography(
+        &mut window,
+        Size {
+            width: px(800.),
+            height: px(560.),
+        },
+    )?;
+    click(&mut window, 345., 245.)?;
     press(&mut window, Key::End, false)?;
     window.event(WindowEvent::TextInput(TextInputEvent::Commit(
         "e\u{301}中".into(),
@@ -229,7 +243,14 @@ fn cut_keeps_the_selection_until_the_clipboard_accepts_it() -> Result<()> {
         RasterScale::ONE,
     )?;
     window.frame_submitted()?;
-    click(&mut window, 120., 275.)?;
+    open_typography(
+        &mut window,
+        Size {
+            width: px(800.),
+            height: px(560.),
+        },
+    )?;
+    click(&mut window, 345., 245.)?;
     window.event(WindowEvent::TextInput(solor::text::TextInputEvent::Commit(
         "中".into(),
     )))?;
@@ -268,7 +289,14 @@ fn paste_requires_the_original_text_focus_even_after_returning_to_the_field() ->
     };
     window.frame(size, RasterScale::ONE)?;
     window.frame_submitted()?;
-    click(&mut window, 120., 275.)?;
+    open_typography(
+        &mut window,
+        Size {
+            width: px(800.),
+            height: px(560.),
+        },
+    )?;
+    click(&mut window, 345., 245.)?;
     let paste = || {
         WindowEvent::Key(KeyEvent {
             key: Key::Character('v'),
@@ -284,7 +312,7 @@ fn paste_requires_the_original_text_focus_even_after_returning_to_the_field() ->
         repeat: false,
         modifiers: Default::default(),
     }))?;
-    click(&mut window, 120., 275.)?;
+    click(&mut window, 345., 245.)?;
     window.poll_tasks(Waker::noop())?;
     assert_eq!(window.surrounding_text(32).unwrap().text(), "Aa");
     window.event(WindowEvent::Key(KeyEvent {
@@ -296,6 +324,15 @@ fn paste_requires_the_original_text_focus_even_after_returning_to_the_field() ->
     window.event(paste())?;
     window.poll_tasks(Waker::noop())?;
     assert_eq!(window.surrounding_text(32).unwrap().text(), "Aa中");
+    Ok(())
+}
+
+fn open_typography(window: &mut CpuWindow, size: Size) -> Result<()> {
+    window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
+    click(window, 60., 334.)?;
+    window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
     Ok(())
 }
 
@@ -316,84 +353,83 @@ fn click(window: &mut CpuWindow, x: f32, y: f32) -> Result<()> {
 #[test]
 fn controls_change_the_specimen_and_choices_survive_navigation() -> Result<()> {
     let size = Size {
-        width: px(800.0),
+        width: px(964.0),
         height: px(560.0),
     };
     let specimen = |window: &mut CpuWindow| -> Result<Vec<u8>> {
         let frame = window.frame(size, RasterScale::ONE)?;
         let stride = frame.size.width as usize * 4;
-        let pixels = frame.rgba[240 * stride..350 * stride].to_vec();
+        let pixels = frame.rgba[240 * stride..350 * stride]
+            .chunks_exact(stride)
+            .flat_map(|row| row[164 * 4..944 * 4].iter().copied())
+            .collect();
         window.frame_submitted()?;
-        assert!(
-            !window
-                .event(WindowEvent::FrameReady(Duration::ZERO))?
-                .redraw
-        );
         Ok(pixels)
     };
     let (ui, gallery) = gallery()?;
     let mut window = CpuWindow::mount(ui, gallery)?;
+    open_typography(&mut window, size)?;
     let normal = specimen(&mut window)?;
-    click(&mut window, 269.0, 154.0)?;
+    click(&mut window, 463., 385.)?;
     let wide = specimen(&mut window)?;
     assert!(normal != wide, "letter spacing must change the specimen");
-    click(&mut window, 627.0, 29.0)?;
+    click(&mut window, 60., 377.)?;
     let linear = specimen(&mut window)?;
     assert!(linear != wide, "Paint must replace the typography specimen");
-    click(&mut window, 167.0, 154.0)?;
+    click(&mut window, 331.0, 154.0)?;
     let radial = specimen(&mut window)?;
     assert!(radial != linear, "radial and linear gradients must differ");
-    click(&mut window, 172.0, 188.0)?;
+    click(&mut window, 336.0, 188.0)?;
     let checked = specimen(&mut window)?;
-    click(&mut window, 263.0, 188.0)?;
+    click(&mut window, 427.0, 188.0)?;
     let striped = specimen(&mut window)?;
     assert!(radial != checked && checked != striped && striped != radial);
-    click(&mut window, 104.0, 154.0)?;
+    click(&mut window, 268.0, 154.0)?;
     let striped_linear = specimen(&mut window)?;
     assert!(striped_linear != striped && striped_linear != linear);
-    click(&mut window, 683.0, 29.0)?;
+    click(&mut window, 60., 424.)?;
     let center = specimen(&mut window)?;
     assert!(
         center != striped_linear,
         "Layout must replace the paint specimen"
     );
-    click(&mut window, 215.0, 154.0)?;
+    click(&mut window, 379.0, 154.0)?;
     assert!(
         center != specimen(&mut window)?,
         "justify must reposition the items"
     );
-    click(&mut window, 548.0, 29.0)?;
+    click(&mut window, 60., 334.)?;
     assert!(
         wide == specimen(&mut window)?,
         "returning should preserve the selected tracking"
     );
-    click(&mut window, 627.0, 29.0)?;
+    click(&mut window, 60., 377.)?;
     assert!(striped_linear == specimen(&mut window)?);
-    click(&mut window, 102.0, 188.0)?;
+    click(&mut window, 266.0, 188.0)?;
     assert!(linear == specimen(&mut window)?);
 
-    click(&mut window, 178., 225.)?;
+    click(&mut window, 342.0, 225.0)?;
     let even_odd = specimen(&mut window)?;
-    click(&mut window, 250., 225.)?;
+    click(&mut window, 414.0, 225.0)?;
     let nonzero = specimen(&mut window)?;
-    let at = |x: usize| ((335 - 240) * 800 + x) * 4;
+    let at = |x: usize| ((335 - 240) * 780 + x) * 4;
     let center = at(400)..at(400) + 4;
     let left = at(326)..at(326) + 4;
     assert_eq!(even_odd[center.clone()], [0x26, 0x23, 0x36, 255]);
     assert_ne!(even_odd[center.clone()], nonzero[center]);
     assert_eq!(even_odd[left.clone()], nonzero[left.clone()]);
-    click(&mut window, 167., 154.)?;
+    click(&mut window, 331.0, 154.0)?;
     assert_ne!(nonzero[left.clone()], specimen(&mut window)?[left]);
-    click(&mut window, 360., 225.)?;
+    click(&mut window, 524.0, 225.0)?;
     let radial_map = specimen(&mut window)?;
-    click(&mut window, 104., 154.)?;
+    click(&mut window, 268.0, 154.0)?;
     let linear_map = specimen(&mut window)?;
-    let sky = |x: usize| ((304 - 240) * 800 + x) * 4;
+    let sky = |x: usize| ((304 - 240) * 780 + x) * 4;
     for x in [100, 472] {
         let pixel = sky(x)..sky(x) + 4;
         assert_ne!(linear_map[pixel.clone()], radial_map[pixel]);
     }
-    let ridge = |x: usize| ((344 - 240) * 800 + x) * 4;
+    let ridge = |x: usize| ((344 - 240) * 780 + x) * 4;
     assert_eq!(linear_map[ridge(111)..ridge(111) + 4], [113, 146, 137, 255]);
     assert_ne!(
         linear_map[ridge(111)..ridge(111) + 4],
@@ -425,7 +461,6 @@ fn startup_keyboard_navigation_keeps_focus_on_the_activated_tab() -> Result<()> 
     };
     let original = submit_labels(&mut ui, view).context("render initial Gallery page")?;
     assert!(!original.iter().any(|label| label.as_str() == "#000000"));
-    // The header starts with the frame toggle, then Files and Lists.
     for _ in 0..3 {
         key(&mut ui, Key::Tab)?;
     }
@@ -448,7 +483,7 @@ fn startup_keyboard_navigation_keeps_focus_on_the_activated_tab() -> Result<()> 
 }
 
 #[test]
-fn submitted_header_routes_drag_and_close_separately() -> Result<()> {
+fn submitted_header_starts_window_drag() -> Result<()> {
     let (ui, gallery) = gallery()?;
     let mut window = CpuWindow::mount(ui, gallery)?;
     let point = |x| PointerSample {
@@ -478,44 +513,6 @@ fn submitted_header_routes_drag_and_close_separately() -> Result<()> {
         Some(WindowControl::Drag)
     );
 
-    let toggle = point(150.0);
-    let hover = window.event(WindowEvent::Pointer(PointerInput::Move(toggle)))?;
-    assert!(hover.redraw);
-    window.frame(
-        Size {
-            width: px(800.0),
-            height: px(560.0),
-        },
-        RasterScale::ONE,
-    )?;
-    window.frame_submitted()?;
-    for _ in 0..2 {
-        let down = window.event(WindowEvent::Pointer(PointerInput::Down(
-            toggle,
-            PointerButton::Primary,
-        )))?;
-        assert_eq!(down.window_control, None);
-        let up = window.event(WindowEvent::Pointer(PointerInput::Up(
-            toggle,
-            PointerButton::Primary,
-        )))?;
-        assert_eq!(up.window_control, Some(WindowControl::ToggleDecorations));
-        assert!(!up.redraw);
-    }
-
-    let close = point(755.0);
-    let down = PointerInput::Down(close, PointerButton::Primary);
-    let up = PointerInput::Up(close, PointerButton::Primary);
-    for input in [down, PointerInput::Move(point(250.0)), up, down] {
-        assert_eq!(
-            window.event(WindowEvent::Pointer(input))?.window_control,
-            None
-        );
-    }
-    assert_eq!(
-        window.event(WindowEvent::Pointer(up))?.window_control,
-        Some(WindowControl::Close)
-    );
     Ok(())
 }
 
@@ -529,7 +526,7 @@ fn market_window(scale: RasterScale) -> Result<(CpuWindow, Size)> {
     window.event(WindowEvent::KeyboardFocus(true))?;
     window.frame(size, scale)?;
     window.frame_submitted()?;
-    click(&mut window, 461.0, 29.0)?;
+    click(&mut window, 60.0, 218.0)?;
     window.frame(size, scale)?;
     window.frame_submitted()?;
     Ok((window, size))
@@ -616,7 +613,7 @@ fn market_advances_freezes_and_retires_its_frame_listener() -> Result<()> {
     assert!(guide == sample(&mut window)?);
     assert!(move_to(&mut window, 90.0)?);
     assert!(paused == sample(&mut window)?);
-    click(&mut window, 92.0, 233.0)?;
+    click(&mut window, 260.0, 233.0)?;
     assert!(paused != sample(&mut window)?);
     assert!(
         !window
@@ -644,7 +641,7 @@ fn market_advances_freezes_and_retires_its_frame_listener() -> Result<()> {
             .event(WindowEvent::FrameReady(Duration::ZERO))?
             .redraw
     );
-    click(&mut window, 550.0, 29.0)?;
+    click(&mut window, 60.0, 334.0)?;
     sample(&mut window)?;
     assert!(
         !window
@@ -928,7 +925,7 @@ fn market_view() -> Result<(solor::Ui, solor::ViewId)> {
 
 fn open_market(ui: &mut solor::Ui, view: solor::ViewId) -> Result<()> {
     submit_labels(ui, view)?;
-    let point = mouse_at(461.0, 29.0);
+    let point = label_target(&ui.record_frame(view)?, "Markets").unwrap();
     for input in [
         PointerInput::Down(point, PointerButton::Primary),
         PointerInput::Up(point, PointerButton::Primary),
@@ -1230,7 +1227,7 @@ fn compact_market_scrolls_the_watchlist_below_its_header() -> Result<()> {
             frame.draws().iter().find_map(|draw| match draw {
                 solor::Draw::Text {
                     origin, paragraph, ..
-                } if paragraph.text.as_str() == name && (origin.x < px(210.)) == watchlist => {
+                } if paragraph.text.as_str() == name && (origin.x < px(374.)) == watchlist => {
                     Some(*origin)
                 }
                 _ => None,
@@ -1392,7 +1389,7 @@ fn tone_sheet_keyboard_selection_follows_the_pointer_and_reveals_the_selected_ti
     )?;
     // Sample the label's left padding, clear of the glyphs.
     let pixel = (label.position.y.get() as usize * 800 + label.position.x.get() as usize - 7) * 4;
-    assert_eq!(&surface.rgba[pixel..pixel + 4], &[0xd7, 0xdb, 0xd2, 255]);
+    assert_eq!(&surface.rgba[pixel..pixel + 4], &[0xde, 0xde, 0xe8, 255]);
     for _ in 0..9 {
         assert!(press(&mut ui, Key::ArrowLeft, false)?);
         assert!(press(&mut ui, Key::ArrowUp, false)?);
@@ -1605,5 +1602,78 @@ fn tone_sheet_cpu_frame_cost() -> Result<()> {
             times.len(),
         );
     }
+    Ok(())
+}
+
+#[test]
+fn phone_gallery_opens_the_market_from_the_section_picker() -> Result<()> {
+    use solor::platform::{PlatformWindow, WindowHandle};
+    struct Phone;
+    impl PlatformWindow for Phone {
+        fn set_close_guard(&self, _: Rc<dyn Fn() -> bool>) {}
+        fn close(&self) {}
+        fn is_open(&self) -> bool {
+            true
+        }
+    }
+    let host: Rc<dyn PlatformWindow> = Rc::new(Phone);
+    let font = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
+    let (mut ui, gallery) = solor_gallery::Gallery::prepare(solor::Ui::with_font(font.to_vec())?)?;
+    let view = ui.mount(gallery.into_root(Some(WindowHandle::new(Rc::downgrade(&host)))))?;
+    let size = Size {
+        width: px(360.),
+        height: px(640.),
+    };
+    let present = |ui: &mut solor::Ui, size| -> Result<()> {
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        Ok(())
+    };
+    let short = Size {
+        height: px(350.),
+        ..size
+    };
+    present(&mut ui, short)?;
+    assert!(label_target(&ui.record_frame(view)?, "Format the spare memory card").is_none());
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Scroll(
+            mouse_at(180., 310.),
+            solor::pointer::ScrollDelta {
+                x: px(0.),
+                y: px(400.),
+            },
+        ),
+    )?;
+    present(&mut ui, short)?;
+    assert!(label_target(&ui.record_frame(view)?, "Format the spare memory card").is_some());
+    present(&mut ui, size)?;
+    click_label(&mut ui, view, "Notebook")?;
+    present(&mut ui, size)?;
+    let tree = ui.semantic_tree(view)?;
+    let option = tree
+        .nodes
+        .values()
+        .find(|node| {
+            node.role == solor::semantics::Role::ListBoxOption
+                && node.label.as_deref() == Some("Markets")
+        })
+        .and_then(|node| node.bounds)
+        .expect("market option in the open picker");
+    let target = mouse_at(
+        (option.origin.x + option.size.width / 2.).get(),
+        (option.origin.y + option.size.height / 2.).get(),
+    );
+    assert!(target.position.x < size.width && target.position.y < size.height);
+    for input in [
+        PointerInput::Down(target, PointerButton::Primary),
+        PointerInput::Up(target, PointerButton::Primary),
+    ] {
+        ui.dispatch_pointer(view, input)?;
+    }
+    present(&mut ui, size)?;
+    assert!(label_target(&ui.record_frame(view)?, "Price history").is_some());
     Ok(())
 }

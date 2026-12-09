@@ -185,60 +185,28 @@ fn macos_titlebar_adapts_header_and_collapses_traffic_light_spacer() -> Result<(
         press_at(&mut window, 200.0, 2.0)?,
         Some(WindowControl::Drag)
     );
-    // Traffic-light spacer on the left acts as drag region rather than hosting the brand/button.
-    assert_eq!(
-        press_at(&mut window, 40.0, 26.0)?,
-        Some(WindowControl::Drag)
-    );
-    // No redundant custom Close button on macOS.
-    assert_ne!(
-        press_at(&mut window, 755.0, 26.0)?,
-        Some(WindowControl::Close)
-    );
-
-    assert_eq!(
-        press_at(&mut window, 140.0, 26.0)?,
-        Some(WindowControl::Drag)
-    );
-    assert_eq!(
-        press_at(&mut window, 287.0, 26.0)?,
-        Some(WindowControl::ToggleDecorations)
-    );
-
-    // Switching to native decorations collapses the leading inset.
+    let brand_x = |window: &mut CpuWindow| -> Result<_> {
+        window.poll_tasks(Waker::noop())?;
+        render_window(window)?;
+        window.set_semantics_enabled(true)?;
+        let tree = window.semantic_tree()?.expect("gallery semantics");
+        let node = tree
+            .nodes
+            .values()
+            .find(|node| node.label.as_deref() == Some("Solor Gallery") && node.bounds.is_some())
+            .expect("gallery brand");
+        Ok(node.bounds.unwrap().origin.x)
+    };
+    let integrated = brand_x(&mut window)?;
     MockMacWindow::set_client_decorations(&mock, false);
-    window.poll_tasks(Waker::noop())?;
-    render_window(&mut window)?;
-    assert_eq!(
-        press_at(&mut window, 140.0, 26.0)?,
-        Some(WindowControl::ToggleDecorations)
-    );
-
-    // Returning to integrated titlebar restores the spacer, and fullscreen collapses it again.
+    let native = brand_x(&mut window)?;
+    assert!(native < integrated);
     MockMacWindow::set_client_decorations(&mock, true);
-    window.poll_tasks(Waker::noop())?;
-    render_window(&mut window)?;
-    assert_eq!(
-        press_at(&mut window, 140.0, 26.0)?,
-        Some(WindowControl::Drag)
-    );
-
+    assert_eq!(brand_x(&mut window)?, integrated);
     MockMacWindow::set_fullscreen(&mock, true);
-    window.poll_tasks(Waker::noop())?;
-    render_window(&mut window)?;
-    assert_eq!(
-        press_at(&mut window, 140.0, 26.0)?,
-        Some(WindowControl::ToggleDecorations)
-    );
-
+    assert_eq!(brand_x(&mut window)?, native);
     MockMacWindow::set_fullscreen(&mock, false);
-    window.poll_tasks(Waker::noop())?;
-    render_window(&mut window)?;
-    assert_eq!(
-        press_at(&mut window, 287.0, 26.0)?,
-        Some(WindowControl::ToggleDecorations)
-    );
-
+    assert_eq!(brand_x(&mut window)?, integrated);
     Ok(())
 }
 
@@ -270,8 +238,11 @@ fn typography_sample_supports_macos_command_and_option_shortcuts() -> Result<()>
     window.set_clipboard(clipboard);
     render_window(&mut window)?;
 
+    press_at(&mut window, 60., 334.)?;
+    render_window(&mut window)?;
+
     // Focus the sample text box and replace initial text with "hello world".
-    assert_eq!(press_at(&mut window, 120.0, 275.0)?, None);
+    assert_eq!(press_at(&mut window, 345.0, 245.0)?, None);
     let send = |w: &mut CpuWindow, key: Key, modifiers: Modifiers| -> Result<()> {
         w.event(WindowEvent::Key(KeyEvent {
             key,

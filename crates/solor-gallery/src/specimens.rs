@@ -1,4 +1,4 @@
-use crate::{CITRON, INK, MUTED, Selection, control, details, label, page, stage};
+use crate::{INK, LILAC, MUTED, Selection, control, details, label, page, stage};
 use solor::{
     Div, Fill, FillRule, Gradient, GradientKind, GradientMap, PaintContext, Rgba, Signal, Styled,
     Transition, TransitionProperty,
@@ -13,171 +13,172 @@ use solor::{
 };
 
 pub(super) fn typography(
-    spacing: Selection<3>,
+    spacing: Signal<solor::SharedString>,
     input: Signal<TextInputState>,
     clipboard: &Clipboard,
 ) -> Div {
-    let mut specimen = div().items_stretch();
-    for (flag, tracking) in spacing.flags().into_iter().zip([-1.5, 0.0, 3.0]) {
-        let clipboard = clipboard.clone();
-        specimen = specimen.child_when(flag, move || {
-            let clipboard = clipboard.clone();
-            let field = div()
-                .items_stretch()
-                .px(px(12.))
-                .py(px(4.))
-                .border(px(1.))
-                .border_color(rgb(0x879762))
-                .rounded(px(8.))
-                .bg(rgb(0xf9fbea))
-                .overflow_hidden()
-                .multiline_text_input(input)
-                .selection_color(rgb(0xc5dd99))
-                .cursor_text()
-                .focus_indicator(crate::viewport_focus_indicator)
-                .on_key_down(move |key, cx| {
-                    let mods = key.modifiers;
-                    if cx.read(input)?.preedit().is_some() {
-                        return Ok(());
-                    }
-                    let primary_shortcut = mods.is_secondary_shortcut();
-                    let word_jump = mods.is_word_modifier();
-                    let line_jump = mods.is_line_modifier();
-
-                    if primary_shortcut && !matches!(key.key, Key::ArrowLeft | Key::ArrowRight) {
-                        if mods.shift {
-                            return Ok(());
-                        }
-                        match key.key {
-                            Key::Character('a') => {
-                                cx.update_in_place(input, TextInputState::select_all)?
-                            }
-                            Key::Character(ch @ ('c' | 'x')) => {
-                                let selected = cx.read(input)?.selected_text();
-                                if !selected.is_empty() {
-                                    match clipboard.write_text(selected) {
-                                        Ok(()) if ch == 'x' => {
-                                            cx.update_in_place(input, |s| s.commit(""))?
-                                        }
-                                        Err(e) => log::warn!("Could not copy selection: {e}"),
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            Key::Character('v') => cx.paste_text(move |text, cx| {
-                                if cx.read(input)?.preedit().is_none() {
-                                    cx.update_in_place(input, |s| s.commit(&text))?;
-                                }
-                                Ok(())
-                            })?,
-                            _ => return Ok(()),
-                        }
-                        cx.prevent_default();
-                        return Ok(());
-                    }
-                    match &key.key {
-                        Key::Character(ch)
-                            if !mods.control && !mods.meta && !mods.alt && !ch.is_control() =>
-                        {
-                            cx.update_in_place(input, |state| {
-                                state.commit(ch.encode_utf8(&mut [0; 4]))
-                            })?;
-                        }
-                        Key::Text(value)
-                            if !mods.control
-                                && !mods.meta
-                                && !mods.alt
-                                && !value.chars().any(char::is_control) =>
-                        {
-                            cx.update_in_place(input, |state| state.commit(value))?;
-                        }
-                        &Key::ArrowLeft | &Key::ArrowRight | &Key::Home | &Key::End => {
-                            let movement = match key.key {
-                                Key::ArrowLeft if line_jump => CaretMove::Start,
-                                Key::ArrowRight if line_jump => CaretMove::End,
-                                Key::ArrowLeft if word_jump => CaretMove::PreviousWord,
-                                Key::ArrowRight if word_jump => CaretMove::NextWord,
-                                Key::ArrowLeft => CaretMove::Previous,
-                                Key::ArrowRight => CaretMove::Next,
-                                Key::Home => CaretMove::Start,
-                                _ => CaretMove::End,
-                            };
-                            cx.update_in_place(input, |state| {
-                                if mods.shift {
-                                    state.extend_selection(movement);
-                                } else {
-                                    state.move_caret(movement);
-                                }
-                            })?;
-                        }
-                        &Key::Delete => {
-                            cx.update_in_place(input, TextInputState::delete_forward)?
-                        }
-                        &Key::Backspace => cx.update_in_place(input, TextInputState::backspace)?,
-                        _ => return Ok(()),
-                    }
-                    cx.prevent_default();
-                    Ok(())
-                })
-                .child(
-                    text(input)
-                        .text_size(px(48.))
-                        .white_space(solor::style::WhiteSpace::Pre)
-                        .letter_spacing(px(tracking)),
-                );
-            let latin = div()
-                .flex_grow(2.0)
-                .flex_basis(px(0.))
-                .min_w(px(0.))
-                .items_stretch()
-                .justify_center()
-                .px(px(12.))
-                .gap(px(6.))
-                .child(label("Type sample", 13., 20.).text_color(MUTED))
-                .child(field);
-            let cjk = div()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .rounded(px(10.0))
-                .bg(rgb(0x354936))
-                .text_color(CITRON)
-                .overflow_hidden()
-                .child(label("中文", 40.0, 60.0).letter_spacing(px(tracking)))
-                .child(label("CJK  /  40 px", 11.0, 20.0));
-            stage(CITRON)
-                .flex_row()
-                .gap(px(6.0))
-                .p(px(10.0))
-                .child(latin)
-                .child(cjk)
+    let tracking: solor::style::Property<solor::AbsoluteLength> =
+        solor::style::Property::from_signal(spacing, |value| {
+            px(match value.as_str() {
+                "Tight" => -1.5,
+                "Wide" => 3.,
+                _ => 0.,
+            })
+            .into()
         });
-    }
-    let comparison =
-        div()
-            .flex_row()
-            .gap(px(12.0))
-            .children(
-                [("Ligatures on", 1), ("Ligatures off", 0)].map(|(name, value)| {
-                    div()
-                        .flex_1()
-                        .rounded(px(10.0))
-                        .bg(rgb(0xeeeee6))
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .child(label(name, 12.0, 20.0).text_color(MUTED))
-                        .child(
-                            label("office  fi  fl", 25.0, 36.0).font_features([FontFeature {
-                                tag: *b"liga",
-                                value,
-                            }]),
-                        )
-                }),
-            );
+    let clipboard = clipboard.clone();
+    let field = div()
+        .items_stretch()
+        .px(px(12.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .bg(rgb(0x302c50))
+        .text_color(rgb(0xffede2))
+        .overflow_hidden()
+        .multiline_text_input(input)
+        .selection_color(rgb(0x625581))
+        .cursor_text()
+        .focus_indicator(crate::viewport_focus_indicator)
+        .on_key_down(move |key, cx| {
+            let mods = key.modifiers;
+            if cx.read(input)?.preedit().is_some() {
+                return Ok(());
+            }
+            let primary_shortcut = mods.is_secondary_shortcut();
+            let word_jump = mods.is_word_modifier();
+            let line_jump = mods.is_line_modifier();
+
+            if primary_shortcut && !matches!(key.key, Key::ArrowLeft | Key::ArrowRight) {
+                if mods.shift {
+                    return Ok(());
+                }
+                match key.key {
+                    Key::Character('a') => cx.update_in_place(input, TextInputState::select_all)?,
+                    Key::Character(ch @ ('c' | 'x')) => {
+                        let selected = cx.read(input)?.selected_text();
+                        if !selected.is_empty() {
+                            match clipboard.write_text(selected) {
+                                Ok(()) if ch == 'x' => {
+                                    cx.update_in_place(input, |s| s.commit(""))?
+                                }
+                                Err(e) => log::warn!("Could not copy selection: {e}"),
+                                _ => {}
+                            }
+                        }
+                    }
+                    Key::Character('v') => cx.paste_text(move |text, cx| {
+                        if cx.read(input)?.preedit().is_none() {
+                            cx.update_in_place(input, |s| s.commit(&text))?;
+                        }
+                        Ok(())
+                    })?,
+                    _ => return Ok(()),
+                }
+                cx.prevent_default();
+                return Ok(());
+            }
+            match &key.key {
+                Key::Character(ch)
+                    if !mods.control && !mods.meta && !mods.alt && !ch.is_control() =>
+                {
+                    cx.update_in_place(input, |state| state.commit(ch.encode_utf8(&mut [0; 4])))?;
+                }
+                Key::Text(value)
+                    if !mods.control
+                        && !mods.meta
+                        && !mods.alt
+                        && !value.chars().any(char::is_control) =>
+                {
+                    cx.update_in_place(input, |state| state.commit(value))?;
+                }
+                &Key::ArrowLeft | &Key::ArrowRight | &Key::Home | &Key::End => {
+                    let movement = match key.key {
+                        Key::ArrowLeft if line_jump => CaretMove::Start,
+                        Key::ArrowRight if line_jump => CaretMove::End,
+                        Key::ArrowLeft if word_jump => CaretMove::PreviousWord,
+                        Key::ArrowRight if word_jump => CaretMove::NextWord,
+                        Key::ArrowLeft => CaretMove::Previous,
+                        Key::ArrowRight => CaretMove::Next,
+                        Key::Home => CaretMove::Start,
+                        _ => CaretMove::End,
+                    };
+                    cx.update_in_place(input, |state| {
+                        if mods.shift {
+                            state.extend_selection(movement);
+                        } else {
+                            state.move_caret(movement);
+                        }
+                    })?;
+                }
+                &Key::Delete => cx.update_in_place(input, TextInputState::delete_forward)?,
+                &Key::Backspace => cx.update_in_place(input, TextInputState::backspace)?,
+                _ => return Ok(()),
+            }
+            cx.prevent_default();
+            Ok(())
+        })
+        .child(
+            text(input)
+                .font_family(solor::GenericFontFamily::Serif)
+                .text_size(px(74.))
+                .white_space(solor::style::WhiteSpace::Pre)
+                .letter_spacing(tracking.clone()),
+        );
+    let latin = div()
+        .flex_grow(2.0)
+        .flex_basis(px(0.))
+        .min_w(px(0.))
+        .items_stretch()
+        .justify_center()
+        .px(px(12.))
+        .gap(px(6.))
+        .child(label("Latin · Serif", 14., 20.).text_color(LILAC))
+        .child(field)
+        .child(div().mx(px(12.)).h(px(1.)).bg(rgb(0x625d7c)))
+        .child(
+            label("0123456789", 15., 22.)
+                .px(px(12.))
+                .text_color(LILAC)
+                .font_family(solor::GenericFontFamily::Serif)
+                .letter_spacing(tracking.clone()),
+        );
+    let cjk = div()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .bg(rgb(0xf4bcaa))
+        .text_color(rgb(0x382741))
+        .overflow_hidden()
+        .child(label("中文", 46.0, 66.0).letter_spacing(tracking.clone()))
+        .child(label("CJK  /  46 px", 11.0, 20.0));
+    let specimen = stage(rgb(0x302c50))
+        .flex_row()
+        .gap(px(0.0))
+        .child(latin)
+        .child(cjk);
+    let comparison = div().flex_row().flex_wrap().gap(px(12.0)).children(
+        [("Ligatures on", 1), ("Ligatures off", 0)].map(|(name, value)| {
+            div()
+                .flex_1()
+                .flex_basis(px(140.))
+                .rounded(px(10.0))
+                .bg(rgb(0xece9f8))
+                .px(px(14.0))
+                .py(px(8.0))
+                .child(label(name, 12.0, 20.0).text_color(MUTED))
+                .child(
+                    label("office  fi  fl", 25.0, 36.0).font_features([FontFeature {
+                        tag: *b"liga",
+                        value,
+                    }]),
+                )
+        }),
+    );
     let revision = div()
         .flex_1()
+        .flex_basis(px(140.))
         .rounded(px(10.0))
-        .bg(rgb(0xe6ede4))
+        .bg(rgb(0xf7e9e4))
         .px(px(14.0))
         .py(px(8.0))
         .child(label("Revision", 12.0, 20.0).text_color(MUTED))
@@ -185,21 +186,70 @@ pub(super) fn typography(
             div().flex_row().gap(px(9.0)).children([
                 label("Draft", 17.0, 32.0).line_through().text_color(MUTED),
                 label("Final", 17.0, 32.0)
-                    .text_bg(CITRON)
+                    .text_bg(LILAC)
                     .underline()
-                    .decoration_color(rgb(0x507448))
+                    .decoration_color(rgb(0x695a9a))
                     .decoration_thickness(px(1.5)),
             ]),
         );
-    page(
-        "Typography",
-        control(
+    div()
+        .items_stretch()
+        .p(px(22.))
+        .gap(px(14.))
+        .child(label("Typography", 40., 52.).letter_spacing(px(-1.6)))
+        .child(specimen)
+        .child(control(
             "Letter spacing",
-            spacing.buttons(["Tight", "Natural", "Wide"]),
-        ),
-        specimen,
-        details("Text features", comparison.child(revision)),
-    )
+            div().w(px(212.)).child(
+                solor_widgets::Segmented::new(
+                    ["Tight", "Natural", "Wide"]
+                        .map(|name| solor_widgets::Segment::new(name, name)),
+                    spacing,
+                )
+                .full_width(true)
+                .on_change(move |value, cx| cx.set(spacing, value)),
+            ),
+        ))
+        .child(details("Text features", comparison.child(revision)))
+        .child(details(
+            "Font families",
+            div().items_stretch().children(
+                [
+                    (
+                        "Serif",
+                        solor::GenericFontFamily::Serif,
+                        "Letters in motion",
+                    ),
+                    (
+                        "Sans serif",
+                        solor::GenericFontFamily::SansSerif,
+                        "Shape and rhythm",
+                    ),
+                    (
+                        "Monospace",
+                        solor::GenericFontFamily::Monospace,
+                        "0123456789",
+                    ),
+                ]
+                .map(|(name, family, sample)| {
+                    div()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .py(px(12.))
+                        .gap(px(12.))
+                        .border_b(px(1.))
+                        .border_color(crate::LINE)
+                        .child(label(name, 13., 20.).w(px(92.)).text_color(MUTED))
+                        .child(
+                            text(sample)
+                                .font_family(family)
+                                .text_size(px(26.))
+                                .line_height(px(36.)),
+                        )
+                }),
+            ),
+        ))
 }
 
 pub(super) const STOPS: [(f32, Rgba, &str); 4] = [

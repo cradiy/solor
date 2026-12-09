@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use crate::{INK, LINE, PAPER, activation_button, label};
+use crate::{INK, LINE, activation_button, label};
 use solor::{
     Context, Div, Fill, IntoElement, Pixels, Rgba, ScrollHandle, SharedString, Signal, Styled,
     component, div, horizontal_scrollbar,
@@ -62,7 +62,11 @@ const FAMILIES: [(&str, Rgba); 9] = [
 
 fn swatch(base: Rgba, step: u8) -> Rgba {
     // Step five is the family color. Each adjacent step mixes in 18% more paper or ink.
-    let end = if step < 5 { PAPER } else { INK };
+    let end = if step < 5 {
+        rgb(0xf8f7f2)
+    } else {
+        rgb(0x252e29)
+    };
     let weight = u16::from(step.abs_diff(5)) * 18;
     let mix = |a, b| ((u16::from(a) * (100 - weight) + u16::from(b) * weight + 50) / 100) as u8;
     Rgba::new(

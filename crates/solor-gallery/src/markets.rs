@@ -302,8 +302,8 @@ fn live_updates(
 }
 
 #[solor::lazy_page]
-pub(super) fn market() -> impl IntoElement {
-    component(|cx| {
+pub(super) fn market(compact: bool) -> impl IntoElement {
+    component(move |cx| {
         let tapes: [Tape; SYMBOLS.len()] =
             std::array::from_fn(|i| Tape::new(SYMBOLS[i].2, 9127 + i as u32 * 31));
         let (lo, hi) = tapes[0].range();
@@ -342,7 +342,8 @@ pub(super) fn market() -> impl IntoElement {
             .flex_row()
             .items_center()
             .justify_between()
-            .h(px(55.0))
+            .flex_wrap()
+            .min_h(px(55.0))
             .px(px(18.0))
             .bg(PANEL)
             .child(
@@ -529,20 +530,42 @@ pub(super) fn market() -> impl IntoElement {
                             .line_height(px(18.0)),
                     ),
             );
-        let rows = watchlist(quotes, feed);
+        let body = if compact {
+            let options = SYMBOLS
+                .iter()
+                .map(|&(symbol, name, _)| solor_widgets::SelectOption::new(symbol, name))
+                .collect();
+            div()
+                .flex_1()
+                .items_stretch()
+                .child(
+                    solor_widgets::Select::new(quotes.symbol, options)
+                        .full_width()
+                        .aria_label("Watchlist")
+                        .on_change(move |symbol, cx| {
+                            if let Some(i) =
+                                SYMBOLS.iter().position(|entry| entry.0 == symbol.as_ref())
+                            {
+                                quotes.select(cx, i, feed[i])?;
+                            }
+                            Ok(())
+                        }),
+                )
+                .child(detail)
+        } else {
+            div()
+                .flex_1()
+                .flex_row()
+                .items_stretch()
+                .child(watchlist(quotes, feed))
+                .child(detail)
+        };
         div()
             .flex_1()
             .items_stretch()
             .bg(BASE)
             .text_color(INK)
             .child(toolbar)
-            .child(
-                div()
-                    .flex_1()
-                    .flex_row()
-                    .items_stretch()
-                    .child(rows)
-                    .child(detail),
-            )
+            .child(body)
     })
 }

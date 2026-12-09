@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 solor = { path = "crates/solor", default-features = false }
+solor-widgets = { path = "crates/solor-widgets" }
 solor-effects = { path = "crates/solor-effects" }
 solor-io = { path = "crates/solor-io" }
 solor-media-core = { path = "crates/solor-media-core" }

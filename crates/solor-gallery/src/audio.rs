@@ -1,4 +1,4 @@
-use crate::{CITRON, INK, MUTED, PAPER, activation_button, label};
+use crate::{INK, LILAC, MUTED, PAPER, activation_button, label};
 use solor::clipboard::Clipboard;
 use solor::{Context, Div, IntoElement, SharedString, Styled, component, div, px, text};
 use solor_media::{AudioPlayer, PlaybackState, Url};
@@ -147,7 +147,7 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                     .text_color(PAPER)
                     .gap(px(8.))
                     .child(text(track).text_size(px(24.)).truncate())
-                    .child(text(status).text_size(px(15.)).text_color(CITRON)),
+                    .child(text(status).text_size(px(15.)).text_color(LILAC)),
             )
             .child(sources)
             .child(controls)
@@ -215,7 +215,7 @@ fn button(
             .px(px(12.))
             .py(px(6.))
             .rounded_md()
-            .bg(if primary { CITRON } else { PAPER })
+            .bg(if primary { LILAC } else { PAPER })
             .text_color(if primary { INK } else { MUTED })
             .child(text(caption.into()).text_size(px(14.)).line_height(px(20.))),
         None,
