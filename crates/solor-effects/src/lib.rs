@@ -16,3 +16,6 @@ pub use wave::Wave;
 mod chromatic_aberration;
 mod sampling;
 pub use chromatic_aberration::ChromaticAberration;
+
+mod motion_path;
+pub use motion_path::{MotionPath, PathPose};

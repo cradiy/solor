@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 solor.workspace = true
 anyhow.workspace = true
+kurbo = "0.13"
