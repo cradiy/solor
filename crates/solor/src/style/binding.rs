@@ -110,6 +110,7 @@ exact!(
     crate::BlendMode,
     crate::Bloom,
     crate::Pixelate,
+    crate::ProgressiveBlur,
     Display,
     Position,
     BoxSizing,

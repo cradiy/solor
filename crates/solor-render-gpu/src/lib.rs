@@ -419,7 +419,8 @@ impl Renderer {
             let clip_id = clips.index(cmd.content_clip(), scale, &mut frame.stops);
             if matches!(
                 cmd,
-                Draw::Pixelate { .. }
+                Draw::ProgressiveBlur { .. }
+                    | Draw::Pixelate { .. }
                     | Draw::Bloom { .. }
                     | Draw::LayerPair { .. }
                     | Draw::BackdropEffect { .. }
@@ -1624,7 +1625,8 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
     };
     for draw in draws {
         match draw {
-            Draw::Pixelate { origin, size, .. }
+            Draw::ProgressiveBlur { origin, size, .. }
+            | Draw::Pixelate { origin, size, .. }
             | Draw::Bloom { origin, size, .. }
             | Draw::LayerPair { origin, size, .. }
             | Draw::BackdropEffect { origin, size, .. } => include(
@@ -1764,6 +1766,7 @@ fn draw_name(draw: &Draw) -> &'static str {
         Draw::Shadow { .. } => "Shadow",
         Draw::Border { .. } => "Border",
         Draw::Group { .. } => "Group",
+        Draw::ProgressiveBlur { .. } => "ProgressiveBlur",
         Draw::Pixelate { .. } => "Pixelate",
         Draw::Bloom { .. } => "Bloom",
         Draw::LayerPair { .. } => "LayerPair",

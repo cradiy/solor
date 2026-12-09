@@ -128,6 +128,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_shadows(&device, &queue, &mut renderer)?;
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
     check_rotated_glass(&device, &queue, &mut renderer)?;
+    check_progressive_blur(&device, &queue, &mut renderer)?;
     check_pixelate(&device, &queue, &mut renderer)?;
     check_bloom(&device, &queue, &mut renderer)?;
     check_offscreen_backdrop(&device, &queue, &mut renderer)?;
@@ -606,6 +607,79 @@ fn check_rotated_glass(
                 );
                 assert_eq!(rgba[3], 255);
             }
+        }
+    }
+    Ok(())
+}
+
+fn check_progressive_blur(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor::{BlurEdge, ProgressiveBlur, progressive_blur};
+    let mut ui = Ui::new();
+    let settings = ui.context().signal(ProgressiveBlur {
+        extent: px(12.),
+        radius: px(8.),
+        ..Default::default()
+    });
+    let view = ui.mount(component(move |_| {
+        let grid = div().w_full().h_full().paint(|cx| {
+            for y in (0..32).step_by(2) {
+                for x in (0..32).step_by(2) {
+                    cx.fill_rect(
+                        Origin {
+                            x: px(x as f32),
+                            y: px(y as f32),
+                        },
+                        Size {
+                            width: px(1.),
+                            height: px(1.),
+                        },
+                        rgba(0x00000080),
+                    )?;
+                }
+            }
+            Ok(())
+        });
+        progressive_blur(grid, settings)
+    }))?;
+    let size = Size {
+        width: px(32.),
+        height: px(32.),
+    };
+    ui.layout(view, size)?;
+    for (edge, (x, y)) in [
+        (BlurEdge::Top, (16, 2)),
+        (BlurEdge::Bottom, (16, 30)),
+        (BlurEdge::Left, (2, 16)),
+        (BlurEdge::Right, (30, 16)),
+    ] {
+        ui.context().update(settings, |s| s.edge = edge)?;
+        ui.flush()?;
+        let frame = ui.record_frame(view)?;
+        for scale in [RasterScale(1.), RasterScale(1.5)] {
+            let extent = scale.buffer_size(size)?;
+            let image = pixels(device, queue, renderer, &frame, extent, scale)?;
+            let cpu = Surface::draw_view(&frame, extent, scale)?;
+            for (a, b) in cpu.rgba.iter().zip(&image) {
+                assert!(
+                    a.abs_diff(*b) <= 2,
+                    "{edge:?} at {scale:?}: CPU {a}, GPU {b}"
+                );
+            }
+            let red = |x: i32, y: i32| {
+                image[(scale.edge(y as f64) as usize * extent.width as usize
+                    + scale.edge(x as f64) as usize)
+                    * 4]
+            };
+            assert!(
+                (155..250).contains(&red(x, y)),
+                "{edge:?} at {scale:?}: {}",
+                red(x, y)
+            );
+            assert_eq!(red(16, 16), 127);
         }
     }
     Ok(())

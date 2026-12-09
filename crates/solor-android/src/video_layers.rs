@@ -128,7 +128,8 @@ fn collect_sessions(draws: &[Draw], sessions: &mut BTreeMap<i64, usize>) {
                 collect_sessions(mask, sessions);
                 collect_sessions(content, sessions);
             }
-            Draw::Pixelate { content: draws, .. }
+            Draw::ProgressiveBlur { content: draws, .. }
+            | Draw::Pixelate { content: draws, .. }
             | Draw::Bloom { content: draws, .. }
             | Draw::Group { draws, .. } => collect_sessions(draws, sessions),
             Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => {
@@ -258,7 +259,8 @@ fn remove_empty_images(draws: &mut [Draw]) {
                 remove_empty_images(mask);
                 remove_empty_images(content);
             }
-            Draw::Pixelate { content: draws, .. }
+            Draw::ProgressiveBlur { content: draws, .. }
+            | Draw::Pixelate { content: draws, .. }
             | Draw::Bloom { content: draws, .. }
             | Draw::Group { draws, .. } => remove_empty_images(draws),
             Draw::Fill { fill, .. } | Draw::Polygon { fill, .. }

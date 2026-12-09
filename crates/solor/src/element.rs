@@ -1,7 +1,9 @@
 //! Composition, conversion at attachment, and retained element behavior.
 mod bloom;
 mod pixelate;
+mod progressive_blur;
 pub use pixelate::{Pixelate, pixelate};
+pub use progressive_blur::{BlurEdge, ProgressiveBlur, progressive_blur};
 pub(crate) mod image;
 pub use bloom::{Bloom, bloom};
 mod outline;
@@ -424,6 +426,19 @@ pub enum Draw {
         /// Subtree commands in paint order.
         content: Vec<Draw>,
     },
+    /// Blurs a subtree inward from one edge.
+    ProgressiveBlur {
+        /// Ancestor clip applied to the output.
+        clip: Option<Arc<ContentClip>>,
+        /// Top-left corner of the effect bounds.
+        origin: Origin,
+        /// Logical extent of the effect.
+        size: Size,
+        /// Blur edge, extent and radius.
+        settings: ProgressiveBlur,
+        /// Subtree commands in paint order.
+        content: Vec<Draw>,
+    },
     /// Mixes an isolated subtree with its cell-center samples.
     Pixelate {
         /// Ancestor clip applied to the output.
@@ -599,7 +614,8 @@ impl Draw {
     /// Effective overflow clip for this primitive. Group children carry their own clips.
     pub fn content_clip(&self) -> Option<&ContentClip> {
         match self {
-            Self::Pixelate { clip, .. }
+            Self::ProgressiveBlur { clip, .. }
+            | Self::Pixelate { clip, .. }
             | Self::Bloom { clip, .. }
             | Self::LayerPair { clip, .. }
             | Self::Group { clip, .. }

@@ -79,6 +79,7 @@ mod backdrop;
 mod bloom;
 mod border;
 mod pixelate;
+mod progressive_blur;
 mod repair;
 
 #[cfg(feature = "shader")]
@@ -281,6 +282,22 @@ impl Surface {
             .map(|corners| SavedEdges::capture(self, bounds, scale, corners));
         let result = (|| -> Result<()> {
             match draw {
+                Draw::ProgressiveBlur {
+                    origin,
+                    size,
+                    content,
+                    settings,
+                    ..
+                } => {
+                    self.draw_progressive_blur(
+                        content,
+                        (*origin, *size),
+                        *settings,
+                        bounds,
+                        scale,
+                        replay,
+                    )?;
+                }
                 Draw::Pixelate {
                     origin,
                     size,
@@ -1062,7 +1079,8 @@ fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
 
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
-        Draw::Pixelate { origin, size, .. }
+        Draw::ProgressiveBlur { origin, size, .. }
+        | Draw::Pixelate { origin, size, .. }
         | Draw::Bloom { origin, size, .. }
         | Draw::LayerPair { origin, size, .. }
         | Draw::BackdropEffect { origin, size, .. } => Ok(scale.bounds(*origin, *size)),

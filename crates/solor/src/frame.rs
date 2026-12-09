@@ -206,9 +206,11 @@ impl PaintGroups<'_> {
                         let second = draws.split_off(split.unwrap_or(draws.len()));
                         let first = draws.split_off(start);
                         match draws[group.start..].last_mut() {
-                            Some(Draw::Bloom { content, .. } | Draw::Pixelate { content, .. }) => {
-                                *content = first
-                            }
+                            Some(
+                                Draw::Bloom { content, .. }
+                                | Draw::ProgressiveBlur { content, .. }
+                                | Draw::Pixelate { content, .. },
+                            ) => *content = first,
                             Some(Draw::LayerPair { inputs, .. }) => *inputs = [first, second],
                             Some(Draw::Masked { mask, content, .. }) => {
                                 *mask = first;
@@ -266,7 +268,10 @@ pub(super) fn wrap_group(
 fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         let origin = match draw {
-            Draw::Pixelate {
+            Draw::ProgressiveBlur {
+                origin, content, ..
+            }
+            | Draw::Pixelate {
                 origin, content, ..
             }
             | Draw::Bloom {
@@ -312,7 +317,13 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
 pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         match draw {
-            Draw::Pixelate {
+            Draw::ProgressiveBlur {
+                origin,
+                clip,
+                content,
+                ..
+            }
+            | Draw::Pixelate {
                 origin,
                 clip,
                 content,

@@ -129,6 +129,35 @@ impl Renderer {
         frame: &mut FrameData,
     ) -> Result<()> {
         let (clip, origin, size, shader, params, inputs) = match draw {
+            Draw::ProgressiveBlur {
+                clip,
+                origin,
+                size,
+                content,
+                settings,
+            } => {
+                static SHADER: std::sync::OnceLock<solor::LayerShader> = std::sync::OnceLock::new();
+                let shader = SHADER.get_or_init(|| {
+                let kernel = include_str!("progressive_blur.wgsl");
+                let pass = |sample: &str, parallel: bool| format!(
+                    "fn read_color(uv: vec2f) -> vec4f {{ return {sample}(uv); }}\nconst parallel = {parallel};\n{kernel}"
+                );
+                solor::LayerShader::new(pass("sample_first", true)).then(pass("sample_previous", false))
+            });
+                (
+                    clip,
+                    origin,
+                    size,
+                    shader,
+                    [
+                        settings.extent.get(),
+                        settings.radius.get(),
+                        settings.edge as u8 as f32,
+                        0.,
+                    ],
+                    Some([content.as_slice(), &[][..]]),
+                )
+            }
             Draw::Pixelate {
                 clip,
                 origin,
