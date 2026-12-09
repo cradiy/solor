@@ -138,6 +138,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
     compare_resizing_mask(&device, &queue, &mut renderer)?;
+    check_chromatic_aberration(&device, &queue, &mut renderer)?;
     check_wave(&device, &queue, &mut renderer)?;
     check_image_drift(&device, &queue, &mut renderer)?;
     check_native_glow(&device, &queue, &mut renderer)?;
@@ -1277,6 +1278,93 @@ fn check_image_drift(
                 .iter()
                 .any(|p| p[0].abs_diff(next[0]) > 4)
         );
+    }
+    Ok(())
+}
+
+fn check_chromatic_aberration(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use solor_effects::ChromaticAberration;
+    let logical = Size {
+        width: px(24.),
+        height: px(16.),
+    };
+    for mode in [
+        ChromaticAberration::Radial,
+        ChromaticAberration::Directional { degrees: 0. },
+    ] {
+        let mut ui = Ui::new();
+        let amount = ui.context().signal(px(0.));
+        let view = ui.mount(component(move |_| {
+            let shape = div().w_full().h_full().paint(|cx| {
+                let tile = Size {
+                    width: px(8.),
+                    height: px(12.),
+                };
+                cx.fill_rect(
+                    Origin {
+                        x: px(2.),
+                        y: px(2.),
+                    },
+                    tile,
+                    rgba(0xff503080),
+                )?;
+                cx.fill_rect(
+                    Origin {
+                        x: px(10.),
+                        y: px(2.),
+                    },
+                    tile,
+                    rgb(0x1050f0),
+                )
+            });
+            mode.apply(shape, amount)
+        }))?;
+        ui.layout(view, logical)?;
+        for scale in [RasterScale(1.), RasterScale(1.5)] {
+            let size = scale.buffer_size(logical)?;
+            ui.context().set(amount, px(0.))?;
+            ui.flush()?;
+            let before = pixels_with_clear(
+                device,
+                queue,
+                renderer,
+                &ui.record_frame(view)?,
+                size,
+                scale,
+                wgpu::Color::TRANSPARENT,
+            )?;
+            ui.context().set(amount, px(4.5))?;
+            ui.flush()?;
+            let frame = ui.record_frame(view)?;
+            let after = pixels_with_clear(
+                device,
+                queue,
+                renderer,
+                &frame,
+                size,
+                scale,
+                wgpu::Color::TRANSPARENT,
+            )?;
+            let cpu = Surface::draw_view(&frame, size, scale)?;
+            assert_ne!(before, after);
+            for ((before, after), cpu) in before
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(after.as_chunks::<4>().0)
+                .zip(cpu.rgba.as_chunks::<4>().0)
+            {
+                assert_eq!((before[1], before[3]), (after[1], after[3]));
+                for i in 0..3 {
+                    assert!(after[i] <= after[3]);
+                    assert!(cpu[i].abs_diff(after[i] + (255 - after[3])) <= 2);
+                }
+            }
+        }
     }
     Ok(())
 }

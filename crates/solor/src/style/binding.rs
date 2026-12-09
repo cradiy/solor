@@ -111,6 +111,7 @@ exact!(
     crate::Bloom,
     crate::ImageAsset,
     crate::Pixelate,
+    crate::Pixels,
     crate::ProgressiveBlur,
     Display,
     Position,

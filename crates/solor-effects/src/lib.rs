@@ -12,3 +12,7 @@ pub use image_drift::ImageDrift;
 
 mod wave;
 pub use wave::Wave;
+
+mod chromatic_aberration;
+mod sampling;
+pub use chromatic_aberration::ChromaticAberration;
