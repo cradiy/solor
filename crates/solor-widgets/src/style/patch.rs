@@ -440,6 +440,12 @@ impl Recipe {
                 })?),
                 None => None,
             };
+        let material = extra_layers
+            .iter()
+            .rev()
+            .find_map(|layer| layer.properties.material.as_ref())
+            .map(MaterialMode::from)
+            .unwrap_or(material);
         let material_patch = if material != MaterialMode::Plain {
             self.materials.get(&material)
         } else {

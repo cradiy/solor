@@ -2263,7 +2263,6 @@ impl Render for TextArea {
         let fallback_sb_track = initial_visual.scrollbar_track_hover;
         let scrollbar_el = scrollbar(&scroll_handle)
             .w(px(10.0))
-            .when(has_resize, |s| s.pb(px(14.0)))
             .auto_hide(self.scrollbar_auto_hide)
             .paint_with(move |paint_cx, state| {
                 let (thumb_rest, thumb_hover, thumb_drag, track_hover) = match paint_cx.read(visual)
@@ -2318,7 +2317,19 @@ impl Render for TextArea {
             .flex_row()
             .items_stretch()
             .flex_1()
-            .w_full()
+            .min_w(px(0.0))
+            .pt(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.padding_top)
+            }))
+            .pr(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.padding_right)
+            }))
+            .pb(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.padding_bottom)
+            }))
+            .pl(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.padding_left)
+            }))
             .min_h(px(0.0))
             .gap(px(4.0));
         if let Some(fg) = adornment_fg
@@ -2366,7 +2377,6 @@ impl Render for TextArea {
             }
             body_row = body_row.child(row);
         }
-        body_row = body_row.child(scrollbar_el);
 
         let handle_color = cx
             .derived(move |r| {
@@ -2384,25 +2394,13 @@ impl Render for TextArea {
         let mut frame = div()
             .relative()
             .flex()
-            .flex_col()
+            .flex_row()
             .items_stretch()
             .when(!self.full_width, |d| d.flex_shrink(0.0))
             .w(Property::from_signal(effective_width, Clone::clone))
             .h(Property::from_signal(effective_height, Clone::clone))
             .min_w(Property::from_signal(visual, |v| v.min_width))
             .min_h(Property::from_signal(visual, |v| v.min_height))
-            .pt(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_top)
-            }))
-            .pr(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_right)
-            }))
-            .pb(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_bottom)
-            }))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
             .rounded(Property::from_signal(visual, |v| v.radius))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.bg.clone())
@@ -2429,14 +2427,8 @@ impl Render for TextArea {
             .paint(move |paint_cx| {
                 if let Ok(v) = paint_cx.read(visual) {
                     tracker_for_paint.borrow_mut().measured = Size {
-                        width: paint_cx.size.width
-                            + v.padding_left
-                            + v.padding_right
-                            + v.border_width * 2.0,
-                        height: paint_cx.size.height
-                            + v.padding_top
-                            + v.padding_bottom
-                            + v.border_width * 2.0,
+                        width: paint_cx.size.width + v.border_width * 2.0,
+                        height: paint_cx.size.height + v.border_width * 2.0,
                     };
                 }
                 Ok(())
@@ -2453,7 +2445,18 @@ impl Render for TextArea {
                     Ok(())
                 }
             })
-            .child(body_row);
+            .child(body_row)
+            .child(
+                div()
+                    .flex_col()
+                    .items_stretch()
+                    .w(px(10.0))
+                    .flex_shrink(0.0)
+                    .pt(px(4.0))
+                    .pb(px(if has_resize { 18.0 } else { 4.0 }))
+                    .mr(px(1.0))
+                    .child(scrollbar_el.flex_1()),
+            );
 
         let clear_icon = resolved_icons.resolve(BuiltinIcon::Clear);
         let clear_btn: Rc<dyn Fn(&mut Context<'_>) -> AnyElement> = {

@@ -27,6 +27,8 @@ use crate::{
     },
 };
 
+mod ink;
+
 type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type KeyDownCallback =
     Rc<dyn Fn(&solor::keyboard::KeyEvent, &mut solor::keyboard::KeyDownContext<'_>) -> Result<()>>;
@@ -84,6 +86,7 @@ struct ButtonVisual {
     cursor: Cursor,
     touch_min_target: Pixels,
     animations_enabled: bool,
+    ink_enabled: bool,
     error: Option<StyleError>,
 }
 
@@ -125,6 +128,7 @@ impl ButtonVisual {
             cursor: Cursor::Default,
             touch_min_target: px(44.0),
             animations_enabled: false,
+            ink_enabled: false,
             error: Some(error),
         }
     }
@@ -190,9 +194,12 @@ fn compute_button_visual(
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
 
-    let surface_free = matches!(variant, Some("text" | "link"));
-    let material_mode = if surface_free {
-        MaterialMode::Plain
+    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
+    let mode_override = dynamic_style
+        .and_then(|s| s.properties.material.as_ref())
+        .or(instance_patch.properties.material.as_ref());
+    let material_mode = if let Some(material) = mode_override {
+        MaterialMode::from(material)
     } else {
         match material_pref {
             MaterialPreference::Fixed(mode) => mode,
@@ -204,10 +211,12 @@ fn compute_button_visual(
         }
     };
 
-    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
-
     let build_visual = || -> Result<ButtonVisual, StyleError> {
         let recipe = state.styles.recipe("button")?;
+        let variant = variant.or_else(|| {
+            (material_mode == MaterialMode::Material3 && recipe.variants.contains_key("filled"))
+                .then_some("filled")
+        });
         if recipe
             .parts
             .iter()
@@ -425,6 +434,7 @@ fn materialize_visual(
             Cursor::Pointer
         },
         touch_min_target,
+        ink_enabled: root.material == Some(crate::Material::Material3) && animations_enabled,
         animations_enabled,
         error: None,
     }
@@ -847,9 +857,27 @@ impl Render for Button {
         if let Some(expanded) = self.expanded {
             node = node.expanded(expanded);
         }
-        if let Some(on_key_down) = self.on_key_down {
-            node = node.on_key_down(move |event, cx| on_key_down(event, cx));
-        }
+        let ripple = ink::Ripple::mount(cx, visual, pressed, Duration::from_millis(240));
+        node = ripple.attach_pointer(node);
+        let trigger = ripple.trigger;
+        node = node.on_key_down(move |event, cx| {
+            if let Some(handler) = &self.on_key_down {
+                handler(event, cx)?;
+            }
+            if !event.repeat
+                && !event.modifiers.alt
+                && !event.modifiers.control
+                && !event.modifiers.meta
+                && matches!(
+                    event.key,
+                    solor::keyboard::Key::Space | solor::keyboard::Key::Enter
+                )
+            {
+                trigger.begin(None, cx)?;
+            }
+            Ok(())
+        });
+        node = ripple.attach_layer(node);
         let mut node = node
             .pressable(press_behavior)
             .on_hover(move |entered, cx| cx.set(hovered, entered))

@@ -988,14 +988,20 @@ fn textarea_visible_scrollbar_and_auto_scroll_on_enter() -> Result<()> {
     accept(&mut ui, view, 300.0, 200.0)?;
 
     let frame = ui.record_frame(view)?;
-    let sb_thumbs = frame
+    let thumb_right = frame
         .draws()
         .iter()
-        .filter(|d| matches!(d, Draw::Fill { fill, .. } if *fill == Fill::Solid(sb_color)))
-        .count();
-    assert_eq!(
-        sb_thumbs, 1,
-        "overflowing TextArea must render a visible scrollbar thumb"
+        .find_map(|draw| match draw {
+            Draw::Fill {
+                origin, size, fill, ..
+            } if *fill == Fill::Solid(sb_color) => Some(origin.x + size.width),
+            _ => None,
+        })
+        .expect("visible thumb on overflow");
+    let edge_gap = px(12.0 + 260.0) - thumb_right;
+    assert!(
+        (px(0.0)..=px(5.0)).contains(&edge_gap),
+        "thumb inset: {edge_gap:?}"
     );
 
     // Caret draw rect must stay inside the visible TextArea viewport bounds after Enter on last line.
