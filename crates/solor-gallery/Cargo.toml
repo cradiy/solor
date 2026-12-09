@@ -65,4 +65,4 @@ required-features = ["gpu"]
 
 [[example]]
 name = "image_drift"
-required-features = ["gpu", "solor/webp"]
+required-features = ["solor/webp"]

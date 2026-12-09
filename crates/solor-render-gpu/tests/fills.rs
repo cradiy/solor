@@ -1136,14 +1136,19 @@ fn check_image_drift(
         ui.layout(view, size.at_unit_scale())?;
         let mut render = |ui: &mut Ui| -> Result<Vec<u8>> {
             ui.flush()?;
-            pixels(
-                device,
-                queue,
-                renderer,
-                &ui.record_frame(view)?,
-                size,
-                RasterScale(1.),
-            )
+            let frame = ui.record_frame(view)?;
+            let gpu = pixels(device, queue, renderer, &frame, size, RasterScale(1.))?;
+            let cpu = Surface::draw_view(&frame, size, RasterScale(1.))?;
+            let total_error: u64 = gpu
+                .iter()
+                .zip(&cpu.rgba)
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            assert!(
+                total_error < u64::from(w) * u64::from(h) * 3 * 2,
+                "image drift CPU/GPU mean RGB error exceeded two levels"
+            );
+            Ok(gpu)
         };
         let red = render(&mut ui)?;
         assert!(

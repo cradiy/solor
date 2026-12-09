@@ -330,7 +330,7 @@ impl Surface {
                     origin,
                     size,
                     inputs,
-                    cpu: Some(filter),
+                    cpu: Some(solor::CpuLayerEffect::Filter(filter)),
                     ..
                 } => {
                     let domain = scale
@@ -349,6 +349,41 @@ impl Surface {
                             .iter_mut()
                             .zip(&source[start..start + count])
                         {
+                            crate::pixels::blend_premultiplied(d, *s);
+                        }
+                    }
+                }
+                Draw::LayerPair {
+                    origin,
+                    size,
+                    cpu: Some(solor::CpuLayerEffect::Image(image)),
+                    ..
+                } => {
+                    let intrinsic = image.dimensions();
+                    let step = [
+                        f64::from(intrinsic.width) / (f64::from(size.width) * scale.0),
+                        f64::from(intrinsic.height) / (f64::from(size.height) * scale.0),
+                    ];
+                    let width = (bounds.right - bounds.left) as usize;
+                    let rendered = image
+                        .render(solor::ImageRegion {
+                            output: DeviceSize {
+                                width: width as u32,
+                                height: (bounds.bottom - bounds.top) as u32,
+                            },
+                            source_step: step,
+                            source_origin: [
+                                (bounds.left as f64 - f64::from(origin.x) * scale.0) * step[0],
+                                (bounds.top as f64 - f64::from(origin.y) * scale.0) * step[1],
+                            ],
+                        })
+                        .map_err(Error::other)?;
+                    let dest = self.rgba.as_chunks_mut::<4>().0;
+                    for (y, row) in
+                        (bounds.top..bounds.bottom).zip(rendered.pixels().chunks_exact(width))
+                    {
+                        let start = (y * i64::from(self.size.width) + bounds.left) as usize;
+                        for (d, s) in dest[start..start + width].iter_mut().zip(row) {
                             crate::pixels::blend_premultiplied(d, *s);
                         }
                     }

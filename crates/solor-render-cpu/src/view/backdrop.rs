@@ -5,7 +5,10 @@ use std::ops::Range;
 pub(super) fn needs_full_source(draw: &Draw) -> bool {
     match draw {
         Draw::BackdropBlur { .. }
-        | Draw::LayerPair { cpu: Some(_), .. }
+        | Draw::LayerPair {
+            cpu: Some(solor::CpuLayerEffect::Filter(_)),
+            ..
+        }
         | Draw::ProgressiveBlur { .. }
         | Draw::Pixelate { .. }
         | Draw::Bloom { .. } => true,
@@ -18,8 +21,10 @@ pub(super) fn needs_full_source(draw: &Draw) -> bool {
 pub(super) fn footprint(draw: &Draw, scale: RasterScale, canvas: Clip) -> Option<Clip> {
     if matches!(
         draw,
-        Draw::LayerPair { cpu: Some(_), .. }
-            | Draw::ProgressiveBlur { .. }
+        Draw::LayerPair {
+            cpu: Some(solor::CpuLayerEffect::Filter(_)),
+            ..
+        } | Draw::ProgressiveBlur { .. }
             | Draw::Pixelate { .. }
             | Draw::Bloom { .. }
     ) || !needs_full_source(draw)

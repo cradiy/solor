@@ -6,7 +6,11 @@ use solor::{
     style::{ObjectFit, Property},
 };
 
-/// GPU image field built from four drifting, twisted layers and eight blur passes.
+mod software;
+
+const BLUR_OFFSETS: [f32; 8] = [5.5, 10.5, 20.5, 10.5, 40.5, 20.5, 80.5, 40.5];
+
+/// An image field built from four drifting, twisted layers and eight blur passes.
 #[derive(Debug, Clone, Copy)]
 pub struct ImageDrift {
     /// Brightness before the final dark overlay (0 to 1).
@@ -22,6 +26,7 @@ pub struct ImageDrift {
     /// Fits motion to both axes and mirrors the base layer across its edges.
     pub adaptive: bool,
     /// Resolution divisor of the intermediate passes, from 1 to 8.
+    /// The software renderer limits the longest intermediate edge to 256 pixels.
     pub downsample: u32,
 }
 
@@ -123,7 +128,7 @@ impl ImageDrift {
         let image = image.into();
         let mut shader = LayerShader::new(include_str!("image_drift/compose.wgsl"));
         let blur: std::sync::Arc<str> = include_str!("image_drift/blur.wgsl").into();
-        for offset in [5.5, 10.5, 20.5, 10.5, 40.5, 20.5, 80.5, 40.5] {
+        for offset in BLUR_OFFSETS {
             shader =
                 shader.then_with_params(blur.clone(), [offset, self.dither.clamp(0., 1.), 0., 0.]);
         }
@@ -164,14 +169,22 @@ impl ImageDrift {
             if blend >= 1. {
                 images.previous = None;
             }
-            cx.with_layer_pair(
+            if cx.size.width.get() <= 0. || cx.size.height.get() <= 0. {
+                return Ok(());
+            }
+            let time = now.as_secs_f32() * self.motion;
+            let software = software::Field {
+                style: self,
+                time,
+                blend,
+                logical: [cx.size.width.get(), cx.size.height.get()],
+                current: images.current.clone(),
+                previous: images.previous.clone(),
+            };
+            cx.with_layer_pair_or_image(
                 shader.clone(),
-                [
-                    now.as_secs_f32() * self.motion,
-                    blend,
-                    f32::from(self.adaptive),
-                    0.,
-                ],
+                [time, blend, f32::from(self.adaptive), 0.],
+                solor::CustomImage::new(software)?,
                 |cx| {
                     cx.paint_image(
                         Origin::default(),

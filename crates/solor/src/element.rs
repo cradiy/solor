@@ -296,6 +296,15 @@ struct LayerPass {
 
 type RasterFilter = dyn Fn(&mut [[u8; 4]], crate::raster::DeviceSize, crate::raster::RasterScale);
 
+/// Software representation of a composed layer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CpuLayerEffect {
+    /// Filters the captured first input in place.
+    Filter(CpuSubtreeFilter),
+    /// Renders the composition directly in the layer's normalized domain.
+    Image(crate::CustomImage),
+}
+
 /// CPU implementation of a captured subtree effect.
 #[derive(Clone)]
 pub struct CpuSubtreeFilter(Rc<RasterFilter>);
@@ -494,8 +503,8 @@ pub enum Draw {
         shader: LayerShader,
         /// Per-draw shader parameters.
         params: [f32; 4],
-        /// Native pixel filter for single-subtree compositions.
-        cpu: Option<CpuSubtreeFilter>,
+        /// Equivalent composition for software rendering.
+        cpu: Option<CpuLayerEffect>,
         /// Independent inputs in sampling order.
         inputs: [Vec<Draw>; 2],
     },
@@ -993,6 +1002,36 @@ impl<'paint> PaintContext<'paint> {
         first: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
         second: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
     ) -> Result<()> {
+        self.record_layer_pair(shader.into(), params, None, first, second)
+    }
+
+    /// Composes the two inputs on the GPU and samples the supplied image on software
+    /// renderers. The image covers the same bounds as the shader output.
+    pub fn with_layer_pair_or_image(
+        &mut self,
+        shader: impl Into<LayerShader>,
+        params: [f32; 4],
+        image: crate::CustomImage,
+        first: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
+        second: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.record_layer_pair(
+            shader.into(),
+            params,
+            Some(CpuLayerEffect::Image(image)),
+            first,
+            second,
+        )
+    }
+
+    fn record_layer_pair(
+        &mut self,
+        shader: LayerShader,
+        params: [f32; 4],
+        cpu: Option<CpuLayerEffect>,
+        first: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
+        second: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
+    ) -> Result<()> {
         let clip = self.clip.clone();
         self.scoped(self.origin, None, |cx| {
             let start = cx.commands.len();
@@ -1004,9 +1043,9 @@ impl<'paint> PaintContext<'paint> {
                 clip,
                 origin: cx.origin,
                 size: cx.size,
-                shader: shader.into(),
+                shader,
                 params,
-                cpu: None,
+                cpu,
                 inputs: [first, second],
             });
             Ok(())
@@ -3151,7 +3190,7 @@ pub fn subtree_filter(
             size: cx.size,
             shader: shader.clone(),
             params,
-            cpu: Some(cpu.clone()),
+            cpu: Some(CpuLayerEffect::Filter(cpu.clone())),
             inputs: Default::default(),
         });
         Ok(())

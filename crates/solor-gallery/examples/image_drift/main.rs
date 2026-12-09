@@ -2,7 +2,7 @@
 use anyhow::Result;
 use solor::{ImageAsset, Styled, Ui, component, div, px};
 use solor_effects::ImageDrift;
-use solor_platform::{Renderer, WindowOptions, run_window};
+use solor_platform::{WindowOptions, run_window};
 use std::time::Duration;
 
 fn main() -> Result<()> {
@@ -35,9 +35,7 @@ fn main() -> Result<()> {
             .on_frame(move |now, cx| cx.set(elapsed, now.saturating_sub(*start.get_or_insert(now))))
     });
     run_window(
-        WindowOptions::new("Image drift · Click to switch")
-            .renderer(Renderer::Gpu)
-            .size(px(760.), px(520.)),
+        WindowOptions::new("Image drift · Click to switch").size(px(760.), px(520.)),
         Ui::new(),
         scene,
     )
