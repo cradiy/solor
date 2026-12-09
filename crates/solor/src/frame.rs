@@ -495,20 +495,25 @@ impl Ui {
             .advance(now, |(id, dimension), value| {
                 Ok(instance.scene.set_dimension(id, dimension, value)?)
             })?;
-        instance
-            .transitions
-            .gaps
-            .advance(now, |id, value| instance.scene.set_flex_gap(id, value))?;
+        instance.transitions.gaps.advance(now, |id, value| {
+            instance.scene.set_flex_gap(id, value.max(crate::px(0.0)))
+        })?;
         instance
             .transitions
             .flex_factors
             .advance(now, |(id, factor), value| {
-                Ok(instance.scene.set_flex_factor(id, factor, value)?)
+                Ok(instance.scene.set_flex_factor(id, factor, value.max(0.0))?)
             })?;
         instance
             .transitions
             .box_edges
             .advance_with_data(now, |(id, kind), value, apply| {
+                let value = crate::Edges {
+                    top: value.top.max(crate::px(0.0)),
+                    right: value.right.max(crate::px(0.0)),
+                    bottom: value.bottom.max(crate::px(0.0)),
+                    left: value.left.max(crate::px(0.0)),
+                };
                 if let Some(insets) = apply(&mut instance.scene, id, kind, value)? {
                     let node = instance
                         .bodies
@@ -532,13 +537,36 @@ impl Ui {
                 Ok(apply(&mut instance.scene, id, margins)?)
             })?;
         let mut clip_changed = false;
-        instance.transitions.radii.advance(now, |id, radii| {
+        instance.transitions.radii.advance_with_completion(
+            now,
+            |id, radii, final_radii, finished| {
+                let radii = if finished {
+                    final_radii
+                } else {
+                    crate::style::Corners {
+                        top_left: radii.top_left.max(crate::px(0.0)),
+                        top_right: radii.top_right.max(crate::px(0.0)),
+                        bottom_right: radii.bottom_right.max(crate::px(0.0)),
+                        bottom_left: radii.bottom_left.max(crate::px(0.0)),
+                    }
+                };
+                let node = instance
+                    .bodies
+                    .get_mut(&id)
+                    .expect("mounted transition owner");
+                if node.set_corner_radii(radii) {
+                    clip_changed |= node.overflow_clip.x && node.overflow_clip.y;
+                    instance.repaints.borrow_mut().invalidate(id);
+                }
+                Ok(())
+            },
+        )?;
+        instance.transitions.shadows.advance(now, |id, layers| {
             let node = instance
                 .bodies
                 .get_mut(&id)
                 .expect("mounted transition owner");
-            if node.set_corner_radii(radii) {
-                clip_changed |= node.overflow_clip.x && node.overflow_clip.y;
+            if node.set_shadows(layers) {
                 instance.repaints.borrow_mut().invalidate(id);
             }
             Ok(())
@@ -547,6 +575,7 @@ impl Ui {
             instance.invalidate_geometry();
         }
         instance.transitions.opacity.advance(now, |id, opacity| {
+            let opacity = opacity.clamp(0.0, 1.0);
             let node = instance
                 .bodies
                 .get_mut(&id)
@@ -580,6 +609,11 @@ impl Ui {
             .transitions
             .lengths
             .advance(now, |(id, property), value| {
+                let value = if property == crate::TransitionProperty::OutlineOffset {
+                    value
+                } else {
+                    value.max(crate::px(0.0))
+                };
                 let node = instance
                     .bodies
                     .get_mut(&id)

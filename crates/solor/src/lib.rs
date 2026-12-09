@@ -1028,8 +1028,11 @@ impl Instance {
                     if let Some((target, apply)) = self.transitions.margins.remove_with_data(id) {
                         apply(&mut self.scene, id, target)?;
                     }
-                    if let Some(radii) = self.transitions.radii.remove(id) {
-                        body.set_corner_radii(radii);
+                    if let Some((_, final_radii)) = self.transitions.radii.remove_with_data(id) {
+                        body.set_corner_radii(final_radii);
+                    }
+                    if let Some(layers) = self.transitions.shadows.remove(id) {
+                        body.set_shadows(layers);
                     }
                     if let Some((target, displayed)) =
                         self.transitions.foregrounds.remove_with_data(id)

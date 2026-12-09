@@ -1796,6 +1796,15 @@ impl MountedNode {
         true
     }
 
+    pub(crate) fn set_shadows(&mut self, layers: crate::transition::ShadowLayers) -> bool {
+        let next = shadow::Shadows::from_layers(layers);
+        if self.shadows == next {
+            return false;
+        }
+        self.shadows = next;
+        true
+    }
+
     fn transition_color(&self, property: crate::TransitionProperty) -> Option<crate::Rgba> {
         match property {
             crate::TransitionProperty::BackgroundColor => match &self.background.as_ref()?.source {
