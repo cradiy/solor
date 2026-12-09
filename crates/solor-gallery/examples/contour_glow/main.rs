@@ -1,13 +1,11 @@
 //! Click to cycle through blended, wide contour and compact contour glows.
-mod blended;
-mod wide;
 use anyhow::Result;
-use solor::{LayerShader, Styled, Ui, component, div, layer_pair, px, rgb, text};
+use solor::{Styled, Ui, component, div, px, rgb, text};
+use solor_effects::ContourGlow;
 use solor_platform::{Renderer, WindowOptions, run_window};
 
 fn main() -> Result<()> {
-    let glow =
-        LayerShader::new(include_str!("horizontal.wgsl")).then(include_str!("composite.wgsl"));
+    let tint = rgb(0xff4214);
     let mut ui = Ui::new();
     let mode = ui.context().signal(0u8);
     let blended = ui.context().derived(move |cx| Ok(*cx.read(mode)? == 0))?;
@@ -38,23 +36,27 @@ fn main() -> Result<()> {
                     .w_full()
                     .h_full()
                     .child_when(blended, move || {
-                        layer_pair(
-                            blended::shader(rgb(0xff4214)),
-                            [9., 3., 0., 0.],
-                            title(),
-                            div(),
-                        )
+                        ContourGlow::Blended {
+                            spread: px(9.),
+                            intensity: 3.,
+                            tint,
+                        }
+                        .apply(title())
                     })
                     .child_when(broad, move || {
-                        layer_pair(
-                            wide::shader(wide::RADIUS as f32, [1., 0.26, 0.08]),
-                            [0.5, 0., 0., 0.],
-                            title(),
-                            div(),
-                        )
+                        ContourGlow::Wide {
+                            radius_device_pixels: 64,
+                            threshold: 0.5,
+                            tint,
+                        }
+                        .apply(title())
                     })
                     .child_when(compact, move || {
-                        layer_pair(glow.clone(), [14., 1., 0.26, 0.08], title(), div())
+                        ContourGlow::Compact {
+                            radius: px(14.),
+                            tint,
+                        }
+                        .apply(title())
                     }),
             )
     });

@@ -1102,8 +1102,7 @@ fn check_backdrop_effects(
     Ok(())
 }
 
-#[path = "../../solor-gallery/examples/contour_glow/blended.rs"]
-mod blended_glow;
+use solor_effects::ContourGlow;
 
 fn check_blended_glow(
     device: &wgpu::Device,
@@ -1131,7 +1130,18 @@ fn check_blended_glow(
             }
             Ok(())
         });
-        solor::layer_pair(blended_glow::shader(rgba(0xff000080)), glow, strokes, div())
+        solor::layer_pair(
+            ContourGlow::Blended {
+                spread: px(6.),
+                intensity: 3.,
+                tint: rgba(0xff000080),
+            }
+            .into_shader()
+            .0,
+            glow,
+            strokes,
+            div(),
+        )
     }))?;
     let logical = DeviceSize {
         width: 48,
@@ -1180,35 +1190,43 @@ fn check_blended_glow(
     Ok(())
 }
 
-#[path = "../../solor-gallery/examples/contour_glow/wide.rs"]
-mod wide_glow;
-
 fn check_contour_glow(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     renderer: &mut Renderer,
 ) -> Result<()> {
-    let shader = solor::LayerShader::new(include_str!(
-        "../../solor-gallery/examples/contour_glow/horizontal.wgsl"
-    ))
-    .then(include_str!(
-        "../../solor-gallery/examples/contour_glow/composite.wgsl"
-    ));
-    for (shader, radius, device_pixels) in [
-        (shader, 4., false),
+    let tint = rgb(0xff0000);
+    for (effect, radius, device_pixels) in [
         (
-            wide_glow::shader(wide_glow::RADIUS as f32, [1., 0., 0.]),
-            wide_glow::RADIUS as f32,
+            ContourGlow::Compact {
+                radius: px(4.),
+                tint,
+            },
+            4.,
+            false,
+        ),
+        (
+            ContourGlow::Wide {
+                radius_device_pixels: 64,
+                threshold: 0.5,
+                tint,
+            },
+            64.,
             true,
         ),
-        (wide_glow::shader(8., [1., 0., 0.]), 8., true),
+        (
+            ContourGlow::Wide {
+                radius_device_pixels: 8,
+                threshold: 0.5,
+                tint,
+            },
+            8.,
+            true,
+        ),
     ] {
         let mut ui = Ui::new();
-        let params = ui.context().signal(if device_pixels {
-            [0.5, 0., 0., 0.]
-        } else {
-            [radius, 1., 0., 0.]
-        });
+        let (shader, initial_params) = effect.into_shader();
+        let params = ui.context().signal(initial_params);
         let view = ui.mount(component(move |_| {
             let ring = div().w_full().h_full().paint(move |cx| {
                 for (x, y, w, h) in [

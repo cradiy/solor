@@ -3431,6 +3431,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "solor-effects"
+version = "0.1.0"
+dependencies = [
+ "solor",
+]
+
+[[package]]
 name = "solor-gallery"
 version = "0.1.0"
 dependencies = [
@@ -3438,6 +3445,7 @@ dependencies = [
  "clap",
  "log",
  "solor",
+ "solor-effects",
  "solor-io",
  "solor-media",
  "solor-media-backend",
@@ -3636,6 +3644,7 @@ dependencies = [
  "pollster",
  "rustix",
  "solor",
+ "solor-effects",
  "solor-media-core",
  "solor-render-cpu",
  "solor-shader",

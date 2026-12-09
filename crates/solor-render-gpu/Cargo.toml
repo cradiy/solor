@@ -43,5 +43,6 @@ wgpu = { workspace = true, features = ["metal"] }
 wgpu = { workspace = true, features = ["dx12"] }
 
 [dev-dependencies]
+solor-effects.workspace = true
 pollster.workspace = true
 solor-render-cpu = { workspace = true, features = ["shader"] }

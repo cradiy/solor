@@ -1,5 +1,6 @@
 fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let source = sample_first(uv);
+    if params.x <= 0. { return source; }
     if source.a >= 1. { return source; }
     let dy = layer_texel_size().y;
     let pixel = dy * size.y;
@@ -13,6 +14,5 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
         squared = min(squared, horizontal * horizontal + vertical * vertical);
     }
     let falloff = 1. - sqrt(squared) / radius;
-    let alpha = falloff * falloff;
-    return source + (1. - source.a) * vec4f(params.yzw * alpha, alpha);
+    return add_glow(source, falloff, params);
 }
