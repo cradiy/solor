@@ -30,10 +30,10 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -57,10 +57,6 @@ const DRAWER_PARTS: &[&str] = &[
 ];
 
 const DEFAULT_BODY_CLIP_INSET: f32 = 6.0;
-
-fn part(name: &str) -> PartName {
-    PartName(name.into())
-}
 
 /// Viewport edge where a [`Drawer`] docks and slides in from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -142,7 +138,7 @@ struct DrawerStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -184,6 +180,7 @@ impl DrawerStyleContext {
                 dynamic.validate(&context, DRAWER_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part_name in parts {
@@ -191,7 +188,7 @@ impl DrawerStyleContext {
                     recipe,
                     variant,
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -334,33 +331,6 @@ impl ResizeHandleVisual {
             bg: Rgba::new(0, 0, 0, 0),
         }
     }
-}
-
-fn drawer_size_patch(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .w(px(340.0))
-            .h(px(260.0))
-            .p(px(16.0))
-            .gap(px(12.0))
-            .part(part("surface"), |s| {
-                s.w(px(340.0)).h(px(260.0)).p(px(16.0)).gap(px(12.0))
-            })
-            .part(part("title"), |s| s.text_size(px(15.5)))
-            .part(part("description"), |s| s.text_size(px(12.5))),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .w(px(520.0))
-            .h(px(400.0))
-            .p(px(24.0))
-            .gap(px(20.0))
-            .part(part("surface"), |s| {
-                s.w(px(520.0)).h(px(400.0)).p(px(24.0)).gap(px(20.0))
-            })
-            .part(part("title"), |s| s.text_size(px(19.0)))
-            .part(part("description"), |s| s.text_size(px(14.5))),
-    })
 }
 
 fn compute_drawer_visual(
@@ -1035,7 +1005,7 @@ impl Render for Drawer {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: drawer_size_patch(self.size),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

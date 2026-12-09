@@ -30,9 +30,9 @@ use super::shared::{
 use crate::{
     StyleError,
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, Resolved, StateSelector, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, Resolved, StateSelector, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime,
+        MaterialPreference, ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime,
         resolve_scope_stack,
     },
 };
@@ -1031,7 +1031,7 @@ struct ToastStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -1048,6 +1048,7 @@ fn compute_toast_visual(
 
     let build = || -> Result<ToastHostVisual, StyleError> {
         let recipe = state.styles.recipe("toast")?;
+        let size_layer = recipe.size(style_cx.size);
         let context =
             build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
         style_cx.validation_cache.validate(
@@ -1073,7 +1074,7 @@ fn compute_toast_visual(
                     recipe,
                     variant,
                     material_mode,
-                    style_cx.size_layer.as_ref(),
+                    size_layer,
                     &style_cx.instance_patch,
                     dynamic_style,
                     &context,
@@ -1147,16 +1148,6 @@ fn compute_toast_visual(
     };
 
     Ok(build().unwrap_or_else(ToastHostVisual::fallback))
-}
-
-fn toast_size_layer(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    let (width, pad) = match size {
-        ControlSize::Sm => (px(300.0), px(12.0)),
-        ControlSize::Md => (px(360.0), px(16.0)),
-        ControlSize::Lg => (px(420.0), px(18.0)),
-    };
-    Some(StylePatch::default().w(width).p(pad))
 }
 
 /// Non-modal notification overlay host mounted inside a view root and controlled via [`ToastHandle`].
@@ -1313,7 +1304,7 @@ impl IntoElement for ToastHost {
                 ancestor_scopes,
                 instance_scopes: self.scopes,
                 variant: self.variant,
-                size_layer: toast_size_layer(self.size),
+                size: self.size,
                 instance_patch: self.style,
                 validation_cache: PatchValidationCache::default(),
                 dynamic_patch: self.dynamic_style,

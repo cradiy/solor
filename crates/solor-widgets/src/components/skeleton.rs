@@ -18,10 +18,10 @@ use super::shared::{
     validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -128,22 +128,6 @@ pub(crate) fn compute_line_widths(lines: usize, last_line_width: f32) -> Vec<f32
         .collect()
 }
 
-fn skeleton_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .gap(px(6.0))
-                .part(PartName("line".into()), |s| s.h(px(10.0)).rounded(px(5.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .gap(px(10.0))
-                .part(PartName("line".into()), |s| s.h(px(16.0)).rounded(px(7.0))),
-        ),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct SkeletonVisual {
     width: Length,
@@ -181,7 +165,7 @@ struct SkeletonConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -223,13 +207,14 @@ impl SkeletonConfig {
                 dynamic.validate(&context, SKELETON_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(false, false, false, false, false, false);
             let resolve = |part: Option<&str>| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -551,7 +536,7 @@ impl Render for Skeleton {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(skeleton_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

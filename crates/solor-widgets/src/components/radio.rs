@@ -19,10 +19,10 @@ use super::shared::{
     resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -185,7 +185,7 @@ struct RadioStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -252,28 +252,6 @@ impl RadioItemVisual {
     }
 }
 
-fn radio_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .gap(px(6.0))
-                .text_size(px(12.5))
-                .part(PartName("item".into()), |s| s.gap(px(6.0)))
-                .part(PartName("indicator".into()), |s| s.w(px(16.0)).h(px(16.0)))
-                .part(PartName("dot".into()), |s| s.w(px(6.0)).h(px(6.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .gap(px(10.0))
-                .text_size(px(15.5))
-                .part(PartName("item".into()), |s| s.gap(px(10.0)))
-                .part(PartName("indicator".into()), |s| s.w(px(22.0)).h(px(22.0)))
-                .part(PartName("dot".into()), |s| s.w(px(9.0)).h(px(9.0))),
-        ),
-    }
-}
-
 fn compute_group_gap(
     r: &ReadContext<'_>,
     cfg: &RadioStyleConfig,
@@ -287,11 +265,12 @@ fn compute_group_gap(
         let recipe = state.styles.recipe("radio")?;
         let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
         let states = build_state_selector(group_disabled, false, false, false, false, false);
+        let size_layer = recipe.size(cfg.size);
         let root = resolve_with_layers(
             recipe,
             cfg.variant.as_deref(),
             material_mode,
-            cfg.size_layer.as_ref(),
+            size_layer,
             &cfg.instance_patch,
             dynamic_style,
             &context,
@@ -354,7 +333,7 @@ fn compute_radio_item_visual(
         );
 
         let variant = cfg.variant.as_deref();
-        let size_layer = cfg.size_layer.as_ref();
+        let size_layer = recipe.size(cfg.size);
         let root = resolve_with_layers(
             recipe,
             variant,
@@ -643,7 +622,7 @@ impl Render for RadioGroup {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(radio_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

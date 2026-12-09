@@ -326,22 +326,6 @@ fn material_channel_defaults_to_plain_and_noop_updates_do_not_invalidate_control
     accept(&mut ui, view, 500.0, 300.0)?;
     assert_eq!(runtime.material_mode(&ui.context())?, MaterialMode::Plain);
 
-    runtime.set_material_mode(&mut ui.context(), MaterialMode::Material3)?;
-    accept(&mut ui, view, 500.0, 300.0)?;
-    let height = |ui: &Ui, index: usize| {
-        ui.geometry(view, buttons[index])
-            .unwrap()
-            .metrics
-            .size
-            .height
-    };
-    assert_eq!(height(&ui, 0), px(40.));
-    assert_eq!(height(&ui, 1), px(34.));
-    assert_eq!(height(&ui, 3), px(40.));
-    ui.context().set(dynamic_pref, Some(MaterialMode::Plain))?;
-    accept(&mut ui, view, 500.0, 300.0)?;
-    assert_eq!(height(&ui, 3), px(34.));
-
     Ok(())
 }
 
@@ -575,68 +559,5 @@ fn button_supports_builtin_custom_and_suffix_icons() -> Result<()> {
         .any(|d| matches!(d, Draw::Fill { fill, .. } if *fill == Fill::Solid(suffix_color)));
     assert!(has_svg);
     assert!(has_suffix_sentinel);
-    Ok(())
-}
-
-#[test]
-fn material_ink_expands_at_the_press_and_retires_after_release() -> Result<()> {
-    let mut ui = Ui::new();
-    let runtime = ThemeRuntime::default_in(&mut ui.context());
-    runtime.set_material_mode(&mut ui.context(), MaterialMode::Material3)?;
-    let view = ui.mount(component(move |_| {
-        provide_theme(
-            runtime,
-            div()
-                .p(px(16.))
-                .child(Button::new("Save").variant("filled")),
-        )
-    }))?;
-    let present = |ui: &mut Ui| -> Result<_> {
-        accept(ui, view, 240., 100.)?;
-        Ok(ui.record_frame(view)?)
-    };
-    present(&mut ui)?;
-    let button = find_button_nodes(&ui, view)?[0];
-    let bounds = ui.geometry(view, button).unwrap();
-    let pointer = mouse_sample(1, bounds.origin.x.get() + 12., bounds.origin.y.get() + 15.);
-    ui.dispatch_pointer(view, Down(pointer, Primary))?;
-    present(&mut ui)?;
-    ui.dispatch_frame(view, Duration::ZERO)?;
-    present(&mut ui)?;
-    ui.dispatch_frame(view, Duration::from_millis(60))?;
-    let frame = present(&mut ui)?;
-    let (origin, size) = frame
-        .draws()
-        .iter()
-        .find_map(|draw| match draw {
-            Draw::Fill {
-                origin,
-                size,
-                fill: Fill::Solid(c),
-                ..
-            } if c.alpha == 26 && c.red == 255 => Some((*origin, *size)),
-            _ => None,
-        })
-        .expect("expanding ink");
-    assert!(
-        (origin.x + size.width * 0.5 - pointer.position.x)
-            .get()
-            .abs()
-            < 1.
-    );
-    assert!(
-        (origin.y + size.height * 0.5 - pointer.position.y)
-            .get()
-            .abs()
-            < 1.
-    );
-    ui.dispatch_frame(view, Duration::from_millis(300))?;
-    assert!(!present(&mut ui)?.requests_animation_frame());
-    ui.dispatch_pointer(view, Up(pointer, Primary))?;
-    present(&mut ui)?;
-    ui.dispatch_frame(view, Duration::from_millis(320))?;
-    present(&mut ui)?;
-    ui.dispatch_frame(view, Duration::from_millis(520))?;
-    assert!(!present(&mut ui)?.requests_animation_frame());
     Ok(())
 }

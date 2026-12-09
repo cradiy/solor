@@ -18,10 +18,10 @@ use super::shared::{
     resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -205,24 +205,6 @@ impl SliderVisual {
     }
 }
 
-fn slider_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .h(px(28.0))
-                .part(PartName("track".into()), |s| s.h(px(4.0)))
-                .part(PartName("thumb".into()), |s| s.w(px(16.0)).h(px(16.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .h(px(44.0))
-                .part(PartName("track".into()), |s| s.h(px(8.0)))
-                .part(PartName("thumb".into()), |s| s.w(px(24.0)).h(px(24.0))),
-        ),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compute_slider_visual(
     r: &ReadContext<'_>,
@@ -230,7 +212,7 @@ fn compute_slider_visual(
     ancestor_scopes: &[ThemeScope],
     instance_scopes: &[ThemeScope],
     variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -275,6 +257,7 @@ fn compute_slider_visual(
             false,
         );
 
+        let size_layer = recipe.size(size);
         let root = resolve_with_layers(
             recipe,
             variant,
@@ -574,7 +557,7 @@ impl Render for Slider {
         let anim_frac = cx.signal(initial_frac);
 
         let variant = self.variant;
-        let size_layer = self.size.and_then(slider_size_patch);
+        let size = self.size;
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
@@ -590,7 +573,7 @@ impl Render for Slider {
                     &ancestor_scopes,
                     &instance_scopes,
                     variant.as_deref(),
-                    size_layer.as_ref(),
+                    size,
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,

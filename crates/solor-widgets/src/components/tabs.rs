@@ -21,10 +21,10 @@ use super::shared::{
 };
 use crate::{
     icon::{IconContext, IconSource},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -110,7 +110,7 @@ struct TabsStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -201,30 +201,6 @@ impl TabTriggerVisual {
     }
 }
 
-fn tabs_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .gap(px(8.0))
-                .part(PartName("tab".into()), |s| {
-                    s.h(px(32.0)).px(px(10.0)).gap(px(6.0)).text_size(px(12.5))
-                })
-                .part(PartName("icon".into()), |s| s.w(px(13.0)).h(px(13.0)))
-                .part(PartName("panel".into()), |s| s.p(px(12.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .gap(px(16.0))
-                .part(PartName("tab".into()), |s| {
-                    s.h(px(44.0)).px(px(18.0)).gap(px(10.0)).text_size(px(15.5))
-                })
-                .part(PartName("icon".into()), |s| s.w(px(17.0)).h(px(17.0)))
-                .part(PartName("panel".into()), |s| s.p(px(20.0))),
-        ),
-    }
-}
-
 fn compute_tabs_chrome(r: &ReadContext<'_>, cfg: &TabsStyleConfig) -> Result<TabsChromeVisual> {
     let state = r.read(cfg.runtime.state_signal())?;
     let material_mode = resolve_material_mode(r, cfg.runtime, cfg.material_pref)?;
@@ -254,7 +230,7 @@ fn compute_tabs_chrome(r: &ReadContext<'_>, cfg: &TabsStyleConfig) -> Result<Tab
 
         let states = build_state_selector(false, false, false, false, false, false);
         let variant = cfg.variant.as_deref();
-        let size_layer = cfg.size_layer.as_ref();
+        let size_layer = recipe.size(cfg.size);
         let root = resolve_with_layers(
             recipe,
             variant,
@@ -352,7 +328,7 @@ fn compute_tab_trigger(
         );
 
         let variant = cfg.variant.as_deref();
-        let size_layer = cfg.size_layer.as_ref();
+        let size_layer = recipe.size(cfg.size);
         let root = resolve_with_layers(
             recipe,
             variant,
@@ -616,7 +592,7 @@ impl Render for Tabs {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(tabs_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

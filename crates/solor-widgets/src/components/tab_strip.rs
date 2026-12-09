@@ -38,10 +38,10 @@ use crate::{
     BuiltinIcon, IntoSelectionValue, WidgetIcons,
     icon::IconContext,
     provide_theme, resolve_icons,
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -66,10 +66,6 @@ const HOVER_PREVIEW_GRACE_MS: u64 = 80;
 const DRAG_START_THRESHOLD_PX: f32 = 4.0;
 const CHROME_WING_SIZE_PX: f32 = 8.0;
 const TAB_SPRING_OMEGA: f32 = 64.0;
-
-fn part(name: &str) -> PartName {
-    PartName(name.into())
-}
 
 /// Data model for a single item inside [`TabStrip`].
 #[derive(Clone, Debug, PartialEq)]
@@ -855,34 +851,11 @@ struct TabStripStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
     material_pref: MaterialPreference,
-}
-
-fn tab_strip_size_patch(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .h(px(30.0))
-            .part(part("tab"), |s| {
-                s.h(px(26.0)).px(px(8.0)).gap(px(6.0)).rounded(px(6.0))
-            })
-            .part(part("tab_label"), |s| s.text_size(px(12.0)))
-            .part(part("close_button"), |s| s.w(px(16.0)).h(px(16.0)))
-            .part(part("add_button"), |s| s.w(px(22.0)).h(px(22.0))),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .h(px(44.0))
-            .part(part("tab"), |s| {
-                s.h(px(36.0)).px(px(12.0)).gap(px(8.0)).rounded(px(11.0))
-            })
-            .part(part("tab_label"), |s| s.text_size(px(14.0)))
-            .part(part("close_button"), |s| s.w(px(20.0)).h(px(20.0)))
-            .part(part("add_button"), |s| s.w(px(30.0)).h(px(30.0))),
-    })
 }
 
 fn compute_tab_strip_visual(
@@ -919,6 +892,7 @@ fn compute_tab_strip_visual(
         }
 
         let variant = style_cx.variant.as_deref();
+        let size_layer = recipe.size(style_cx.size);
         let rest_sel = build_state_selector(false, false, false, false, false, false);
         let hover_sel = build_state_selector(false, true, false, false, false, false);
         let press_sel = build_state_selector(false, true, true, false, false, false);
@@ -930,7 +904,7 @@ fn compute_tab_strip_visual(
                 recipe,
                 variant,
                 material_mode,
-                style_cx.size_layer.as_ref(),
+                size_layer,
                 &style_cx.instance_patch,
                 dynamic_style,
                 &context,
@@ -1565,7 +1539,7 @@ impl Render for TabStrip {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: tab_strip_size_patch(self.size),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

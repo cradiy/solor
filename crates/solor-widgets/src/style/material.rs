@@ -9,8 +9,6 @@ pub enum MaterialMode {
     /// Standard solid or gradient surface rendering without backdrop optical chrome.
     #[default]
     Plain,
-    /// Material Design 3 surface and interaction treatment.
-    Material3,
 }
 
 /// Declarative surface material independent of foreground layout and text.
@@ -20,15 +18,4 @@ pub enum Material {
     /// Standard flat or gradient surface without backdrop optical chrome.
     #[default]
     Plain,
-    /// Material Design 3 surface and interaction treatment.
-    Material3,
-}
-
-impl From<&Material> for MaterialMode {
-    fn from(value: &Material) -> Self {
-        match value {
-            Material::Plain => Self::Plain,
-            Material::Material3 => Self::Material3,
-        }
-    }
 }

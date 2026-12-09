@@ -7,8 +7,8 @@ use std::{
 use solor::{Rgba, px};
 
 use crate::style::{
-    ComponentStyles, Material, MaterialMode, PartName, Recipe, State, StylePatch, StyleShadow,
-    StyleValue, Token, WidgetStyled,
+    ComponentStyles, PartName, Recipe, State, StylePatch, StyleShadow, StyleValue, Token,
+    WidgetStyled,
 };
 
 fn shadow_token() -> Token<Rgba> {
@@ -204,63 +204,14 @@ pub fn default_styles() -> ComponentStyles {
         *variant = std::mem::take(variant).focus_visible(|s| s.focus_ring_color(color("focus")));
     }
 
-    let mut button = Recipe {
+    let button = Recipe {
         parts: BTreeSet::from(["label".into(), "icon".into()]),
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     };
 
-    for (name, background, foreground) in [
-        ("filled", "primary", "on_primary"),
-        ("tonal", "primary_subtle", "primary_foreground"),
-        ("elevated", "surface_raised", "primary"),
-        ("outlined", "surface", "primary"),
-    ] {
-        let transparent = name == "outlined";
-        let mut patch = StylePatch::default()
-            .clear_shadow()
-            .border(px(0.))
-            .text_color(color(foreground));
-        if transparent {
-            patch = patch
-                .clear_bg()
-                .hover(|s| s.bg(color(foreground).opacity(0.08)))
-                .pressed(|s| s.bg(color(foreground).opacity(0.10)));
-        } else {
-            let bg = StyleValue::from(color(background));
-            patch = patch
-                .bg(bg.clone())
-                .hover(|s| s.bg(bg.clone().mix(color(foreground), 0.08)))
-                .pressed(|s| s.bg(bg.mix(color(foreground), 0.10)));
-        }
-        match name {
-            "outlined" => {
-                patch = patch
-                    .border(px(1.))
-                    .border_solid()
-                    .border_color(color("edge"))
-            }
-            "elevated" => {
-                patch = patch.shadow(
-                    [StyleShadow::new(px(0.), px(1.), color("shadow")).blur(px(3.))].as_slice(),
-                )
-            }
-            _ => {}
-        }
-        button.variants.insert(name.into(), patch);
-    }
-    button.materials.insert(
-        MaterialMode::Material3,
-        StylePatch::default()
-            .material(Material::Material3)
-            .h(px(40.))
-            .px(px(24.))
-            .rounded(px(20.))
-            .text_size(px(14.))
-            .font_weight(500)
-            .pressed(|s| s.scale(1.0)),
-    );
     let mut styles = ComponentStyles::new();
     styles.insert("button", button);
     styles.insert("input", input_recipe(false));
@@ -270,6 +221,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("radio", radio_recipe());
     styles.insert("slider", slider_recipe());
     styles.insert("progress", progress_recipe());
+    styles.insert("progress_ring", progress_recipe());
     styles.insert("segmented", segmented_recipe());
     styles.insert("tabs", tabs_recipe());
     styles.insert("select", select_recipe());
@@ -306,6 +258,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("date_picker", date_picker_recipe());
     styles.insert("year_calendar", year_calendar_recipe());
     styles.insert("tags_input", tags_input_recipe());
+    super::default_sizes::insert_sizes(&mut styles);
     styles
 }
 
@@ -397,6 +350,7 @@ fn input_recipe(multiline: bool) -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -470,14 +424,8 @@ fn checkbox_recipe() -> Recipe {
         parts: BTreeSet::from(["indicator".into(), "mark".into(), "label".into()]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid_indicator_variant())]),
-        materials: HashMap::from([(
-            MaterialMode::Material3,
-            StylePatch::default()
-                .material(Material::Material3)
-                .part(PartName("indicator".into()), |s| {
-                    s.rounded(px(2.)).border(px(2.))
-                }),
-        )]),
+        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -536,6 +484,7 @@ fn switch_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -597,6 +546,7 @@ fn radio_recipe() -> Recipe {
         base,
         variants: BTreeMap::from([("invalid".into(), invalid_indicator_variant())]),
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -651,6 +601,7 @@ fn slider_recipe() -> Recipe {
         base,
         variants: BTreeMap::from([("invalid".into(), invalid)]),
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -685,6 +636,7 @@ fn progress_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -731,6 +683,7 @@ fn segmented_recipe() -> Recipe {
         base,
         variants: BTreeMap::new(),
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -795,6 +748,7 @@ fn tabs_recipe() -> Recipe {
         base,
         variants: BTreeMap::new(),
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -947,6 +901,7 @@ fn select_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1079,6 +1034,7 @@ fn menu_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1166,6 +1122,7 @@ fn dialog_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1246,6 +1203,7 @@ fn popover_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1319,6 +1277,7 @@ fn scroll_area_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1400,6 +1359,7 @@ fn title_bar_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1506,6 +1466,7 @@ fn tab_strip_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1571,6 +1532,7 @@ fn split_pane_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1655,6 +1617,7 @@ fn disclosure_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1771,6 +1734,7 @@ fn accordion_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1884,6 +1848,7 @@ fn drawer_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1924,6 +1889,7 @@ fn badge_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1986,6 +1952,7 @@ fn toast_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2013,6 +1980,7 @@ fn tooltip_recipe() -> Recipe {
         base,
         variants: BTreeMap::new(),
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2158,6 +2126,7 @@ fn command_palette_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2282,6 +2251,7 @@ fn combobox_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2435,6 +2405,7 @@ fn tree_view_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2486,6 +2457,7 @@ fn divider_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2590,6 +2562,7 @@ fn tag_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2662,6 +2635,7 @@ fn breadcrumb_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2766,6 +2740,7 @@ fn number_input_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2899,6 +2874,7 @@ fn table_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3054,6 +3030,7 @@ fn pagination_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3171,6 +3148,7 @@ fn alert_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3240,6 +3218,7 @@ fn empty_state_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3285,6 +3264,7 @@ fn skeleton_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3378,6 +3358,7 @@ fn avatar_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3474,6 +3455,7 @@ fn color_picker_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3523,6 +3505,7 @@ fn zoom_view_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3587,6 +3570,7 @@ fn reorderable_list_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3683,6 +3667,7 @@ fn calendar_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3782,6 +3767,7 @@ fn date_picker_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3893,6 +3879,7 @@ fn year_calendar_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -4074,5 +4061,6 @@ fn tags_input_recipe() -> Recipe {
         base,
         variants,
         materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }

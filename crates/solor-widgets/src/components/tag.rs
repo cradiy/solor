@@ -18,10 +18,10 @@ use super::shared::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -127,36 +127,6 @@ impl TagVisual {
     }
 }
 
-fn tag_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .h(px(22.0))
-                .px(px(7.0))
-                .gap(px(4.0))
-                .text_size(px(11.5))
-                .part(PartName("label".into()), |s| s.text_size(px(11.5)))
-                .part(PartName("icon".into()), |s| s.w(px(12.0)).h(px(12.0)))
-                .part(PartName("close_button".into()), |s| {
-                    s.w(px(14.0)).h(px(14.0))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .h(px(30.0))
-                .px(px(11.0))
-                .gap(px(6.0))
-                .text_size(px(13.5))
-                .part(PartName("label".into()), |s| s.text_size(px(13.5)))
-                .part(PartName("icon".into()), |s| s.w(px(15.0)).h(px(15.0)))
-                .part(PartName("close_button".into()), |s| {
-                    s.w(px(18.0)).h(px(18.0))
-                }),
-        ),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compute_tag_visual(
     r: &ReadContext<'_>,
@@ -164,7 +134,7 @@ fn compute_tag_visual(
     ancestor_scopes: &[ThemeScope],
     instance_scopes: &[ThemeScope],
     variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -208,6 +178,7 @@ fn compute_tag_visual(
             dynamic.validate(&context, TAG_PARTS)?;
         }
 
+        let size_layer = recipe.size(size);
         let states = build_state_selector(
             disabled,
             is_hovered,
@@ -587,7 +558,7 @@ impl Render for Tag {
             .expect("tag disabled signal");
 
         let variant = self.variant;
-        let size_layer = self.size.and_then(tag_size_patch);
+        let size = self.size;
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
@@ -603,7 +574,7 @@ impl Render for Tag {
                     &ancestor_scopes,
                     &instance_scopes,
                     variant.as_deref(),
-                    size_layer.as_ref(),
+                    size,
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,

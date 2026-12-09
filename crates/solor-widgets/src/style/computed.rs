@@ -159,7 +159,6 @@ macro_rules! declarations {
                 if let Some(material) = &self.material {
                     target.material = match material {
                         Material::Plain => None,
-                        Material::Material3 => Some(Material::Material3),
                     };
                 }
                 if let Some(border_style) = self.border_style {

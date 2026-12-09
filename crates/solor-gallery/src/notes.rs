@@ -50,8 +50,7 @@ pub(super) fn notebook(draft: Signal<TextInputState>, clipboard: Clipboard) -> i
             )
             .child(
                 Button::new("Copy Markdown")
-                    .variant("tonal")
-                    .material_mode(solor_widgets::MaterialMode::Material3)
+                    .variant("secondary")
                     .on_press(move |cx| {
                         let write = clipboard.write_text_async(cx.read(draft)?.text());
                         cx.spawn(move |cx| async move {
@@ -142,22 +141,19 @@ fn preview(
             let checked = Property::from_signal(draft, move |doc| {
                 matches!(doc.text().as_bytes().get(marker), Some(b'x' | b'X'))
             });
-            page.child(
-                Checkbox::new(checked)
-                    .material_mode(solor_widgets::MaterialMode::Material3)
-                    .label(label.to_owned())
-                    .on_change(move |checked, cx| {
-                        cx.update_in_place(draft, |doc| -> anyhow::Result<()> {
-                            doc.select(TextSelection {
-                                anchor: marker,
-                                head: marker + 1,
-                            })?;
-                            doc.commit(if checked { "x" } else { " " });
-                            Ok(())
-                        })??;
-                        cx.set(status, "".into())
-                    }),
-            )
+            page.child(Checkbox::new(checked).label(label.to_owned()).on_change(
+                move |checked, cx| {
+                    cx.update_in_place(draft, |doc| -> anyhow::Result<()> {
+                        doc.select(TextSelection {
+                            anchor: marker,
+                            head: marker + 1,
+                        })?;
+                        doc.commit(if checked { "x" } else { " " });
+                        Ok(())
+                    })??;
+                    cx.set(status, "".into())
+                },
+            ))
         } else if let Some(item) = line.strip_prefix("- ") {
             page.child(
                 div()

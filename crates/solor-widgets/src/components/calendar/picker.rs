@@ -29,10 +29,10 @@ use crate::{
         },
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -84,7 +84,7 @@ struct DatePickerConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -193,13 +193,14 @@ impl DatePickerConfig {
                 dynamic.validate(&context, DATE_PICKER_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let resolve = |part: Option<&str>, h: bool, sel: bool| {
                 let states = build_state_selector(disabled, h, false, focus_visible, sel, false);
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -244,21 +245,6 @@ impl DatePickerConfig {
 
         Ok(build().unwrap_or_else(|_| DatePickerVisual::error_fallback()))
     }
-}
-
-fn size_layer(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .h(px(28.0))
-            .px(px(8.0))
-            .part(PartName("trigger".into()), |s| s.h(px(28.0)).px(px(8.0))),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .h(px(40.0))
-            .px(px(12.0))
-            .part(PartName("trigger".into()), |s| s.h(px(40.0)).px(px(12.0))),
-    })
 }
 
 fn default_format_selection(selection: &CalendarSelection) -> Option<SharedString> {
@@ -570,7 +556,7 @@ impl Render for DatePicker {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
-            size_layer: size_layer(self.size),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

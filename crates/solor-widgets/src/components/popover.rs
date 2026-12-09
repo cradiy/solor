@@ -25,10 +25,10 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -46,10 +46,6 @@ const POPOVER_PARTS: &[&str] = &[
     "body",
     "close_button",
 ];
-
-fn part(name: &str) -> PartName {
-    PartName(name.into())
-}
 
 /// Sub-part selectors exposed by [`Popover`] through [`WidgetStyled::part`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -117,7 +113,7 @@ struct PopoverStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -158,6 +154,7 @@ impl PopoverStyleContext {
                 dynamic.validate(&context, POPOVER_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part_name in parts {
@@ -165,7 +162,7 @@ impl PopoverStyleContext {
                     recipe,
                     variant,
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -274,31 +271,6 @@ impl PopoverCloseVisual {
             outline_color: Rgba::new(0, 0, 0, 0),
         }
     }
-}
-
-fn popover_size_patch(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .min_w(px(200.0))
-            .p(px(10.0))
-            .gap(px(8.0))
-            .part(part("popup"), |s| {
-                s.min_w(px(200.0)).p(px(10.0)).gap(px(8.0))
-            })
-            .part(part("title"), |s| s.text_size(px(13.5)))
-            .part(part("description"), |s| s.text_size(px(11.5))),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .min_w(px(280.0))
-            .p(px(18.0))
-            .gap(px(12.0))
-            .part(part("popup"), |s| {
-                s.min_w(px(280.0)).p(px(18.0)).gap(px(12.0))
-            })
-            .part(part("title"), |s| s.text_size(px(15.5)))
-            .part(part("description"), |s| s.text_size(px(13.5))),
-    })
 }
 
 fn compute_popover_visual(
@@ -695,7 +667,7 @@ impl Render for Popover {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant,
-            size_layer: popover_size_patch(self.size),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

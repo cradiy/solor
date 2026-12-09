@@ -20,10 +20,10 @@ use super::shared::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, MaterialMode, Part, PartName, Recipe, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, MaterialMode, Part, Recipe, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -115,7 +115,7 @@ struct ComponentStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -359,66 +359,6 @@ fn fill_from_computed(style: &ComputedStyle, fallback: Rgba) -> Fill {
     }
 }
 
-fn disclosure_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .part(PartName("trigger".into()), |s| {
-                    s.h(px(32.0)).px(px(10.0)).gap(px(6.0)).text_size(px(13.0))
-                })
-                .part(PartName("chevron".into()), |s| s.w(px(14.0)).h(px(14.0)))
-                .part(PartName("icon".into()), |s| s.w(px(14.0)).h(px(14.0)))
-                .part(PartName("title".into()), |s| s.text_size(px(13.0)))
-                .part(PartName("content".into()), |s| {
-                    s.p(px(10.0)).text_size(px(13.0))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .part(PartName("trigger".into()), |s| {
-                    s.h(px(50.0)).px(px(18.0)).gap(px(10.0)).text_size(px(15.0))
-                })
-                .part(PartName("chevron".into()), |s| s.w(px(18.0)).h(px(18.0)))
-                .part(PartName("icon".into()), |s| s.w(px(18.0)).h(px(18.0)))
-                .part(PartName("title".into()), |s| s.text_size(px(15.0)))
-                .part(PartName("content".into()), |s| {
-                    s.p(px(16.0)).text_size(px(15.0))
-                }),
-        ),
-    }
-}
-
-fn accordion_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .part(PartName("trigger".into()), |s| {
-                    s.h(px(34.0)).px(px(12.0)).gap(px(8.0)).text_size(px(13.0))
-                })
-                .part(PartName("chevron".into()), |s| s.w(px(14.0)).h(px(14.0)))
-                .part(PartName("icon".into()), |s| s.w(px(14.0)).h(px(14.0)))
-                .part(PartName("title".into()), |s| s.text_size(px(13.0)))
-                .part(PartName("content".into()), |s| {
-                    s.px(px(12.0)).py(px(8.0)).text_size(px(13.0))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .part(PartName("trigger".into()), |s| {
-                    s.h(px(52.0)).px(px(20.0)).gap(px(12.0)).text_size(px(15.0))
-                })
-                .part(PartName("chevron".into()), |s| s.w(px(18.0)).h(px(18.0)))
-                .part(PartName("icon".into()), |s| s.w(px(18.0)).h(px(18.0)))
-                .part(PartName("title".into()), |s| s.text_size(px(15.0)))
-                .part(PartName("content".into()), |s| {
-                    s.px(px(20.0)).py(px(14.0)).text_size(px(15.0))
-                }),
-        ),
-    }
-}
-
 fn with_component_resolve<T>(
     r: &ReadContext<'_>,
     cfg: &ComponentStyleConfig,
@@ -459,7 +399,7 @@ fn with_component_resolve<T>(
         }
 
         let layers =
-            StyleLayers::from_parts(cfg.size_layer.as_ref(), &cfg.instance_patch, dynamic_style);
+            StyleLayers::from_parts(recipe.size(cfg.size), &cfg.instance_patch, dynamic_style);
 
         let resolver = StyleResolveContext {
             recipe,
@@ -1120,7 +1060,7 @@ impl Render for Disclosure {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(disclosure_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
@@ -1598,7 +1538,7 @@ impl Render for Accordion {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(accordion_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

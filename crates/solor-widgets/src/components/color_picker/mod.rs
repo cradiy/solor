@@ -30,10 +30,10 @@ use super::shared::{
     resolved_border_fill, resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -244,56 +244,6 @@ fn attach_track_pointer(
     })
 }
 
-fn color_picker_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .w(px(236.0))
-                .p(px(10.0))
-                .gap(px(10.0))
-                .part(PartName("area".into()), |s| s.h(px(168.0)))
-                .part(PartName("hue_track".into()), |s| s.w(px(20.0)).h(px(20.0)))
-                .part(PartName("marker".into()), |s| s.w(px(14.0)).h(px(14.0)))
-                .part(PartName("alpha_track".into()), |s| {
-                    s.h(px(14.0)).rounded(px(7.0))
-                })
-                .part(PartName("trigger".into()), |s| {
-                    s.h(px(28.0))
-                        .px(px(4.0))
-                        .gap(px(6.0))
-                        .rounded(px(6.0))
-                        .text_size(px(12.5))
-                })
-                .part(PartName("swatch".into()), |s| {
-                    s.w(px(18.0)).h(px(18.0)).rounded(px(4.0))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .w(px(344.0))
-                .p(px(16.0))
-                .gap(px(14.0))
-                .part(PartName("area".into()), |s| s.h(px(264.0)))
-                .part(PartName("hue_track".into()), |s| s.w(px(28.0)).h(px(28.0)))
-                .part(PartName("marker".into()), |s| s.w(px(18.0)).h(px(18.0)))
-                .part(PartName("alpha_track".into()), |s| {
-                    s.h(px(22.0)).rounded(px(11.0))
-                })
-                .part(PartName("trigger".into()), |s| {
-                    s.h(px(44.0))
-                        .px(px(6.0))
-                        .gap(px(10.0))
-                        .rounded(px(9.0))
-                        .text_size(px(15.0))
-                })
-                .part(PartName("swatch".into()), |s| {
-                    s.w(px(32.0)).h(px(32.0)).rounded(px(7.0))
-                }),
-        ),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct PickerChromeVisual {
     width: Length,
@@ -418,7 +368,7 @@ struct ColorPickerConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -463,13 +413,14 @@ impl ColorPickerConfig {
                 dynamic.validate(&context, COLOR_PICKER_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(disabled, false, false, false, false, false);
             let resolve = |part: Option<&str>| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -559,11 +510,12 @@ impl ColorPickerConfig {
                 false,
                 false,
             );
+            let size_layer = recipe.size(self.size);
             let style = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -625,6 +577,7 @@ impl ColorPickerConfig {
                 dynamic.validate(&context, COLOR_PICKER_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(
                 disabled,
                 !disabled && hovered,
@@ -638,7 +591,7 @@ impl ColorPickerConfig {
                     recipe,
                     self.variant.as_deref(),
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -1320,7 +1273,7 @@ impl Render for ColorPicker {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
-            size_layer: self.size.and_then(color_picker_size_patch),
+            size: self.size,
             instance_patch: self.style.clone(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
@@ -1594,7 +1547,7 @@ impl Render for AlphaSlider {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(color_picker_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
@@ -1961,7 +1914,7 @@ impl Render for ColorPickerTrigger {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(color_picker_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

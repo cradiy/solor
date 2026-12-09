@@ -43,10 +43,10 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -298,7 +298,7 @@ struct TagsInputStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -357,13 +357,14 @@ impl TagsInputStyleConfig {
             if let Some(dynamic) = dynamic_style {
                 dynamic.validate(&context, TAGS_INPUT_PARTS)?;
             }
+            let size_layer = recipe.size(self.size);
             let mut out = Vec::with_capacity(parts.len());
             for part in parts {
                 out.push(resolve_with_layers(
                     recipe,
                     effective_variant,
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -595,52 +596,6 @@ impl SuggestionOptionVisual {
                 Cursor::Pointer
             },
         }
-    }
-}
-
-fn tags_input_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .min_h(px(28.0))
-                .px(px(7.0))
-                .py(px(3.0))
-                .gap(px(4.0))
-                .part(PartName("tag".into()), |s| {
-                    s.h(px(20.0))
-                        .pl(px(6.0))
-                        .pr(px(3.0))
-                        .gap(px(3.0))
-                        .text_size(px(11.5))
-                })
-                .part(PartName("tag_label".into()), |s| s.text_size(px(11.5)))
-                .part(PartName("tag_remove".into()), |s| s.w(px(14.0)).h(px(14.0)))
-                .part(PartName("input".into()), |s| s.text_size(px(12.5)))
-                .part(PartName("clear_button".into()), |s| {
-                    s.w(px(18.0)).h(px(18.0))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .min_h(px(44.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .gap(px(8.0))
-                .part(PartName("tag".into()), |s| {
-                    s.h(px(28.0))
-                        .pl(px(10.0))
-                        .pr(px(5.0))
-                        .gap(px(5.0))
-                        .text_size(px(13.5))
-                })
-                .part(PartName("tag_label".into()), |s| s.text_size(px(13.5)))
-                .part(PartName("tag_remove".into()), |s| s.w(px(18.0)).h(px(18.0)))
-                .part(PartName("input".into()), |s| s.text_size(px(14.5)))
-                .part(PartName("clear_button".into()), |s| {
-                    s.w(px(22.0)).h(px(22.0))
-                }),
-        ),
     }
 }
 
@@ -2045,7 +2000,7 @@ impl Render for TagsInput {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(tags_input_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

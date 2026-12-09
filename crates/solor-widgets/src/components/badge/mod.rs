@@ -27,10 +27,10 @@ use super::shared::{
     resolve_with_layers, resolved_color, resolved_px, validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, PartName, StateSelector, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StateSelector, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -352,23 +352,6 @@ impl BadgeVisual {
     }
 }
 
-fn badge_size_layer(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    let (height, pad_x, font_size) = match size {
-        ControlSize::Sm => (px(16.0), px(5.0), px(10.0)),
-        ControlSize::Md => (px(20.0), px(6.0), px(11.0)),
-        ControlSize::Lg => (px(24.0), px(8.0), px(12.0)),
-    };
-    Some(
-        StylePatch::default()
-            .min_w(height)
-            .h(height)
-            .px(pad_x)
-            .text_size(font_size)
-            .part(PartName("label".into()), move |s| s.text_size(font_size)),
-    )
-}
-
 fn dot_extent_for_size(size: Option<ControlSize>) -> Pixels {
     match size {
         Some(ControlSize::Sm) => px(6.0),
@@ -409,14 +392,14 @@ fn compute_badge_visual(r: &ReadContext<'_>, style_cx: &BadgeStyleContext) -> Re
             dynamic.validate(&context, BADGE_PARTS)?;
         }
 
-        let size_layer = badge_size_layer(style_cx.size);
+        let size_layer = recipe.size(style_cx.size);
         let variant = style_cx.variant.as_deref();
         let states = StateSelector::default();
         let root = resolve_with_layers(
             recipe,
             variant,
             material_mode,
-            size_layer.as_ref(),
+            size_layer,
             &style_cx.instance_patch,
             dynamic_style,
             &context,
@@ -427,7 +410,7 @@ fn compute_badge_visual(r: &ReadContext<'_>, style_cx: &BadgeStyleContext) -> Re
             recipe,
             variant,
             material_mode,
-            size_layer.as_ref(),
+            size_layer,
             &style_cx.instance_patch,
             dynamic_style,
             &context,

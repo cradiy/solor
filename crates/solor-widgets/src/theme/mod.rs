@@ -10,6 +10,6 @@ pub use model::{
     TokenDefinition,
 };
 pub use runtime::{
-    ControlSize, MaterialPreference, ScopedThemeStack, ThemeRuntime, ThemeRuntimeState,
-    provide_scope, provide_theme, resolve_runtime, resolve_scope_stack,
+    MaterialPreference, ScopedThemeStack, ThemeRuntime, ThemeRuntimeState, provide_scope,
+    provide_theme, resolve_runtime, resolve_scope_stack,
 };

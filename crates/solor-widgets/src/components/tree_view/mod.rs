@@ -37,11 +37,12 @@ use super::{
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
     style::{
-        ComputedStyle, MaterialMode, PartName, Resolved, ResolvedGradient, StylePatch, WidgetStyled,
+        ComputedStyle, ControlSize, MaterialMode, Resolved, ResolvedGradient, StylePatch,
+        WidgetStyled,
     },
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -82,7 +83,7 @@ struct TreeStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -125,6 +126,7 @@ impl TreeStyleConfig {
                 dynamic.validate(&context, TREE_VIEW_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part in parts {
@@ -132,7 +134,7 @@ impl TreeStyleConfig {
                     recipe,
                     variant,
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -927,32 +929,6 @@ impl WidgetStyled for TreeView {
     }
 }
 
-fn tree_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Md => None,
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .part(PartName("row".into()), |s| {
-                    s.min_h(px(24.0))
-                        .px(px(6.0))
-                        .gap(px(5.0))
-                        .text_size(px(12.5))
-                })
-                .part(PartName("label".into()), |s| s.text_size(px(12.5))),
-        ),
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .part(PartName("row".into()), |s| {
-                    s.min_h(px(34.0))
-                        .px(px(10.0))
-                        .gap(px(8.0))
-                        .text_size(px(14.0))
-                })
-                .part(PartName("label".into()), |s| s.text_size(px(14.0))),
-        ),
-    }
-}
-
 #[derive(Clone, Debug)]
 struct DragSession {
     primary_id: SharedString,
@@ -1424,7 +1400,7 @@ impl Render for TreeView {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(tree_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

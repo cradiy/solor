@@ -1,6 +1,7 @@
 //! Themeable, highly customizable widgets for Solor.
 
 pub mod components;
+pub mod design;
 pub mod icon;
 pub mod style;
 pub mod theme;
@@ -46,18 +47,18 @@ pub use components::{
     format_hex_color, format_hsl_color, format_hsv_color, format_rgb_color, key_context,
     parse_hex_color,
 };
+pub use design::DesignPack;
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use jiff;
 pub use solor::Checked;
 pub use style::{
-    BorderMotion, ComponentStyles, IntoStyleShadows, Material, MaterialMode, Part, Recipe, State,
-    StateSelector, StyleGradient, StylePatch, StyleShadow, StyleValue, Token, WidgetStyled,
-    default_styles,
+    BorderMotion, ComponentStyles, ControlSize, IntoStyleShadows, Material, MaterialMode, Part,
+    Recipe, State, StateSelector, StyleGradient, StylePatch, StyleShadow, StyleValue, Token,
+    WidgetStyled, default_styles,
 };
 pub use theme::{
-    ControlSize, ModeValues, ResolveContext, StyleError, StyleSet, Theme, ThemeConfig,
-    ThemeRuntime, ThemeScope, ThemeStore, TokenDefinition, default_theme, provide_scope,
-    provide_theme,
+    ModeValues, ResolveContext, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope,
+    ThemeStore, TokenDefinition, default_theme, provide_scope, provide_theme,
 };
 
 /// Convenient imports for building themed and customizable widgets.
@@ -104,16 +105,17 @@ pub mod prelude {
         apply_reorder, apply_tree_drop, format_badge_content, format_hex_color, format_hsl_color,
         format_hsv_color, format_rgb_color, key_context, parse_hex_color,
     };
+    pub use crate::design::DesignPack;
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,
     };
     pub use crate::style::{
-        BorderMotion, IntoStyleShadows, Material, MaterialMode, Part, State, StyleGradient,
-        StylePatch, StyleShadow, StyleValue, Token, WidgetStyled, default_styles,
+        BorderMotion, ControlSize, IntoStyleShadows, Material, MaterialMode, Part, State,
+        StyleGradient, StylePatch, StyleShadow, StyleValue, Token, WidgetStyled, default_styles,
     };
     pub use crate::theme::{
-        ControlSize, ModeValues, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime,
-        ThemeScope, ThemeStore, TokenDefinition, default_theme, provide_scope, provide_theme,
+        ModeValues, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope, ThemeStore,
+        TokenDefinition, default_theme, provide_scope, provide_theme,
     };
     pub use solor::Checked;
 }

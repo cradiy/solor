@@ -1,4 +1,4 @@
-//! Reactive theme runtime, decoupled material channel, size presets, and scoped providers.
+//! Reactive theme runtime, decoupled material channel, and scoped providers.
 use std::rc::Rc;
 
 use anyhow::Result;
@@ -7,46 +7,10 @@ use solor::{
 };
 
 use crate::{
-    style::{
-        ComponentStyles, MaterialMode, StylePatch, StyleValue, Token, WidgetStyled, default_styles,
-    },
-    theme::{ResolveContext, StyleError, ThemeConfig, ThemeScope, ThemeStore, default_theme},
+    design::DesignPack,
+    style::{ComponentStyles, MaterialMode, StyleValue, Token, default_styles},
+    theme::{ResolveContext, StyleError, ThemeConfig, ThemeScope, ThemeStore},
 };
-
-/// Control size preset shared across `solor-widgets` controls.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ControlSize {
-    /// Compact height, padding, and typography for dense toolbars or tables.
-    Sm,
-    /// Standard default control size following the active theme tokens.
-    #[default]
-    Md,
-    /// Prominent size for primary calls to action or touch-friendly layouts.
-    Lg,
-}
-
-impl ControlSize {
-    /// Returns the symbolic style patch overrides for this control size.
-    ///
-    /// [`ControlSize::Md`] returns an empty patch so theme metrics govern defaults.
-    pub fn style_patch(self) -> StylePatch {
-        match self {
-            Self::Sm => StylePatch::default()
-                .h(px(28.0))
-                .px(px(11.0))
-                .gap(px(6.0))
-                .text_size(px(12.5))
-                .rounded(px(6.0)),
-            Self::Md => StylePatch::default(),
-            Self::Lg => StylePatch::default()
-                .h(px(44.0))
-                .px(px(20.0))
-                .gap(px(10.0))
-                .text_size(px(15.5))
-                .rounded(px(10.0)),
-        }
-    }
-}
 
 /// How a widget binds to the application's [`MaterialMode`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -134,11 +98,21 @@ impl ThemeRuntime {
         Self::new(cx, store, config.style_set)
     }
 
-    /// Creates a runtime initialized with [`default_theme()`], `"light"`, `"neutral"`, and [`default_styles()`].
+    /// Creates a theme runtime from a [`DesignPack`] in the given color `mode`.
+    pub fn from_design(
+        cx: &mut Context<'_>,
+        pack: DesignPack,
+        mode: impl Into<String>,
+    ) -> Result<Self, StyleError> {
+        pack.validate()?;
+        let store = ThemeStore::new(pack.theme, mode)?;
+        Self::with_styles(cx, store, pack.style_set, pack.styles)
+    }
+
+    /// Creates a runtime initialized with [`DesignPack::neutral`] in `"light"` mode.
     pub fn default_in(cx: &mut Context<'_>) -> Self {
-        let store = ThemeStore::new(default_theme(), "light")
-            .expect("built-in default theme must validate");
-        Self::new(cx, store, "neutral").expect("built-in neutral style set must validate")
+        Self::from_design(cx, DesignPack::neutral(), "light")
+            .expect("built-in neutral design pack must validate")
     }
 
     /// Signal carrying validated theme, mode, style set, and component recipes.
@@ -284,6 +258,30 @@ impl ThemeRuntime {
             revision: current.revision.wrapping_add(1),
             reduced_motion: current.reduced_motion,
             touch_min_target: current.touch_min_target,
+        };
+        cx.set(self.state, next)
+            .map_err(|err| StyleError::new("runtime", err.to_string()))
+    }
+
+    /// Atomically switches to another [`DesignPack`], replacing tokens, recipes, and style set.
+    ///
+    /// The active color mode is kept and must exist in the pack's theme. The global
+    /// [`MaterialMode`] is independent of the design pack and stays unchanged.
+    pub fn apply_design(self, cx: &mut Context<'_>, pack: DesignPack) -> Result<(), StyleError> {
+        pack.validate()?;
+        let current = cx
+            .read(self.state)
+            .map_err(|err| StyleError::new("runtime", err.to_string()))?
+            .clone();
+        let mut theme = pack.theme;
+        theme.material = current.store.theme().material;
+        let store = ThemeStore::new(theme, current.store.mode())?;
+        let next = ThemeRuntimeState {
+            store,
+            styles: pack.styles,
+            style_set: pack.style_set,
+            revision: current.revision.wrapping_add(1),
+            ..current
         };
         cx.set(self.state, next)
             .map_err(|err| StyleError::new("runtime", err.to_string()))

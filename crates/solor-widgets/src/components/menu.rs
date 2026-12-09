@@ -29,10 +29,10 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -360,7 +360,7 @@ struct MenuStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -401,6 +401,7 @@ impl MenuStyleContext {
                 dynamic.validate(&context, MENU_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part in parts {
@@ -408,7 +409,7 @@ impl MenuStyleContext {
                     recipe,
                     variant,
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -589,82 +590,6 @@ impl MenuItemVisual {
             error: Some(error),
         }
     }
-}
-
-fn menu_size_patch(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .min_w(px(160.0))
-            .part(PartName_popup(), |s| s.min_w(px(160.0)).p(px(3.0)))
-            .part(PartName_item(), |s| {
-                s.min_h(px(26.0))
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .gap(px(6.0))
-                    .text_size(px(13.0))
-            })
-            .part(PartName_label(), |s| s.text_size(px(13.0)))
-            .part(PartName_shortcut(), |s| s.text_size(px(11.0)))
-            .part(PartName_icon(), |s| s.w(px(13.0)).h(px(13.0)))
-            .part(PartName_indicator(), |s| s.w(px(12.0)).h(px(12.0)))
-            .part(PartName_chevron(), |s| s.w(px(12.0)).h(px(12.0)))
-            .part(PartName_section(), |s| {
-                s.px(px(8.0)).pt(px(4.0)).pb(px(2.0)).text_size(px(10.5))
-            }),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .min_w(px(210.0))
-            .part(PartName_popup(), |s| s.min_w(px(210.0)).p(px(6.0)))
-            .part(PartName_item(), |s| {
-                s.min_h(px(36.0))
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .gap(px(10.0))
-                    .text_size(px(15.0))
-            })
-            .part(PartName_label(), |s| s.text_size(px(15.0)))
-            .part(PartName_shortcut(), |s| s.text_size(px(13.0)))
-            .part(PartName_icon(), |s| s.w(px(17.0)).h(px(17.0)))
-            .part(PartName_indicator(), |s| s.w(px(15.0)).h(px(15.0)))
-            .part(PartName_chevron(), |s| s.w(px(14.0)).h(px(14.0)))
-            .part(PartName_section(), |s| {
-                s.px(px(12.0)).pt(px(7.0)).pb(px(4.0)).text_size(px(12.0))
-            }),
-    })
-}
-
-#[allow(non_snake_case)]
-fn PartName_popup() -> crate::style::PartName {
-    crate::style::PartName("popup".into())
-}
-#[allow(non_snake_case)]
-fn PartName_item() -> crate::style::PartName {
-    crate::style::PartName("item".into())
-}
-#[allow(non_snake_case)]
-fn PartName_label() -> crate::style::PartName {
-    crate::style::PartName("label".into())
-}
-#[allow(non_snake_case)]
-fn PartName_shortcut() -> crate::style::PartName {
-    crate::style::PartName("shortcut".into())
-}
-#[allow(non_snake_case)]
-fn PartName_icon() -> crate::style::PartName {
-    crate::style::PartName("icon".into())
-}
-#[allow(non_snake_case)]
-fn PartName_indicator() -> crate::style::PartName {
-    crate::style::PartName("indicator".into())
-}
-#[allow(non_snake_case)]
-fn PartName_chevron() -> crate::style::PartName {
-    crate::style::PartName("chevron".into())
-}
-#[allow(non_snake_case)]
-fn PartName_section() -> crate::style::PartName {
-    crate::style::PartName("section".into())
 }
 
 fn compute_panel_visual(
@@ -992,7 +917,7 @@ impl MenuConfig {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
-            size_layer: menu_size_patch(self.size),
+            size: self.size,
             instance_patch: self.style.clone(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

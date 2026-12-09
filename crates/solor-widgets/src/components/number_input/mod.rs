@@ -29,10 +29,10 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, PartName, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -161,42 +161,6 @@ impl NumberInputVisual {
     }
 }
 
-fn number_input_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .h(px(28.0))
-                .text_size(px(12.5))
-                .part(PartName("input".into()), |s| {
-                    s.px(px(8.0)).text_size(px(12.5))
-                })
-                .part(PartName("prefix".into()), |s| {
-                    s.px(px(6.0)).text_size(px(11.5))
-                })
-                .part(PartName("suffix".into()), |s| {
-                    s.pr(px(6.0)).text_size(px(11.5))
-                })
-                .part(PartName("stepper".into()), |s| s.w(px(22.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .h(px(40.0))
-                .text_size(px(15.0))
-                .part(PartName("input".into()), |s| {
-                    s.px(px(12.0)).text_size(px(15.0))
-                })
-                .part(PartName("prefix".into()), |s| {
-                    s.px(px(10.0)).text_size(px(13.5))
-                })
-                .part(PartName("suffix".into()), |s| {
-                    s.pr(px(10.0)).text_size(px(13.5))
-                })
-                .part(PartName("stepper".into()), |s| s.w(px(28.0))),
-        ),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compute_number_input_visual(
     r: &ReadContext<'_>,
@@ -204,7 +168,7 @@ fn compute_number_input_visual(
     ancestor_scopes: &[ThemeScope],
     instance_scopes: &[ThemeScope],
     variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -243,6 +207,7 @@ fn compute_number_input_visual(
 
     let build_visual = || -> std::result::Result<NumberInputVisual, StyleError> {
         let recipe = state.styles.recipe("number_input")?;
+        let size_layer = recipe.size(size);
         if recipe
             .parts
             .iter()
@@ -882,7 +847,7 @@ impl Render for NumberInput {
             .expect("number_input dec_enabled");
 
         let variant = self.variant;
-        let size_layer = self.size.and_then(number_input_size_patch);
+        let size = self.size;
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
@@ -898,7 +863,7 @@ impl Render for NumberInput {
                     &ancestor_scopes,
                     &instance_scopes,
                     variant.as_deref(),
-                    size_layer.as_ref(),
+                    size,
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,

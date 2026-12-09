@@ -24,12 +24,12 @@ use super::super::shared::key_context;
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     style::{
-        BorderMotion, MaterialMode, Part, Resolved, ResolvedGradient, State, StateSelector,
-        StylePatch, WidgetStyled,
+        BorderMotion, ControlSize, MaterialMode, Part, Resolved, ResolvedGradient, State,
+        StateSelector, StylePatch, WidgetStyled,
     },
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -245,7 +245,7 @@ struct VisualSpec {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -283,6 +283,7 @@ fn compute_input_visual(
 
     let build = || -> Result<InputVisual, StyleError> {
         let recipe = state.styles.recipe(spec.recipe_name)?;
+        let size_layer = recipe.size(spec.size);
         let expected_parts: &[&str] = if spec.multiline {
             &[
                 "placeholder",
@@ -331,7 +332,7 @@ fn compute_input_visual(
                 recipe,
                 effective_variant,
                 material_mode,
-                spec.size_layer.as_ref(),
+                size_layer,
                 &spec.instance_patch,
                 dynamic_style,
                 &context,
@@ -1655,7 +1656,7 @@ impl Render for TextInput {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.map(ControlSize::style_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
@@ -2039,7 +2040,7 @@ impl Render for TextArea {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.map(ControlSize::style_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

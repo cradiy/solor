@@ -35,10 +35,10 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -262,7 +262,7 @@ struct TableStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -303,13 +303,14 @@ impl TableStyleConfig {
                 dynamic.validate(&context, TABLE_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(disabled, false, false, focus_visible, false, false);
             let resolve = |part: Option<&str>, sel| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -418,11 +419,12 @@ impl TableStyleConfig {
                 false,
                 false,
             );
+            let size_layer = recipe.size(self.size);
             let hc = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -469,11 +471,12 @@ impl TableStyleConfig {
                 selected,
                 false,
             );
+            let size_layer = recipe.size(self.size);
             let row = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -484,7 +487,7 @@ impl TableStyleConfig {
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -555,11 +558,12 @@ impl TableStyleConfig {
                 checked == Checked::Checked,
                 checked == Checked::Mixed,
             );
+            let size_layer = recipe.size(self.size);
             let cb = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -579,31 +583,6 @@ impl TableStyleConfig {
         };
 
         Ok(build().unwrap_or_else(|_| CheckboxVisual::error_fallback()))
-    }
-}
-
-fn table_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .part(PartName("header".into()), |s| s.h(px(30.0)))
-                .part(PartName("header_cell".into()), |s| {
-                    s.px(px(8.0)).text_size(px(11.5))
-                })
-                .part(PartName("row".into()), |s| s.h(px(26.0)))
-                .part(PartName("cell".into()), |s| {
-                    s.px(px(8.0)).text_size(px(12.5))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .part(PartName("header".into()), |s| s.h(px(42.0)))
-                .part(PartName("row".into()), |s| s.h(px(42.0)))
-                .part(PartName("cell".into()), |s| {
-                    s.px(px(14.0)).text_size(px(14.0))
-                }),
-        ),
     }
 }
 
@@ -1200,7 +1179,7 @@ impl Render for Table {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(table_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

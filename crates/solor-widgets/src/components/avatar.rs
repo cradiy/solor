@@ -18,10 +18,10 @@ use super::shared::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -128,28 +128,6 @@ pub(crate) fn compute_group_counts(total: usize, max_visible: usize) -> (usize, 
     (shown, overflow)
 }
 
-fn avatar_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .w(px(26.0))
-                .h(px(26.0))
-                .part(PartName("fallback".into()), |s| s.text_size(px(10.5)))
-                .part(PartName("status".into()), |s| s.w(px(8.0)).h(px(8.0)))
-                .part(PartName("overflow".into()), |s| s.text_size(px(10.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .w(px(44.0))
-                .h(px(44.0))
-                .part(PartName("fallback".into()), |s| s.text_size(px(16.0)))
-                .part(PartName("status".into()), |s| s.w(px(12.0)).h(px(12.0)))
-                .part(PartName("overflow".into()), |s| s.text_size(px(13.5))),
-        ),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct AvatarVisual {
     size: Pixels,
@@ -210,7 +188,7 @@ struct AvatarConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -249,13 +227,14 @@ impl AvatarConfig {
                 dynamic.validate(&context, AVATAR_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(false, false, false, false, false, false);
             let resolve = |part: Option<&str>| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -501,7 +480,7 @@ impl Render for Avatar {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(avatar_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
@@ -742,7 +721,7 @@ impl Render for AvatarGroup {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: None,
-            size_layer: avatar_size_patch(self.size),
+            size: Some(self.size),
             instance_patch: StylePatch::default(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: None,

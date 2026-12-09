@@ -22,10 +22,10 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -239,58 +239,6 @@ fn ellipsis_jump_step(sibling_count: usize) -> usize {
     sibling_count.saturating_mul(2).saturating_add(3)
 }
 
-fn pagination_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .gap(px(4.0))
-                .part(PartName("item".into()), |s| {
-                    s.min_w(px(24.0))
-                        .h(px(24.0))
-                        .px(px(6.0))
-                        .text_size(px(12.0))
-                })
-                .part(PartName("active_item".into()), |s| {
-                    s.min_w(px(24.0))
-                        .h(px(24.0))
-                        .px(px(6.0))
-                        .text_size(px(12.0))
-                })
-                .part(PartName("nav_button".into()), |s| {
-                    s.w(px(24.0)).h(px(24.0)).text_size(px(12.0))
-                })
-                .part(PartName("ellipsis".into()), |s| {
-                    s.min_w(px(22.0)).h(px(24.0)).text_size(px(12.0))
-                })
-                .part(PartName("summary".into()), |s| s.text_size(px(12.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .gap(px(8.0))
-                .part(PartName("item".into()), |s| {
-                    s.min_w(px(36.0))
-                        .h(px(36.0))
-                        .px(px(10.0))
-                        .text_size(px(14.0))
-                })
-                .part(PartName("active_item".into()), |s| {
-                    s.min_w(px(36.0))
-                        .h(px(36.0))
-                        .px(px(10.0))
-                        .text_size(px(14.0))
-                })
-                .part(PartName("nav_button".into()), |s| {
-                    s.w(px(36.0)).h(px(36.0)).text_size(px(14.0))
-                })
-                .part(PartName("ellipsis".into()), |s| {
-                    s.min_w(px(32.0)).h(px(36.0)).text_size(px(14.0))
-                })
-                .part(PartName("summary".into()), |s| s.text_size(px(13.5))),
-        ),
-    }
-}
-
 fn control_height_for_size(size: ControlSize) -> Pixels {
     match size {
         ControlSize::Sm => px(24.0),
@@ -390,7 +338,7 @@ struct PaginationConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -426,12 +374,13 @@ impl PaginationConfig {
             if let Some(dynamic) = dynamic_style {
                 dynamic.validate(&context, PAGINATION_PARTS)?;
             }
+            let size_layer = recipe.size(self.size);
             let root_states = build_state_selector(disabled, false, false, false, false, false);
             let root = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -443,7 +392,7 @@ impl PaginationConfig {
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -455,7 +404,7 @@ impl PaginationConfig {
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -510,11 +459,12 @@ impl PaginationConfig {
                 false,
                 false,
             );
+            let size_layer = recipe.size(self.size);
             let style = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -990,7 +940,7 @@ impl Render for Pagination {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
-            size_layer: self.size.and_then(pagination_size_patch),
+            size: self.size,
             instance_patch: self.style.clone(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

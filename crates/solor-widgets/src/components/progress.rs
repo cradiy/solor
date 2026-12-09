@@ -24,10 +24,10 @@ use super::shared::{
     resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -223,34 +223,10 @@ impl ProgressVisual {
     }
 }
 
-fn progress_size_patch(size: ControlSize, shape: ProgressShape) -> Option<StylePatch> {
-    match (shape, size) {
-        (ProgressShape::Bar, ControlSize::Sm) => Some(
-            StylePatch::default()
-                .part(PartName("track".into()), |s| s.h(px(4.0)))
-                .part(PartName("label".into()), |s| s.text_size(px(11.5))),
-        ),
-        (ProgressShape::Bar, ControlSize::Md) => None,
-        (ProgressShape::Bar, ControlSize::Lg) => Some(
-            StylePatch::default()
-                .part(PartName("track".into()), |s| s.h(px(10.0)))
-                .part(PartName("label".into()), |s| s.text_size(px(14.0))),
-        ),
-        (ProgressShape::Ring, ControlSize::Sm) => Some(
-            StylePatch::default()
-                .w(px(36.0))
-                .h(px(36.0))
-                .part(PartName("track".into()), |s| s.h(px(3.5)))
-                .part(PartName("label".into()), |s| s.text_size(px(10.5))),
-        ),
-        (ProgressShape::Ring, ControlSize::Md) => None,
-        (ProgressShape::Ring, ControlSize::Lg) => Some(
-            StylePatch::default()
-                .w(px(68.0))
-                .h(px(68.0))
-                .part(PartName("track".into()), |s| s.h(px(6.5)))
-                .part(PartName("label".into()), |s| s.text_size(px(15.0))),
-        ),
+fn progress_recipe_name(shape: ProgressShape) -> &'static str {
+    match shape {
+        ProgressShape::Bar => "progress",
+        ProgressShape::Ring => "progress_ring",
     }
 }
 
@@ -261,7 +237,7 @@ fn compute_progress_visual(
     ancestor_scopes: &[ThemeScope],
     instance_scopes: &[ThemeScope],
     variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -276,7 +252,7 @@ fn compute_progress_visual(
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> std::result::Result<ProgressVisual, StyleError> {
-        let recipe = state.styles.recipe("progress")?;
+        let recipe = state.styles.recipe(progress_recipe_name(shape))?;
         let part_names = ["track", "fill", "label"];
         if recipe
             .parts
@@ -296,6 +272,7 @@ fn compute_progress_visual(
         }
 
         let states = build_state_selector(false, false, false, false, false, indeterminate);
+        let size_layer = recipe.size(size);
 
         let root = resolve_with_layers(
             recipe,
@@ -525,7 +502,7 @@ impl Progress {
         validate_component_style(
             context,
             styles,
-            "progress",
+            progress_recipe_name(self.shape),
             &["track", "fill", "label"],
             &self.scopes,
             &self.style,
@@ -571,7 +548,7 @@ impl Render for Progress {
         let shape = self.shape;
         let animated = self.animated;
         let variant = self.variant;
-        let size_layer = self.size.and_then(|s| progress_size_patch(s, shape));
+        let size = self.size;
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
@@ -586,7 +563,7 @@ impl Render for Progress {
                     &ancestor_scopes,
                     &instance_scopes,
                     variant.as_deref(),
-                    size_layer.as_ref(),
+                    size,
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,

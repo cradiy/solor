@@ -5,8 +5,9 @@ use solor::{Pixels, Rgba, style::BorderStyle};
 
 use crate::{
     style::{
-        BorderMotion, ComputedStyle, Declarations, IntoStyleShadows, Material, MaterialMode,
-        ShadowOverride, State, StateSelector, StyleGradient, StyleProperty, StyleValue,
+        BorderMotion, ComputedStyle, ControlSize, Declarations, IntoStyleShadows, Material,
+        MaterialMode, ShadowOverride, State, StateSelector, StyleGradient, StyleProperty,
+        StyleValue,
     },
     theme::{ResolveContext, StyleError},
 };
@@ -382,7 +383,7 @@ pub fn resolve_style(
     Ok(computed)
 }
 
-/// Complete component styling blueprint: `base`, named `variants`, material adaptations, and `parts`.
+/// Complete component styling blueprint: `base`, named `variants`, size presets, material adaptations, and `parts`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipe {
     /// Valid sub-part names supported by this component.
@@ -393,10 +394,17 @@ pub struct Recipe {
     pub variants: BTreeMap<String, StylePatch>,
     /// Material-specific adaptations keyed by [`MaterialMode`] (for example `Glass`).
     pub materials: HashMap<MaterialMode, StylePatch>,
+    /// Geometry for each [`ControlSize`] preset, applied above the material adaptation.
+    pub sizes: BTreeMap<ControlSize, StylePatch>,
 }
 
 impl Recipe {
-    /// Validates `base`, all `materials` patches, and all `variants` against `context`.
+    /// Returns the patch for `size`, or `None` when the preset keeps the base geometry.
+    pub fn size(&self, size: Option<ControlSize>) -> Option<&StylePatch> {
+        self.sizes.get(&size?)
+    }
+
+    /// Validates `base`, all `materials` and `sizes` patches, and all `variants` against `context`.
     pub fn validate(&self, context: &ResolveContext<'_>) -> Result<(), StyleError> {
         let parts: Vec<_> = self.parts.iter().map(String::as_str).collect();
         self.base.validate(context, &parts)?;
@@ -404,6 +412,11 @@ impl Recipe {
             patch
                 .validate(context, &parts)
                 .map_err(|e| StyleError::new(format!("materials.{mode:?}"), e.to_string()))?;
+        }
+        for (size, patch) in &self.sizes {
+            patch
+                .validate(context, &parts)
+                .map_err(|e| StyleError::new(format!("sizes.{size:?}"), e.to_string()))?;
         }
         for (name, variant) in &self.variants {
             variant
@@ -440,12 +453,6 @@ impl Recipe {
                 })?),
                 None => None,
             };
-        let material = extra_layers
-            .iter()
-            .rev()
-            .find_map(|layer| layer.properties.material.as_ref())
-            .map(MaterialMode::from)
-            .unwrap_or(material);
         let material_patch = if material != MaterialMode::Plain {
             self.materials.get(&material)
         } else {

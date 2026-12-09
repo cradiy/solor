@@ -32,10 +32,12 @@ use crate::{
     BuiltinIcon, WidgetIcons,
     icon::IconContext,
     provide_icons, resolve_icons,
-    style::{MaterialMode, Part, PartName, StylePatch, StyleValue, Token, WidgetStyled},
+    style::{
+        ControlSize, MaterialMode, Part, PartName, StylePatch, StyleValue, Token, WidgetStyled,
+    },
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -166,7 +168,7 @@ struct TitleBarStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     platform_layer: Option<StylePatch>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
@@ -296,27 +298,6 @@ impl TitleBarVisual {
     }
 }
 
-fn title_bar_size_patch(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .h(px(34.0))
-            .px(px(6.0))
-            .gap(px(6.0))
-            .part(part("title"), |s| s.text_size(px(12.0)))
-            .part(part("control_button"), |s| s.w(px(24.0)).h(px(24.0)))
-            .part(part("close_button"), |s| s.w(px(24.0)).h(px(24.0))),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .h(px(48.0))
-            .px(px(12.0))
-            .gap(px(10.0))
-            .part(part("title"), |s| s.text_size(px(14.0)))
-            .part(part("control_button"), |s| s.w(px(32.0)).h(px(32.0)))
-            .part(part("close_button"), |s| s.w(px(32.0)).h(px(32.0))),
-    })
-}
-
 fn title_bar_platform_patch(platform: TitleBarPlatform) -> Option<StylePatch> {
     if platform != TitleBarPlatform::Windows {
         return None;
@@ -373,17 +354,10 @@ fn compute_title_bar_visual(
             dynamic.validate(&context, TITLE_BAR_PARTS)?;
         }
 
+        let size_layer = recipe.size(style_cx.size);
         let mut layers = match &style_cx.platform_layer {
-            Some(plat) => StyleLayers::from_parts(
-                style_cx.size_layer.as_ref(),
-                plat,
-                Some(&style_cx.instance_patch),
-            ),
-            None => StyleLayers::from_parts(
-                style_cx.size_layer.as_ref(),
-                &style_cx.instance_patch,
-                None,
-            ),
+            Some(plat) => StyleLayers::from_parts(size_layer, plat, Some(&style_cx.instance_patch)),
+            None => StyleLayers::from_parts(size_layer, &style_cx.instance_patch, None),
         };
         if let Some(dynamic) = dynamic_style {
             layers.push(dynamic);
@@ -966,7 +940,7 @@ impl Render for TitleBar {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: title_bar_size_patch(self.size),
+            size: self.size,
             platform_layer: title_bar_platform_patch(resolved_platform),
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),

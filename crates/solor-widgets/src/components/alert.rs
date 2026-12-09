@@ -18,10 +18,10 @@ use super::shared::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -100,36 +100,6 @@ impl AlertKind {
     }
 }
 
-fn alert_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .px(px(12.0))
-                .py(px(9.0))
-                .gap(px(10.0))
-                .part(PartName("icon".into()), |s| s.w(px(16.0)).h(px(16.0)))
-                .part(PartName("title".into()), |s| s.text_size(px(13.0)))
-                .part(PartName("description".into()), |s| s.text_size(px(12.0)))
-                .part(PartName("close_button".into()), |s| {
-                    s.w(px(20.0)).h(px(20.0))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .px(px(18.0))
-                .py(px(15.0))
-                .gap(px(14.0))
-                .part(PartName("icon".into()), |s| s.w(px(20.0)).h(px(20.0)))
-                .part(PartName("title".into()), |s| s.text_size(px(14.5)))
-                .part(PartName("description".into()), |s| s.text_size(px(13.5)))
-                .part(PartName("close_button".into()), |s| {
-                    s.w(px(28.0)).h(px(28.0))
-                }),
-        ),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct AlertVisual {
     width: Length,
@@ -205,7 +175,7 @@ struct AlertConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -239,13 +209,14 @@ impl AlertConfig {
                 dynamic.validate(&context, ALERT_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(false, false, false, false, false, false);
             let resolve = |part: Option<&str>| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
                     material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -308,6 +279,7 @@ impl AlertConfig {
 
         let build = || -> std::result::Result<CloseButtonVisual, StyleError> {
             let recipe = state.styles.recipe("alert")?;
+            let size_layer = recipe.size(self.size);
             let context =
                 build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
             let states = build_state_selector(false, hovered, pressed, focus_visible, false, false);
@@ -315,7 +287,7 @@ impl AlertConfig {
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -571,7 +543,7 @@ impl Render for Alert {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: Some(effective_variant),
-            size_layer: self.size.and_then(alert_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,

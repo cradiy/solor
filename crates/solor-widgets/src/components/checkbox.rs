@@ -20,10 +20,10 @@ use super::shared::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -150,30 +150,6 @@ impl CheckboxVisual {
     }
 }
 
-fn checkbox_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .gap(px(6.0))
-                .text_size(px(12.5))
-                .part(PartName("indicator".into()), |s| {
-                    s.w(px(16.0)).h(px(16.0)).rounded(px(4.5))
-                })
-                .part(PartName("mark".into()), |s| s.w(px(10.0)).h(px(10.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .gap(px(10.0))
-                .text_size(px(15.5))
-                .part(PartName("indicator".into()), |s| {
-                    s.w(px(22.0)).h(px(22.0)).rounded(px(6.0))
-                })
-                .part(PartName("mark".into()), |s| s.w(px(14.0)).h(px(14.0))),
-        ),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compute_checkbox_visual(
     r: &ReadContext<'_>,
@@ -181,7 +157,7 @@ fn compute_checkbox_visual(
     ancestor_scopes: &[ThemeScope],
     instance_scopes: &[ThemeScope],
     variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -203,6 +179,7 @@ fn compute_checkbox_visual(
 
     let build_visual = || -> Result<CheckboxVisual, StyleError> {
         let recipe = state.styles.recipe("checkbox")?;
+        let size_layer = recipe.size(size);
         let part_names = ["indicator", "mark", "label"];
         if recipe
             .parts
@@ -558,7 +535,7 @@ impl Render for Checkbox {
             .expect("checkbox is_mixed signal");
 
         let variant = self.variant;
-        let size_layer = self.size.and_then(checkbox_size_patch);
+        let size = self.size;
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
@@ -583,7 +560,7 @@ impl Render for Checkbox {
                         &ancestor_scopes,
                         &instance_scopes,
                         variant.as_deref(),
-                        size_layer.as_ref(),
+                        size,
                         &instance_patch,
                         &validation_cache,
                         dynamic_patch,

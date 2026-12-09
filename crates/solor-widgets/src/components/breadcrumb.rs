@@ -22,10 +22,10 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
+        resolve_scope_stack,
     },
 };
 
@@ -326,49 +326,13 @@ impl ItemVisual {
     }
 }
 
-fn breadcrumb_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .gap(px(2.0))
-                .part(PartName("item".into()), |s| {
-                    s.h(px(22.0)).px(px(5.0)).text_size(px(12.0))
-                })
-                .part(PartName("current".into()), |s| {
-                    s.h(px(22.0)).px(px(5.0)).text_size(px(12.0))
-                })
-                .part(PartName("ellipsis".into()), |s| {
-                    s.h(px(22.0)).min_w(px(22.0)).text_size(px(12.0))
-                })
-                .part(PartName("separator".into()), |s| s.text_size(px(11.0)))
-                .part(PartName("icon".into()), |s| s.w(px(12.0)).h(px(12.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .gap(px(6.0))
-                .part(PartName("item".into()), |s| {
-                    s.h(px(30.0)).px(px(8.0)).text_size(px(14.5))
-                })
-                .part(PartName("current".into()), |s| {
-                    s.h(px(30.0)).px(px(8.0)).text_size(px(14.5))
-                })
-                .part(PartName("ellipsis".into()), |s| {
-                    s.h(px(30.0)).min_w(px(30.0)).text_size(px(14.0))
-                })
-                .part(PartName("separator".into()), |s| s.text_size(px(13.5)))
-                .part(PartName("icon".into()), |s| s.w(px(16.0)).h(px(16.0))),
-        ),
-    }
-}
-
 #[derive(Clone)]
 struct BreadcrumbStyleConfig {
     runtime: ThemeRuntime,
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -405,12 +369,13 @@ impl BreadcrumbStyleConfig {
                 dynamic.validate(&context, BREADCRUMB_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(disabled, false, false, false, false, false);
             let root = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -421,7 +386,7 @@ impl BreadcrumbStyleConfig {
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -432,7 +397,7 @@ impl BreadcrumbStyleConfig {
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -479,11 +444,12 @@ impl BreadcrumbStyleConfig {
                 false,
                 false,
             );
+            let size_layer = recipe.size(self.size);
             let style = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
                 material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -747,7 +713,7 @@ impl Render for Breadcrumb {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(breadcrumb_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
