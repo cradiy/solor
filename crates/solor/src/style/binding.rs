@@ -108,6 +108,7 @@ converted!(
 );
 exact!(
     crate::BlendMode,
+    crate::Bloom,
     Display,
     Position,
     BoxSizing,

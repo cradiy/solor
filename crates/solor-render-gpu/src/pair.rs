@@ -129,6 +129,25 @@ impl Renderer {
         frame: &mut FrameData,
     ) -> Result<()> {
         let (clip, origin, size, shader, params, inputs) = match draw {
+            Draw::Bloom {
+                clip,
+                origin,
+                size,
+                content,
+                settings,
+            } => (
+                clip,
+                origin,
+                size,
+                super::bloom::shader(),
+                [
+                    settings.intensity,
+                    settings.threshold.clamp(0., 1.),
+                    settings.softness.clamp(0., 1.),
+                    settings.radius.get(),
+                ],
+                Some([content.as_slice(), &[][..]]),
+            ),
             Draw::LayerPair {
                 clip,
                 origin,
@@ -136,29 +155,42 @@ impl Renderer {
                 shader,
                 params,
                 inputs,
-            } => (clip, origin, size, shader, params, Some(inputs)),
+            } => (
+                clip,
+                origin,
+                size,
+                shader,
+                *params,
+                Some([inputs[0].as_slice(), inputs[1].as_slice()]),
+            ),
             Draw::BackdropEffect {
                 clip,
                 origin,
                 size,
                 params,
                 shader,
-            } => (clip, origin, size, shader, params, None),
+            } => (clip, origin, size, shader, *params, None),
             _ => unreachable!(),
         };
         let domain = scale.bounds(*origin, *size).intersect(Clip::canvas(canvas));
         if clipped_pixels(domain, clip.as_deref(), canvas, scale).empty() {
             return Ok(());
         }
-        let first_pipeline = self.composition_pipeline(&shader.first, inputs.is_none())?;
-        let following = shader
-            .following(*params)
-            .map(|(source, values)| {
-                Ok((self.composition_pipeline(source, inputs.is_none())?, values))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut pipelines = shader.passes(params).map(|(source, values, divisor)| {
+            Ok((
+                self.composition_pipeline(source, inputs.is_none())?,
+                values,
+                divisor,
+            ))
+        });
+        // Validate every pipeline before recording captures. A single pass needs no list allocation.
+        let first_pipeline = pipelines.next().expect("a layer shader has a first pass")?;
+        let following = pipelines.collect::<Result<Vec<_>>>()?;
         let mut regions = [[0.; 4]; 2];
         for (i, input) in inputs.into_iter().flatten().enumerate() {
+            if i == 1 && input.is_empty() {
+                continue;
+            }
             let target = depth + i + 1;
             let start = frame.passes.len();
             let first = frame.quads.len();
@@ -175,7 +207,7 @@ impl Renderer {
                         && !pass.incomplete
                         && input.iter().all(reusable_input)
                     {
-                        pass.pair_input = Some(input.clone().into_boxed_slice());
+                        pass.pair_input = Some(input.into());
                     }
                     regions[i] =
                         [region.left, region.top, region.right, region.bottom].map(|x| x as f32);
@@ -208,21 +240,24 @@ impl Renderer {
         let mut previous_scale = [1.; 2];
         let mut first = true;
         let scratch = depth + if inputs.is_some() { 2 } else { 1 };
-        let mut second_depth = scratch + usize::from(inputs.is_none());
-        let mut pipelines = std::iter::once((first_pipeline, *params))
-            .chain(following)
-            .peekable();
-        while let Some((pipeline, values)) = pipelines.next() {
+        // The zero sampling region makes an absent second input transparent.
+        let mut second_depth = match inputs {
+            Some([_, []]) => depth + 1,
+            Some(_) => scratch,
+            None => scratch + 1,
+        };
+        let mut pipelines = std::iter::once(first_pipeline).chain(following).peekable();
+        while let Some((pipeline, values, divisor)) = pipelines.next() {
             let intermediate = pipelines.peek().is_some();
             let output_clip = if intermediate { None } else { clip.as_deref() };
             let index = frame.quads.len() as u32;
             let unit = scale.0 as f32;
-            let output_scale = if intermediate && shader.downsample() > 1 {
+            let output_scale = if intermediate && divisor > 1 {
                 [
                     (domain.right - domain.left) as u32,
                     (domain.bottom - domain.top) as u32,
                 ]
-                .map(|n| n.div_ceil(shader.downsample()) as f32 / n as f32)
+                .map(|n| n.div_ceil(divisor) as f32 / n as f32)
             } else {
                 [1.; 2]
             };
@@ -272,7 +307,7 @@ impl Renderer {
                 let mut pass =
                     layers::Pass::new(target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
                 pass.region = Some(domain);
-                pass.downsample = shader.downsample();
+                pass.downsample = divisor;
                 pass
             } else {
                 layers::Pass::new(target, wgpu::LoadOp::Load)

@@ -2,17 +2,17 @@
 use super::{Clip, Corners, Draw, Origin, Pixels, RasterScale, Size, Surface, coverage};
 use std::ops::Range;
 
-pub(super) fn reads_backdrop(draw: &Draw) -> bool {
+pub(super) fn needs_full_source(draw: &Draw) -> bool {
     match draw {
-        Draw::BackdropBlur { .. } => true,
-        Draw::Masked { mask, content, .. } => mask.iter().chain(content).any(reads_backdrop),
-        Draw::Group { draws, .. } => draws.iter().any(reads_backdrop),
+        Draw::BackdropBlur { .. } | Draw::Bloom { .. } => true,
+        Draw::Masked { mask, content, .. } => mask.iter().chain(content).any(needs_full_source),
+        Draw::Group { draws, .. } => draws.iter().any(needs_full_source),
         _ => false,
     }
 }
 
 pub(super) fn footprint(draw: &Draw, scale: RasterScale, canvas: Clip) -> Option<Clip> {
-    if !reads_backdrop(draw) {
+    if matches!(draw, Draw::Bloom { .. }) || !needs_full_source(draw) {
         return None;
     }
     let output = super::device_bounds(draw, scale).ok()?.intersect(canvas);

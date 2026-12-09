@@ -128,7 +128,9 @@ fn collect_sessions(draws: &[Draw], sessions: &mut BTreeMap<i64, usize>) {
                 collect_sessions(mask, sessions);
                 collect_sessions(content, sessions);
             }
-            Draw::Group { draws, .. } => collect_sessions(draws, sessions),
+            Draw::Bloom { content: draws, .. } | Draw::Group { draws, .. } => {
+                collect_sessions(draws, sessions)
+            }
             Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => {
                 if let Some(frame) = video(fill) {
                     *sessions.entry(frame.session).or_default() += 1;
@@ -256,7 +258,9 @@ fn remove_empty_images(draws: &mut [Draw]) {
                 remove_empty_images(mask);
                 remove_empty_images(content);
             }
-            Draw::Group { draws, .. } => remove_empty_images(draws),
+            Draw::Bloom { content: draws, .. } | Draw::Group { draws, .. } => {
+                remove_empty_images(draws)
+            }
             Draw::Fill { fill, .. } | Draw::Polygon { fill, .. }
                 if video(fill).is_some_and(|frame| frame.rgba.is_none()) =>
             {

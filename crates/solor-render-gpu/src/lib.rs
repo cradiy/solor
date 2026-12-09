@@ -1,5 +1,6 @@
 //! Draws Solor frames into a GPU texture.
 mod backdrop;
+mod bloom;
 mod border;
 mod brush;
 #[cfg(target_os = "linux")]
@@ -416,7 +417,10 @@ impl Renderer {
         let mut clips = ClipTable::default();
         for (index, cmd) in draws.iter().enumerate() {
             let clip_id = clips.index(cmd.content_clip(), scale, &mut frame.stops);
-            if matches!(cmd, Draw::LayerPair { .. } | Draw::BackdropEffect { .. }) {
+            if matches!(
+                cmd,
+                Draw::Bloom { .. } | Draw::LayerPair { .. } | Draw::BackdropEffect { .. }
+            ) {
                 if let Err(error) = self.record_composition(cmd, size, scale, depth, clip_id, frame)
                 {
                     log::warn!(
@@ -1617,14 +1621,14 @@ fn logical_draw_bounds(draws: &[Draw], scale: RasterScale) -> Option<(Origin, Si
     };
     for draw in draws {
         match draw {
-            Draw::LayerPair { origin, size, .. } | Draw::BackdropEffect { origin, size, .. } => {
-                include(
-                    origin.x.get(),
-                    origin.y.get(),
-                    (origin.x + size.width).get(),
-                    (origin.y + size.height).get(),
-                )
-            }
+            Draw::Bloom { origin, size, .. }
+            | Draw::LayerPair { origin, size, .. }
+            | Draw::BackdropEffect { origin, size, .. } => include(
+                origin.x.get(),
+                origin.y.get(),
+                (origin.x + size.width).get(),
+                (origin.y + size.height).get(),
+            ),
             Draw::Masked { mask, content, .. } => {
                 if let (Some((m, ms)), Some((c, cs))) = (
                     logical_draw_bounds(mask, scale),
@@ -1756,6 +1760,7 @@ fn draw_name(draw: &Draw) -> &'static str {
         Draw::Shadow { .. } => "Shadow",
         Draw::Border { .. } => "Border",
         Draw::Group { .. } => "Group",
+        Draw::Bloom { .. } => "Bloom",
         Draw::LayerPair { .. } => "LayerPair",
         Draw::BackdropEffect { .. } => "BackdropEffect",
         Draw::Masked { .. } => "Masked",

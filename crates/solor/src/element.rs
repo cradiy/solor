@@ -1,5 +1,7 @@
 //! Composition, conversion at attachment, and retained element behavior.
+mod bloom;
 pub(crate) mod image;
+pub use bloom::{Bloom, bloom};
 mod outline;
 mod shadow;
 mod stroke;
@@ -285,6 +287,7 @@ pub enum BlendMode {
 struct LayerPass {
     source: Arc<str>,
     params: Option<[f32; 4]>,
+    downsample: Option<u32>,
 }
 
 /// An ordered GPU composition over the same element bounds.
@@ -294,6 +297,7 @@ pub struct LayerShader {
     pub first: Arc<str>,
     following: Option<Arc<Vec<LayerPass>>>,
     downsample: u32,
+    first_downsample: Option<u32>,
 }
 
 impl LayerShader {
@@ -303,6 +307,7 @@ impl LayerShader {
             first: source.into(),
             following: None,
             downsample: 1,
+            first_downsample: None,
         }
     }
 
@@ -313,9 +318,21 @@ impl LayerShader {
         self
     }
 
-    /// Resolution divisor of intermediate targets.
+    /// Returns the chain's default intermediate resolution divisor.
     pub fn downsample(&self) -> u32 {
         self.downsample
+    }
+
+    /// Sets the output resolution divisor for the most recently added pass.
+    /// Overrides the chain default when another pass follows. The final output is full size.
+    pub fn at_downsample(mut self, factor: u32) -> Self {
+        let divisor = Some(factor.max(1));
+        if let Some(passes) = &mut self.following {
+            Arc::make_mut(passes).last_mut().unwrap().downsample = divisor;
+        } else {
+            self.first_downsample = divisor;
+        }
+        self
     }
 
     /// Appends a pass. Its first input is the original first layer and its
@@ -330,18 +347,41 @@ impl LayerShader {
     }
 
     fn append(mut self, source: Arc<str>, params: Option<[f32; 4]>) -> Self {
-        Arc::make_mut(self.following.get_or_insert_with(Default::default))
-            .push(LayerPass { source, params });
+        Arc::make_mut(self.following.get_or_insert_with(Default::default)).push(LayerPass {
+            source,
+            params,
+            downsample: None,
+        });
         self
     }
 
     /// Returns subsequent shaders with their effective parameters, in paint order.
     pub fn following(&self, params: [f32; 4]) -> impl Iterator<Item = (&Arc<str>, [f32; 4])> {
-        self.following
-            .as_deref()
-            .into_iter()
-            .flatten()
-            .map(move |pass| (&pass.source, pass.params.unwrap_or(params)))
+        self.passes(params)
+            .skip(1)
+            .map(|(source, values, _)| (source, values))
+    }
+
+    /// Iterates shader sources, draw parameters and requested resolution divisors in paint order.
+    pub fn passes(&self, params: [f32; 4]) -> impl Iterator<Item = (&Arc<str>, [f32; 4], u32)> {
+        std::iter::once((
+            &self.first,
+            params,
+            self.first_downsample.unwrap_or(self.downsample),
+        ))
+        .chain(
+            self.following
+                .as_deref()
+                .into_iter()
+                .flatten()
+                .map(move |pass| {
+                    (
+                        &pass.source,
+                        pass.params.unwrap_or(params),
+                        pass.downsample.unwrap_or(self.downsample),
+                    )
+                }),
+        )
     }
 }
 
@@ -368,6 +408,19 @@ pub enum Draw {
         alpha: u8,
         /// Commands in paint order, in the group's pre-transform coordinate space.
         draws: Vec<Draw>,
+    },
+    /// Diffuses the highlights of an isolated subtree over its original pixels.
+    Bloom {
+        /// Ancestor clip applied to the output.
+        clip: Option<Arc<ContentClip>>,
+        /// Top-left corner of the effect bounds.
+        origin: Origin,
+        /// Logical extent of the effect.
+        size: Size,
+        /// Highlight extraction and diffusion parameters.
+        settings: Bloom,
+        /// Subtree commands in paint order.
+        content: Vec<Draw>,
     },
     /// Samples two independent paint layers with a GPU fragment effect.
     LayerPair {
@@ -531,9 +584,10 @@ impl Draw {
     /// Effective overflow clip for this primitive. Group children carry their own clips.
     pub fn content_clip(&self) -> Option<&ContentClip> {
         match self {
-            Self::LayerPair { clip, .. } | Self::Group { clip, .. } | Self::Masked { clip, .. } => {
-                clip.as_deref()
-            }
+            Self::Bloom { clip, .. }
+            | Self::LayerPair { clip, .. }
+            | Self::Group { clip, .. }
+            | Self::Masked { clip, .. } => clip.as_deref(),
             Self::BackdropEffect { clip, .. }
             | Self::WavyUnderline { clip, .. }
             | Self::BackdropBlur { clip, .. }

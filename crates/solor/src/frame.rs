@@ -200,10 +200,13 @@ impl PaintGroups<'_> {
                     let group = self.stack.pop().expect("paired subtree boundaries");
                     // Closing a group moves its children out of the recording buffer.
                     self.peak = self.peak.max(draws.len());
-                    if let Some((start, split)) = group.pair_inputs {
+                    if let Some((start, split)) = group.pair_inputs
+                        && start > group.start
+                    {
                         let second = draws.split_off(split.unwrap_or(draws.len()));
                         let first = draws.split_off(start);
                         match draws[group.start..].last_mut() {
+                            Some(Draw::Bloom { content, .. }) => *content = first,
                             Some(Draw::LayerPair { inputs, .. }) => *inputs = [first, second],
                             Some(Draw::Masked { mask, content, .. }) => {
                                 *mask = first;
@@ -261,6 +264,12 @@ pub(super) fn wrap_group(
 fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         let origin = match draw {
+            Draw::Bloom {
+                origin, content, ..
+            } => {
+                translate_draws(content, offset)?;
+                origin
+            }
             Draw::LayerPair { origin, inputs, .. } => {
                 for input in inputs {
                     translate_draws(input, offset)?;
@@ -298,6 +307,20 @@ fn translate_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
 pub fn shift_draws(draws: &mut [Draw], offset: Origin) -> Result<()> {
     for draw in draws {
         match draw {
+            Draw::Bloom {
+                origin,
+                clip,
+                content,
+                ..
+            } => {
+                if let Some(c) = clip {
+                    *c = Arc::new(c.translate(offset)?);
+                }
+                *origin = offset
+                    .checked_add(*origin)
+                    .context("invalid bloom origin")?;
+                shift_draws(content, offset)?;
+            }
             Draw::LayerPair {
                 origin,
                 clip,

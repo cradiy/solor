@@ -128,6 +128,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_shadows(&device, &queue, &mut renderer)?;
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
     check_rotated_glass(&device, &queue, &mut renderer)?;
+    check_bloom(&device, &queue, &mut renderer)?;
     check_offscreen_backdrop(&device, &queue, &mut renderer)?;
     check_downsampled_backdrop(&device, &queue, &mut renderer)?;
     check_backdrop_effects(&device, &queue, &mut renderer)?;
@@ -609,6 +610,102 @@ fn check_rotated_glass(
     Ok(())
 }
 
+fn check_bloom(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Renderer) -> Result<()> {
+    let mut ui = Ui::new();
+    let settings = ui.context().signal(solor::Bloom {
+        intensity: 2.4,
+        ..Default::default()
+    });
+    let view = ui.mount(component(move |_| {
+        let emitter = div().w_full().h_full().paint(move |cx| {
+            cx.fill_circle(
+                Origin {
+                    x: px(64.),
+                    y: px(32.),
+                },
+                px(6.),
+                rgb(0xff5000),
+            )
+        });
+        div()
+            .w_full()
+            .h_full()
+            .paint(|cx| {
+                cx.fill(cx.size, rgb(0));
+                cx.fill_circle(
+                    Origin {
+                        x: px(20.),
+                        y: px(32.),
+                    },
+                    px(6.),
+                    rgb(0xffffff),
+                )
+            })
+            .child(solor::bloom(emitter, settings))
+    }))?;
+    let size = DeviceSize {
+        width: 129,
+        height: 65,
+    };
+    ui.layout(view, size.at_unit_scale())?;
+    let frame = ui.record_frame(view)?;
+    for scale in [RasterScale(1.), RasterScale(1.5)] {
+        let extent = scale.buffer_size(size.at_unit_scale())?;
+        let cpu = Surface::draw_view(&frame, extent, scale)?;
+        let gpu = pixels(device, queue, renderer, &frame, extent, scale)?;
+        // Compare the diffused light outside the emitter's antialiased contour.
+        for y in 0..extent.height {
+            for x in 0..extent.width {
+                if ((f64::from(x) + 0.5) / scale.0 - 64.)
+                    .hypot((f64::from(y) + 0.5) / scale.0 - 32.)
+                    < 8.
+                    || x < scale.edge(32.) as u32
+                {
+                    continue;
+                }
+                let i = (y as usize * extent.width as usize + x as usize) * 4;
+                assert!(
+                    cpu.rgba[i..i + 4]
+                        .iter()
+                        .zip(&gpu[i..i + 4])
+                        .all(|(a, b)| a.abs_diff(*b) <= 5),
+                    "bloom at {x},{y} scale {scale:?}: CPU {:?}, GPU {:?}",
+                    &cpu.rgba[i..i + 4],
+                    &gpu[i..i + 4]
+                );
+            }
+        }
+    }
+    let bytes = pixels(device, queue, renderer, &frame, size, RasterScale(1.))?;
+    let pixel = |x: usize| &bytes[(32 * size.width as usize + x) * 4..][..4];
+    assert_eq!(pixel(64)[0], 255);
+    let near = pixel(72);
+    let far = pixel(82);
+    assert!(
+        near[0] > far[0] && far[0] > 0,
+        "bloom falloff: {near:?}, {far:?}"
+    );
+    assert!(near[0] > near[1] && near[1] > 0);
+    assert_eq!(&near[2..], &[0, 255]);
+    assert_eq!(pixel(20), [255; 4]);
+    assert_eq!(pixel(28), [0, 0, 0, 255]);
+    ui.context()
+        .update(settings, |bloom| bloom.intensity = 0.)?;
+    ui.flush()?;
+    let frame = ui.record_frame(view)?;
+    assert!(
+        !frame
+            .draws()
+            .iter()
+            .any(|draw| matches!(draw, solor::Draw::Bloom { .. }))
+    );
+    let bytes = pixels(device, queue, renderer, &frame, size, RasterScale(1.))?;
+    let pixel = |x: usize| &bytes[(32 * size.width as usize + x) * 4..][..4];
+    assert_eq!(pixel(64), [255, 80, 0, 255]);
+    assert_eq!(pixel(72), [0, 0, 0, 255]);
+    Ok(())
+}
+
 fn check_offscreen_backdrop(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -625,8 +722,15 @@ fn check_offscreen_backdrop(
     let shader = solor::LayerShader::new(
         "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f { return vec4f(uv, 0., 1.); }",
     )
-    .then("fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f { return sample_previous(uv); }")
-    .downsampled(4);
+    .at_downsample(4)
+    .then(
+        "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
+        let density = layer_texel_size().x / output_texel_size().x;
+        return vec4f(sample_previous(uv).rg, density, 1.);
+    }",
+    )
+    .at_downsample(1)
+    .then("fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f { return sample_previous(uv); }");
     for (left, top) in [(-7.25, -3.75), (31.25, 18.75)] {
         let origin = Origin {
             x: px(left),
@@ -674,7 +778,7 @@ fn check_offscreen_backdrop(
                     [
                         channel(x, bounds.left, bounds.right, left, area.width.get()),
                         channel(y, bounds.top, bounds.bottom, top, area.height.get()),
-                        0,
+                        255,
                         255,
                     ]
                 } else {

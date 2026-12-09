@@ -76,6 +76,7 @@ enum GradientSpan<'a> {
 }
 
 mod backdrop;
+mod bloom;
 mod border;
 mod repair;
 
@@ -279,6 +280,18 @@ impl Surface {
             .map(|corners| SavedEdges::capture(self, bounds, scale, corners));
         let result = (|| -> Result<()> {
             match draw {
+                Draw::Bloom {
+                    origin,
+                    size,
+                    content,
+                    settings,
+                    ..
+                } => {
+                    let domain = scale
+                        .bounds(*origin, *size)
+                        .intersect(Clip::canvas(self.size));
+                    self.draw_bloom(content, *settings, domain, bounds, scale, replay)?;
+                }
                 Draw::LayerPair { .. } | Draw::BackdropEffect { .. } => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Unsupported,
@@ -478,6 +491,36 @@ impl Surface {
         result
     }
 
+    fn capture_region(
+        draws: &[Draw],
+        region: Clip,
+        scale: RasterScale,
+        replay: &mut Replay<'_>,
+    ) -> Result<Self> {
+        let size = DeviceSize {
+            width: (region.right - region.left) as u32,
+            height: (region.bottom - region.top) as u32,
+        };
+        let mut surface = Self::cleared(size, scale, 0, replay.pixel_budget)?;
+        let mut shifted;
+        let local = if region.left == 0 && region.top == 0 {
+            draws
+        } else {
+            shifted = draws.to_vec();
+            shift_draws(
+                &mut shifted,
+                Origin {
+                    x: px((-region.left as f64 / scale.0) as f32),
+                    y: px((-region.top as f64 / scale.0) as f32),
+                },
+            )
+            .map_err(Error::other)?;
+            &shifted
+        };
+        surface.replay_commands(local, scale, Clip::canvas(size), replay);
+        Ok(surface)
+    }
+
     fn composite_masked_layer(
         &mut self,
         mask: &[Draw],
@@ -487,26 +530,12 @@ impl Surface {
         replay: &mut Replay<'_>,
     ) -> Result<()> {
         let capture = |draws: &[Draw], replay: &mut Replay<'_>| -> Result<_> {
-            let region = if draws.iter().any(backdrop::reads_backdrop) {
+            let region = if draws.iter().any(backdrop::needs_full_source) {
                 draw_bounds(draws, scale).intersect(Clip::canvas(self.size))
             } else {
                 bounds
             };
-            let size = DeviceSize {
-                width: (region.right - region.left) as u32,
-                height: (region.bottom - region.top) as u32,
-            };
-            let mut surface = Self::cleared(size, scale, 0, replay.pixel_budget)?;
-            let mut shifted = draws.to_vec();
-            shift_draws(
-                &mut shifted,
-                Origin {
-                    x: px((-region.left as f64 / scale.0) as f32),
-                    y: px((-region.top as f64 / scale.0) as f32),
-                },
-            )
-            .map_err(Error::other)?;
-            surface.replay_commands(&shifted, scale, Clip::canvas(size), replay);
+            let surface = Self::capture_region(draws, region, scale, replay)?;
             Ok((surface, region))
         };
         let (mask, mask_region) = capture(mask, replay)?;
@@ -558,7 +587,7 @@ impl Surface {
         // large surfaces by compositing one horizontal band at a time.
         let width = (bounds.right - bounds.left) as usize;
         let stride = self.size.width as usize * 4;
-        let rows = if draws.iter().any(backdrop::reads_backdrop) {
+        let rows = if draws.iter().any(backdrop::needs_full_source) {
             bounds.bottom - bounds.top
         } else {
             (65536 / width).max(1) as i64
@@ -697,14 +726,18 @@ impl Surface {
             return Ok(());
         }
         let inv_bounds = transform_clip_bounds(bounds, inv, scale);
-        let needed = Clip {
-            left: inv_bounds.left.saturating_sub(1).max(source_bounds.left),
-            top: inv_bounds.top.saturating_sub(1).max(source_bounds.top),
-            right: inv_bounds.right.saturating_add(1).min(source_bounds.right),
-            bottom: inv_bounds
-                .bottom
-                .saturating_add(1)
-                .min(source_bounds.bottom),
+        let needed = if draws.iter().any(backdrop::needs_full_source) {
+            source_bounds
+        } else {
+            Clip {
+                left: inv_bounds.left.saturating_sub(1).max(source_bounds.left),
+                top: inv_bounds.top.saturating_sub(1).max(source_bounds.top),
+                right: inv_bounds.right.saturating_add(1).min(source_bounds.right),
+                bottom: inv_bounds
+                    .bottom
+                    .saturating_add(1)
+                    .min(source_bounds.bottom),
+            }
         };
         if needed.empty() {
             return Ok(());
@@ -1012,9 +1045,9 @@ fn draw_bounds(draws: &[Draw], scale: RasterScale) -> Clip {
 
 fn primitive_bounds(draw: &Draw, scale: RasterScale) -> Result<Clip> {
     match draw {
-        Draw::LayerPair { origin, size, .. } | Draw::BackdropEffect { origin, size, .. } => {
-            Ok(scale.bounds(*origin, *size))
-        }
+        Draw::Bloom { origin, size, .. }
+        | Draw::LayerPair { origin, size, .. }
+        | Draw::BackdropEffect { origin, size, .. } => Ok(scale.bounds(*origin, *size)),
         Draw::Masked { mask, content, .. } => {
             Ok(draw_bounds(content, scale).intersect(draw_bounds(mask, scale)))
         }
