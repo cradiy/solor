@@ -991,7 +991,9 @@ impl<'paint> PaintContext<'paint> {
     /// Define WGSL `fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f`.
     /// Both `sample_first(uv)` and `sample_second(uv)` read the nearest texel in the
     /// same normalized domain, with transparent black outside. Samples and results
-    /// use premultiplied sRGB. Size is expressed in logical pixels.
+    /// use premultiplied sRGB. `sample_first_linear(uv)` and `sample_second_linear(uv)`
+    /// interpolate the four surrounding texels with a transparent border.
+    /// Size is expressed in logical pixels.
     /// `layer_texel_size()` gives the UV offset for one device pixel on each axis.
     /// After downsampling, use `previous_texel_size()` to step across the preceding
     /// output and `sample_previous_linear(uv)` to interpolate it at the destination.
@@ -1055,7 +1057,8 @@ impl<'paint> PaintContext<'paint> {
     /// Filters the already painted background within the current content box on the GPU.
     /// Define WGSL `fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f`.
     /// `sample_backdrop(uv)` reads the nearest pixel of the box before this call, with
-    /// transparent black outside. Return premultiplied sRGB to replace the clipped output.
+    /// transparent black outside. `sample_backdrop_linear(uv)` interpolates that original
+    /// background across all passes. Return premultiplied sRGB to replace the clipped output.
     /// In a chain, `sample_previous(uv)` reads the last pass, or the original background
     /// in the first pass. `sample_previous_linear(uv)` interpolates premultiplied texels
     /// with a transparent border. `previous_texel_size()` and `output_texel_size()` give the

@@ -2,6 +2,10 @@ fn sample_backdrop(uv: vec2f) -> vec4f {
     return solor_sample_layer(solor_bitmap, solor_quads[solor_pair_index].radii, uv, vec2f(1.));
 }
 
+fn sample_backdrop_linear(uv: vec2f) -> vec4f {
+    return solor_sample_layer_linear(solor_bitmap, solor_quads[solor_pair_index].radii, uv, vec2f(1.));
+}
+
 @fragment fn solor_fragment(v: solor_Vertex) -> @location(0) vec4f {
     solor_pair_index = v.index;
     let q = solor_quads[v.index];

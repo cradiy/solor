@@ -30,8 +30,8 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
             if adaptive { let e=abs(at*2.-1.); alpha=1.-smoothstep(0.7,1.,max(e.x,e.y)); }
         }
         at=clamp(at,inset,1.-inset);
-        var layer=sample_first(at);
-        if params.y<1. { layer=mix(sample_second(at),layer,params.y); }
+        var layer=sample_first_linear(at);
+        if params.y<1. { layer=mix(sample_second_linear(at),layer,params.y); }
         layer*=alpha;
         result=layer+result*(1.-layer.a);
     }

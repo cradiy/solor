@@ -33,15 +33,18 @@ fn sample_previous(uv: vec2f) -> vec4f {
     return solor_sample_layer(solor_second, solor_quads[solor_pair_index].ramp, uv, solor_composition_scale().zw);
 }
 
-fn sample_previous_linear(uv: vec2f) -> vec4f {
+fn solor_sample_layer_linear(tex: texture_2d<f32>, region: vec4f, uv: vec2f, density: vec2f) -> vec4f {
     let q = solor_quads[solor_pair_index];
-    let density = solor_composition_scale().zw;
-    let extent = round((q.ramp.zw - q.ramp.xy) * density);
+    let extent = round((region.zw - region.xy) * density);
     if any(extent <= vec2f(0.)) { return vec4f(0.); }
-    let p = ((q.rect.xy + uv * q.rect.zw) * q.viewport.z - q.ramp.xy) * density;
+    let p = ((q.rect.xy + uv * q.rect.zw) * q.viewport.z - region.xy) * density;
     // Pooled attachments can extend past the live region. Fade to transparent
     // over the bilinear footprint at its edge without sampling the spare texels.
     let weight = clamp(min(p, extent - p) + 0.5, vec2f(0.), vec2f(1.));
-    let at = clamp(p, vec2f(0.5), extent - 0.5) / vec2f(textureDimensions(solor_second));
-    return textureSampleLevel(solor_second, solor_bitmap_sampler, at, 0.) * weight.x * weight.y;
+    let at = clamp(p, vec2f(0.5), extent - 0.5) / vec2f(textureDimensions(tex));
+    return textureSampleLevel(tex, solor_bitmap_sampler, at, 0.) * weight.x * weight.y;
+}
+
+fn sample_previous_linear(uv: vec2f) -> vec4f {
+    return solor_sample_layer_linear(solor_second, solor_quads[solor_pair_index].ramp, uv, solor_composition_scale().zw);
 }

@@ -2,8 +2,16 @@ fn sample_first(uv: vec2f) -> vec4f {
     return solor_sample_layer(solor_bitmap, solor_quads[solor_pair_index].radii, uv, vec2f(1.));
 }
 
+fn sample_first_linear(uv: vec2f) -> vec4f {
+    return solor_sample_layer_linear(solor_bitmap, solor_quads[solor_pair_index].radii, uv, vec2f(1.));
+}
+
 fn sample_second(uv: vec2f) -> vec4f {
     return sample_previous(uv);
+}
+
+fn sample_second_linear(uv: vec2f) -> vec4f {
+    return sample_previous_linear(uv);
 }
 
 @fragment fn solor_fragment(v: solor_Vertex) -> @location(0) vec4f {

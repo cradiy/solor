@@ -132,6 +132,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     check_pixelate(&device, &queue, &mut renderer)?;
     check_bloom(&device, &queue, &mut renderer)?;
     check_offscreen_backdrop(&device, &queue, &mut renderer)?;
+    check_linear_input_sampling(&device, &queue, &mut renderer)?;
     check_downsampled_backdrop(&device, &queue, &mut renderer)?;
     check_backdrop_effects(&device, &queue, &mut renderer)?;
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
@@ -936,6 +937,79 @@ fn check_offscreen_backdrop(
                     "at {x},{y}, origin {origin:?}, scale {scale:?}: {pixel:?} vs {expected:?}"
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+fn check_linear_input_sampling(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let size = DeviceSize {
+        width: 8,
+        height: 4,
+    };
+    let half = Size {
+        width: px(4.),
+        height: px(4.),
+    };
+    let right = Origin {
+        x: px(4.),
+        y: px(0.),
+    };
+    for backdrop in [false, true] {
+        let mut ui = Ui::new();
+        let view = ui.mount(component(move |_| {
+            div().w_full().h_full().paint(move |cx| {
+                if backdrop {
+                    cx.fill_rect(Origin::default(), half, rgb(0xff0000))?;
+                    cx.fill_rect(right, half, rgb(0x00ff00))?;
+                    cx.backdrop_effect(
+                        "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
+                    return sample_backdrop_linear(uv + vec2f(0.5, 0.) * layer_texel_size());
+                }",
+                        [0.; 4],
+                    );
+                    Ok(())
+                } else {
+                    cx.with_layer_pair(
+                        "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
+                    let at = uv + vec2f(0.5, 0.) * layer_texel_size();
+                    return sample_first_linear(at) + sample_second_linear(at);
+                }",
+                        [0.; 4],
+                        |cx| cx.fill_rect(Origin::default(), half, rgb(0xff0000)),
+                        |cx| cx.fill_rect(right, half, rgb(0x00ff00)),
+                    )
+                }
+            })
+        }))?;
+        ui.layout(view, size.at_unit_scale())?;
+        let pixels = pixels_with_clear(
+            device,
+            queue,
+            renderer,
+            &ui.record_frame(view)?,
+            size,
+            RasterScale(1.),
+            wgpu::Color::TRANSPARENT,
+        )?;
+        let row = &pixels.as_chunks::<4>().0[8..16];
+        for (index, expected) in [
+            (2, [255, 0, 0, 255]),
+            (3, [128, 128, 0, 255]),
+            (7, [0, 128, 0, 128]),
+        ] {
+            assert!(
+                row[index]
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 1),
+                "backdrop={backdrop} x={index} got {:?}",
+                row[index]
+            );
         }
     }
     Ok(())
