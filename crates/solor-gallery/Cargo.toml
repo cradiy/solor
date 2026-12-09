@@ -61,3 +61,7 @@ required-features = ["video"]
 [[example]]
 name = "layer_transition"
 required-features = ["gpu"]
+
+[[example]]
+name = "contour_glow"
+required-features = ["gpu"]

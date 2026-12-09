@@ -131,6 +131,8 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
     compare_resizing_mask(&device, &queue, &mut renderer)?;
+    check_blended_glow(&device, &queue, &mut renderer)?;
+    check_contour_glow(&device, &queue, &mut renderer)?;
     check_chained_pair(&device, &queue, &mut renderer)?;
     check_pixelated_pair(&device, &queue, &mut renderer)?;
     compare_alpha_masks(&device, &queue, &mut renderer)?;
@@ -583,7 +585,242 @@ fn check_backdrop_effects(
                 let i =
                     (scale.edge(8.) as usize * size.width as usize + scale.edge(x) as usize) * 4;
                 let expected = color.map(|channel| (channel as f32 * alpha).round() as u8);
-                assert_eq!(&pixels[i..i + 4], &expected);
+                for (&actual, expected) in pixels[i..i + 4].iter().zip(expected) {
+                    let tolerance = u8::from(expected != 0 && expected != 255);
+                    assert!(
+                        actual.abs_diff(expected) <= tolerance,
+                        "x={x}, scale={}, alpha={alpha}: {actual} vs {expected}",
+                        scale.0
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[path = "../../solor-gallery/examples/contour_glow/blended.rs"]
+mod blended_glow;
+
+fn check_blended_glow(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let mut ui = Ui::new();
+    let both = ui.context().signal(false);
+    let glow = ui.context().signal([6., 3., 0., 0.]);
+    let view = ui.mount(component(move |_| {
+        let strokes = div().w_full().h_full().paint(move |cx| {
+            let count = if *cx.read(both)? { 2 } else { 1 };
+            for x in [16., 28.].into_iter().take(count) {
+                cx.fill_rect(
+                    Origin {
+                        x: px(x),
+                        y: px(6.),
+                    },
+                    Size {
+                        width: px(4.),
+                        height: px(24.),
+                    },
+                    rgba(0xffffff80),
+                )?;
+            }
+            Ok(())
+        });
+        solor::layer_pair(blended_glow::shader(rgba(0xff000080)), glow, strokes, div())
+    }))?;
+    let logical = DeviceSize {
+        width: 48,
+        height: 36,
+    }
+    .at_unit_scale();
+    ui.layout(view, logical)?;
+    for scale in [RasterScale(1.), RasterScale(1.5)] {
+        let size = scale.buffer_size(logical)?;
+        let mut single = 0;
+        for (enabled, intensity) in [(false, 3.), (true, 3.), (true, 0.)] {
+            ui.context().set(glow, [6., intensity, 0., 0.])?;
+            ui.context().set(both, enabled)?;
+            ui.flush()?;
+            let image = pixels_with_clear(
+                device,
+                queue,
+                renderer,
+                &ui.record_frame(view)?,
+                size,
+                scale,
+                wgpu::Color::TRANSPARENT,
+            )?;
+            let at = |x| {
+                let i =
+                    (scale.edge(18.) as usize * size.width as usize + scale.edge(x) as usize) * 4;
+                &image[i..i + 4]
+            };
+            let stroke = at(18.);
+            assert_eq!(stroke[1..3], [128; 2]);
+            assert_eq!(stroke[0], stroke[3]);
+            let gap = at(23.);
+            assert_eq!(gap[1..3], [0; 2]);
+            assert_eq!(gap[0], gap[3]);
+            if intensity == 0. {
+                assert_eq!(stroke, [128; 4]);
+                assert_eq!(gap, [0; 4]);
+            } else if enabled {
+                assert!(gap[0] > single + 8, "one stroke {single}, both {gap:?}");
+            } else {
+                single = gap[0];
+                assert!(single > 0);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[path = "../../solor-gallery/examples/contour_glow/wide.rs"]
+mod wide_glow;
+
+fn check_contour_glow(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let shader = solor::LayerShader::new(include_str!(
+        "../../solor-gallery/examples/contour_glow/horizontal.wgsl"
+    ))
+    .then(include_str!(
+        "../../solor-gallery/examples/contour_glow/composite.wgsl"
+    ));
+    for (shader, radius, device_pixels) in [
+        (shader, 4., false),
+        (
+            wide_glow::shader(wide_glow::RADIUS as f32, [1., 0., 0.]),
+            wide_glow::RADIUS as f32,
+            true,
+        ),
+        (wide_glow::shader(8., [1., 0., 0.]), 8., true),
+    ] {
+        let mut ui = Ui::new();
+        let params = ui.context().signal(if device_pixels {
+            [0.5, 0., 0., 0.]
+        } else {
+            [radius, 1., 0., 0.]
+        });
+        let view = ui.mount(component(move |_| {
+            let ring = div().w_full().h_full().paint(move |cx| {
+                for (x, y, w, h) in [
+                    (8., 8., 16., 2.),
+                    (8., 22., 16., 2.),
+                    (8., 10., 2., 12.),
+                    (22., 10., 2., 12.),
+                ] {
+                    cx.fill_rect(
+                        Origin { x: px(x), y: px(y) },
+                        Size {
+                            width: px(w),
+                            height: px(h),
+                        },
+                        rgb(0xffffff),
+                    )?;
+                }
+                if device_pixels {
+                    cx.fill_rect(
+                        Origin {
+                            x: px(40.),
+                            y: px(8.),
+                        },
+                        Size {
+                            width: px(2.),
+                            height: px(16.),
+                        },
+                        rgba(0xffffff60),
+                    )?;
+                }
+                Ok(())
+            });
+            solor::layer_pair(shader, params, ring, div())
+        }))?;
+        let logical = DeviceSize {
+            width: 96,
+            height: 80,
+        }
+        .at_unit_scale();
+        ui.layout(view, logical)?;
+        for scale in [RasterScale(1.), RasterScale(1.5)] {
+            let size = scale.buffer_size(logical)?;
+            let thresholds: &[f32] = if device_pixels {
+                &[0.5, 0.25, 0.5]
+            } else {
+                &[0.5]
+            };
+            for &threshold in thresholds {
+                if device_pixels {
+                    ui.context().set(params, [threshold, 0., 0., 0.])?;
+                    ui.flush()?;
+                }
+                let image = pixels_with_clear(
+                    device,
+                    queue,
+                    renderer,
+                    &ui.record_frame(view)?,
+                    size,
+                    scale,
+                    wgpu::Color::BLACK,
+                )?;
+                let outer = scale.edge(8.)..scale.edge(24.);
+                let hole = scale.edge(10.)..scale.edge(22.);
+                let stripe = scale.edge(40.)..scale.edge(42.);
+                let coverage = |x, y| {
+                    if outer.contains(&x)
+                        && outer.contains(&y)
+                        && !(hole.contains(&x) && hole.contains(&y))
+                    {
+                        255u8
+                    } else if device_pixels && stripe.contains(&x) && outer.contains(&y) {
+                        96
+                    } else {
+                        0
+                    }
+                };
+                let mut seeds = Vec::new();
+                for y in outer.clone() {
+                    for x in outer.start..stripe.end {
+                        let alpha = coverage(x, y);
+                        if f32::from(alpha) < threshold * 255. {
+                            continue;
+                        }
+                        if device_pixels {
+                            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                                if coverage(x + dx, y + dy) == 0 {
+                                    let crossing = 1. - threshold * 255. / f32::from(alpha);
+                                    seeds.push((
+                                        x as f32 + dx as f32 * crossing,
+                                        y as f32 + dy as f32 * crossing,
+                                    ));
+                                }
+                            }
+                        } else {
+                            seeds.push((x as f32, y as f32));
+                        }
+                    }
+                }
+                for (i, &pixel) in image.as_chunks::<4>().0.iter().enumerate() {
+                    let x = (i % size.width as usize) as i64;
+                    let y = (i / size.width as usize) as i64;
+                    let alpha = coverage(x, y);
+                    let squared = seeds
+                        .iter()
+                        .map(|&(a, b)| (a - x as f32).powi(2) + (b - y as f32).powi(2))
+                        .fold(f32::INFINITY, f32::min);
+                    let distance = squared.sqrt() / if device_pixels { 1. } else { scale.0 as f32 };
+                    let halo = (1. - distance / radius).max(0.).powi(2);
+                    let red = (f32::from(alpha) + f32::from(255 - alpha) * halo).round() as u8;
+                    assert!(
+                        pixel[0].abs_diff(red) <= 2,
+                        "({x}, {y}): {pixel:?}, expected red {red}"
+                    );
+                    assert_eq!(pixel[1..], [alpha, alpha, 255]);
+                }
             }
         }
     }

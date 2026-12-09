@@ -820,6 +820,7 @@ impl<'paint> PaintContext<'paint> {
     /// Both `sample_first(uv)` and `sample_second(uv)` read the nearest texel in the
     /// same normalized domain, with transparent black outside. Samples and results
     /// use premultiplied sRGB. Size is expressed in logical pixels.
+    /// `layer_texel_size()` gives the UV offset for one device pixel on each axis.
     pub fn with_layer_pair(
         &mut self,
         shader: impl Into<LayerShader>,

@@ -9,6 +9,11 @@ fn solor_sample_layer(tex: texture_2d<f32>, region: vec4f, uv: vec2f) -> vec4f {
     return textureLoad(tex, vec2i(pixel - region.xy), 0);
 }
 
+fn layer_texel_size() -> vec2f {
+    let q = solor_quads[solor_pair_index];
+    return 1. / (q.rect.zw * q.viewport.z);
+}
+
 fn sample_first(uv: vec2f) -> vec4f {
     return solor_sample_layer(solor_bitmap, solor_quads[solor_pair_index].radii, uv);
 }
