@@ -131,6 +131,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
     compare_resizing_mask(&device, &queue, &mut renderer)?;
+    check_chained_pair(&device, &queue, &mut renderer)?;
     check_pixelated_pair(&device, &queue, &mut renderer)?;
     compare_alpha_masks(&device, &queue, &mut renderer)?;
     compare_mounted_path_mask(&device, &queue, &mut renderer)?;
@@ -585,6 +586,61 @@ fn check_backdrop_effects(
                 assert_eq!(&pixels[i..i + 4], &expected);
             }
         }
+    }
+    Ok(())
+}
+
+fn check_chained_pair(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let mix_inputs = "fn compose(uv:vec2f,p:vec4f,s:vec2f)->vec4f {
+        return mix(sample_first(uv), sample_second(uv), p.x);
+    }";
+    let shader = solor::LayerShader::new(
+        "fn compose(uv:vec2f,p:vec4f,s:vec2f)->vec4f { return sample_second(uv); }",
+    )
+    .then("fn compose(uv:vec2f,p:vec4f,s:vec2f)->vec4f { return sample_second(uv).rbga; }")
+    .then_with_params(mix_inputs, [0.5; 4])
+    .then(mix_inputs);
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |_| {
+        let input = |color| div().w_full().h_full().bg(color);
+        div().w_full().h_full().p(px(4.)).child(solor::layer_pair(
+            shader,
+            [0.25; 4],
+            input(rgb(0xff0000)),
+            input(rgb(0x0000ff)),
+        ))
+    }))?;
+    let logical = DeviceSize {
+        width: 32,
+        height: 24,
+    }
+    .at_unit_scale();
+    ui.layout(view, logical)?;
+    for scale in [RasterScale(1.), RasterScale(1.5)] {
+        let size = scale.buffer_size(logical)?;
+        let rgba = pixels(
+            device,
+            queue,
+            renderer,
+            &ui.record_frame(view)?,
+            size,
+            scale,
+        )?;
+        let at = |x: usize, y: usize| {
+            let i = 4 * (y * size.width as usize + x);
+            &rgba[i..i + 4]
+        };
+        assert_eq!(at(0, 0), [255; 4]);
+        let center = at(size.width as usize / 2, size.height as usize / 2);
+        assert!(
+            center[0].abs_diff(223) <= 1 && center[1].abs_diff(32) <= 1,
+            "{center:?}"
+        );
+        assert_eq!(center[2..], [0, 255]);
     }
     Ok(())
 }

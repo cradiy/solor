@@ -127,7 +127,7 @@ impl Renderer {
         clip_id: u32,
         frame: &mut FrameData,
     ) -> Result<()> {
-        let (clip, origin, size, shader, params, inputs) = match draw {
+        let (clip, origin, size, source, following, params, inputs) = match draw {
             Draw::LayerPair {
                 clip,
                 origin,
@@ -135,21 +135,34 @@ impl Renderer {
                 shader,
                 params,
                 inputs,
-            } => (clip, origin, size, shader, params, Some(inputs)),
+            } => (
+                clip,
+                origin,
+                size,
+                &shader.first,
+                Some(shader),
+                params,
+                Some(inputs),
+            ),
             Draw::BackdropEffect {
                 clip,
                 origin,
                 size,
-                shader,
                 params,
-            } => (clip, origin, size, shader, params, None),
+                shader,
+            } => (clip, origin, size, shader, None, params, None),
             _ => unreachable!(),
         };
         let domain = scale.bounds(*origin, *size).intersect(Clip::canvas(canvas));
         if clipped_pixels(domain, clip.as_deref(), canvas, scale).empty() {
             return Ok(());
         }
-        let pipeline = self.composition_pipeline(shader, inputs.is_none())?;
+        let first_pipeline = self.composition_pipeline(source, inputs.is_none())?;
+        let following = following
+            .into_iter()
+            .flat_map(|shader| shader.following(*params))
+            .map(|(source, values)| Ok((self.composition_pipeline(source, false)?, values)))
+            .collect::<Result<Vec<_>>>()?;
         let mut regions = [[0.; 4]; 2];
         for (i, input) in inputs.into_iter().flatten().enumerate() {
             let target = depth + i + 1;
@@ -187,37 +200,74 @@ impl Renderer {
             });
             frame.passes.push(empty);
         }
+        let domain_region =
+            [domain.left, domain.top, domain.right, domain.bottom].map(|v| v as f32);
         if inputs.is_none() {
-            regions[0] = [domain.left, domain.top, domain.right, domain.bottom].map(|v| v as f32);
+            regions[0] = domain_region;
         }
-        let index = frame.quads.len() as u32;
-        let unit = scale.0 as f32;
-        frame.quads.push([
-            [
-                origin.x.get(),
-                origin.y.get(),
-                size.width.get(),
-                size.height.get(),
-            ],
-            regions[0],
-            clip_to_logical(
-                clip.as_deref(),
-                canvas.width as f32 / unit,
-                canvas.height as f32 / unit,
-            ),
-            *params,
-            [canvas.width as f32, canvas.height as f32, unit, 1.],
-            regions[1],
-        ]);
-        let mut parent = layers::Pass::new(depth, wgpu::LoadOp::Load);
-        let material = if inputs.is_some() {
-            Material::Pair(pipeline)
-        } else {
-            parent.snapshot_bounds = Some(domain);
-            Material::BackdropEffect(pipeline)
-        };
-        batch(&mut parent.batches, material, clip_id, index..index + 1);
-        frame.passes.push(parent);
+        let mut second_depth = depth + 2;
+        let mut pipelines = std::iter::once((first_pipeline, *params))
+            .chain(following)
+            .peekable();
+        while let Some((pipeline, values)) = pipelines.next() {
+            let intermediate = pipelines.peek().is_some();
+            let output_clip = if intermediate { None } else { clip.as_deref() };
+            let index = frame.quads.len() as u32;
+            let unit = scale.0 as f32;
+            frame.quads.push([
+                [
+                    origin.x.get(),
+                    origin.y.get(),
+                    size.width.get(),
+                    size.height.get(),
+                ],
+                regions[0],
+                clip_to_logical(
+                    output_clip,
+                    canvas.width as f32 / unit,
+                    canvas.height as f32 / unit,
+                ),
+                values,
+                [canvas.width as f32, canvas.height as f32, unit, 1.],
+                regions[1],
+            ]);
+            let target = if intermediate {
+                if second_depth == depth + 2 {
+                    depth + 3
+                } else {
+                    depth + 2
+                }
+            } else {
+                depth
+            };
+            let mut parent = if intermediate {
+                let mut pass =
+                    layers::Pass::new(target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+                pass.region = Some(domain);
+                pass
+            } else {
+                layers::Pass::new(target, wgpu::LoadOp::Load)
+            };
+            let material = if inputs.is_some() {
+                Material::Pair {
+                    pipeline,
+                    first_offset: (depth + 1) as isize - target as isize,
+                    second_offset: second_depth as isize - target as isize,
+                }
+            } else {
+                parent.snapshot_bounds = Some(domain);
+                Material::BackdropEffect(pipeline)
+            };
+            batch(
+                &mut parent.batches,
+                material,
+                if intermediate { 0 } else { clip_id },
+                index..index + 1,
+            );
+            frame.passes.push(parent);
+            second_depth = target;
+            regions[1] = domain_region;
+        }
         Ok(())
     }
 }

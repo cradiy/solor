@@ -281,6 +281,62 @@ pub enum BlendMode {
     SourceAtop,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct LayerPass {
+    source: Arc<str>,
+    params: Option<[f32; 4]>,
+}
+
+/// An ordered GPU composition over the same element bounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerShader {
+    /// Shader that samples the two captured layers.
+    pub first: Arc<str>,
+    following: Option<Arc<Vec<LayerPass>>>,
+}
+
+impl LayerShader {
+    /// Starts a composition with a shader that samples the two input layers.
+    pub fn new(source: impl Into<Arc<str>>) -> Self {
+        Self {
+            first: source.into(),
+            following: None,
+        }
+    }
+
+    /// Appends a pass. Its first input is the original first layer and its
+    /// second input is the preceding pass's result.
+    pub fn then(self, source: impl Into<Arc<str>>) -> Self {
+        self.append(source.into(), None)
+    }
+
+    /// Appends a pass with its own parameters. Other passes still use the draw parameters.
+    pub fn then_with_params(self, source: impl Into<Arc<str>>, params: [f32; 4]) -> Self {
+        self.append(source.into(), Some(params))
+    }
+
+    fn append(mut self, source: Arc<str>, params: Option<[f32; 4]>) -> Self {
+        Arc::make_mut(self.following.get_or_insert_with(Default::default))
+            .push(LayerPass { source, params });
+        self
+    }
+
+    /// Returns subsequent shaders with their effective parameters, in paint order.
+    pub fn following(&self, params: [f32; 4]) -> impl Iterator<Item = (&Arc<str>, [f32; 4])> {
+        self.following
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .map(move |pass| (&pass.source, pass.params.unwrap_or(params)))
+    }
+}
+
+impl<T: Into<Arc<str>>> From<T> for LayerShader {
+    fn from(source: T) -> Self {
+        Self::new(source)
+    }
+}
+
 /// A recorded drawing operation. Origins are local to the recording target.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
@@ -307,8 +363,8 @@ pub enum Draw {
         origin: Origin,
         /// Logical size of the common UV domain and output.
         size: Size,
-        /// WGSL module defining the composition function.
-        shader: Arc<str>,
+        /// Shader passes applied to the captured inputs.
+        shader: LayerShader,
         /// Per-draw shader parameters.
         params: [f32; 4],
         /// Independent inputs in sampling order.
@@ -766,7 +822,7 @@ impl<'paint> PaintContext<'paint> {
     /// use premultiplied sRGB. Size is expressed in logical pixels.
     pub fn with_layer_pair(
         &mut self,
-        shader: impl Into<Arc<str>>,
+        shader: impl Into<LayerShader>,
         params: [f32; 4],
         first: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
         second: impl FnOnce(&mut PaintContext<'_>) -> Result<()>,
@@ -2856,7 +2912,7 @@ impl Div {
 /// The pair fills its parent. Both inputs share its bounds and retain their own state.
 /// See [`PaintContext::with_layer_pair`] for the shader signature and sampling rules.
 pub fn layer_pair(
-    shader: impl Into<Arc<str>>,
+    shader: impl Into<LayerShader>,
     params: impl Into<crate::style::Property<[f32; 4]>>,
     first: impl IntoElement,
     second: impl IntoElement,

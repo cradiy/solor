@@ -57,17 +57,26 @@ pub struct Renderer {
 enum Material {
     Brush,
     Composite(layers::Composite),
-    Pair(usize),
+    Pair {
+        pipeline: usize,
+        first_offset: isize,
+        second_offset: isize,
+    },
     BackdropEffect(usize),
     Blur,
-    Border { patterned: bool },
+    Border {
+        patterned: bool,
+    },
     Shadow,
     Path,
     Underline,
     Effect(usize),
     Image(usize),
     ImagePath(usize),
-    Mask { page: usize, effect: Option<usize> },
+    Mask {
+        page: usize,
+        effect: Option<usize>,
+    },
 }
 
 struct Batch {
@@ -1404,10 +1413,17 @@ impl Renderer {
                             &[],
                         );
                     }
-                    Material::Pair(index) => {
+                    Material::Pair {
+                        pipeline: index,
+                        first_offset,
+                        second_offset,
+                    } => {
                         pass.set_pipeline(&self.pairs[index].pipeline);
-                        pass.set_bind_group(1, &self.layers[layer_pass.depth].binding, &[]);
-                        pass.set_bind_group(2, &self.layers[layer_pass.depth + 1].binding, &[]);
+                        let source = |offset| {
+                            &self.layers[layer_pass.depth.wrapping_add_signed(offset) - 1].binding
+                        };
+                        pass.set_bind_group(1, source(first_offset), &[]);
+                        pass.set_bind_group(2, source(second_offset), &[]);
                     }
                     Material::Composite(op) => {
                         if op.samples_backdrop()
