@@ -121,6 +121,7 @@ pub(super) struct Pass {
     pub incomplete: bool,
     pub pair_input: Option<Box<[solor::Draw]>>,
     pub depth: usize,
+    pub downsample: u32,
     pub region: Option<Clip>,
     pub load: wgpu::LoadOp<wgpu::Color>,
     pub snapshot_bounds: Option<Clip>,
@@ -132,6 +133,7 @@ impl Pass {
     pub fn new(depth: usize, load: wgpu::LoadOp<wgpu::Color>) -> Self {
         Self {
             depth,
+            downsample: 1,
             incomplete: false,
             pair_input: None,
             region: None,
@@ -144,8 +146,8 @@ impl Pass {
 
     pub fn size(&self, canvas: DeviceSize) -> DeviceSize {
         self.region.map_or(canvas, |r| DeviceSize {
-            width: (r.right - r.left) as u32,
-            height: (r.bottom - r.top) as u32,
+            width: ((r.right - r.left) as u32).div_ceil(self.downsample),
+            height: ((r.bottom - r.top) as u32).div_ceil(self.downsample),
         })
     }
 
@@ -185,9 +187,10 @@ pub(super) fn restrict_capture(
         p.depth == depth
             && (p.blur.is_some()
                 || (p.snapshot_bounds.is_some()
-                    && p.batches
-                        .iter()
-                        .any(|b| matches!(b.material, super::Material::BackdropEffect(_)))))
+                    && (p.batches.is_empty()
+                        || p.batches.iter().any(|b| {
+                            matches!(b.material, super::Material::BackdropEffect { .. })
+                        }))))
     }) {
         return original;
     }

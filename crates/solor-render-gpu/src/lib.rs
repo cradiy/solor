@@ -62,7 +62,10 @@ enum Material {
         first_offset: isize,
         second_offset: isize,
     },
-    BackdropEffect(usize),
+    BackdropEffect {
+        pipeline: usize,
+        previous_offset: Option<isize>,
+    },
     Blur,
     Border {
         patterned: bool,
@@ -375,10 +378,13 @@ impl Renderer {
             .flat_map(|p| &p.batches);
         let quads = batches
             .flat_map(|b| &frame.quads[b.instances.start as usize..b.instances.end as usize]);
-        let samples = passes
-            .iter()
-            .filter(|p| p.depth == depth)
-            .filter_map(|p| p.blur.as_ref().map(|blur| blur.sample_bounds));
+        let samples = passes.iter().filter(|p| p.depth == depth).flat_map(|p| {
+            p.blur
+                .as_ref()
+                .map(|blur| blur.sample_bounds)
+                .into_iter()
+                .chain(p.snapshot_bounds)
+        });
         let Some(region) = layers::paint_bounds(quads, size)
             .into_iter()
             .chain(samples)
@@ -1362,6 +1368,13 @@ impl Renderer {
                     },
                 );
             }
+            if layer_pass.snapshot_bounds.is_some()
+                && layer_pass.batches.is_empty()
+                && layer_pass.blur.is_none()
+                && layer_pass.load == wgpu::LoadOp::Load
+            {
+                continue;
+            }
             if let Some(blur) = &layer_pass.blur {
                 self.backdrop
                     .as_ref()
@@ -1402,16 +1415,20 @@ impl Renderer {
                         pass.set_pipeline(&filter.vertical);
                         pass.set_bind_group(1, filter.rows(), &[]);
                     }
-                    Material::BackdropEffect(index) => {
+                    Material::BackdropEffect {
+                        pipeline: index,
+                        previous_offset,
+                    } => {
                         if layer_pass.snapshot_bounds.is_some_and(|b| b.empty()) {
                             continue;
                         }
                         pass.set_pipeline(&self.pairs[index].pipeline);
-                        pass.set_bind_group(
-                            1,
-                            &self.backdrop_snapshot.as_ref().unwrap().binding,
-                            &[],
-                        );
+                        let original = &self.backdrop_snapshot.as_ref().unwrap().binding;
+                        pass.set_bind_group(1, original, &[]);
+                        let previous = previous_offset.map_or(original, |offset| {
+                            &self.layers[layer_pass.depth.wrapping_add_signed(offset) - 1].binding
+                        });
+                        pass.set_bind_group(2, previous, &[]);
                     }
                     Material::Pair {
                         pipeline: index,

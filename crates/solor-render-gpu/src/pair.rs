@@ -58,6 +58,7 @@ impl Renderer {
         let code = [
             include_str!("vertex.wgsl"),
             include_str!("coverage.wgsl"),
+            include_str!("composition_sampling.wgsl"),
             if backdrop {
                 include_str!("backdrop_effect.wgsl")
             } else {
@@ -82,7 +83,7 @@ impl Renderer {
                     .iter()
                     .filter(|(_, g)| g.binding.is_some())
                     .count()
-                    == if backdrop { 4 } else { 5 },
+                    == 5,
             "composition shader must use the provided texture and parameter bindings"
         );
         let layouts = [
@@ -93,7 +94,7 @@ impl Renderer {
         let layout = self
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                bind_group_layouts: if backdrop { &layouts[..2] } else { &layouts },
+                bind_group_layouts: &layouts,
                 ..Default::default()
             });
         let pipeline = super::module_pipeline(
@@ -127,7 +128,7 @@ impl Renderer {
         clip_id: u32,
         frame: &mut FrameData,
     ) -> Result<()> {
-        let (clip, origin, size, source, following, params, inputs) = match draw {
+        let (clip, origin, size, shader, params, inputs) = match draw {
             Draw::LayerPair {
                 clip,
                 origin,
@@ -135,33 +136,26 @@ impl Renderer {
                 shader,
                 params,
                 inputs,
-            } => (
-                clip,
-                origin,
-                size,
-                &shader.first,
-                Some(shader),
-                params,
-                Some(inputs),
-            ),
+            } => (clip, origin, size, shader, params, Some(inputs)),
             Draw::BackdropEffect {
                 clip,
                 origin,
                 size,
                 params,
                 shader,
-            } => (clip, origin, size, shader, None, params, None),
+            } => (clip, origin, size, shader, params, None),
             _ => unreachable!(),
         };
         let domain = scale.bounds(*origin, *size).intersect(Clip::canvas(canvas));
         if clipped_pixels(domain, clip.as_deref(), canvas, scale).empty() {
             return Ok(());
         }
-        let first_pipeline = self.composition_pipeline(source, inputs.is_none())?;
-        let following = following
-            .into_iter()
-            .flat_map(|shader| shader.following(*params))
-            .map(|(source, values)| Ok((self.composition_pipeline(source, false)?, values)))
+        let first_pipeline = self.composition_pipeline(&shader.first, inputs.is_none())?;
+        let following = shader
+            .following(*params)
+            .map(|(source, values)| {
+                Ok((self.composition_pipeline(source, inputs.is_none())?, values))
+            })
             .collect::<Result<Vec<_>>>()?;
         let mut regions = [[0.; 4]; 2];
         for (i, input) in inputs.into_iter().flatten().enumerate() {
@@ -202,10 +196,19 @@ impl Renderer {
         }
         let domain_region =
             [domain.left, domain.top, domain.right, domain.bottom].map(|v| v as f32);
+        let chain = !following.is_empty();
         if inputs.is_none() {
-            regions[0] = domain_region;
+            regions = [domain_region; 2];
+            if chain {
+                let mut snapshot = layers::Pass::new(depth, wgpu::LoadOp::Load);
+                snapshot.snapshot_bounds = Some(domain);
+                frame.passes.push(snapshot);
+            }
         }
-        let mut second_depth = depth + 2;
+        let mut previous_scale = [1.; 2];
+        let mut first = true;
+        let scratch = depth + if inputs.is_some() { 2 } else { 1 };
+        let mut second_depth = scratch + usize::from(inputs.is_none());
         let mut pipelines = std::iter::once((first_pipeline, *params))
             .chain(following)
             .peekable();
@@ -214,6 +217,30 @@ impl Renderer {
             let output_clip = if intermediate { None } else { clip.as_deref() };
             let index = frame.quads.len() as u32;
             let unit = scale.0 as f32;
+            let output_scale = if intermediate && shader.downsample() > 1 {
+                [
+                    (domain.right - domain.left) as u32,
+                    (domain.bottom - domain.top) as u32,
+                ]
+                .map(|n| n.div_ceil(shader.downsample()) as f32 / n as f32)
+            } else {
+                [1.; 2]
+            };
+            let mapping = if output_scale != [1.; 2] || previous_scale != [1.; 2] {
+                let index = frame.stops.len() as u32;
+                frame.stops.push([
+                    [
+                        output_scale[0],
+                        output_scale[1],
+                        previous_scale[0],
+                        previous_scale[1],
+                    ],
+                    [0.; 4],
+                ]);
+                index
+            } else {
+                0
+            };
             frame.quads.push([
                 [
                     origin.x.get(),
@@ -228,15 +255,16 @@ impl Renderer {
                     canvas.height as f32 / unit,
                 ),
                 values,
-                [canvas.width as f32, canvas.height as f32, unit, 1.],
+                [
+                    canvas.width as f32,
+                    canvas.height as f32,
+                    unit,
+                    mapping as f32,
+                ],
                 regions[1],
             ]);
             let target = if intermediate {
-                if second_depth == depth + 2 {
-                    depth + 3
-                } else {
-                    depth + 2
-                }
+                scratch + usize::from(second_depth == scratch)
             } else {
                 depth
             };
@@ -244,6 +272,7 @@ impl Renderer {
                 let mut pass =
                     layers::Pass::new(target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
                 pass.region = Some(domain);
+                pass.downsample = shader.downsample();
                 pass
             } else {
                 layers::Pass::new(target, wgpu::LoadOp::Load)
@@ -255,8 +284,13 @@ impl Renderer {
                     second_offset: second_depth as isize - target as isize,
                 }
             } else {
-                parent.snapshot_bounds = Some(domain);
-                Material::BackdropEffect(pipeline)
+                if !chain {
+                    parent.snapshot_bounds = Some(domain);
+                }
+                Material::BackdropEffect {
+                    pipeline,
+                    previous_offset: (!first).then_some(second_depth as isize - target as isize),
+                }
             };
             batch(
                 &mut parent.batches,
@@ -265,6 +299,8 @@ impl Renderer {
                 index..index + 1,
             );
             frame.passes.push(parent);
+            previous_scale = output_scale;
+            first = false;
             second_depth = target;
             regions[1] = domain_region;
         }

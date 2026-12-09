@@ -127,6 +127,9 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     draw_gpu_only_effect(&device, &queue, &mut renderer)?;
     compare_shadows(&device, &queue, &mut renderer)?;
     compare_backdrop_blur(&device, &queue, &mut renderer)?;
+    check_rotated_glass(&device, &queue, &mut renderer)?;
+    check_offscreen_backdrop(&device, &queue, &mut renderer)?;
+    check_downsampled_backdrop(&device, &queue, &mut renderer)?;
     check_backdrop_effects(&device, &queue, &mut renderer)?;
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
@@ -520,6 +523,258 @@ fn compare_resizing_mask(
     Ok(())
 }
 
+#[path = "../../solor-gallery/examples/backdrop_glass/glass.rs"]
+mod glass;
+
+fn check_rotated_glass(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let logical = Size {
+        width: px(160.),
+        height: px(128.),
+    };
+    for scale in [RasterScale(1.), RasterScale(1.5)] {
+        let size = scale.buffer_size(logical)?;
+        let density = scale.0 as f32;
+        let mut ui = Ui::new();
+        let angle = ui.context().signal(-0.3_f32);
+        let view = ui.mount(component(move |_| {
+            let glass = glass::shader();
+            div().w_full().h_full().paint(move |cx| {
+                cx.fill(cx.size, rgb(0));
+                for x in (0..size.width).step_by(2) {
+                    cx.fill_rect(
+                        Origin {
+                            x: px(x as f32 / density),
+                            y: px(0.),
+                        },
+                        Size {
+                            width: px(1. / density),
+                            height: logical.height,
+                        },
+                        rgb(0xffffff),
+                    )?;
+                }
+                let angle = *cx.read(angle)?;
+                cx.with_clip(
+                    Origin::default(),
+                    Size {
+                        width: px(110.),
+                        height: logical.height,
+                    },
+                    |cx| glass::paint(cx, &glass, angle),
+                )
+            })
+        }))?;
+        ui.layout(view, logical)?;
+        for radians in [-0.3_f32, 0.3] {
+            ui.context().set(angle, radians)?;
+            ui.flush()?;
+            let bytes = pixels(
+                device,
+                queue,
+                renderer,
+                &ui.record_frame(view)?,
+                size,
+                scale,
+            )?;
+            let (sin, cos) = radians.sin_cos();
+            for (i, rgba) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                let x = i % size.width as usize;
+                let point_x = (x as f32 + 0.5) / density - 80.;
+                let point_y = ((i / size.width as usize) as f32 + 0.5) / density - 64.;
+                let half = [160. * 0.26, 128. * 0.18];
+                let r = half[1] * 0.24;
+                let dx = (cos * point_x + sin * point_y).abs() - half[0] + r;
+                let dy = (cos * point_y - sin * point_x).abs() - half[1] + r;
+                let distance = dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - r;
+                let coverage = if point_x < 30. {
+                    (0.5 - distance * density).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                let original = if x.is_multiple_of(2) { 255. } else { 0. };
+                // A balanced four-pixel footprint averages the alternating stripes to mid-gray.
+                let expected = (original + coverage * (127.5 - original)).round() as u8;
+                assert!(
+                    rgba[..3].iter().all(|v| v.abs_diff(expected) <= 2),
+                    "pixel {i}, scale {density}, angle {radians}: {rgba:?} vs {expected}"
+                );
+                assert_eq!(rgba[3], 255);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_offscreen_backdrop(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let logical = Size {
+        width: px(40.),
+        height: px(32.),
+    };
+    let area = Size {
+        width: px(25.5),
+        height: px(19.5),
+    };
+    let shader = solor::LayerShader::new(
+        "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f { return vec4f(uv, 0., 1.); }",
+    )
+    .then("fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f { return sample_previous(uv); }")
+    .downsampled(4);
+    for (left, top) in [(-7.25, -3.75), (31.25, 18.75)] {
+        let origin = Origin {
+            x: px(left),
+            y: px(top),
+        };
+        let mut ui = Ui::new();
+        let shader = shader.clone();
+        let view = ui.mount(component(move |_| {
+            div()
+                .w_full()
+                .h_full()
+                .paint(move |cx| cx.backdrop_effect_in(origin, area, shader.clone(), [0.; 4]))
+        }))?;
+        ui.layout(view, logical)?;
+        let frame = ui.record_frame(view)?;
+        for scale in [RasterScale(1.25), RasterScale(1.5)] {
+            let size = scale.buffer_size(logical)?;
+            let bounds = scale
+                .bounds(origin, area)
+                .intersect(solor::raster::Clip::canvas(size));
+            let bytes = pixels_with_clear(
+                device,
+                queue,
+                renderer,
+                &frame,
+                size,
+                scale,
+                wgpu::Color::TRANSPARENT,
+            )?;
+            // A nearest read of the reduced UV ramp returns the original rectangle's
+            // UV at the center of the surviving intermediate texel.
+            let channel = |position: i64, start: i64, end: i64, offset: f32, length: f32| {
+                let span = (end - start) as f64;
+                let count = (span / 4.).ceil();
+                let cell = ((position as f64 + 0.5 - start as f64) * count / span).floor();
+                let center = start as f64 + (cell + 0.5) * span / count;
+                ((center / scale.0 - f64::from(offset)) / f64::from(length) * 255.).round() as u8
+            };
+            for (i, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                let x = (i % size.width as usize) as i64;
+                let y = (i / size.width as usize) as i64;
+                let expected = if (bounds.left..bounds.right).contains(&x)
+                    && (bounds.top..bounds.bottom).contains(&y)
+                {
+                    [
+                        channel(x, bounds.left, bounds.right, left, area.width.get()),
+                        channel(y, bounds.top, bounds.bottom, top, area.height.get()),
+                        0,
+                        255,
+                    ]
+                } else {
+                    [0; 4]
+                };
+                assert!(
+                    pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                    "at {x},{y}, origin {origin:?}, scale {scale:?}: {pixel:?} vs {expected:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_downsampled_backdrop(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    let blur = "fn compose(uv: vec2f, axis: vec4f, size: vec2f) -> vec4f {
+        let d = axis.xy * previous_texel_size();
+        return (sample_previous(uv - d) + sample_previous(uv) + sample_previous(uv + d)) / 3.;
+    }";
+    let chain = solor::LayerShader::new(
+        "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f { return sample_backdrop(uv); }",
+    )
+    .then_with_params(blur, [1., 0., 0., 0.])
+    .then_with_params(blur, [0., 1., 0., 0.])
+    .then(
+        "fn compose(uv: vec2f, p: vec4f, size: vec2f) -> vec4f {
+        if length((uv - 0.5) * vec2f(2., 2.)) >= 1. { return sample_backdrop(uv); }
+        return sample_previous_linear(uv);
+     }",
+    )
+    .downsampled(4);
+    let at = |x, y| Origin { x: px(x), y: px(y) };
+    let rect = |w, h| Size {
+        width: px(w),
+        height: px(h),
+    };
+    let mut ui = Ui::new();
+    let opacity = ui.context().signal(1.);
+    let view = ui.mount(component(move |_| {
+        div().w_full().h_full().child(
+            div()
+                .absolute()
+                .left(px(1.))
+                .top(px(2.))
+                .w(px(36.))
+                .h(px(23.))
+                .opacity(opacity)
+                .paint(move |cx| {
+                    cx.fill_rect(at(2., 3.), rect(31., 17.), rgba(0x0000ff80))?;
+                    cx.fill_rect(at(14., 10.), rect(3., 3.), rgb(0xff0000))?;
+                    cx.fill_rect(at(31., 3.), rect(2., 2.), rgb(0x00ff00))?;
+                    cx.with_clip(at(16., 3.), rect(17., 17.), |cx| {
+                        cx.backdrop_effect_in(at(2., 3.), rect(31., 17.), chain.clone(), [0.; 4])
+                    })
+                }),
+        )
+    }))?;
+    let size = DeviceSize {
+        width: 40,
+        height: 27,
+    };
+    ui.layout(view, size.at_unit_scale())?;
+    for alpha in [1., 0.5] {
+        ui.context().set(opacity, alpha)?;
+        ui.flush()?;
+        let bytes = pixels_with_clear(
+            device,
+            queue,
+            renderer,
+            &ui.record_frame(view)?,
+            size,
+            RasterScale(1.),
+            wgpu::Color::TRANSPARENT,
+        )?;
+        // One red texel in the 8 by 5 intermediate image spreads across a 3 by 3 footprint.
+        for (x, y, expected) in [
+            (13, 8, [255, 0, 0, 255]),
+            (16, 8, [28, 0, 114, 142]),
+            (19, 8, [13, 0, 121, 135]),
+            (30, 0, [0, 255, 0, 255]),
+            (2, 2, [0, 0, 128, 128]),
+        ] {
+            let offset = ((y + 5) * size.width as usize + x + 3) * 4;
+            for (&actual, reference) in bytes[offset..offset + 4].iter().zip(expected) {
+                let reference = (reference as f32 * alpha).round() as u8;
+                assert!(
+                    actual.abs_diff(reference) <= 2,
+                    "at {x},{y} alpha {alpha}: {actual} vs {reference}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_backdrop_effects(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -840,7 +1095,8 @@ fn check_chained_pair(
     )
     .then("fn compose(uv:vec2f,p:vec4f,s:vec2f)->vec4f { return sample_second(uv).rbga; }")
     .then_with_params(mix_inputs, [0.5; 4])
-    .then(mix_inputs);
+    .then(mix_inputs)
+    .downsampled(3);
     let mut ui = Ui::new();
     let view = ui.mount(component(move |_| {
         let input = |color| div().w_full().h_full().bg(color);

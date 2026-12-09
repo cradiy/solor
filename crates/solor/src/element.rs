@@ -293,6 +293,7 @@ pub struct LayerShader {
     /// Shader that samples the two captured layers.
     pub first: Arc<str>,
     following: Option<Arc<Vec<LayerPass>>>,
+    downsample: u32,
 }
 
 impl LayerShader {
@@ -301,7 +302,20 @@ impl LayerShader {
         Self {
             first: source.into(),
             following: None,
+            downsample: 1,
         }
+    }
+
+    /// Divides the width and height of intermediate render targets by this factor.
+    /// The final pass always uses the destination resolution. Zero is treated as one.
+    pub fn downsampled(mut self, factor: u32) -> Self {
+        self.downsample = factor.max(1);
+        self
+    }
+
+    /// Resolution divisor of intermediate targets.
+    pub fn downsample(&self) -> u32 {
+        self.downsample
     }
 
     /// Appends a pass. Its first input is the original first layer and its
@@ -378,8 +392,8 @@ pub enum Draw {
         origin: Origin,
         /// Logical size of the sampling domain and output.
         size: Size,
-        /// WGSL defining the filter function.
-        shader: Arc<str>,
+        /// Passes that filter the captured background.
+        shader: LayerShader,
         /// Per-draw shader parameters.
         params: [f32; 4],
     },
@@ -821,6 +835,8 @@ impl<'paint> PaintContext<'paint> {
     /// same normalized domain, with transparent black outside. Samples and results
     /// use premultiplied sRGB. Size is expressed in logical pixels.
     /// `layer_texel_size()` gives the UV offset for one device pixel on each axis.
+    /// After downsampling, use `previous_texel_size()` to step across the preceding
+    /// output and `sample_previous_linear(uv)` to interpolate it at the destination.
     pub fn with_layer_pair(
         &mut self,
         shader: impl Into<LayerShader>,
@@ -851,12 +867,45 @@ impl<'paint> PaintContext<'paint> {
     /// Define WGSL `fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f`.
     /// `sample_backdrop(uv)` reads the nearest pixel of the box before this call, with
     /// transparent black outside. Return premultiplied sRGB to replace the clipped output.
-    pub fn backdrop_effect(&mut self, shader: impl Into<Arc<str>>, params: [f32; 4]) {
+    /// In a chain, `sample_previous(uv)` reads the last pass, or the original background
+    /// in the first pass. `sample_previous_linear(uv)` interpolates premultiplied texels
+    /// with a transparent border. `previous_texel_size()` and `output_texel_size()` give the
+    /// normalized UV spacing of the input and output texels for the current pass.
+    pub fn backdrop_effect(&mut self, shader: impl Into<LayerShader>, params: [f32; 4]) {
+        self.record_backdrop_effect(self.origin, self.size, shader.into(), params);
+    }
+
+    /// Applies a backdrop shader within a content-local rectangle. Shader UVs span this
+    /// rectangle. Include any margin needed by the filter in its size. The current clip
+    /// restricts the final output while leaving the sampling rectangle intact.
+    pub fn backdrop_effect_in(
+        &mut self,
+        offset: Origin,
+        size: Size,
+        shader: impl Into<LayerShader>,
+        params: [f32; 4],
+    ) -> Result<()> {
+        size.validate()?;
+        let origin = self
+            .origin
+            .checked_add(offset)
+            .context("invalid backdrop origin")?;
+        self.record_backdrop_effect(origin, size, shader.into(), params);
+        Ok(())
+    }
+
+    fn record_backdrop_effect(
+        &mut self,
+        origin: Origin,
+        size: Size,
+        shader: LayerShader,
+        params: [f32; 4],
+    ) {
         self.commands.push(Draw::BackdropEffect {
             clip: self.clip.clone(),
-            origin: self.origin,
-            size: self.size,
-            shader: shader.into(),
+            origin,
+            size,
+            shader,
             params,
         });
     }
