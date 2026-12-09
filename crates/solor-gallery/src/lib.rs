@@ -1,6 +1,7 @@
 //! Interactive specimens of Solor typography, fills and layout.
 #[cfg(feature = "media")]
 mod audio;
+mod design;
 mod files;
 mod lists;
 mod markets;
@@ -32,7 +33,7 @@ const INK: Rgba = rgb(0x232339);
 const MUTED: Rgba = rgb(0x64637a);
 const LINE: Rgba = rgb(0xdedee8);
 const LILAC: Rgba = rgb(0xdad3ff);
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 8] = [
     ("files", "Files"),
     ("lists", "Lists"),
     ("markets", "Markets"),
@@ -40,6 +41,7 @@ const PAGES: [(&str, &str); 7] = [
     ("typography", "Typography"),
     ("paint", "Paint"),
     ("layout", "Layout"),
+    ("design", "Design systems"),
 ];
 
 fn label(value: &'static str, size: f32, leading: f32) -> impl IntoElement + Styled {
@@ -505,6 +507,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
             });
         }
         let theme = ThemeRuntime::default_in(cx);
+        let design = design::DesignControls::new(cx, theme);
         let (pages, page_buttons) = page_navigation(cx, window.clone());
         let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
         let note_clipboard = clipboard.clone();
@@ -541,7 +544,10 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                     div().w(inset)
                 });
             }
-            header = header.window_drag_region().child(leading.child(brand()));
+            header = header
+                .window_drag_region()
+                .child(leading.child(brand()))
+                .child(design.switch());
             if controls == TitleBarControls::Application {
                 shell = shell.child(
                     div()
@@ -605,6 +611,9 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
             })
             .child_when(pages.choices[6].selected, move || {
                 specimen_view(specimens::layout(alignment))
+            })
+            .child_when(pages.choices[7].selected, move || {
+                specimen_view(design::page(design))
             });
         let mut body = div().flex_row().flex_1().min_h(px(0.)).items_stretch();
         if let Some(rail) = rail {

@@ -1,4 +1,6 @@
 //! Design packs: complete visual languages selected independently of color mode and material.
+pub mod material3;
+
 use crate::{
     style::{ComponentStyles, default_styles},
     theme::{ResolveContext, StyleError, Theme, default_theme},

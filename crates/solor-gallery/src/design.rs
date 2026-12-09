@@ -1,0 +1,612 @@
+//! Design system selection and a widget sampler for comparing design packs.
+use anyhow::Result;
+use solor::{
+    AbsoluteLength, Context, Div, IntoElement, Length, ReadContext, Rgba, SharedString, Signal,
+    Styled, TransitionProperty, div, px, rgb, style::BoxShadow, text,
+};
+use solor_widgets::{
+    Alert, AlertKind, Badge, BadgeContent, Button, Checkbox, DesignPack, Progress, ProgressShape,
+    RadioGroup, RadioOption, ResolveContext, Segment, Segmented, Select, SelectOption, Slider,
+    StyleValue, Switch, Tab, Tabs, Tag, TextInput, ThemeRuntime, Token,
+    design::material3::{
+        ColorSpec, Elevation, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
+        TypeRole,
+    },
+};
+
+use crate::{INK, LINE, MUTED, label};
+
+const DESIGNS: [(&str, &str); 2] = [("neutral", "Neutral"), ("material3", "Material 3")];
+const SEEDS: [u32; 6] = [0x6750a4, 0x0b57d0, 0x146c2e, 0xb3261e, 0x8c4f00, 0x006a6a];
+const CONTRASTS: [(&str, f32); 3] = [("Standard", 0.0), ("Medium", 0.5), ("High", 1.0)];
+
+fn variant_name(variant: SchemeVariant) -> &'static str {
+    match variant {
+        SchemeVariant::TonalSpot => "Tonal spot",
+        SchemeVariant::Neutral => "Neutral",
+        SchemeVariant::Monochrome => "Monochrome",
+        SchemeVariant::Vibrant => "Vibrant",
+        SchemeVariant::Expressive => "Expressive",
+        SchemeVariant::Fidelity => "Fidelity",
+        SchemeVariant::Content => "Content",
+        SchemeVariant::Rainbow => "Rainbow",
+        SchemeVariant::FruitSalad => "Fruit salad",
+    }
+}
+
+/// Application-wide design selection shared by the header and the design page.
+#[derive(Clone, Copy)]
+pub(super) struct DesignControls {
+    theme: ThemeRuntime,
+    design: Signal<SharedString>,
+    mode: Signal<SharedString>,
+    variant: Signal<SharedString>,
+    contrast: Signal<SharedString>,
+    seed: Signal<Rgba>,
+    material: Signal<bool>,
+}
+
+impl DesignControls {
+    pub(super) fn new(cx: &mut Context<'_>, theme: ThemeRuntime) -> Self {
+        let design = cx.signal(SharedString::from(DESIGNS[0].0));
+        let material = cx
+            .derived(move |r| Ok(r.read(design)?.as_str() == "material3"))
+            .expect("material design flag");
+        Self {
+            theme,
+            design,
+            mode: cx.signal(SharedString::from("light")),
+            variant: cx.signal(SharedString::from(variant_name(SchemeVariant::TonalSpot))),
+            contrast: cx.signal(SharedString::from(CONTRASTS[0].0)),
+            seed: cx.signal(rgb(SEEDS[0])),
+            material,
+        }
+    }
+
+    fn pack(self, cx: &Context<'_>) -> Result<DesignPack> {
+        if cx.read(self.design)?.as_str() != "material3" {
+            return Ok(DesignPack::neutral());
+        }
+        let variant = cx.read(self.variant)?.clone();
+        let contrast = cx.read(self.contrast)?.clone();
+        Ok(DesignPack::material3(SchemeOptions {
+            seed: *cx.read(self.seed)?,
+            variant: SchemeVariant::ALL
+                .into_iter()
+                .find(|v| variant_name(*v) == variant.as_str())
+                .unwrap_or_default(),
+            contrast: CONTRASTS
+                .iter()
+                .find(|(name, _)| *name == contrast.as_str())
+                .map_or(0.0, |(_, level)| *level),
+            spec: ColorSpec::Spec2025,
+        }))
+    }
+
+    fn apply(self, cx: &mut Context<'_>) -> Result<()> {
+        let pack = self.pack(cx)?;
+        self.theme.apply_design(cx, pack)?;
+        let mode = cx.read(self.mode)?.to_string();
+        self.theme.set_mode(cx, mode)?;
+        Ok(())
+    }
+
+    /// Compact design switch for the gallery header.
+    pub(super) fn switch(self) -> impl IntoElement {
+        div().w(px(208.)).child(
+            Segmented::new(
+                DESIGNS.map(|(id, name)| Segment::new(id, name)),
+                self.design,
+            )
+            .full_width(true)
+            .on_change(move |value, cx| {
+                cx.set(self.design, value)?;
+                self.apply(cx)
+            }),
+        )
+    }
+
+    fn options(self) -> Div {
+        let mode = Segmented::new(
+            [("light", "Light"), ("dark", "Dark")].map(|(id, name)| Segment::new(id, name)),
+            self.mode,
+        )
+        .on_change(move |value, cx| {
+            cx.set(self.mode, value)?;
+            self.apply(cx)
+        });
+        let variant = Select::new(
+            self.variant,
+            SchemeVariant::ALL
+                .map(|v| SelectOption::new(variant_name(v), variant_name(v)))
+                .to_vec(),
+        )
+        .disabled(solor::style::Property::from_signal(self.material, |m| !*m))
+        .on_change(move |value, cx| {
+            cx.set(self.variant, value)?;
+            self.apply(cx)
+        });
+        let contrast = Segmented::new(
+            CONTRASTS.map(|(name, _)| Segment::new(name, name)),
+            self.contrast,
+        )
+        .disabled(solor::style::Property::from_signal(self.material, |m| !*m))
+        .on_change(move |value, cx| {
+            cx.set(self.contrast, value)?;
+            self.apply(cx)
+        });
+        let seeds = div().flex_row().gap(px(6.)).children(SEEDS.map(|seed| {
+            let color = rgb(seed);
+            div()
+                .size(px(26.))
+                .rounded(px(13.))
+                .bg(color)
+                .cursor_pointer()
+                .on_click(move |cx| {
+                    cx.set(self.seed, color)?;
+                    if *cx.read(self.material)? {
+                        self.apply(cx)?;
+                    }
+                    Ok(())
+                })
+        }));
+        div()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(18.))
+            .child(field("Design", self.switch()))
+            .child(field("Mode", mode))
+            .child(field("Scheme", div().w(px(150.)).child(variant)))
+            .child(field("Contrast", contrast))
+            .child(field("Seed", seeds))
+    }
+}
+
+fn field(caption: &'static str, control: impl IntoElement) -> Div {
+    div()
+        .gap(px(6.))
+        .child(label(caption, 12., 16.).text_color(MUTED))
+        .child(control)
+}
+
+fn resolve(r: &ReadContext<'_>, theme: ThemeRuntime, token: &str) -> Result<Rgba> {
+    let state = r.read(theme.state_signal())?;
+    let context = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
+    // Material roles are absent from the neutral pack; render them transparent there.
+    Ok(context
+        .resolve(&StyleValue::from(Token::<Rgba>::new(token)))
+        .unwrap_or(Rgba::new(0, 0, 0, 0)))
+}
+
+fn themed(cx: &mut Context<'_>, theme: ThemeRuntime, token: &'static str) -> Signal<Rgba> {
+    cx.derived(move |r| resolve(r, theme, token))
+        .expect("themed color")
+}
+
+fn swatches(
+    cx: &mut Context<'_>,
+    theme: ThemeRuntime,
+    pairs: &[(&'static str, &'static str)],
+) -> Div {
+    div()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(8.))
+        .children(pairs.iter().map(|&(fill, ink)| {
+            div()
+                .w(px(168.))
+                .h(px(64.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .border(px(1.))
+                .border_color(LINE)
+                .justify_end()
+                .bg(themed(cx, theme, fill))
+                .text_color(themed(cx, theme, ink))
+                .child(text(fill).text_size(px(12.)).line_height(px(16.)))
+        }))
+}
+
+fn row(caption: &'static str, content: impl IntoElement) -> Div {
+    div()
+        .flex_row()
+        .items_center()
+        .gap(px(16.))
+        .child(
+            div()
+                .w(px(96.))
+                .child(label(caption, 13., 18.).text_color(MUTED)),
+        )
+        .child(content)
+}
+
+fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
+    let name = cx.signal(solor::text::TextInputState::new(""));
+    let fruit = cx.signal(Some(SharedString::from("apple")));
+    let checked = cx.signal(true);
+    let switched = cx.signal(true);
+    let radio = cx.signal(Some(SharedString::from("comfortable")));
+    let volume = cx.signal(0.4_f64);
+    let tab = cx.signal(SharedString::from("overview"));
+    let density = cx.signal(SharedString::from("Day"));
+    let buttons = div()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(10.))
+        .child(Button::new("Primary").variant("primary"))
+        .child(Button::new("Secondary"))
+        .child(Button::new("Dashed").variant("dashed"))
+        .child(Button::new("Text").variant("text"))
+        .child(Button::new("Delete").variant("destructive"))
+        .child(Button::new("Disabled").disabled(true));
+    let inputs = div()
+        .flex_row()
+        .gap(px(10.))
+        .child(
+            div()
+                .w(px(220.))
+                .child(TextInput::new(name).placeholder("Your name")),
+        )
+        .child(div().w(px(180.)).child(Select::new(
+            fruit,
+            vec![
+                SelectOption::new("apple", "Apple"),
+                SelectOption::new("pear", "Pear"),
+                SelectOption::new("plum", "Plum"),
+            ],
+        )));
+    let selection = div()
+        .flex_row()
+        .items_center()
+        .gap(px(18.))
+        .child(
+            Checkbox::new(checked)
+                .label("Notifications")
+                .on_change(move |value, cx| cx.set(checked, value)),
+        )
+        .child(
+            Switch::new(switched)
+                .label("Wi-Fi")
+                .on_change(move |value, cx| cx.set(switched, value)),
+        )
+        .child(
+            RadioGroup::new(
+                [
+                    RadioOption::new("compact", "Compact"),
+                    RadioOption::new("comfortable", "Comfortable"),
+                ],
+                radio,
+            )
+            .on_change(move |value, cx| cx.set(radio, Some(value))),
+        );
+    let ranges = div()
+        .flex_row()
+        .items_center()
+        .gap(px(18.))
+        .child(
+            div()
+                .w(px(220.))
+                .child(Slider::new(volume).on_change(move |value, cx| cx.set(volume, value))),
+        )
+        .child(div().w(px(180.)).child(Progress::new(0.62)))
+        .child(Progress::new(0.62).shape(ProgressShape::Ring));
+    let navigation = div()
+        .flex_row()
+        .items_center()
+        .gap(px(18.))
+        .child(
+            Tabs::new(
+                [
+                    Tab::new("overview", "Overview"),
+                    Tab::new("activity", "Activity"),
+                    Tab::new("settings", "Settings"),
+                ],
+                tab,
+            )
+            .on_change(move |value, cx| cx.set(tab, value)),
+        )
+        .child(
+            Segmented::new(
+                ["Day", "Week", "Month"].map(|v| Segment::new(v, v)),
+                density,
+            )
+            .on_change(move |value, cx| cx.set(density, value)),
+        );
+    let labels = div()
+        .flex_row()
+        .items_center()
+        .gap(px(10.))
+        .child(Tag::new("Design"))
+        .child(Tag::new("Outline").variant("outline"))
+        .child(Badge::new(BadgeContent::Count(8)))
+        .child(Badge::new(BadgeContent::Dot));
+    let alerts = div().gap(px(8.)).children(
+        [
+            (AlertKind::Info, "Sync is scheduled"),
+            (AlertKind::Success, "Changes saved"),
+            (AlertKind::Warning, "Storage almost full"),
+            (AlertKind::Error, "Upload failed"),
+        ]
+        .map(|(kind, title)| Alert::new(title).kind(kind)),
+    );
+    div()
+        .items_stretch()
+        .gap(px(16.))
+        .p(px(20.))
+        .rounded(px(16.))
+        .bg(themed(cx, theme, "canvas"))
+        .text_color(themed(cx, theme, "foreground"))
+        .child(row("Buttons", buttons))
+        .child(row("Inputs", inputs))
+        .child(row("Selection", selection))
+        .child(row("Ranges", ranges))
+        .child(row("Navigation", navigation))
+        .child(row("Labels", labels))
+        .child(row("Alerts", div().w(px(420.)).child(alerts)))
+}
+
+const SEMANTIC: [(&str, &str); 14] = [
+    ("canvas", "foreground"),
+    ("surface", "foreground"),
+    ("surface_raised", "foreground"),
+    ("muted_surface", "foreground_secondary"),
+    ("primary", "on_primary"),
+    ("primary_subtle", "primary_foreground"),
+    ("accent", "on_accent"),
+    ("accent_subtle", "accent_foreground"),
+    ("success", "on_success"),
+    ("warning", "on_warning"),
+    ("error", "on_error"),
+    ("info", "on_info"),
+    ("edge", "foreground"),
+    ("surface_inverse", "foreground_inverse"),
+];
+
+const ROLES: [(&str, &str); 18] = [
+    ("m3_primary", "m3_on_primary"),
+    ("m3_primary_container", "m3_on_primary_container"),
+    ("m3_secondary", "m3_on_secondary"),
+    ("m3_secondary_container", "m3_on_secondary_container"),
+    ("m3_tertiary", "m3_on_tertiary"),
+    ("m3_tertiary_container", "m3_on_tertiary_container"),
+    ("m3_error", "m3_on_error"),
+    ("m3_error_container", "m3_on_error_container"),
+    ("m3_surface_dim", "m3_on_surface"),
+    ("m3_surface", "m3_on_surface"),
+    ("m3_surface_bright", "m3_on_surface"),
+    ("m3_surface_container_lowest", "m3_on_surface"),
+    ("m3_surface_container_low", "m3_on_surface"),
+    ("m3_surface_container", "m3_on_surface"),
+    ("m3_surface_container_high", "m3_on_surface"),
+    ("m3_surface_container_highest", "m3_on_surface"),
+    ("m3_inverse_surface", "m3_inverse_on_surface"),
+    ("m3_outline", "m3_surface"),
+];
+
+fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
+    let morphed = cx.signal(false);
+    let morph_radius = solor::style::Property::from_signal(morphed, |active| {
+        AbsoluteLength::from(if *active {
+            ShapeScale::Small.radius()
+        } else {
+            ShapeScale::Full.radius()
+        })
+    });
+    let spring_expanded = cx.signal(false);
+    let spring_width = solor::style::Property::from_signal(spring_expanded, |expanded| {
+        Length::from(px(if *expanded { 280.0 } else { 88.0 }))
+    });
+
+    let shapes = div()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.))
+        .children(ShapeScale::ALL.map(|shape| {
+            div()
+                .w(px(74.))
+                .h(px(48.))
+                .rounded(shape.radius())
+                .bg(themed(cx, theme, "m3_secondary_container"))
+                .text_color(themed(cx, theme, "m3_on_secondary_container"))
+                .items_center()
+                .justify_center()
+                .child(text(shape.label()).text_size(px(12.)).line_height(px(16.)))
+        }))
+        .child(
+            div()
+                .h(px(48.))
+                .px(px(20.))
+                .rounded(morph_radius)
+                .transition(
+                    TransitionProperty::BorderRadius,
+                    SpringToken::FastSpatial.transition(MotionScheme::Expressive),
+                )
+                .bg(themed(cx, theme, "m3_primary"))
+                .text_color(themed(cx, theme, "m3_on_primary"))
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_click(move |cx| cx.update(morphed, |v| *v = !*v))
+                .child(
+                    text("Click to morph")
+                        .text_size(px(13.))
+                        .line_height(px(18.)),
+                ),
+        );
+
+    let elevations = div().flex_row().flex_wrap().gap(px(12.)).children(
+        Elevation::ALL.into_iter().enumerate().map(|(idx, level)| {
+            let shadows = cx
+                .derived(move |r| -> Result<std::rc::Rc<[BoxShadow]>> {
+                    let state = r.read(theme.state_signal())?;
+                    let context = ResolveContext::new(
+                        state.store.theme(),
+                        state.store.mode(),
+                        &state.style_set,
+                    )?;
+                    let resolved: Vec<BoxShadow> = level
+                        .shadows()
+                        .into_iter()
+                        .filter_map(|s| s.resolve(&context).ok())
+                        .collect();
+                    Ok(std::rc::Rc::from(resolved))
+                })
+                .expect("elevation shadows");
+            div()
+                .w(px(116.))
+                .h(px(64.))
+                .p(px(10.))
+                .rounded(ShapeScale::Medium.radius())
+                .bg(themed(cx, theme, level.surface_token()))
+                .text_color(themed(cx, theme, "m3_on_surface"))
+                .shadow(shadows)
+                .justify_end()
+                .child(
+                    text(format!("Level {idx} ({}dp)", level.dp().get() as u32))
+                        .text_size(px(12.))
+                        .line_height(px(16.)),
+                )
+        }),
+    );
+
+    let motion_fill = themed(cx, theme, "m3_tertiary_container");
+    let motion_bar = |caption: &'static str, scheme: MotionScheme, token: SpringToken| {
+        div()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .w(px(156.))
+                    .child(label(caption, 12., 16.).text_color(MUTED)),
+            )
+            .child(
+                div()
+                    .w(spring_width.clone())
+                    .h(px(28.))
+                    .rounded(ShapeScale::Full.radius())
+                    .bg(motion_fill)
+                    .transition(TransitionProperty::Width, token.transition(scheme)),
+            )
+    };
+    let motion = div()
+        .gap(px(10.))
+        .child(
+            Button::new("Toggle spring motion")
+                .on_press(move |cx| cx.update(spring_expanded, |v| *v = !*v)),
+        )
+        .child(motion_bar(
+            "Expressive fast spatial",
+            MotionScheme::Expressive,
+            SpringToken::FastSpatial,
+        ))
+        .child(motion_bar(
+            "Expressive default spatial",
+            MotionScheme::Expressive,
+            SpringToken::DefaultSpatial,
+        ))
+        .child(motion_bar(
+            "Standard default spatial",
+            MotionScheme::Standard,
+            SpringToken::DefaultSpatial,
+        ));
+
+    let type_scale = div().gap(px(6.)).children(
+        [
+            TypeRole::HeadlineSmall,
+            TypeRole::TitleLarge,
+            TypeRole::TitleMedium,
+            TypeRole::BodyLarge,
+            TypeRole::BodyMedium,
+            TypeRole::LabelLarge,
+            TypeRole::LabelSmall,
+        ]
+        .map(|role| {
+            let style = role.style();
+            div()
+                .flex_row()
+                .items_baseline()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .w(px(120.))
+                        .child(label(role.label(), 12., 16.).text_color(MUTED)),
+                )
+                .child(
+                    text(format!(
+                        "Solor Material 3 — {}/{} w{}",
+                        style.size.get() as u32,
+                        style.line_height.get() as u32,
+                        style.weight
+                    ))
+                    .text_size(style.size)
+                    .line_height(style.line_height)
+                    .font_weight(style.weight)
+                    .letter_spacing(style.tracking)
+                    .text_color(themed(cx, theme, "m3_on_surface")),
+                )
+        }),
+    );
+
+    div()
+        .items_stretch()
+        .gap(px(16.))
+        .p(px(20.))
+        .rounded(ShapeScale::Large.radius())
+        .bg(themed(cx, theme, "m3_surface"))
+        .child(label("Shape scale & morph", 15., 22.).text_color(themed(
+            cx,
+            theme,
+            "m3_on_surface",
+        )))
+        .child(shapes)
+        .child(
+            label("Elevation (tonal + shadow)", 15., 22.).text_color(themed(
+                cx,
+                theme,
+                "m3_on_surface",
+            )),
+        )
+        .child(elevations)
+        .child(
+            label("Expressive spring motion", 15., 22.).text_color(themed(
+                cx,
+                theme,
+                "m3_on_surface",
+            )),
+        )
+        .child(motion)
+        .child(label("Type scale", 15., 22.).text_color(themed(cx, theme, "m3_on_surface")))
+        .child(type_scale)
+}
+
+/// Design page: selection controls, a widget sampler, and the resolved color tokens.
+pub(super) fn page(controls: DesignControls) -> impl IntoElement {
+    solor::component(move |cx| {
+        let theme = controls.theme;
+        let semantic = swatches(cx, theme, &SEMANTIC);
+        div()
+            .items_stretch()
+            .p(px(22.))
+            .gap(px(18.))
+            .text_color(INK)
+            .child(label("Design systems", 40., 52.).letter_spacing(px(-1.6)))
+            .child(controls.options())
+            .child(sampler(cx, theme))
+            .child_when(controls.material, move || {
+                solor::component(move |cx| {
+                    div()
+                        .items_stretch()
+                        .gap(px(14.))
+                        .child(label("Material 3 foundations", 17., 26.))
+                        .child(m3_foundations(cx, theme))
+                        .child(label("Material 3 color roles", 17., 26.))
+                        .child(swatches(cx, theme, &ROLES))
+                })
+            })
+            .child(label("Widget tokens", 17., 26.))
+            .child(semantic)
+    })
+}

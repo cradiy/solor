@@ -461,7 +461,8 @@ fn startup_keyboard_navigation_keeps_focus_on_the_activated_tab() -> Result<()> 
     };
     let original = submit_labels(&mut ui, view).context("render initial Gallery page")?;
     assert!(!original.iter().any(|label| label.as_str() == "#000000"));
-    for _ in 0..3 {
+    // The header design switch is one Tab stop ahead of the section rail.
+    for _ in 0..4 {
         key(&mut ui, Key::Tab)?;
     }
     let lists = ui.focused(view)?.expect("Lists tab has focus");
@@ -1675,5 +1676,57 @@ fn phone_gallery_opens_the_market_from_the_section_picker() -> Result<()> {
     }
     present(&mut ui, size)?;
     assert!(label_target(&ui.record_frame(view)?, "Price history").is_some());
+    Ok(())
+}
+
+#[test]
+fn design_page_switches_between_neutral_and_material_packs() -> Result<()> {
+    let (mut ui, root) = gallery()?;
+    let view = ui.mount(root)?;
+    submit_labels(&mut ui, view)?;
+    click_label(&mut ui, view, "Design systems")?;
+    let neutral = submit_labels(&mut ui, view)?;
+    assert!(
+        neutral
+            .iter()
+            .any(|label| label.as_str() == "primary_subtle")
+    );
+    assert!(
+        !neutral
+            .iter()
+            .any(|label| label.as_str() == "m3_primary_container")
+    );
+    let fills = |ui: &mut solor::Ui| -> Result<Vec<solor::Fill>> {
+        Ok(ui
+            .record_frame(view)?
+            .draws()
+            .iter()
+            .filter_map(|draw| match draw {
+                solor::Draw::Fill { fill, .. } => Some(fill.clone()),
+                _ => None,
+            })
+            .collect())
+    };
+    let neutral_fills = fills(&mut ui)?;
+
+    // The header switch and the page switch share one selection; click the first visible one.
+    click_label(&mut ui, view, "Material 3")?;
+    let material = submit_labels(&mut ui, view)?;
+    assert!(
+        material
+            .iter()
+            .any(|label| label.as_str() == "m3_primary_container")
+    );
+    assert_ne!(fills(&mut ui)?, neutral_fills);
+
+    click_label(&mut ui, view, "Dark")?;
+    submit_labels(&mut ui, view)?;
+    click_label(&mut ui, view, "Neutral")?;
+    let back = submit_labels(&mut ui, view)?;
+    assert!(
+        !back
+            .iter()
+            .any(|label| label.as_str() == "m3_primary_container")
+    );
     Ok(())
 }
