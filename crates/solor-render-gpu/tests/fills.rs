@@ -138,6 +138,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
     compare_resizing_mask(&device, &queue, &mut renderer)?;
+    check_wave(&device, &queue, &mut renderer)?;
     check_image_drift(&device, &queue, &mut renderer)?;
     check_native_glow(&device, &queue, &mut renderer)?;
     check_blended_glow(&device, &queue, &mut renderer)?;
@@ -1276,6 +1277,70 @@ fn check_image_drift(
                 .iter()
                 .any(|p| p[0].abs_diff(next[0]) > 4)
         );
+    }
+    Ok(())
+}
+
+fn check_wave(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut Renderer) -> Result<()> {
+    let mut ui = Ui::new();
+    let phase = ui.context().signal(0f32);
+    let view = ui.mount(component(move |_| {
+        let shape = div().w_full().h_full().paint(|cx| {
+            cx.fill_rect(
+                Origin {
+                    x: px(0.),
+                    y: px(4.),
+                },
+                Size {
+                    width: px(16.),
+                    height: px(8.),
+                },
+                rgba(0x20409099),
+            )
+        });
+        div().w_full().h_full().child(
+            div()
+                .absolute()
+                .left(px(-4.))
+                .top(px(2.))
+                .w(px(32.))
+                .h(px(20.))
+                .child(
+                    solor_effects::Wave {
+                        amplitude: px(2.5),
+                        wavelength: px(14.),
+                    }
+                    .apply(shape, phase),
+                ),
+        )
+    }))?;
+    let size = Size {
+        width: px(30.),
+        height: px(24.),
+    };
+    ui.layout(view, size)?;
+    for scale in [RasterScale(1.), RasterScale(1.5)] {
+        let extent = scale.buffer_size(size)?;
+        let mut previous = None;
+        for angle in [0., 1.25] {
+            ui.context().set(phase, angle)?;
+            ui.flush()?;
+            let frame = ui.record_frame(view)?;
+            let cpu = Surface::draw_view(&frame, extent, scale)?;
+            let gpu = pixels(device, queue, renderer, &frame, extent, scale)?;
+            let error = cpu
+                .rgba
+                .iter()
+                .zip(&gpu)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(error <= 3, "wave at {scale:?}, phase {angle}: {error}");
+            if let Some(old) = previous {
+                assert_ne!(cpu.rgba, old);
+            }
+            previous = Some(cpu.rgba);
+        }
     }
     Ok(())
 }

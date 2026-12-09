@@ -294,7 +294,20 @@ struct LayerPass {
     downsample: Option<u32>,
 }
 
-type RasterFilter = dyn Fn(&mut [[u8; 4]], crate::raster::DeviceSize, crate::raster::RasterScale);
+/// Geometry of the visible portion of a subtree captured for software filtering.
+#[derive(Clone, Copy, Debug)]
+pub struct FilterRegion {
+    /// Extent of the tightly packed capture in device pixels.
+    pub extent: crate::raster::DeviceSize,
+    /// Number of device pixels per logical pixel.
+    pub scale: crate::raster::RasterScale,
+    /// Logical size of the entire element before clipping.
+    pub size: Size,
+    /// Position of the capture's upper-left edge relative to the element, in device pixels.
+    pub offset: [f64; 2],
+}
+
+type RasterFilter = dyn Fn(&mut [[u8; 4]], FilterRegion, [f32; 4]);
 
 /// Software representation of a composed layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -311,13 +324,8 @@ pub struct CpuSubtreeFilter(Rc<RasterFilter>);
 
 impl CpuSubtreeFilter {
     /// Transforms tightly packed premultiplied RGBA8 pixels in place.
-    pub fn rasterize(
-        &self,
-        pixels: &mut [[u8; 4]],
-        size: crate::raster::DeviceSize,
-        scale: crate::raster::RasterScale,
-    ) {
-        (self.0)(pixels, size, scale)
+    pub fn rasterize(&self, pixels: &mut [[u8; 4]], region: FilterRegion, params: [f32; 4]) {
+        (self.0)(pixels, region, params)
     }
 }
 
@@ -3185,6 +3193,20 @@ pub fn subtree_filter(
     params: [f32; 4],
     cpu: impl Fn(&mut [[u8; 4]], crate::raster::DeviceSize, crate::raster::RasterScale) + 'static,
 ) -> impl IntoElement {
+    subtree_filter_with_params(content, shader, params, move |pixels, region, _| {
+        cpu(pixels, region.extent, region.scale);
+    })
+}
+
+/// Filters a subtree using the same paint-time parameters on both backends.
+/// The native callback receives the captured pixels and their position within the element.
+pub fn subtree_filter_with_params(
+    content: impl IntoElement,
+    shader: LayerShader,
+    params: impl Into<crate::style::Property<[f32; 4]>>,
+    cpu: impl Fn(&mut [[u8; 4]], FilterRegion, [f32; 4]) + 'static,
+) -> impl IntoElement {
+    let params = params.into();
     let cpu = CpuSubtreeFilter(Rc::new(cpu));
     filtered_subtree(content, move |cx| {
         cx.commands.push(Draw::LayerPair {
@@ -3192,7 +3214,7 @@ pub fn subtree_filter(
             origin: cx.origin,
             size: cx.size,
             shader: shader.clone(),
-            params,
+            params: cx.read_property(&params)?,
             cpu: Some(CpuLayerEffect::Filter(cpu.clone())),
             inputs: Default::default(),
         });

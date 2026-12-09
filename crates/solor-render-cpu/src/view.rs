@@ -331,6 +331,7 @@ impl Surface {
                     size,
                     inputs,
                     cpu: Some(solor::CpuLayerEffect::Filter(filter)),
+                    params,
                     ..
                 } => {
                     let domain = scale
@@ -338,7 +339,19 @@ impl Surface {
                         .intersect(Clip::canvas(self.size));
                     let mut layer = Self::capture_region(&inputs[0], domain, scale, replay)?;
                     let source = layer.rgba.as_chunks_mut::<4>().0;
-                    filter.rasterize(source, layer.size, scale);
+                    filter.rasterize(
+                        source,
+                        solor::FilterRegion {
+                            extent: layer.size,
+                            size: *size,
+                            scale,
+                            offset: [
+                                domain.left as f64 - f64::from(origin.x) * scale.0,
+                                domain.top as f64 - f64::from(origin.y) * scale.0,
+                            ],
+                        },
+                        *params,
+                    );
                     let dest = self.rgba.as_chunks_mut::<4>().0;
                     for y in bounds.top..bounds.bottom {
                         let start = ((y - domain.top) * i64::from(layer.size.width) + bounds.left

@@ -9,3 +9,6 @@ pub use timed_text::{TimedText, TimedTextStyle, TimedTextUnit};
 
 mod image_drift;
 pub use image_drift::ImageDrift;
+
+mod wave;
+pub use wave::Wave;

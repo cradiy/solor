@@ -132,10 +132,10 @@ pub use element::image::{ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 pub use element::{
     AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuSubtreeFilter, Div, Draw,
-    Element, FillRule, IntoElement, LayerShader, LineCap, LineJoin, Node, PaintContext,
-    ParentElement, Pixelate, ProgressiveBlur, RefreshMode, RefreshPolicy, Render, Stroke,
-    StrokeSide, TextContent, alpha_mask, bloom, div, element, layer_pair, pixelate,
-    progressive_blur, subtree_filter, text,
+    Element, FillRule, FilterRegion, IntoElement, LayerShader, LineCap, LineJoin, Node,
+    PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode, RefreshPolicy, Render,
+    Stroke, StrokeSide, TextContent, alpha_mask, bloom, div, element, layer_pair, pixelate,
+    progressive_blur, subtree_filter, subtree_filter_with_params, text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,
