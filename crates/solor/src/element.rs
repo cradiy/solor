@@ -931,7 +931,8 @@ impl<'paint> PaintContext<'paint> {
         Ok(value)
     }
 
-    pub(crate) fn read_property<T: Clone + 'static>(
+    /// Reads a constant or signal-backed property and tracks it for repaint.
+    pub fn read_property<T: Clone + 'static>(
         &self,
         property: &crate::style::Property<T>,
     ) -> Result<T> {

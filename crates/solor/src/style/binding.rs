@@ -109,6 +109,7 @@ converted!(
 exact!(
     crate::BlendMode,
     crate::Bloom,
+    crate::ImageAsset,
     crate::Pixelate,
     crate::ProgressiveBlur,
     Display,

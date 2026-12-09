@@ -137,6 +137,7 @@ fn ordered_fills_match_cpu_across_scales() -> Result<()> {
     compare_rounded_subtree(&device, &queue, &mut renderer)?;
     compare_groups(&device, &queue, &mut renderer)?;
     compare_resizing_mask(&device, &queue, &mut renderer)?;
+    check_image_drift(&device, &queue, &mut renderer)?;
     check_native_glow(&device, &queue, &mut renderer)?;
     check_blended_glow(&device, &queue, &mut renderer)?;
     check_contour_glow(&device, &queue, &mut renderer)?;
@@ -1105,6 +1106,100 @@ fn check_backdrop_effects(
 }
 
 use solor_effects::ContourGlow;
+
+fn check_image_drift(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut Renderer,
+) -> Result<()> {
+    use std::time::Duration;
+    let solid = |r, g, b| solor::ImageAsset::from_rgba8(1, 1, vec![r, g, b, 255]);
+    for (w, h, divisor) in [(497, 321, 1), (321, 497, 4)] {
+        let mut ui = Ui::new();
+        let source = ui.context().signal(solid(255, 0, 0)?);
+        let clock = ui.context().signal(Duration::ZERO);
+        let view = ui.mount(component(move |_| {
+            solor_effects::ImageDrift {
+                adaptive: true,
+                downsample: divisor,
+                brightness: 1.,
+                saturation: 1.,
+                contrast: 1.,
+                ..Default::default()
+            }
+            .element(source, clock)
+        }))?;
+        let size = DeviceSize {
+            width: w,
+            height: h,
+        };
+        ui.layout(view, size.at_unit_scale())?;
+        let mut render = |ui: &mut Ui| -> Result<Vec<u8>> {
+            ui.flush()?;
+            pixels(
+                device,
+                queue,
+                renderer,
+                &ui.record_frame(view)?,
+                size,
+                RasterScale(1.),
+            )
+        };
+        let red = render(&mut ui)?;
+        assert!(
+            red.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[0].abs_diff(134) <= 2
+                    && p[1].abs_diff(13) <= 2
+                    && p[2].abs_diff(13) <= 2
+                    && p[3] == 255)
+        );
+        ui.context().set(source, solid(0, 0, 255)?)?;
+        assert_eq!(render(&mut ui)?, red);
+        ui.context().set(clock, Duration::from_millis(830))?;
+        let middle = render(&mut ui)?;
+        assert!(middle[0] > 55 && middle[2] > 55 && middle[0] < 90);
+        ui.context().set(source, solid(0, 255, 0)?)?;
+        let interrupted = render(&mut ui)?;
+        assert!(
+            interrupted
+                .iter()
+                .zip(&middle)
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
+        ui.context().set(clock, Duration::from_secs(3))?;
+        let green = render(&mut ui)?;
+        assert!(
+            green
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[1].abs_diff(134) <= 2 && p[0].abs_diff(13) <= 2)
+        );
+        let pattern = solor::ImageAsset::from_rgba8(
+            2,
+            2,
+            vec![
+                240, 30, 40, 255, 20, 190, 120, 255, 40, 25, 200, 255, 220, 150, 10, 255,
+            ],
+        )?;
+        ui.context().set(source, pattern)?;
+        render(&mut ui)?;
+        ui.context().set(clock, Duration::from_secs(5))?;
+        let first = render(&mut ui)?;
+        ui.context().set(clock, Duration::from_secs(12))?;
+        let next = render(&mut ui)?;
+        assert!(first.iter().zip(&next).any(|(a, b)| a.abs_diff(*b) > 4));
+        assert!(
+            next.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0].abs_diff(next[0]) > 4)
+        );
+    }
+    Ok(())
+}
 
 fn check_native_glow(
     device: &wgpu::Device,
