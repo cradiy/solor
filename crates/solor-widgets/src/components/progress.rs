@@ -41,6 +41,8 @@ pub enum ProgressShape {
     Ring,
     /// Material 3 Expressive horizontal wavy progress indicator.
     Wavy,
+    /// Circular wavy progress indicator with a flowing radial sine wave (flattens when paused).
+    WavyRing,
 }
 
 /// Sub-part selectors exposed by [`Progress`] through [`WidgetStyled::part`].
@@ -205,7 +207,7 @@ struct ProgressVisual {
 impl ProgressVisual {
     fn error_fallback(shape: ProgressShape) -> Self {
         let err = rgb(0xb91c1c);
-        let is_ring = shape == ProgressShape::Ring;
+        let is_ring = matches!(shape, ProgressShape::Ring | ProgressShape::WavyRing);
         Self {
             graphic_width: Length::from(px(if is_ring { 52.0 } else { 240.0 })),
             graphic_height: Length::from(px(if is_ring { 52.0 } else { 12.0 })),
@@ -228,7 +230,7 @@ impl ProgressVisual {
 fn progress_recipe_name(shape: ProgressShape) -> &'static str {
     match shape {
         ProgressShape::Bar | ProgressShape::Wavy => "progress",
-        ProgressShape::Ring => "progress_ring",
+        ProgressShape::Ring | ProgressShape::WavyRing => "progress_ring",
     }
 }
 
@@ -342,13 +344,13 @@ fn compute_progress_visual(
             Rgba::new(22, 119, 255, 255),
         );
 
-        let is_ring = shape == ProgressShape::Ring;
+        let is_ring = matches!(shape, ProgressShape::Ring | ProgressShape::WavyRing);
         let default_w = if is_ring { 52.0 } else { 240.0 };
         let thickness = resolved_px(&track.height, if is_ring { 5.0 } else { 6.0 })
             .get()
             .max(2.0);
         let default_h = match shape {
-            ProgressShape::Ring => 52.0,
+            ProgressShape::Ring | ProgressShape::WavyRing => 52.0,
             ProgressShape::Wavy => (thickness + 10.0).max(16.0),
             ProgressShape::Bar => thickness.max(12.0),
         };
@@ -589,7 +591,7 @@ impl Render for Progress {
         let phase_active = cx
             .derived(move |r| {
                 let indeterminate = *r.read(is_indeterminate)?;
-                let wavy_moving = shape == ProgressShape::Wavy
+                let wavy_moving = matches!(shape, ProgressShape::Wavy | ProgressShape::WavyRing)
                     && r.read(normalized)?.is_some_and(|v| v > 0.0 && v < 1.0);
                 Ok((indeterminate || wavy_moving) && r.read(visual)?.animate_indeterminate)
             })
@@ -785,15 +787,24 @@ impl Render for Progress {
                             }
                         }
                     }
-                    ProgressShape::Ring => {
+                    ProgressShape::Ring | ProgressShape::WavyRing => {
                         let diameter = w.min(h);
                         let stroke = v.thickness.min(diameter * 0.4).max(1.5);
-                        let ring_radius = (diameter - stroke) * 0.5;
+                        let is_wavy_ring = shape == ProgressShape::WavyRing
+                            && v.animate_indeterminate
+                            && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
+                        let wave_amp = if is_wavy_ring {
+                            (diameter * 0.055).clamp(1.6, 2.8)
+                        } else {
+                            0.0
+                        };
+                        let ring_radius = (diameter - stroke) * 0.5 - wave_amp;
                         if ring_radius <= 0.0 {
                             return Ok(());
                         }
                         let cx_pt = w * 0.5;
                         let cy_pt = h * 0.5;
+                        let cap_r = stroke * 0.5;
 
                         let full_ring = circle_points(cx_pt, cy_pt, ring_radius, 48);
                         paint_cx.stroke_polygon(full_ring, px(stroke), v.track_color)?;
@@ -805,20 +816,42 @@ impl Render for Progress {
                                 (0.20 + 0.22 * (1.0 - (cur_phase * TAU).cos()) * 0.5) * TAU,
                             ),
                         };
-                        if sweep >= TAU - 1e-3 {
+                        if sweep >= TAU - 1e-3 && !is_wavy_ring {
                             let arc_pts = circle_points(cx_pt, cy_pt, ring_radius, 48);
                             paint_cx.stroke_polygon(arc_pts, px(stroke), v.fill_color)?;
                         } else if sweep > 1e-3 {
-                            let steps = ((sweep / TAU) * 48.0).ceil().max(4.0) as usize;
+                            let sample_count = if is_wavy_ring { 72.0 } else { 48.0 };
+                            let steps = ((sweep / TAU) * sample_count).ceil().max(6.0) as usize;
+                            let lobes = 8.0_f32;
                             let pts: Vec<Origin> = (0..=steps)
                                 .map(|i| {
-                                    let angle = start_angle + sweep * (i as f32 / steps as f32);
+                                    let t = i as f32 / steps as f32;
+                                    let angle = start_angle + sweep * t;
+                                    let edge = if is_wavy_ring {
+                                        let lead = (t * 8.0).clamp(0.0, 1.0);
+                                        let trail = ((1.0 - t) * 8.0).clamp(0.0, 1.0);
+                                        lead.min(trail)
+                                    } else {
+                                        0.0
+                                    };
+                                    let r = ring_radius
+                                        + wave_amp
+                                            * edge
+                                            * (lobes * angle - cur_phase * TAU * 2.0).sin();
                                     Origin {
-                                        x: px(cx_pt + ring_radius * angle.cos()),
-                                        y: px(cy_pt + ring_radius * angle.sin()),
+                                        x: px(cx_pt + r * angle.cos()),
+                                        y: px(cy_pt + r * angle.sin()),
                                     }
                                 })
                                 .collect();
+                            if is_wavy_ring {
+                                if let Some(&first) = pts.first() {
+                                    paint_cx.fill_circle(first, px(cap_r), v.fill_color)?;
+                                }
+                                if let Some(&last) = pts.last() {
+                                    paint_cx.fill_circle(last, px(cap_r), v.fill_color)?;
+                                }
+                            }
                             paint_cx.stroke_polyline(pts, px(stroke), v.fill_color)?;
                         }
                     }
@@ -854,7 +887,7 @@ impl Render for Progress {
                 .opacity(Property::from_signal(visual, |v| v.opacity))
                 .child(graphic)
                 .child_when(show_pct, pct_label),
-            ProgressShape::Ring => div()
+            ProgressShape::Ring | ProgressShape::WavyRing => div()
                 .flex()
                 .items_center()
                 .justify_center()

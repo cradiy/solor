@@ -90,6 +90,12 @@ pub(super) fn apply(styles: &mut ComponentStyles) {
     if let Ok(recipe) = styles.recipe_mut("app_bar") {
         adapt_app_bar(recipe);
     }
+    if let Ok(recipe) = styles.recipe_mut("search_bar") {
+        adapt_search_bar(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("bottom_sheet") {
+        adapt_bottom_sheet(recipe);
+    }
 }
 
 /// M3 Dialog: 28dp ExtraLarge shape, surface_container_high, Level 3 elevation, 24dp padding.
@@ -1170,4 +1176,76 @@ fn adapt_app_bar(recipe: &mut Recipe) {
             .bg(role("surface_container"))
             .shadow(Elevation::Level2.shadows()),
     )]);
+}
+
+/// M3 Search Bar: 56dp full-pill surface_container_high bar with BodyLarge typography.
+fn adapt_search_bar(recipe: &mut Recipe) {
+    let body = TypeRole::BodyLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .h(px(56.0))
+        .px(px(16.0))
+        .gap(px(12.0))
+        .rounded(ShapeScale::Full.radius())
+        .bg(role("surface_container_high"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .text_size(body.size)
+        .hover(|h| h.bg(mix("surface_container_high", "on_surface", 0.06)))
+        .focus_visible(|f| {
+            f.focus_ring_color(role("secondary"))
+                .focus_ring_width(px(3.0))
+                .focus_ring_offset(px(2.0))
+        })
+        .disabled_style(|d| d.opacity(0.38))
+        .part(part("icon"), |s| s.text_color(role("on_surface_variant")))
+        .part(part("placeholder"), |s| {
+            s.text_color(role("on_surface_variant"))
+        });
+}
+
+/// M3 Modal Bottom Sheet: 28dp ExtraLarge top corners, surface_container_low, 32x4dp drag handle.
+fn adapt_bottom_sheet(recipe: &mut Recipe) {
+    let title = TypeRole::TitleLarge.style();
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .p(px(24.0))
+        .gap(px(16.0))
+        .rounded(ShapeScale::ExtraLarge.radius())
+        .bg(role("surface_container_low"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .shadow(Elevation::Level1.shadows())
+        .part(part("backdrop"), |s| {
+            s.bg(StyleValue::from(role("scrim")).opacity(0.32))
+        })
+        .part(part("handle"), |s| {
+            s.w(px(32.0))
+                .h(px(4.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(StyleValue::from(role("on_surface_variant")).opacity(0.40))
+        })
+        .part(part("title"), |s| {
+            s.text_color(role("on_surface"))
+                .text_size(title.size)
+                .font_weight(title.weight)
+        })
+        .part(part("description"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .text_size(body.size)
+                .font_weight(body.weight)
+        })
+        .part(part("close_button"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .rounded(ShapeScale::Full.radius())
+                .hover(|h| {
+                    h.bg(StyleValue::from(role("on_surface")).opacity(0.08))
+                        .text_color(role("on_surface"))
+                })
+        });
 }

@@ -1419,3 +1419,255 @@ fn card_list_item_navigation_bar_and_app_bar_adapt_across_packs() -> Result<()> 
     present(&mut ui)?;
     Ok(())
 }
+
+#[test]
+fn search_bar_bottom_sheet_and_wavy_ring_work_across_packs() -> Result<()> {
+    use solor::{
+        Draw, Styled, component, div,
+        keyboard::Modifiers,
+        layout::{Origin, Size},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px,
+        text::TextInputState,
+    };
+    use solor_widgets::{BottomSheet, Progress, ProgressShape, SearchBar, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    let query = ui.context().signal(TextInputState::new("tokens"));
+    let sheet_open = ui.context().signal(true);
+    let playing = ui.context().signal(true);
+
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .items_stretch()
+                .p(px(12.0))
+                .gap(px(12.0))
+                .child(SearchBar::new(query).placeholder("Search"))
+                .child(
+                    Progress::new(0.65)
+                        .shape(ProgressShape::WavyRing)
+                        .animated(playing),
+                )
+                .child(BottomSheet::new(sheet_open).title("Actions")),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(360.0),
+        height: px(320.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+
+    let running = present(&mut ui)?;
+    assert!(
+        running.requests_animation_frame(),
+        "playing wavy ring should request animation frames"
+    );
+    assert!(
+        running
+            .draws()
+            .iter()
+            .any(|d| matches!(d, Draw::Polyline { contours, .. } if contours.iter().any(|c| c.len() > 20))),
+        "wavy ring should draw sampled radial wave polyline"
+    );
+
+    // Clicking the open backdrop area (y = 80) dismisses BottomSheet without hovering SearchBar.
+    let backdrop_click = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin {
+            x: px(180.0),
+            y: px(80.0),
+        },
+        modifiers: Modifiers::default(),
+    };
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(backdrop_click, PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(backdrop_click, PointerButton::Primary),
+    )?;
+    // Advance frames so the spring exit settles and unmounts cleanly.
+    let mut t = std::time::Duration::from_millis(16);
+    for _ in 0..40 {
+        ui.dispatch_frame(view, t)?;
+        let frame = present(&mut ui)?;
+        if !frame.requests_animation_frame() {
+            break;
+        }
+        t += std::time::Duration::from_millis(16);
+    }
+    assert!(!*ui.context().read(sheet_open)?);
+
+    // Pausing WavyRing stops requesting animation frames.
+    ui.context().set(playing, false)?;
+    let paused = present(&mut ui)?;
+    assert!(
+        !paused.requests_animation_frame(),
+        "paused wavy ring must not request animation frames"
+    );
+
+    // Switching to Neutral pack validates cleanly.
+    runtime.apply_design(&mut ui.context(), DesignPack::neutral())?;
+    present(&mut ui)?;
+    Ok(())
+}
+
+#[test]
+fn bottom_sheet_supports_drag_dismiss_snap_back_and_close_button() -> Result<()> {
+    use solor::{
+        Styled, component, div,
+        keyboard::Modifiers,
+        layout::{Origin, Size},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px, text,
+    };
+    use solor_widgets::{BottomSheet, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    // Disable motion so sheet starts settled at rest for deterministic drag coordinates.
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    let sheet_open = ui.context().signal(true);
+    let close_count = ui.context().signal(0_u32);
+
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div().w_full().h_full().child(
+                BottomSheet::new(sheet_open)
+                    .title("Sheet title")
+                    .description("Helpful subtitle")
+                    .content(|_| div().h(px(90.0)).child(text("Body")))
+                    .footer(|_| div().h(px(32.0)).child(text("Footer")))
+                    .on_close(move |cx| cx.update(close_count, |n| *n += 1)),
+            ),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(420.0),
+        height: px(400.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+    let sample = |x: f32, y: f32| PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Modifiers::default(),
+    };
+
+    let frame = present(&mut ui)?;
+    // Locate the rendered drag handle pill (32x4) inside nested transform/opacity Draw::Groups.
+    fn find_handle_center(draws: &[solor::Draw]) -> Option<(f32, f32)> {
+        for draw in draws {
+            match draw {
+                solor::Draw::Fill { origin, size, .. }
+                    if (size.width.get() - 32.0).abs() < 1.0
+                        && (size.height.get() - 4.0).abs() < 1.0 =>
+                {
+                    return Some((
+                        origin.x.get() + size.width.get() * 0.5,
+                        origin.y.get() + size.height.get() * 0.5,
+                    ));
+                }
+                solor::Draw::Group { draws, .. } => {
+                    if let Some(hit) = find_handle_center(draws) {
+                        return Some(hit);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    let (handle_x, handle_y) = find_handle_center(frame.draws())
+        .expect("bottom sheet should render a 32x4 drag handle pill");
+
+    // 1) Short drag (< 72px) snaps back and keeps sheet open.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample(handle_x, handle_y), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(view, PointerInput::Move(sample(handle_x, handle_y + 30.0)))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample(handle_x, handle_y + 30.0), PointerButton::Primary),
+    )?;
+    present(&mut ui)?;
+    assert!(
+        *ui.context().read(sheet_open)?,
+        "short pull below dismiss threshold must snap back and stay open"
+    );
+    assert_eq!(*ui.context().read(close_count)?, 0);
+
+    // 2) Pull down >= 72px dismisses sheet and fires on_close.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample(handle_x, handle_y), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(view, PointerInput::Move(sample(handle_x, handle_y + 96.0)))?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample(handle_x, handle_y + 96.0), PointerButton::Primary),
+    )?;
+    present(&mut ui)?;
+    assert!(
+        !*ui.context().read(sheet_open)?,
+        "pulling handle down past dismiss threshold must close sheet"
+    );
+    assert_eq!(*ui.context().read(close_count)?, 1);
+
+    // 3) Reopen and click header close button found via semantic tree.
+    ui.context().set(sheet_open, true)?;
+    present(&mut ui)?;
+    let tree = ui.semantic_tree(view)?;
+    let close_rect = tree
+        .nodes
+        .values()
+        .find(|n| {
+            n.role == solor::semantics::Role::Button && n.label.as_deref() == Some("Close sheet")
+        })
+        .and_then(|n| n.bounds)
+        .expect("bottom sheet should expose semantic Close sheet button with bounds");
+    let close_x = close_rect.origin.x.get() + close_rect.size.width.get() * 0.5;
+    let close_y = close_rect.origin.y.get() + close_rect.size.height.get() * 0.5;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(sample(close_x, close_y), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(sample(close_x, close_y), PointerButton::Primary),
+    )?;
+    present(&mut ui)?;
+    assert!(
+        !*ui.context().read(sheet_open)?,
+        "clicking header close button must dismiss sheet"
+    );
+    assert_eq!(*ui.context().read(close_count)?, 2);
+    Ok(())
+}

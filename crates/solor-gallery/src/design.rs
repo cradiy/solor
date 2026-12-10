@@ -5,12 +5,12 @@ use solor::{
     Styled, TransitionProperty, div, px, rgb, style::BoxShadow, text,
 };
 use solor_widgets::{
-    Alert, AlertKind, AppBar, Badge, BadgeContent, BuiltinIcon, Button, ButtonGroup,
+    Alert, AlertKind, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button, ButtonGroup,
     ButtonGroupItem, Card, Checkbox, DesignPack, FabMenu, FabMenuItem, FloatingToolbar, IconSource,
     ListItem, LoadingIndicator, NavigationBar, NavigationBarItem, NavigationRail,
-    NavigationRailItem, Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, Segment,
-    Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag,
-    TextInput, ThemeRuntime, Token, ToolbarItem,
+    NavigationRailItem, Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext,
+    SearchBar, Segment, Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch,
+    Tab, Tabs, Tag, TextInput, ThemeRuntime, Token, ToolbarItem,
     design::material3::{
         ColorSpec, Elevation, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
         TypeRole,
@@ -369,7 +369,12 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                 .size(solor_widgets::ControlSize::Sm)
                 .on_press(move |cx| cx.update(wavy_playing, |v| *v = !*v)),
         )
-        .child(Progress::new(0.62).shape(ProgressShape::Ring));
+        .child(Progress::new(0.62).shape(ProgressShape::Ring))
+        .child(
+            Progress::new(0.62)
+                .shape(ProgressShape::WavyRing)
+                .animated(wavy_playing),
+        );
     let navigation = div()
         .flex_row()
         .flex_wrap()
@@ -410,192 +415,374 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         ]
         .map(|(kind, title)| Alert::new(title).kind(kind)),
     );
+    let active_section = cx.signal(SharedString::from("explore"));
     let fab_open = cx.signal(false);
     let active_tool = cx.signal(SharedString::from("layers"));
-    let rail_dest = cx.signal(SharedString::from("friends"));
-    let loading_anim = cx.signal(false);
-    let loading_btn_label = cx
+    let media_playing = cx.signal(false);
+    let media_pos = cx.signal(55.0_f64);
+    let playback_speed = cx.signal(SharedString::from("1x"));
+    let app_bar_scrolled = cx.signal(false);
+    let selected_item = cx.signal(0_usize);
+    let search_state = cx.signal(solor::text::TextInputState::new(""));
+    let sheet_open = cx.signal(false);
+
+    let play_btn_label = cx
         .derived(move |r| {
-            Ok(if *r.read(loading_anim)? {
-                SharedString::from_static("Pause loader")
+            Ok(if *r.read(media_playing)? {
+                SharedString::from_static("Pause")
             } else {
-                SharedString::from_static("Play loader")
+                SharedString::from_static("Play")
             })
         })
-        .expect("loader toggle label");
-    let card_bg = themed(cx, theme, "muted_surface");
-    let bento = div()
+        .expect("media play label");
+    let media_subtitle = cx
+        .derived(move |r| {
+            let pct = *r.read(media_pos)?;
+            let total_secs = 210.0;
+            let cur = (total_secs * (pct / 100.0)).round() as u32;
+            let spd = r.read(playback_speed)?;
+            let state_word = if *r.read(media_playing)? {
+                "Playing"
+            } else {
+                "Paused"
+            };
+            Ok(SharedString::from(format!(
+                "{state_word} · {:02}:{:02} / 03:30 · {spd}",
+                cur / 60,
+                cur % 60
+            )))
+        })
+        .expect("media subtitle");
+    let tool_status = cx
+        .derived(move |r| {
+            let t = r.read(active_tool)?;
+            let sec = r.read(active_section)?;
+            Ok(SharedString::from(format!(
+                "Section: {sec} · Active tool: {t}"
+            )))
+        })
+        .expect("tool status");
+
+    let mut item_matches = |idx: usize, title: &'static str, desc: &'static str| {
+        cx.derived(move |r| {
+            let q = r.read(search_state)?.text().trim().to_ascii_lowercase();
+            if q.is_empty() {
+                return Ok(true);
+            }
+            Ok(title.to_ascii_lowercase().contains(&q)
+                || desc.to_ascii_lowercase().contains(&q)
+                || (idx == 0 && q == "system"))
+        })
+        .expect("item filter")
+    };
+    let show_0 = item_matches(
+        0,
+        "Design tokens",
+        "HCT roles, type scale, and motion curves",
+    );
+    let show_1 = item_matches(1, "Surface recipes", "Neutral and Material 3 share one API");
+    let show_2 = item_matches(2, "Expressive motion", "Damped springs and wavy indicators");
+    let sel_0 = cx
+        .derived(move |r| Ok(*r.read(selected_item)? == 0))
+        .expect("sel0");
+    let sel_1 = cx
+        .derived(move |r| Ok(*r.read(selected_item)? == 1))
+        .expect("sel1");
+    let sel_2 = cx
+        .derived(move |r| Ok(*r.read(selected_item)? == 2))
+        .expect("sel2");
+
+    let workspace_scenario = div()
+        .relative()
         .flex_row()
-        .flex_wrap()
-        .items_start()
-        .gap(px(14.))
-        .child(
-            div()
-                .w(px(236.))
-                .h(px(296.))
-                .p(px(18.))
-                .rounded(px(20.))
-                .bg(card_bg)
-                .justify_between()
-                .child(label("FAB menu", 13., 18.).text_color(caption_color))
-                .child(
-                    div().w_full().flex_row().justify_end().child(FabMenu::new(
-                        fab_open,
-                        [
-                            FabMenuItem::new("Select")
-                                .icon(IconSource::builtin(BuiltinIcon::Check)),
-                            FabMenuItem::new("Add photos")
-                                .icon(IconSource::builtin(BuiltinIcon::Plus)),
-                            FabMenuItem::new("Schedule")
-                                .icon(IconSource::builtin(BuiltinIcon::Calendar)),
-                            FabMenuItem::new("Search")
-                                .icon(IconSource::builtin(BuiltinIcon::Search)),
-                        ],
-                    )),
-                ),
-        )
-        .child(
-            div()
-                .p(px(16.))
-                .rounded(px(20.))
-                .bg(card_bg)
-                .gap(px(14.))
-                .child(
-                    label("Floating toolbar & Loading indicator", 13., 18.)
-                        .text_color(caption_color),
-                )
-                .child(FloatingToolbar::new(
-                    active_tool,
-                    [
-                        ToolbarItem::new(SharedString::from("draw"), "Draw"),
-                        ToolbarItem::new(SharedString::from("crop"), "Crop"),
-                        ToolbarItem::new(SharedString::from("layers"), "Layers"),
-                        ToolbarItem::new(SharedString::from("tune"), "Tune"),
-                    ],
-                ))
-                .child(
-                    div()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(14.))
-                        .child(
-                            LoadingIndicator::new()
-                                .size(solor_widgets::ControlSize::Lg)
-                                .animated(loading_anim),
-                        )
-                        .child(
-                            LoadingIndicator::new()
-                                .contained(false)
-                                .animated(loading_anim),
-                        )
-                        .child(
-                            Button::new(loading_btn_label)
-                                .variant("secondary")
-                                .size(solor_widgets::ControlSize::Sm)
-                                .on_press(move |cx| cx.update(loading_anim, |v| *v = !*v)),
-                        ),
-                ),
-        )
+        .items_stretch()
+        .gap(px(16.))
+        .p(px(16.))
+        .rounded(px(20.))
+        .bg(themed(cx, theme, "canvas"))
+        .border(px(1.))
+        .border_color(themed(cx, theme, "edge"))
         .child(
             NavigationRail::new(
-                rail_dest,
+                active_section,
                 [
-                    NavigationRailItem::new(SharedString::from("friends"), "Friends")
-                        .icon(IconSource::builtin(BuiltinIcon::CircleCheck)),
-                    NavigationRailItem::new(SharedString::from("alarms"), "Alarms")
-                        .icon(IconSource::builtin(BuiltinIcon::Calendar)),
-                    NavigationRailItem::new(SharedString::from("map"), "Explore")
+                    NavigationRailItem::new(SharedString::from("explore"), "Explore")
                         .icon(IconSource::builtin(BuiltinIcon::Search)),
+                    NavigationRailItem::new(SharedString::from("media"), "Media")
+                        .icon(IconSource::builtin(BuiltinIcon::Calendar)),
+                    NavigationRailItem::new(SharedString::from("library"), "Library")
+                        .icon(IconSource::builtin(BuiltinIcon::CircleCheck)),
                 ],
             )
-            .header(Button::new("+ Add friend").variant("primary")),
-        );
-    let app_bar_scrolled = cx.signal(false);
-    let nav_bar_dest = cx.signal(SharedString::from("home"));
-    let selected_item = cx.signal(0_usize);
-    let shell_demo = div()
-        .flex_col()
-        .items_stretch()
-        .gap(px(12.))
-        .child(
-            AppBar::new("Solor Studio")
-                .scrolled(app_bar_scrolled)
-                .action(
-                    Button::new("Toggle elevation")
-                        .variant("secondary")
-                        .size(solor_widgets::ControlSize::Sm)
-                        .on_press(move |cx| cx.update(app_bar_scrolled, |v| *v = !*v)),
-                ),
-        )
-        .child(
-            div()
-                .flex_row()
-                .flex_wrap()
-                .items_stretch()
-                .gap(px(12.))
-                .child(
-                    div().w(px(210.)).child(
-                        Card::new()
-                            .variant("elevated")
-                            .title("Elevated card")
-                            .subtitle("Adapts shadow & tonal surface"),
-                    ),
-                )
-                .child(
-                    div().w(px(210.)).child(
-                        Card::new()
-                            .variant("filled")
-                            .title("Filled card")
-                            .subtitle("High-contrast container surface"),
-                    ),
-                )
-                .child(
-                    div().w(px(210.)).child(
-                        Card::new()
-                            .variant("outlined")
-                            .title("Outlined card")
-                            .subtitle("Crisp hairline border"),
-                    ),
-                ),
+            .header(
+                Button::new("+ Quick sheet")
+                    .variant("primary")
+                    .on_press(move |cx| cx.set(sheet_open, true)),
+            ),
         )
         .child(
             div()
                 .flex_col()
+                .flex_1()
+                .min_w(px(0.))
                 .items_stretch()
-                .gap(px(4.))
+                .gap(px(14.))
                 .child(
-                    ListItem::new("Design tokens")
-                        .overline("SYSTEM")
-                        .supporting("HCT roles, type scale, and motion curves")
-                        .selected(
-                            cx.derived(move |r| Ok(*r.read(selected_item)? == 0))
-                                .expect("sel0"),
+                    AppBar::new("Solor Workspace")
+                        .scrolled(app_bar_scrolled)
+                        .action(
+                            div().w(px(240.)).items_stretch().child(
+                                SearchBar::new(search_state).placeholder("Filter workspace..."),
+                            ),
                         )
-                        .on_press(move |cx| cx.set(selected_item, 0)),
+                        .action(
+                            Button::new("Elevate")
+                                .variant("secondary")
+                                .size(solor_widgets::ControlSize::Sm)
+                                .on_press(move |cx| cx.update(app_bar_scrolled, |v| *v = !*v)),
+                        ),
                 )
                 .child(
-                    ListItem::new("Surface recipes")
-                        .supporting("Neutral and Material 3 recipes share one API")
-                        .selected(
-                            cx.derived(move |r| Ok(*r.read(selected_item)? == 1))
-                                .expect("sel1"),
+                    div()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_stretch()
+                        .gap(px(14.))
+                        .child(
+                            div().flex_1().min_w(px(300.)).child(
+                                Card::new()
+                                    .variant("elevated")
+                                    .title("Ambient Focus — Track 04")
+                                    .subtitle(media_subtitle)
+                                    .child(
+                                        div()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(12.))
+                                            .child(
+                                                Button::new(play_btn_label)
+                                                    .variant("primary")
+                                                    .size(solor_widgets::ControlSize::Sm)
+                                                    .on_press(move |cx| {
+                                                        cx.update(media_playing, |v| *v = !*v)
+                                                    }),
+                                            )
+                                            .child(
+                                                div().flex_1().min_w(px(140.)).child(
+                                                    Slider::new(media_pos)
+                                                        .wavy(true)
+                                                        .wavy_animated(media_playing)
+                                                        .on_change(move |v, cx| {
+                                                            cx.set(media_pos, v)
+                                                        }),
+                                                ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_row()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(10.))
+                                            .child(ButtonGroup::new(
+                                                playback_speed,
+                                                [
+                                                    ButtonGroupItem::new(
+                                                        SharedString::from("1x"),
+                                                        "1x",
+                                                    ),
+                                                    ButtonGroupItem::new(
+                                                        SharedString::from("1.5x"),
+                                                        "1.5x",
+                                                    ),
+                                                    ButtonGroupItem::new(
+                                                        SharedString::from("2x"),
+                                                        "2x",
+                                                    ),
+                                                ],
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(10.))
+                                                    .child(
+                                                        Progress::new(0.65)
+                                                            .shape(ProgressShape::WavyRing)
+                                                            .animated(media_playing),
+                                                    )
+                                                    .child(
+                                                        LoadingIndicator::new()
+                                                            .size(solor_widgets::ControlSize::Sm)
+                                                            .animated(media_playing),
+                                                    ),
+                                            ),
+                                    ),
+                            ),
                         )
-                        .on_press(move |cx| cx.set(selected_item, 1)),
+                        .child(
+                            div().w(px(340.)).child(
+                                Card::new()
+                                    .variant("filled")
+                                    .title("Canvas inspector")
+                                    .subtitle(tool_status)
+                                    .child(FloatingToolbar::new(
+                                        active_tool,
+                                        [
+                                            ToolbarItem::new(SharedString::from("draw"), "Draw"),
+                                            ToolbarItem::new(SharedString::from("crop"), "Crop"),
+                                            ToolbarItem::new(
+                                                SharedString::from("layers"),
+                                                "Layers",
+                                            ),
+                                            ToolbarItem::new(SharedString::from("tune"), "Tune"),
+                                        ],
+                                    ))
+                                    .child(
+                                        div().pt(px(4.)).child(
+                                            Progress::new(0.62)
+                                                .shape(ProgressShape::Wavy)
+                                                .animated(media_playing),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                )
+                .child(
+                    Card::new()
+                        .variant("outlined")
+                        .title("Recent files")
+                        .subtitle("Type in the search bar above to filter live")
+                        .child(
+                            div()
+                                .flex_col()
+                                .items_stretch()
+                                .gap(px(4.))
+                                .child_when(show_0, move || {
+                                    ListItem::new("Design tokens")
+                                        .overline("SYSTEM")
+                                        .supporting("HCT roles, type scale, and motion curves")
+                                        .selected(sel_0)
+                                        .on_press(move |cx| cx.set(selected_item, 0))
+                                })
+                                .child_when(show_1, move || {
+                                    ListItem::new("Surface recipes")
+                                        .supporting("Neutral and Material 3 share one API")
+                                        .selected(sel_1)
+                                        .on_press(move |cx| cx.set(selected_item, 1))
+                                })
+                                .child_when(show_2, move || {
+                                    ListItem::new("Expressive motion")
+                                        .supporting("Damped springs and wavy indicators")
+                                        .selected(sel_2)
+                                        .on_press(move |cx| cx.set(selected_item, 2))
+                                }),
+                        ),
+                )
+                .child(
+                    div().flex_row().items_center().justify_between().child(
+                        div().w(px(340.)).child(NavigationBar::new(
+                            active_section,
+                            [
+                                NavigationBarItem::new(SharedString::from("explore"), "Explore")
+                                    .icon(IconSource::builtin(BuiltinIcon::Search)),
+                                NavigationBarItem::new(SharedString::from("media"), "Media")
+                                    .icon(IconSource::builtin(BuiltinIcon::Calendar)),
+                                NavigationBarItem::new(SharedString::from("library"), "Library")
+                                    .icon(IconSource::builtin(BuiltinIcon::CircleCheck)),
+                            ],
+                        )),
+                    ),
                 ),
         )
         .child(
-            div().w(px(360.)).child(NavigationBar::new(
-                nav_bar_dest,
-                [
-                    NavigationBarItem::new(SharedString::from("home"), "Explore")
-                        .icon(IconSource::builtin(BuiltinIcon::Search)),
-                    NavigationBarItem::new(SharedString::from("explore"), "Schedule")
-                        .icon(IconSource::builtin(BuiltinIcon::Calendar)),
-                    NavigationBarItem::new(SharedString::from("library"), "Status")
-                        .icon(IconSource::builtin(BuiltinIcon::CircleCheck)),
-                ],
-            )),
+            div()
+                .absolute()
+                .right(px(20.))
+                .bottom(px(20.))
+                .child(FabMenu::new(
+                    fab_open,
+                    [
+                        FabMenuItem::new("Quick sheet")
+                            .icon(IconSource::builtin(BuiltinIcon::Plus))
+                            .on_press(move |cx| cx.set(sheet_open, true)),
+                        FabMenuItem::new("Play / Pause")
+                            .icon(IconSource::builtin(BuiltinIcon::Check))
+                            .on_press(move |cx| cx.update(media_playing, |v| *v = !*v)),
+                        FabMenuItem::new("Clear filter")
+                            .icon(IconSource::builtin(BuiltinIcon::Search))
+                            .on_press(move |cx| {
+                                cx.update_in_place(search_state, |s| {
+                                    s.edit_transaction(|s| {
+                                        s.select_all();
+                                        s.commit("");
+                                    });
+                                })
+                            }),
+                    ],
+                )),
+        )
+        .child(
+            BottomSheet::new(sheet_open)
+                .title("Workspace quick actions")
+                .description("Drag the handle down, click outside, or press Esc to dismiss.")
+                .content(move |cx| {
+                    let action_badge = |cx: &mut Context<'_>, icon: BuiltinIcon| {
+                        let icon_ctx = solor_widgets::IconContext {
+                            size: solor::style::Property::from(Length::from(px(18.))),
+                            color: themed(cx, theme, "primary_foreground"),
+                        };
+                        div()
+                            .w(px(36.))
+                            .h(px(36.))
+                            .rounded(px(10.))
+                            .bg(themed(cx, theme, "primary_subtle"))
+                            .items_center()
+                            .justify_center()
+                            .child(IconSource::builtin(icon).render(&icon_ctx, cx))
+                    };
+                    div()
+                        .flex_col()
+                        .items_stretch()
+                        .gap(px(8.))
+                        .child(
+                            ListItem::new("Toggle media playback")
+                                .supporting("Starts or pauses wavy scrubber, ring, and loader")
+                                .leading(action_badge(cx, BuiltinIcon::CircleCheck))
+                                .on_press(move |cx| {
+                                    cx.update(media_playing, |v| *v = !*v)?;
+                                    cx.set(sheet_open, false)
+                                }),
+                        )
+                        .child(
+                            ListItem::new("Toggle top bar elevation")
+                                .supporting("Switches AppBar between resting and scrolled surface")
+                                .leading(action_badge(cx, BuiltinIcon::Calendar))
+                                .on_press(move |cx| {
+                                    cx.update(app_bar_scrolled, |v| *v = !*v)?;
+                                    cx.set(sheet_open, false)
+                                }),
+                        )
+                })
+                .footer(move |_| {
+                    div()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("Cancel")
+                                .variant("text")
+                                .on_press(move |cx| cx.set(sheet_open, false)),
+                        )
+                        .child(
+                            Button::new("Done")
+                                .variant("primary")
+                                .on_press(move |cx| cx.set(sheet_open, false)),
+                        )
+                }),
         );
+
     div()
         .items_stretch()
         .gap(px(16.))
@@ -603,6 +790,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .rounded(px(16.))
         .bg(themed(cx, theme, "surface"))
         .text_color(themed(cx, theme, "foreground"))
+        .child(workspace_scenario)
         .child(row("Buttons", caption_color, buttons))
         .child(row("Expressive", caption_color, expressive))
         .child(row("Inputs", caption_color, inputs))
@@ -610,8 +798,6 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(row("Ranges", caption_color, ranges))
         .child(row("Navigation", caption_color, navigation))
         .child(row("Labels", caption_color, labels))
-        .child(row("Bento", caption_color, bento))
-        .child(row("Shell", caption_color, shell_demo))
         .child(row(
             "Alerts",
             caption_color,

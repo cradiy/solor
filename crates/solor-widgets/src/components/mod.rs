@@ -5,6 +5,7 @@ pub mod alert;
 pub mod app_bar;
 pub mod avatar;
 pub mod badge;
+pub mod bottom_sheet;
 pub mod breadcrumb;
 pub mod button;
 pub mod button_group;
@@ -35,6 +36,7 @@ pub mod progress;
 pub mod radio;
 pub mod reorderable_list;
 pub mod scroll_area;
+pub mod search_bar;
 pub mod segmented;
 pub mod select;
 mod shared;
@@ -64,6 +66,7 @@ pub use badge::{
     Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, IntoBadgeContent,
     IntoBadgeCount, format_badge_content,
 };
+pub use bottom_sheet::BottomSheet;
 pub use breadcrumb::{
     Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbPart, BreadcrumbSeparator,
     IntoBreadcrumbItems,
@@ -115,6 +118,7 @@ pub use reorderable_list::{
 pub use scroll_area::{
     ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
 };
+pub use search_bar::SearchBar;
 pub use segmented::{Segment, Segmented, SegmentedPart};
 pub use select::{Select, SelectAction, SelectOption, SelectPart};
 pub use shared::{IntoSelectionValue, SelectionValue, ShortcutHint, key_context};
