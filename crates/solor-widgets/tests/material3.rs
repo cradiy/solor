@@ -1322,3 +1322,100 @@ fn material3_bento_loading_toolbar_fab_menu_and_rail_work() -> Result<()> {
     assert_eq!(ui.context().read(rail)?.as_ref(), "alarms");
     Ok(())
 }
+
+#[test]
+fn card_list_item_navigation_bar_and_app_bar_adapt_across_packs() -> Result<()> {
+    use solor::{
+        SharedString, Styled, component, div,
+        keyboard::Modifiers,
+        layout::{Origin, Size},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px,
+    };
+    use solor_widgets::{AppBar, Card, ListItem, NavigationBar, NavigationBarItem, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    let card_clicks = ui.context().signal(0_u32);
+    let item_selected = ui.context().signal(false);
+    let nav_dest = ui.context().signal(SharedString::from("home"));
+    let scrolled = ui.context().signal(false);
+
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .items_stretch()
+                .p(px(12.0))
+                .gap(px(10.0))
+                .child(AppBar::new("Studio").scrolled(scrolled))
+                .child(
+                    Card::new()
+                        .variant("elevated")
+                        .title("Summary")
+                        .on_press(move |cx| cx.update(card_clicks, |n| *n += 1)),
+                )
+                .child(
+                    ListItem::new("Notifications")
+                        .supporting("Manage alert preferences")
+                        .selected(item_selected)
+                        .on_press(move |cx| cx.update(item_selected, |v| *v = !*v)),
+                )
+                .child(NavigationBar::new(
+                    nav_dest,
+                    [
+                        NavigationBarItem::new(SharedString::from("home"), "Home"),
+                        NavigationBarItem::new(SharedString::from("explore"), "Explore"),
+                    ],
+                )),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(360.0),
+        height: px(420.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+    let click = |ui: &mut Ui, x: f32, y: f32| -> Result<()> {
+        let sample = PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        };
+        ui.dispatch_pointer(view, PointerInput::Down(sample, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(sample, PointerButton::Primary))?;
+        Ok(())
+    };
+
+    present(&mut ui)?;
+    // Click Card (y ~ 12 + 64 + 10 + 25 = 111).
+    click(&mut ui, 100.0, 111.0)?;
+    present(&mut ui)?;
+    assert_eq!(*ui.context().read(card_clicks)?, 1);
+
+    // Click ListItem (y ~ 12 + 64 + 10 + 54 + 10 + 28 = 178).
+    click(&mut ui, 100.0, 178.0)?;
+    present(&mut ui)?;
+    assert!(*ui.context().read(item_selected)?);
+
+    // Click second NavigationBar item ("Explore", right half x ~ 260, y ~ 255).
+    click(&mut ui, 260.0, 255.0)?;
+    present(&mut ui)?;
+    assert_eq!(ui.context().read(nav_dest)?.as_ref(), "explore");
+
+    // Switching to Neutral design pack and toggling scrolled AppBar stays valid.
+    ui.context().set(scrolled, true)?;
+    runtime.apply_design(&mut ui.context(), DesignPack::neutral())?;
+    present(&mut ui)?;
+    Ok(())
+}

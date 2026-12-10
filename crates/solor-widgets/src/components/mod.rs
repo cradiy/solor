@@ -2,12 +2,14 @@
 
 pub mod accordion;
 pub mod alert;
+pub mod app_bar;
 pub mod avatar;
 pub mod badge;
 pub mod breadcrumb;
 pub mod button;
 pub mod button_group;
 pub mod calendar;
+pub mod card;
 pub mod checkbox;
 pub mod color_picker;
 pub mod combobox;
@@ -20,8 +22,10 @@ pub mod fab_menu;
 pub mod floating_toolbar;
 pub mod input;
 pub(crate) mod interaction;
+pub mod list_item;
 pub mod loading_indicator;
 pub mod menu;
+pub mod navigation_bar;
 pub mod navigation_rail;
 pub mod number_input;
 pub mod pagination;
@@ -54,6 +58,7 @@ pub use accordion::{
     DisclosurePart,
 };
 pub use alert::{Alert, AlertKind, AlertPart};
+pub use app_bar::AppBar;
 pub use avatar::{Avatar, AvatarGroup, AvatarPart, AvatarShape, AvatarStatus};
 pub use badge::{
     Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, IntoBadgeContent,
@@ -70,6 +75,7 @@ pub use calendar::{
     CalendarSelection, CalendarSelectionMode, CalendarState, DatePicker, DatePickerPart, DateRange,
     Weekday, YearCalendar, YearCalendarPart, YearMonth,
 };
+pub use card::Card;
 pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
 pub use color_picker::{
     AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerPart, ColorPickerState,
@@ -92,8 +98,10 @@ pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
+pub use list_item::ListItem;
 pub use loading_indicator::LoadingIndicator;
 pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
+pub use navigation_bar::{NavigationBar, NavigationBarItem};
 pub use navigation_rail::{NavigationRail, NavigationRailItem};
 pub use number_input::{NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle};
 pub use pagination::{Pagination, PaginationBinding, PaginationPart, PaginationSummary};

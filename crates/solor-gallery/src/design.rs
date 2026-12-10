@@ -5,8 +5,9 @@ use solor::{
     Styled, TransitionProperty, div, px, rgb, style::BoxShadow, text,
 };
 use solor_widgets::{
-    Alert, AlertKind, Badge, BadgeContent, Button, ButtonGroup, ButtonGroupItem, Checkbox,
-    DesignPack, FabMenu, FabMenuItem, FloatingToolbar, LoadingIndicator, NavigationRail,
+    Alert, AlertKind, AppBar, Badge, BadgeContent, BuiltinIcon, Button, ButtonGroup,
+    ButtonGroupItem, Card, Checkbox, DesignPack, FabMenu, FabMenuItem, FloatingToolbar, IconSource,
+    ListItem, LoadingIndicator, NavigationBar, NavigationBarItem, NavigationRail,
     NavigationRailItem, Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, Segment,
     Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag,
     TextInput, ThemeRuntime, Token, ToolbarItem,
@@ -437,15 +438,21 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                 .bg(card_bg)
                 .justify_between()
                 .child(label("FAB menu", 13., 18.).text_color(caption_color))
-                .child(div().w_full().flex_row().justify_end().child(FabMenu::new(
-                    fab_open,
-                    [
-                        FabMenuItem::new("Select"),
-                        FabMenuItem::new("Add photos"),
-                        FabMenuItem::new("Share album"),
-                        FabMenuItem::new("Search"),
-                    ],
-                ))),
+                .child(
+                    div().w_full().flex_row().justify_end().child(FabMenu::new(
+                        fab_open,
+                        [
+                            FabMenuItem::new("Select")
+                                .icon(IconSource::builtin(BuiltinIcon::Check)),
+                            FabMenuItem::new("Add photos")
+                                .icon(IconSource::builtin(BuiltinIcon::Plus)),
+                            FabMenuItem::new("Schedule")
+                                .icon(IconSource::builtin(BuiltinIcon::Calendar)),
+                            FabMenuItem::new("Search")
+                                .icon(IconSource::builtin(BuiltinIcon::Search)),
+                        ],
+                    )),
+                ),
         )
         .child(
             div()
@@ -493,12 +500,101 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
             NavigationRail::new(
                 rail_dest,
                 [
-                    NavigationRailItem::new(SharedString::from("friends"), "Friends"),
-                    NavigationRailItem::new(SharedString::from("alarms"), "Alarms"),
-                    NavigationRailItem::new(SharedString::from("map"), "Map"),
+                    NavigationRailItem::new(SharedString::from("friends"), "Friends")
+                        .icon(IconSource::builtin(BuiltinIcon::CircleCheck)),
+                    NavigationRailItem::new(SharedString::from("alarms"), "Alarms")
+                        .icon(IconSource::builtin(BuiltinIcon::Calendar)),
+                    NavigationRailItem::new(SharedString::from("map"), "Explore")
+                        .icon(IconSource::builtin(BuiltinIcon::Search)),
                 ],
             )
             .header(Button::new("+ Add friend").variant("primary")),
+        );
+    let app_bar_scrolled = cx.signal(false);
+    let nav_bar_dest = cx.signal(SharedString::from("home"));
+    let selected_item = cx.signal(0_usize);
+    let shell_demo = div()
+        .flex_col()
+        .items_stretch()
+        .gap(px(12.))
+        .child(
+            AppBar::new("Solor Studio")
+                .scrolled(app_bar_scrolled)
+                .action(
+                    Button::new("Toggle elevation")
+                        .variant("secondary")
+                        .size(solor_widgets::ControlSize::Sm)
+                        .on_press(move |cx| cx.update(app_bar_scrolled, |v| *v = !*v)),
+                ),
+        )
+        .child(
+            div()
+                .flex_row()
+                .flex_wrap()
+                .items_stretch()
+                .gap(px(12.))
+                .child(
+                    div().w(px(210.)).child(
+                        Card::new()
+                            .variant("elevated")
+                            .title("Elevated card")
+                            .subtitle("Adapts shadow & tonal surface"),
+                    ),
+                )
+                .child(
+                    div().w(px(210.)).child(
+                        Card::new()
+                            .variant("filled")
+                            .title("Filled card")
+                            .subtitle("High-contrast container surface"),
+                    ),
+                )
+                .child(
+                    div().w(px(210.)).child(
+                        Card::new()
+                            .variant("outlined")
+                            .title("Outlined card")
+                            .subtitle("Crisp hairline border"),
+                    ),
+                ),
+        )
+        .child(
+            div()
+                .flex_col()
+                .items_stretch()
+                .gap(px(4.))
+                .child(
+                    ListItem::new("Design tokens")
+                        .overline("SYSTEM")
+                        .supporting("HCT roles, type scale, and motion curves")
+                        .selected(
+                            cx.derived(move |r| Ok(*r.read(selected_item)? == 0))
+                                .expect("sel0"),
+                        )
+                        .on_press(move |cx| cx.set(selected_item, 0)),
+                )
+                .child(
+                    ListItem::new("Surface recipes")
+                        .supporting("Neutral and Material 3 recipes share one API")
+                        .selected(
+                            cx.derived(move |r| Ok(*r.read(selected_item)? == 1))
+                                .expect("sel1"),
+                        )
+                        .on_press(move |cx| cx.set(selected_item, 1)),
+                ),
+        )
+        .child(
+            div().w(px(360.)).child(NavigationBar::new(
+                nav_bar_dest,
+                [
+                    NavigationBarItem::new(SharedString::from("home"), "Explore")
+                        .icon(IconSource::builtin(BuiltinIcon::Search)),
+                    NavigationBarItem::new(SharedString::from("explore"), "Schedule")
+                        .icon(IconSource::builtin(BuiltinIcon::Calendar)),
+                    NavigationBarItem::new(SharedString::from("library"), "Status")
+                        .icon(IconSource::builtin(BuiltinIcon::CircleCheck)),
+                ],
+            )),
         );
     div()
         .items_stretch()
@@ -515,6 +611,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(row("Navigation", caption_color, navigation))
         .child(row("Labels", caption_color, labels))
         .child(row("Bento", caption_color, bento))
+        .child(row("Shell", caption_color, shell_demo))
         .child(row(
             "Alerts",
             caption_color,

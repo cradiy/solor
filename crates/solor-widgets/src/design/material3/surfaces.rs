@@ -78,6 +78,18 @@ pub(super) fn apply(styles: &mut ComponentStyles) {
     if let Ok(recipe) = styles.recipe_mut("loading_indicator") {
         adapt_loading_indicator(recipe);
     }
+    if let Ok(recipe) = styles.recipe_mut("card") {
+        adapt_card(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("list_item") {
+        adapt_list_item(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("navigation_bar") {
+        adapt_navigation_bar(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("app_bar") {
+        adapt_app_bar(recipe);
+    }
 }
 
 /// M3 Dialog: 28dp ExtraLarge shape, surface_container_high, Level 3 elevation, 24dp padding.
@@ -969,4 +981,193 @@ fn adapt_loading_indicator(recipe: &mut Recipe) {
         .h(px(48.0))
         .bg(role("secondary_container"))
         .text_color(role("primary"));
+}
+
+/// M3 Card: 12dp Medium shape, elevated / filled / outlined variants, bounded ink ripple.
+fn adapt_card(recipe: &mut Recipe) {
+    let title = TypeRole::TitleMedium.style();
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .p(px(16.0))
+        .gap(px(10.0))
+        .rounded(ShapeScale::Medium.radius())
+        .bg(role("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(role("outline_variant"))
+        .text_color(role("on_surface"))
+        .state_layer_color(role("on_surface"))
+        .state_layer_opacity(0.0)
+        .ripple(RippleMode::Bounded)
+        .hover(|h| h.state_layer_opacity(0.08))
+        .pressed(|p| p.state_layer_opacity(0.10))
+        .focus_visible(|f| {
+            f.state_layer_opacity(0.08)
+                .focus_ring_color(role("secondary"))
+                .focus_ring_width(px(3.0))
+                .focus_ring_offset(px(2.0))
+        })
+        .part(part("title"), |s| {
+            s.text_color(role("on_surface"))
+                .text_size(title.size)
+                .font_weight(title.weight)
+        })
+        .part(part("subtitle"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .text_size(body.size)
+                .font_weight(body.weight)
+        });
+
+    recipe.variants = BTreeMap::from([
+        ("outlined".into(), StylePatch::default()),
+        (
+            "elevated".into(),
+            StylePatch::default()
+                .bg(role("surface_container_low"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .shadow(Elevation::Level1.shadows())
+                .hover(|h| {
+                    h.shadow(Elevation::Level2.shadows())
+                        .state_layer_opacity(0.08)
+                }),
+        ),
+        (
+            "filled".into(),
+            StylePatch::default()
+                .bg(role("surface_container_highest"))
+                .border(px(0.0))
+                .border_color(transparent),
+        ),
+    ]);
+}
+
+/// M3 List Item: 56dp min height, 16dp horizontal padding, BodyLarge headline + BodyMedium
+/// supporting text, secondary_container selection, bounded ripple.
+fn adapt_list_item(recipe: &mut Recipe) {
+    let overline = TypeRole::LabelSmall.style();
+    let headline = TypeRole::BodyLarge.style();
+    let supporting = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .min_h(px(56.0))
+        .px(px(16.0))
+        .py(px(8.0))
+        .gap(px(16.0))
+        .rounded(ShapeScale::Medium.radius())
+        .bg(transparent)
+        .text_color(role("on_surface"))
+        .state_layer_color(role("on_surface"))
+        .state_layer_opacity(0.0)
+        .ripple(RippleMode::Bounded)
+        .hover(|h| h.state_layer_opacity(0.08))
+        .pressed(|p| p.state_layer_opacity(0.10))
+        .selected_style(|st| {
+            st.bg(role("secondary_container"))
+                .text_color(role("on_secondary_container"))
+                .state_layer_color(role("on_secondary_container"))
+        })
+        .focus_visible(|f| {
+            f.state_layer_opacity(0.08)
+                .focus_ring_color(role("secondary"))
+                .focus_ring_width(px(3.0))
+                .focus_ring_offset(px(2.0))
+        })
+        .disabled_style(|d| d.opacity(0.38).ripple(RippleMode::None))
+        .part(part("overline"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .text_size(overline.size)
+                .font_weight(overline.weight)
+        })
+        .part(part("headline"), |s| {
+            s.text_color(role("on_surface"))
+                .text_size(headline.size)
+                .font_weight(headline.weight)
+                .selected_style(|st| st.text_color(role("on_secondary_container")))
+        })
+        .part(part("supporting"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .text_size(supporting.size)
+                .font_weight(supporting.weight)
+        });
+}
+
+/// M3 Navigation Bar: 80dp surface_container bar with 64x32dp full-pill active indicator.
+fn adapt_navigation_bar(recipe: &mut Recipe) {
+    let label = TypeRole::LabelMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .h(px(76.0))
+        .px(px(12.0))
+        .gap(px(8.0))
+        .rounded(ShapeScale::Large.radius())
+        .bg(role("surface_container"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .part(part("item"), |s| {
+            s.px(px(12.0))
+                .py(px(8.0))
+                .gap(px(4.0))
+                .rounded(ShapeScale::Large.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .text_size(label.size)
+                .font_weight(500)
+                .state_layer_color(role("on_surface"))
+                .state_layer_opacity(0.0)
+                .ripple(RippleMode::Bounded)
+                .hover(|h| h.state_layer_opacity(0.08))
+                .pressed(|p| p.state_layer_opacity(0.10))
+                .selected_style(|st| {
+                    st.text_color(role("on_surface"))
+                        .font_weight(600)
+                        .state_layer_color(role("on_secondary_container"))
+                })
+                .focus_visible(|f| {
+                    f.state_layer_opacity(0.08)
+                        .focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.opacity(0.38).ripple(RippleMode::None))
+        })
+        .part(part("indicator"), |s| {
+            s.w(px(64.0))
+                .h(px(32.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .selected_style(|st| st.bg(role("secondary_container")))
+        });
+}
+
+/// M3 Top App Bar: 64dp surface bar with TitleLarge 22px title and surface_container scrolled state.
+fn adapt_app_bar(recipe: &mut Recipe) {
+    let title = TypeRole::TitleLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .h(px(64.0))
+        .px(px(16.0))
+        .gap(px(16.0))
+        .rounded(ShapeScale::Large.radius())
+        .bg(role("surface"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .part(part("title"), |s| {
+            s.text_color(role("on_surface"))
+                .text_size(title.size)
+                .font_weight(title.weight)
+        });
+
+    recipe.variants = BTreeMap::from([(
+        "scrolled".into(),
+        StylePatch::default()
+            .bg(role("surface_container"))
+            .shadow(Elevation::Level2.shadows()),
+    )]);
 }
