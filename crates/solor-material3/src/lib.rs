@@ -1,5 +1,9 @@
-//! Material 3 design pack: dynamic color schemes, foundation tokens, and widget mapping.
+//! Material 3 Expressive design pack, dynamic HCT color engine, foundation tokens,
+//! exclusive widgets ([`LoadingIndicator`], [`FabMenu`]), and typed variant extensions.
 mod color;
+pub mod ext;
+pub mod fab_menu;
+pub mod loading_indicator;
 mod recipes;
 mod surfaces;
 mod tokens;
@@ -7,18 +11,31 @@ mod tokens;
 use std::collections::{BTreeMap, BTreeSet};
 
 use solor::{Rgba, px};
+use solor_widgets::{
+    ComponentStyles, DesignPack, ModeValues, RecipeContract, StyleSet, StyleValue, Theme, Token,
+    TokenDefinition,
+};
 
 pub use color::{ColorSpec, SchemeOptions, SchemeVariant};
+pub use ext::{M3ButtonExt, M3CardExt, M3InputExt, M3TagExt, Material3DesignPackExt};
+pub use fab_menu::{FabMenu, FabMenuItem};
+pub use loading_indicator::LoadingIndicator;
 pub use tokens::{
     DurationToken, EasingToken, Elevation, MotionScheme, ShapeScale, SpringToken, TypeRole,
     TypeStyle,
 };
 
-use crate::{
-    design::DesignPack,
-    style::{MaterialMode, StyleValue, Token},
-    theme::{ModeValues, StyleSet, Theme, TokenDefinition},
-};
+/// Recipe contracts registered by [`styles`] on top of [`solor_widgets::CORE_RECIPE_CONTRACTS`].
+pub const MATERIAL3_RECIPE_CONTRACTS: &[RecipeContract] = &[
+    RecipeContract {
+        name: "fab_menu",
+        allowed_parts: &["trigger", "item"],
+    },
+    RecipeContract {
+        name: "loading_indicator",
+        allowed_parts: &[],
+    },
+];
 
 /// Name of the style set holding the Material 3 tokens.
 pub const STYLE_SET: &str = "material3";
@@ -184,7 +201,6 @@ pub fn theme(options: &SchemeOptions) -> Theme {
     tokens.extend(tokens::foundation_tokens());
     tokens.extend(neutral_aliases());
     Theme {
-        material: MaterialMode::Plain,
         modes: BTreeSet::from(["light".into(), "dark".into()]),
         style_sets: BTreeMap::from([(
             STYLE_SET.into(),
@@ -196,14 +212,26 @@ pub fn theme(options: &SchemeOptions) -> Theme {
     }
 }
 
-impl DesignPack {
-    /// Material 3 Expressive design pack whose color scheme is generated from `options`.
-    pub fn material3(options: SchemeOptions) -> Self {
-        Self {
-            name: "material3".into(),
-            theme: theme(&options),
-            styles: recipes::styles(),
-            style_set: STYLE_SET.into(),
-        }
+/// Complete component recipe registry for the Material 3 Expressive design pack.
+pub fn styles() -> ComponentStyles {
+    recipes::styles()
+}
+
+/// Material 3 Expressive design pack whose color scheme is generated from `options`.
+pub fn design_pack(options: SchemeOptions) -> DesignPack {
+    DesignPack {
+        name: "material3".into(),
+        theme: theme(&options),
+        styles: recipes::styles(),
+        style_set: STYLE_SET.into(),
     }
+}
+
+/// Convenient imports for Material 3 Expressive themes, widgets, and typed variant extensions.
+pub mod prelude {
+    pub use crate::{
+        ColorSpec, DurationToken, EasingToken, Elevation, FabMenu, FabMenuItem, LoadingIndicator,
+        M3ButtonExt, M3CardExt, M3InputExt, M3TagExt, Material3DesignPackExt, MotionScheme,
+        SchemeOptions, SchemeVariant, ShapeScale, SpringToken, TypeRole, TypeStyle, design_pack,
+    };
 }

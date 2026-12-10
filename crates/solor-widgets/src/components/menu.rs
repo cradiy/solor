@@ -23,16 +23,15 @@ use super::{
     shared::{
         EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context,
         build_state_selector, focus_ring, key_context, placement_entrance_transform,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+        resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -41,7 +40,7 @@ type IndexCallback = Rc<dyn Fn(usize, &mut Context<'_>) -> Result<()>>;
 type ToggleCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type CustomTriggerFn = Box<dyn FnOnce(MenuTrigger) -> AnyElement>;
-type ResolvedMenuParts = std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedMenuParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const MENU_PARTS: &[&str] = &[
     "popup",
@@ -364,7 +363,6 @@ struct MenuStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     transition_duration: Duration,
 }
 
@@ -376,7 +374,6 @@ impl MenuStyleContext {
         parts: &[&str],
     ) -> Result<ResolvedMenuParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -408,7 +405,6 @@ impl MenuStyleContext {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -420,7 +416,6 @@ impl MenuStyleContext {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -601,7 +596,7 @@ fn compute_panel_visual(
     let states = build_state_selector(false, false, false, is_focus_visible, false, false);
     let (resolved, animations_enabled) =
         match style_cx.resolve(r, states, &["popup", "separator", "section", "item"])? {
-            Ok((parts, anim, _)) => (parts, anim),
+            Ok((parts, anim)) => (parts, anim),
             Err(err) => return Ok(MenuPanelVisual::fallback(err)),
         };
     let [popup, separator, section, item] =
@@ -671,7 +666,7 @@ fn compute_item_visual(
         "chevron",
     ];
     let resolved = match style_cx.resolve(r, states, &parts)? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(err) => return Ok(MenuItemVisual::fallback(err)),
     };
     let [
@@ -879,7 +874,6 @@ struct MenuConfig {
     key_bindings: Vec<(Shortcut, MenuAction)>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -900,7 +894,6 @@ impl MenuConfig {
             key_bindings: default_menu_bindings(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -921,7 +914,6 @@ impl MenuConfig {
             instance_patch: self.style.clone(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             transition_duration: self.transition_duration,
         }
     }
@@ -1642,12 +1634,6 @@ impl DropdownMenu {
         self
     }
 
-    /// Overrides the surface material preference resolved from [`crate::ThemeRuntime`].
-    pub fn material(mut self, material: MaterialPreference) -> Self {
-        self.config.material = material;
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.config.scopes.push(scope);
@@ -1839,11 +1825,6 @@ impl Render for DropdownMenu {
                             set_open(!cur, cx)
                         }
                     });
-                match self.config.material {
-                    MaterialPreference::Fixed(mode) => button = button.material_mode(mode),
-                    MaterialPreference::Dynamic(sig) => button = button.material_mode_signal(sig),
-                    MaterialPreference::Follow => {}
-                }
                 if let Some(handle) = self.focus_handle {
                     button = button.focus_handle(handle);
                 }
@@ -1934,12 +1915,6 @@ impl ContextMenu {
     /// Selects a named `"menu"` recipe variant (`"default"` or `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.config.variant = Some(name.into());
-        self
-    }
-
-    /// Overrides the surface material preference resolved from [`crate::ThemeRuntime`].
-    pub fn material(mut self, material: MaterialPreference) -> Self {
-        self.config.material = material;
         self
     }
 

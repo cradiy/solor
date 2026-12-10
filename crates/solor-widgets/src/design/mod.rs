@@ -1,16 +1,14 @@
-//! Design packs: complete visual languages selected independently of color mode and material.
-pub mod material3;
+//! Design packs: complete visual languages selected independently of color mode.
 
 use crate::{
-    style::{ComponentStyles, default_styles},
+    style::{CORE_RECIPE_CONTRACTS, ComponentStyles, default_styles},
     theme::{ResolveContext, StyleError, Theme, default_theme},
 };
 
 /// Complete visual language: semantic tokens, component recipes, and their size presets.
 ///
 /// A design pack decides geometry, typography, state treatment, and component variants.
-/// Color modes and style sets select values inside its theme. Surface materials such as
-/// glass remain a separate choice on [`crate::ThemeRuntime`].
+/// Color modes and style sets select values inside its theme.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DesignPack {
     /// Stable identifier of the visual language (for example `"neutral"`).
@@ -46,6 +44,7 @@ impl DesignPack {
         for mode in &self.theme.modes {
             ResolveContext::new(&self.theme, mode, &self.style_set)?;
         }
+        self.styles.validate_contracts(CORE_RECIPE_CONTRACTS)?;
         self.styles.validate(&self.theme)
     }
 }

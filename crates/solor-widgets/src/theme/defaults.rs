@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use solor::{Rgba, px, rgb, rgba};
 
 use crate::{
-    style::{MaterialMode, StyleValue, Token},
+    style::{StyleValue, Token},
     theme::{ModeValues, StyleSet, Theme, TokenDefinition},
 };
 
-/// Neutral semantic palette in `"light"` and `"dark"` modes using `MaterialMode::Plain`.
+/// Neutral semantic palette in `"light"` and `"dark"` modes.
 pub fn default_theme() -> Theme {
     let palette = [
         ("canvas", 0xf5f6f8, 0x16181c),
@@ -134,7 +134,6 @@ pub fn default_theme() -> Theme {
     }
 
     Theme {
-        material: MaterialMode::Plain,
         modes: BTreeSet::from(["light".into(), "dark".into()]),
         style_sets: BTreeMap::from([(
             "neutral".into(),

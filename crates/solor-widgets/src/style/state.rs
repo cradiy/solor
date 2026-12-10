@@ -16,6 +16,8 @@ pub enum State {
     Selected,
     /// Control represents a mixed/indeterminate selection state.
     Indeterminate,
+    /// Control holds an invalid value or failed validation.
+    Invalid,
 }
 
 /// Set of required [`State`] flags matched simultaneously against a control's live state.

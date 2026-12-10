@@ -14,7 +14,7 @@ use solor::{
 
 use super::shared::{build_resolve_context, resolve_with_layers, resolved_color, resolved_px};
 use crate::{
-    style::{MaterialMode, Resolved, StateSelector, StylePatch},
+    style::{Resolved, StateSelector, StylePatch},
     theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
 };
 
@@ -48,11 +48,11 @@ fn compute_app_bar_visual(
         gap: 12.0,
         radius: 12.0,
         bg: rgb(0xffffff),
-        fg: rgb(0x1d1b20),
+        fg: rgb(0x202126),
         border_width: 1.0,
         border_color: rgb(0xdadce0),
         shadows: Rc::from([]),
-        title_fg: rgb(0x1d1b20),
+        title_fg: rgb(0x202126),
         title_size: 16.0,
         title_weight: 600,
         animations_enabled: !state.reduced_motion,
@@ -68,7 +68,6 @@ fn compute_app_bar_visual(
         resolve_with_layers(
             recipe,
             variant,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -79,7 +78,6 @@ fn compute_app_bar_visual(
         resolve_with_layers(
             recipe,
             variant,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -100,11 +98,11 @@ fn compute_app_bar_visual(
         gap: resolved_px(&root.gap, 12.0).get(),
         radius: resolved_px(&root.radius, 12.0).get(),
         bg: resolved_color(&root.background, rgb(0xffffff)),
-        fg: resolved_color(&root.foreground, rgb(0x1d1b20)),
+        fg: resolved_color(&root.foreground, rgb(0x202126)),
         border_width: resolved_px(&root.border_width, 0.0).get(),
         border_color: resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0)),
         shadows,
-        title_fg: resolved_color(&title.foreground, rgb(0x1d1b20)),
+        title_fg: resolved_color(&title.foreground, rgb(0x202126)),
         title_size: resolved_px(&title.font_size, 16.0).get(),
         title_weight: title.font_weight.unwrap_or(600),
         animations_enabled: !state.reduced_motion,

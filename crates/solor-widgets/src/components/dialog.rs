@@ -16,16 +16,15 @@ use super::{
     Button, ThemedScrollbar,
     shared::{
         EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
-        focus_ring, key_context, read_dynamic_style, resolve_material_mode, resolve_with_layers,
-        resolved_color, resolved_px, resolved_shadows, validate_component_style,
+        focus_ring, key_context, read_dynamic_style, resolve_with_layers, resolved_color,
+        resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -79,8 +78,7 @@ impl DialogDefaultActionRegistry {
         Ok(true)
     }
 }
-type ResolvedDialogParts =
-    std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedDialogParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const DIALOG_PARTS: &[&str] = &[
     "backdrop",
@@ -141,7 +139,6 @@ struct DialogStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     transition_duration: Duration,
     width_override: Option<Pixels>,
 }
@@ -154,7 +151,6 @@ impl DialogStyleContext {
         parts: &[&str],
     ) -> Result<ResolvedDialogParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -186,7 +182,6 @@ impl DialogStyleContext {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -198,7 +193,6 @@ impl DialogStyleContext {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -329,7 +323,7 @@ fn compute_dialog_visual(
         "footer",
     ];
     let (resolved, animations_enabled) = match style_cx.resolve(r, &states, &parts)? {
-        Ok((resolved, anim, _)) => (resolved, anim),
+        Ok((resolved, anim)) => (resolved, anim),
         Err(_) => return Ok(DialogVisual::fallback()),
     };
     let [backdrop, surface, header, title, description, body, footer] =
@@ -401,7 +395,7 @@ fn compute_close_button_visual(
         false,
     );
     let resolved = match style_cx.resolve(r, &states, &["close_button"])? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(_) => return Ok(CloseButtonVisual::fallback()),
     };
     let [close_btn] = resolved.try_into().expect("resolved close_button part");
@@ -445,7 +439,6 @@ pub struct Dialog {
     accessible_label: Option<Property<SharedString>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -477,7 +470,6 @@ impl Dialog {
             accessible_label: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -594,18 +586,6 @@ impl Dialog {
         self
     }
 
-    /// Pins this dialog to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -682,7 +662,6 @@ impl Render for Dialog {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             transition_duration: self.transition_duration,
             width_override: self.width,
         });
@@ -1153,7 +1132,6 @@ pub struct AlertDialog {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -1182,7 +1160,6 @@ impl AlertDialog {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -1280,18 +1257,6 @@ impl AlertDialog {
         self
     }
 
-    /// Pins this dialog to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -1360,7 +1325,6 @@ impl Render for AlertDialog {
         let confirm_label = self.confirm_label;
         let cancel_label = self.cancel_label;
         let size = self.size;
-        let material = self.material;
         let scopes = self.scopes;
         let transition_duration = self.transition_duration;
 
@@ -1434,11 +1398,6 @@ impl Render for AlertDialog {
         if let Some(variant) = self.variant {
             dialog = dialog.variant(variant);
         }
-        match material {
-            MaterialPreference::Fixed(mode) => dialog = dialog.material_mode(mode),
-            MaterialPreference::Dynamic(sig) => dialog = dialog.material_mode_signal(sig),
-            MaterialPreference::Follow => {}
-        }
         for scope in &scopes {
             dialog = dialog.scope(scope.clone());
         }
@@ -1462,6 +1421,7 @@ impl Render for AlertDialog {
                 } else {
                     "primary"
                 })
+                .default_action(!destructive)
                 .auto_focus(!destructive)
                 .theme(runtime)
                 .transition_duration(transition_duration)
@@ -1472,17 +1432,6 @@ impl Render for AlertDialog {
             if let Some(size) = size {
                 cancel_btn = cancel_btn.size(size);
                 confirm_btn = confirm_btn.size(size);
-            }
-            match material {
-                MaterialPreference::Fixed(mode) => {
-                    cancel_btn = cancel_btn.material_mode(mode);
-                    confirm_btn = confirm_btn.material_mode(mode);
-                }
-                MaterialPreference::Dynamic(sig) => {
-                    cancel_btn = cancel_btn.material_mode_signal(sig);
-                    confirm_btn = confirm_btn.material_mode_signal(sig);
-                }
-                MaterialPreference::Follow => {}
             }
             for scope in &button_scopes {
                 cancel_btn = cancel_btn.scope(scope.clone());

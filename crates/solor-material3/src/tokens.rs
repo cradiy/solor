@@ -3,10 +3,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use solor::{Pixels, Rgba, Transition, px};
 
-use crate::{
-    style::{StyleShadow, Token},
-    theme::{ModeValues, TokenDefinition},
-};
+use solor_widgets::{ModeValues, StyleShadow, Token, TokenDefinition};
 
 /// Resolved metrics of one Material 3 typography role.
 #[derive(Clone, Copy, Debug, PartialEq)]

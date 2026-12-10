@@ -1,15 +1,14 @@
 //! Material 3 Expressive component recipes.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use solor::{Rgba, px};
 
-use crate::{
-    design::material3::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole},
-    style::{
-        ComponentStyles, ControlSize, PartName, Recipe, RippleMode, StylePatch, StyleValue, Token,
-        WidgetStyled, default_styles,
-    },
+use solor_widgets::{
+    ComponentStyles, ControlSize, FieldChrome, PartName, Recipe, RippleMode, State, StylePatch,
+    StyleValue, Token, WidgetStyled, default_styles,
 };
+
+use crate::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole};
 
 fn role(name: &str) -> Token<Rgba> {
     Token::new(format!("{ROLE_PREFIX}{name}"))
@@ -224,14 +223,11 @@ fn button_recipe() -> Recipe {
         parts: BTreeSet::from(["label".into(), "icon".into()]),
         base,
         variants,
-        materials: HashMap::new(),
         sizes,
     }
 }
 
 fn checkbox_recipe() -> Recipe {
-    use crate::style::State;
-
     let body = TypeRole::BodyMedium.style();
     let transparent = Rgba::new(0, 0, 0, 0);
     let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
@@ -323,7 +319,6 @@ fn checkbox_recipe() -> Recipe {
         parts: BTreeSet::from(["indicator".into(), "mark".into(), "label".into()]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid)]),
-        materials: HashMap::new(),
         sizes: BTreeMap::from([
             (
                 ControlSize::Sm,
@@ -342,8 +337,6 @@ fn checkbox_recipe() -> Recipe {
 }
 
 fn radio_recipe() -> Recipe {
-    use crate::style::State;
-
     let body = TypeRole::BodyMedium.style();
     let transparent = Rgba::new(0, 0, 0, 0);
     let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
@@ -430,7 +423,6 @@ fn radio_recipe() -> Recipe {
         ]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid)]),
-        materials: HashMap::new(),
         sizes: BTreeMap::from([
             (
                 ControlSize::Sm,
@@ -449,8 +441,6 @@ fn radio_recipe() -> Recipe {
 }
 
 fn switch_recipe() -> Recipe {
-    use crate::style::State;
-
     let body = TypeRole::BodyMedium.style();
     let transparent = Rgba::new(0, 0, 0, 0);
     let disabled_track = StyleValue::from(role("surface_container_highest")).opacity(0.12);
@@ -535,7 +525,6 @@ fn switch_recipe() -> Recipe {
         parts: BTreeSet::from(["thumb".into(), "label".into()]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid)]),
-        materials: HashMap::new(),
         sizes: BTreeMap::from([
             (
                 ControlSize::Sm,
@@ -598,7 +587,6 @@ fn slider_recipe() -> Recipe {
         parts: BTreeSet::from(["track".into(), "fill".into(), "thumb".into()]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid)]),
-        materials: HashMap::new(),
         sizes: BTreeMap::from([
             (
                 ControlSize::Sm,
@@ -627,6 +615,7 @@ fn input_recipe(multiline: bool) -> Recipe {
     // Base follows Material 3 Filled text field: 56dp height, top-only 4dp corners,
     // surface_container_highest fill, and bottom active indicator (1dp -> 2dp primary on focus).
     let base = StylePatch::default()
+        .field_chrome(FieldChrome::Filled)
         .text_size(body.size)
         .font_weight(body.weight)
         .rounded(ShapeScale::ExtraSmall.radius())
@@ -649,6 +638,10 @@ fn input_recipe(multiline: bool) -> Recipe {
             s.text_color(role("on_surface_variant"))
                 .bg(transparent)
                 .focus_visible(|f| f.text_color(role("primary")))
+                .invalid_style(|inv| inv.text_color(role("error")))
+                .state(State::Invalid & State::FocusVisible, |f| {
+                    f.text_color(role("error"))
+                })
                 .disabled_style(|d| d.text_color(disabled_ink.clone()))
         })
         .part(PartName("placeholder".into()), |s| {
@@ -656,7 +649,9 @@ fn input_recipe(multiline: bool) -> Recipe {
                 .disabled_style(|d| d.text_color(disabled_ink.clone()))
         })
         .part(PartName("caret".into()), |s| {
-            s.text_color(role("primary")).w(px(2.0))
+            s.text_color(role("primary"))
+                .w(px(2.0))
+                .invalid_style(|inv| inv.text_color(role("error")))
         })
         .part(PartName("selection".into()), |s| {
             s.bg(StyleValue::from(role("primary")).opacity(0.24))
@@ -674,6 +669,11 @@ fn input_recipe(multiline: bool) -> Recipe {
                 .bg(role("on_surface_variant"))
                 .hover(|h| h.bg(role("on_surface")))
                 .focus_visible(|f| f.h(px(2.0)).bg(role("primary")))
+                .invalid_style(|inv| inv.bg(role("error")))
+                .state(State::Invalid & State::Hovered, |h| h.bg(role("error")))
+                .state(State::Invalid & State::FocusVisible, |f| {
+                    f.h(px(2.0)).bg(role("error"))
+                })
                 .disabled_style(|d| d.h(px(1.0)).bg(disabled_ink.clone()))
         });
 
@@ -699,6 +699,7 @@ fn input_recipe(multiline: bool) -> Recipe {
     };
 
     let outlined = StylePatch::default()
+        .field_chrome(FieldChrome::Outlined)
         .clear_bg()
         .border(px(1.0))
         .border_solid()
@@ -707,6 +708,15 @@ fn input_recipe(multiline: bool) -> Recipe {
         .focus_visible(|f| {
             f.border(px(2.0))
                 .border_color(role("primary"))
+                .focus_ring_width(px(0.0))
+        })
+        .invalid_style(|inv| inv.border_color(role("error")))
+        .state(State::Invalid & State::Hovered, |h| {
+            h.clear_bg().border_color(role("error"))
+        })
+        .state(State::Invalid & State::FocusVisible, |f| {
+            f.border(px(2.0))
+                .border_color(role("error"))
                 .focus_ring_width(px(0.0))
         })
         .disabled_style(|d| {
@@ -718,11 +728,30 @@ fn input_recipe(multiline: bool) -> Recipe {
             s.bg(role("surface"))
                 .text_color(role("on_surface_variant"))
                 .focus_visible(|f| f.text_color(role("primary")))
+                .invalid_style(|inv| inv.text_color(role("error")))
+                .state(State::Invalid & State::FocusVisible, |f| {
+                    f.text_color(role("error"))
+                })
                 .disabled_style(|d| d.text_color(disabled_ink.clone()))
         })
         .part(PartName("indicator".into()), |s| {
             s.h(px(0.0))
                 .focus_visible(|f| f.h(px(0.0)))
+                .invalid_style(|inv| inv.h(px(0.0)))
+                .state(State::Invalid & State::FocusVisible, |f| f.h(px(0.0)))
+                .disabled_style(|d| d.h(px(0.0)))
+        });
+
+    let subtle = StylePatch::default()
+        .field_chrome(FieldChrome::Outlined)
+        .clear_bg()
+        .border(px(0.0))
+        .border_color(transparent)
+        .hover(|h| h.bg(StyleValue::from(role("on_surface")).opacity(0.08)))
+        .part(PartName("indicator".into()), |s| {
+            s.h(px(0.0))
+                .focus_visible(|f| f.h(px(0.0)))
+                .invalid_style(|inv| inv.h(px(0.0)))
                 .disabled_style(|d| d.h(px(0.0)))
         });
 
@@ -781,9 +810,9 @@ fn input_recipe(multiline: bool) -> Recipe {
         variants: BTreeMap::from([
             ("filled".into(), StylePatch::default()),
             ("outlined".into(), outlined),
+            ("subtle".into(), subtle),
             ("invalid".into(), invalid),
         ]),
-        materials: HashMap::new(),
         sizes,
     }
 }

@@ -547,7 +547,16 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
             header = header
                 .window_drag_region()
                 .child(leading.child(brand()))
-                .child(design.switch());
+                .child(solor_widgets::provide_scope(
+                    solor_widgets::ThemeScope::new()
+                        .color("m3_on_surface", rgb(0x1d1b20))
+                        .color("foreground", rgb(0x1f2328))
+                        .color("foreground_muted", rgb(0x525866))
+                        .color("muted_surface", rgb(0xe9ecf1))
+                        .color("surface_sunken", rgb(0xdde2ea))
+                        .color("surface_raised", rgb(0xffffff)),
+                    design.switch(),
+                ));
             if controls == TitleBarControls::Application {
                 shell = shell.child(
                     div()

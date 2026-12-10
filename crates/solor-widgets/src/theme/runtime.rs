@@ -1,4 +1,4 @@
-//! Reactive theme runtime, decoupled material channel, and scoped providers.
+//! Reactive theme runtime and scoped providers.
 use std::rc::Rc;
 
 use anyhow::Result;
@@ -8,40 +8,44 @@ use solor::{
 
 use crate::{
     design::DesignPack,
-    style::{ComponentStyles, MaterialMode, StyleValue, Token, default_styles},
+    style::{ComponentStyles, StyleValue, Token, default_styles},
     theme::{ResolveContext, StyleError, ThemeConfig, ThemeScope, ThemeStore},
 };
 
-/// How a widget binds to the application's [`MaterialMode`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MaterialPreference {
-    /// Follow the active [`ThemeRuntime`] material mode reactively.
-    #[default]
-    Follow,
-    /// Pin a fixed material mode and never subscribe to global material updates.
-    Fixed(MaterialMode),
-    /// Follow a reactive `Option<MaterialMode>` signal (`None` follows global, `Some` pins).
-    Dynamic(Signal<Option<MaterialMode>>),
-}
-
 /// Snapshot of validated theme, component recipes, motion, and touch settings.
-///
-/// Material changes are carried on [`ThemeRuntime::material_signal`] so fixed-material
-/// widgets do not recompute when only the global material switches.
 #[derive(Clone, Debug)]
 pub struct ThemeRuntimeState {
     /// Validated theme and mode store.
-    pub store: ThemeStore,
+    pub store: Rc<ThemeStore>,
     /// Validated component recipe registry.
-    pub styles: ComponentStyles,
+    pub styles: Rc<ComponentStyles>,
     /// Application default style set name.
     pub style_set: String,
-    /// Monotonic revision incremented only on non-material theme/style/mode/set updates.
+    /// Monotonic revision incremented on theme/style/mode/set updates.
     pub revision: u64,
     /// Whether motion and transitions should be reduced.
     pub reduced_motion: bool,
     /// Minimum touch target extent applied when hit-testing touch pointers.
     pub touch_min_target: Pixels,
+}
+
+impl ThemeRuntimeState {
+    /// Builds a scoped [`ResolveContext`] layering `ancestor_scopes` and `instance_scopes`.
+    pub fn resolve_context<'a>(
+        &'a self,
+        ancestor_scopes: &'a [ThemeScope],
+        instance_scopes: &'a [ThemeScope],
+    ) -> Result<ResolveContext<'a>, StyleError> {
+        let mut context =
+            ResolveContext::new(self.store.theme(), self.store.mode(), &self.style_set)?;
+        for scope in ancestor_scopes {
+            context = context.scoped(scope)?;
+        }
+        for scope in instance_scopes {
+            context = context.scoped(scope)?;
+        }
+        Ok(context)
+    }
 }
 
 impl PartialEq for ThemeRuntimeState {
@@ -56,7 +60,6 @@ impl PartialEq for ThemeRuntimeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThemeRuntime {
     state: Signal<ThemeRuntimeState>,
-    material: Signal<MaterialMode>,
 }
 
 impl ThemeRuntime {
@@ -79,17 +82,15 @@ impl ThemeRuntime {
         let style_set = style_set.into();
         ResolveContext::new(store.theme(), store.mode(), &style_set)?;
         styles.validate(store.theme())?;
-        let initial_material = store.theme().material;
         let state = cx.signal(ThemeRuntimeState {
-            store,
-            styles,
+            store: Rc::new(store),
+            styles: Rc::new(styles),
             style_set,
             revision: 0,
             reduced_motion: false,
             touch_min_target: px(44.0),
         });
-        let material = cx.signal(initial_material);
-        Ok(Self { state, material })
+        Ok(Self { state })
     }
 
     /// Creates a theme runtime from a validated [`ThemeConfig`].
@@ -120,11 +121,6 @@ impl ThemeRuntime {
         self.state
     }
 
-    /// Decoupled signal carrying the global [`MaterialMode`].
-    pub fn material_signal(self) -> Signal<MaterialMode> {
-        self.material
-    }
-
     /// Returns the active color mode name.
     pub fn mode(self, cx: &Context<'_>) -> Result<String> {
         Ok(cx.read(self.state)?.store.mode().to_owned())
@@ -135,24 +131,16 @@ impl ThemeRuntime {
         Ok(cx.read(self.state)?.style_set.clone())
     }
 
-    /// Returns the active global [`MaterialMode`].
-    pub fn material_mode(self, cx: &Context<'_>) -> Result<MaterialMode> {
-        Ok(*cx.read(self.material)?)
-    }
-
     /// Returns the current theme/style revision number.
     pub fn revision(self, cx: &Context<'_>) -> Result<u64> {
         Ok(cx.read(self.state)?.revision)
     }
 
-    /// Returns the complete current [`ThemeConfig`] snapshot (including global material mode).
+    /// Returns the complete current [`ThemeConfig`] snapshot.
     pub fn configuration(self, cx: &Context<'_>) -> Result<ThemeConfig> {
         let state = cx.read(self.state)?;
-        let material = *cx.read(self.material)?;
-        let mut theme = state.store.theme().clone();
-        theme.material = material;
         Ok(ThemeConfig {
-            theme,
+            theme: state.store.theme().clone(),
             mode: state.store.mode().to_owned(),
             style_set: state.style_set.clone(),
         })
@@ -175,12 +163,12 @@ impl ThemeRuntime {
             .read(self.state)
             .map_err(|err| StyleError::new("runtime", err.to_string()))?
             .clone();
-        let mut store = current.store.clone();
+        let mut store = (*current.store).clone();
         if !store.set_mode(mode)? {
             return Ok(());
         }
         let next = ThemeRuntimeState {
-            store,
+            store: Rc::new(store),
             styles: current.styles,
             style_set: current.style_set,
             revision: current.revision.wrapping_add(1),
@@ -232,14 +220,6 @@ impl ThemeRuntime {
             .map_err(|err| StyleError::new("runtime", err.to_string()))
     }
 
-    /// Updates only the global [`MaterialMode`] without bumping theme revision or notifying fixed controls.
-    pub fn set_material_mode(self, cx: &mut Context<'_>, mode: MaterialMode) -> Result<()> {
-        if *cx.read(self.material)? != mode {
-            cx.set(self.material, mode)?;
-        }
-        Ok(())
-    }
-
     /// Atomically validates and replaces the active [`ComponentStyles`] registry.
     pub fn replace_styles(
         self,
@@ -253,7 +233,7 @@ impl ThemeRuntime {
         styles.validate(current.store.theme())?;
         let next = ThemeRuntimeState {
             store: current.store,
-            styles,
+            styles: Rc::new(styles),
             style_set: current.style_set,
             revision: current.revision.wrapping_add(1),
             reduced_motion: current.reduced_motion,
@@ -265,20 +245,17 @@ impl ThemeRuntime {
 
     /// Atomically switches to another [`DesignPack`], replacing tokens, recipes, and style set.
     ///
-    /// The active color mode is kept and must exist in the pack's theme. The global
-    /// [`MaterialMode`] is independent of the design pack and stays unchanged.
+    /// The active color mode is kept and must exist in the pack's theme.
     pub fn apply_design(self, cx: &mut Context<'_>, pack: DesignPack) -> Result<(), StyleError> {
         pack.validate()?;
         let current = cx
             .read(self.state)
             .map_err(|err| StyleError::new("runtime", err.to_string()))?
             .clone();
-        let mut theme = pack.theme;
-        theme.material = current.store.theme().material;
-        let store = ThemeStore::new(theme, current.store.mode())?;
+        let store = ThemeStore::new(pack.theme, current.store.mode())?;
         let next = ThemeRuntimeState {
-            store,
-            styles: pack.styles,
+            store: Rc::new(store),
+            styles: Rc::new(pack.styles),
             style_set: pack.style_set,
             revision: current.revision.wrapping_add(1),
             ..current
@@ -288,17 +265,11 @@ impl ThemeRuntime {
     }
 
     /// Atomically applies a complete [`ThemeConfig`].
-    ///
-    /// Material-only configuration changes update [`Self::material_signal`] alone without
-    /// incrementing [`ThemeRuntimeState::revision`] or firing fixed-material subscribers.
     pub fn apply_config(self, cx: &mut Context<'_>, config: ThemeConfig) -> Result<(), StyleError> {
         let current = cx
             .read(self.state)
             .map_err(|err| StyleError::new("runtime", err.to_string()))?
             .clone();
-        let current_material = *cx
-            .read(self.material)
-            .map_err(|err| StyleError::new("runtime", err.to_string()))?;
 
         let store = ThemeStore::new(config.theme, config.mode)?;
         ResolveContext::new(store.theme(), store.mode(), &config.style_set)?;
@@ -308,12 +279,10 @@ impl ThemeRuntime {
             || current.store.theme().style_sets != store.theme().style_sets
             || current.store.mode() != store.mode()
             || current.style_set != config.style_set;
-        let next_material = store.theme().material;
-        let material_changed = next_material != current_material;
 
         if theme_changed {
             let next = ThemeRuntimeState {
-                store,
+                store: Rc::new(store),
                 styles: current.styles,
                 style_set: config.style_set,
                 revision: current.revision.wrapping_add(1),
@@ -321,10 +290,6 @@ impl ThemeRuntime {
                 touch_min_target: current.touch_min_target,
             };
             cx.set(self.state, next)
-                .map_err(|err| StyleError::new("runtime", err.to_string()))?;
-        }
-        if material_changed {
-            cx.set(self.material, next_material)
                 .map_err(|err| StyleError::new("runtime", err.to_string()))?;
         }
         Ok(())

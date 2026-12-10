@@ -24,12 +24,11 @@ use super::super::shared::key_context;
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     style::{
-        BorderMotion, ControlSize, MaterialMode, Part, Resolved, ResolvedGradient, State,
+        BorderMotion, ControlSize, FieldChrome, Part, Resolved, ResolvedGradient, State,
         StateSelector, StylePatch, WidgetStyled,
     },
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -38,8 +37,7 @@ use super::{
     resize::{ResizeLimits, ResizeTracker, ResizedSize, TextAreaResize},
 };
 use crate::components::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_material_mode,
-    resolve_with_layers,
+    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
 };
 
 type ChangeCallback = Rc<dyn Fn(&str, &mut Context<'_>) -> Result<()>>;
@@ -266,7 +264,6 @@ struct VisualSpec {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_prop: Property<bool>,
     invalid_prop: Property<bool>,
     hovered: Signal<bool>,
@@ -289,13 +286,14 @@ fn compute_input_visual(
     let is_focused = !disabled && *r.read(spec.focused)?;
     let is_focus_visible = !disabled && (*r.read(spec.focus_visible)? || is_focused);
 
-    let effective_variant = if is_invalid {
-        Some("invalid")
+    let explicit_invalid_variant = spec.variant.as_deref() == Some("invalid");
+    let effective_variant = if explicit_invalid_variant {
+        None
     } else {
         spec.variant.as_deref()
     };
+    let is_invalid = is_invalid || explicit_invalid_variant;
 
-    let material_mode = resolve_material_mode(r, runtime, spec.material_pref)?;
     let dynamic_style = read_dynamic_style(r, spec.dynamic_patch)?;
 
     let build = || -> Result<InputVisual, StyleError> {
@@ -351,13 +349,15 @@ fn compute_input_visual(
             if is_focus_visible {
                 states.0.insert(State::FocusVisible);
             }
+            if is_invalid {
+                states.0.insert(State::Invalid);
+            }
         }
 
         let resolve_part = |part: Option<&str>, sel: &StateSelector| {
             resolve_with_layers(
                 recipe,
                 effective_variant,
-                material_mode,
                 size_layer,
                 &spec.instance_patch,
                 dynamic_style,
@@ -469,7 +469,14 @@ fn compute_input_visual(
         } else {
             (px(0.0), transparent)
         };
-        let is_outlined = indicator_height.get() <= 0.0 && border_width.get() > 0.0;
+        let chrome = root
+            .field_chrome
+            .unwrap_or(if indicator_height.get() > 0.0 {
+                FieldChrome::Filled
+            } else {
+                FieldChrome::Outlined
+            });
+        let is_outlined = chrome == FieldChrome::Outlined;
         let placeholder_fg = resolved_color(&placeholder.foreground, rgb(0x626c7b));
         let (label_fg, label_notch_bg) = if recipe.parts.contains("label") {
             let lbl = resolve_part(Some("label"), &states)?;
@@ -543,7 +550,7 @@ fn compute_input_visual(
             padding_left,
             gap: resolved_px(&root.gap, 8.0),
             radius: resolved_px(&root.radius, 8.0).into(),
-            bottom_radius: if indicator_height.get() > 0.0 {
+            bottom_radius: if chrome == FieldChrome::Filled {
                 px(0.0).into()
             } else {
                 resolved_px(&root.radius, 8.0).into()
@@ -1068,7 +1075,6 @@ pub struct TextInput {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     transition_duration: Duration,
 }
 
@@ -1104,7 +1110,6 @@ pub struct TextArea {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     transition_duration: Duration,
 }
 
@@ -1315,18 +1320,6 @@ macro_rules! impl_common_input_methods {
                 self
             }
 
-            /// Pins this widget to a fixed [`MaterialMode`], unsubscribing from global material changes.
-            pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-                self.material = MaterialPreference::Fixed(mode);
-                self
-            }
-
-            /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-            pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-                self.material = MaterialPreference::Dynamic(signal);
-                self
-            }
-
             /// Pushes an instance-level [`ThemeScope`] override (repeatable; later scopes take precedence).
             pub fn scope(mut self, scope: ThemeScope) -> Self {
                 self.scopes.push(scope);
@@ -1395,7 +1388,6 @@ impl TextInput {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             transition_duration: Duration::from_millis(140),
         }
     }
@@ -1553,7 +1545,6 @@ impl TextArea {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             transition_duration: Duration::from_millis(140),
         }
     }
@@ -1767,7 +1758,6 @@ impl Render for TextInput {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             disabled_prop: self.disabled.clone(),
             invalid_prop: self.invalid.clone(),
             hovered,
@@ -2291,7 +2281,6 @@ impl Render for TextArea {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             disabled_prop: self.disabled.clone(),
             invalid_prop: self.invalid.clone(),
             hovered,

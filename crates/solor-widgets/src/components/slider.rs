@@ -19,15 +19,14 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, ValueTransition, build_resolve_context, build_state_selector,
-    circle_points, read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+    IntoValueBinding, PatchValidationCache, ValueBinding, ValueTransition, build_resolve_context,
+    build_state_selector, circle_points, read_dynamic_style, resolve_with_layers, resolved_color,
     resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
-    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -222,7 +221,6 @@ fn compute_slider_visual(
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_sig: Signal<bool>,
     hovered: Signal<bool>,
     pressed: Signal<bool>,
@@ -234,7 +232,6 @@ fn compute_slider_visual(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let material_mode = resolve_material_mode(r, runtime, material_pref)?;
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> std::result::Result<SliderVisual, StyleError> {
@@ -267,7 +264,6 @@ fn compute_slider_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -278,7 +274,6 @@ fn compute_slider_visual(
         let track = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -289,7 +284,6 @@ fn compute_slider_visual(
         let fill = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -300,7 +294,6 @@ fn compute_slider_visual(
         let thumb = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -378,7 +371,7 @@ fn compute_slider_visual(
 
 /// Interactive, keyboard-adjustable, theme-aware horizontal numeric slider widget.
 pub struct Slider {
-    value: Property<f64>,
+    value: ValueBinding<f64>,
     range: SliderRange,
     large_step: Option<f64>,
     accessible_label: Option<Property<SharedString>>,
@@ -390,7 +383,6 @@ pub struct Slider {
     wavy_animated: Property<bool>,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -398,10 +390,10 @@ pub struct Slider {
 }
 
 impl Slider {
-    /// Creates a horizontal slider bound to `value` with default range `0.0..=100.0` (step `1.0`).
-    pub fn new(value: impl Into<Property<f64>>) -> Self {
+    /// Creates a horizontal slider bound to `value` (`Signal<f64>` binds two-way automatically).
+    pub fn new(value: impl IntoValueBinding<f64>) -> Self {
         Self {
-            value: value.into(),
+            value: value.into_value_binding(),
             range: SliderRange::default(),
             large_step: None,
             accessible_label: None,
@@ -413,7 +405,6 @@ impl Slider {
             wavy_animated: true.into(),
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -493,18 +484,6 @@ impl Slider {
         self
     }
 
-    /// Pins this slider to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -559,7 +538,7 @@ impl Render for Slider {
         let drag_frac = cx.signal(None::<f32>);
 
         let range = self.range;
-        let value_prop = self.value;
+        let (value_prop, value_writer) = self.value.into_parts();
         let snapped_value = cx
             .derived({
                 let value_prop = value_prop.clone();
@@ -586,7 +565,6 @@ impl Render for Slider {
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
-        let material_pref = self.material;
         let transition_duration = self.transition_duration;
         let validation_cache = PatchValidationCache::default();
 
@@ -602,7 +580,6 @@ impl Render for Slider {
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,
-                    material_pref,
                     is_disabled,
                     hovered,
                     pressed,
@@ -668,10 +645,13 @@ impl Render for Slider {
                 }
                 let snapped = range.snap(next);
                 let current = *cx.read(snapped_value)?;
-                if (snapped - current).abs() > 0.0
-                    && let Some(cb) = &on_change
-                {
-                    cb(snapped, cx)?;
+                if (snapped - current).abs() > 0.0 {
+                    if let Some(sig) = value_writer {
+                        let _ = cx.set(sig, snapped);
+                    }
+                    if let Some(cb) = &on_change {
+                        cb(snapped, cx)?;
+                    }
                 }
                 Ok(())
             }
@@ -728,10 +708,13 @@ impl Render for Slider {
                             cx.set(drag_frac, Some(frac))?;
                             cx.set(anim_frac, frac)?;
                             let next = range.value_at(frac);
-                            if (next - current_val).abs() > 0.0
-                                && let Some(cb) = &on_change
-                            {
-                                cb(next, cx)?;
+                            if (next - current_val).abs() > 0.0 {
+                                if let Some(sig) = value_writer {
+                                    let _ = cx.set(sig, next);
+                                }
+                                if let Some(cb) = &on_change {
+                                    cb(next, cx)?;
+                                }
                             }
                         }
                         0.0
@@ -767,10 +750,13 @@ impl Render for Slider {
                     cx.set(anim_frac, frac)?;
                     let current_val = *cx.read(snapped_value)?;
                     let next = range.value_at(frac);
-                    if (next - current_val).abs() > 0.0
-                        && let Some(cb) = &on_change
-                    {
-                        cb(next, cx)?;
+                    if (next - current_val).abs() > 0.0 {
+                        if let Some(sig) = value_writer {
+                            let _ = cx.set(sig, next);
+                        }
+                        if let Some(cb) = &on_change {
+                            cb(next, cx)?;
+                        }
                     }
                     Ok(())
                 }

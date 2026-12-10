@@ -4,17 +4,18 @@ use solor::{
     AbsoluteLength, Context, Div, IntoElement, Length, ReadContext, Rgba, SharedString, Signal,
     Styled, TransitionProperty, div, px, rgb, style::BoxShadow, text,
 };
+use solor_material3::{
+    ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3CardExt, M3InputExt,
+    Material3DesignPackExt, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
+    TypeRole,
+};
 use solor_widgets::{
     Alert, AlertKind, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button, ButtonGroup,
-    ButtonGroupItem, Card, Checkbox, DesignPack, FabMenu, FabMenuItem, FloatingToolbar, IconSource,
-    ListItem, LoadingIndicator, NavigationBar, NavigationBarItem, NavigationRail,
-    NavigationRailItem, Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext,
-    SearchBar, Segment, Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch,
-    Tab, Tabs, Tag, TextInput, ThemeRuntime, Token, ToolbarItem,
-    design::material3::{
-        ColorSpec, Elevation, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
-        TypeRole,
-    },
+    ButtonGroupItem, Card, Checkbox, DesignPack, FloatingToolbar, IconSource, ListItem,
+    NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, Progress, ProgressShape,
+    RadioGroup, RadioOption, ResolveContext, SearchBar, Segment, Segmented, Select, SelectOption,
+    Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag, TextInput, ThemeRuntime, Token,
+    ToolbarItem,
 };
 
 use crate::{LINE, label};
@@ -102,10 +103,7 @@ impl DesignControls {
                 self.design,
             )
             .full_width(true)
-            .on_change(move |value, cx| {
-                cx.set(self.design, value)?;
-                self.apply(cx)
-            }),
+            .on_change(move |_, cx| self.apply(cx)),
         )
     }
 
@@ -115,10 +113,7 @@ impl DesignControls {
             [("light", "Light"), ("dark", "Dark")].map(|(id, name)| Segment::new(id, name)),
             self.mode,
         )
-        .on_change(move |value, cx| {
-            cx.set(self.mode, value)?;
-            self.apply(cx)
-        });
+        .on_change(move |_, cx| self.apply(cx));
         let variant = Select::new(
             self.variant,
             SchemeVariant::ALL
@@ -126,19 +121,13 @@ impl DesignControls {
                 .to_vec(),
         )
         .disabled(solor::style::Property::from_signal(self.material, |m| !*m))
-        .on_change(move |value, cx| {
-            cx.set(self.variant, value)?;
-            self.apply(cx)
-        });
+        .on_change(move |_, cx| self.apply(cx));
         let contrast = Segmented::new(
             CONTRASTS.map(|(name, _)| Segment::new(name, name)),
             self.contrast,
         )
         .disabled(solor::style::Property::from_signal(self.material, |m| !*m))
-        .on_change(move |value, cx| {
-            cx.set(self.contrast, value)?;
-            self.apply(cx)
-        });
+        .on_change(move |_, cx| self.apply(cx));
         let seeds = div().flex_row().gap(px(6.)).children(SEEDS.map(|seed| {
             let color = rgb(seed);
             div()
@@ -277,14 +266,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                 ButtonGroupItem::new(SharedString::from("month"), "Month"),
             ],
         ))
-        .child(
-            SplitButton::new("Publish")
-                .open(split_open)
-                .on_menu_press(move |cx| {
-                    let next = !*cx.read(split_open)?;
-                    cx.set(split_open, next)
-                }),
-        );
+        .child(SplitButton::new("Publish").open(split_open));
     let inputs = div()
         .flex_row()
         .flex_wrap()
@@ -300,7 +282,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(
             div().w(px(220.)).child(
                 TextInput::new(email)
-                    .variant("outlined")
+                    .m3_outlined()
                     .label("Email")
                     .placeholder("you@example.com"),
             ),
@@ -317,43 +299,25 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .flex_row()
         .items_center()
         .gap(px(18.))
-        .child(
-            Checkbox::new(checked)
-                .label("Notifications")
-                .on_change(move |value, cx| cx.set(checked, value)),
-        )
-        .child(
-            Switch::new(switched)
-                .label("Wi-Fi")
-                .on_change(move |value, cx| cx.set(switched, value)),
-        )
-        .child(
-            RadioGroup::new(
-                [
-                    RadioOption::new("compact", "Compact"),
-                    RadioOption::new("comfortable", "Comfortable"),
-                ],
-                radio,
-            )
-            .on_change(move |value, cx| cx.set(radio, Some(value))),
-        );
+        .child(Checkbox::new(checked).label("Notifications"))
+        .child(Switch::new(switched).label("Wi-Fi"))
+        .child(RadioGroup::new(
+            [
+                RadioOption::new("compact", "Compact"),
+                RadioOption::new("comfortable", "Comfortable"),
+            ],
+            radio,
+        ));
     let ranges = div()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap(px(18.))
+        .child(div().w(px(220.)).child(Slider::new(volume)))
         .child(
             div()
                 .w(px(220.))
-                .child(Slider::new(volume).on_change(move |value, cx| cx.set(volume, value))),
-        )
-        .child(
-            div().w(px(220.)).child(
-                Slider::new(playback)
-                    .wavy(true)
-                    .wavy_animated(wavy_playing)
-                    .on_change(move |value, cx| cx.set(playback, value)),
-            ),
+                .child(Slider::new(playback).wavy(true).wavy_animated(wavy_playing)),
         )
         .child(div().w(px(180.)).child(Progress::new(0.62)))
         .child(
@@ -380,24 +344,18 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .flex_wrap()
         .items_center()
         .gap(px(18.))
-        .child(
-            Tabs::new(
-                [
-                    Tab::new("overview", "Overview"),
-                    Tab::new("activity", "Activity"),
-                    Tab::new("settings", "Settings"),
-                ],
-                tab,
-            )
-            .on_change(move |value, cx| cx.set(tab, value)),
-        )
-        .child(
-            Segmented::new(
-                ["Day", "Week", "Month"].map(|v| Segment::new(v, v)),
-                density,
-            )
-            .on_change(move |value, cx| cx.set(density, value)),
-        );
+        .child(Tabs::new(
+            [
+                Tab::new("overview", "Overview"),
+                Tab::new("activity", "Activity"),
+                Tab::new("settings", "Settings"),
+            ],
+            tab,
+        ))
+        .child(Segmented::new(
+            ["Day", "Week", "Month"].map(|v| Segment::new(v, v)),
+            density,
+        ));
     let labels = div()
         .flex_row()
         .items_center()
@@ -571,10 +529,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                                                 div().flex_1().min_w(px(140.)).child(
                                                     Slider::new(media_pos)
                                                         .wavy(true)
-                                                        .wavy_animated(media_playing)
-                                                        .on_change(move |v, cx| {
-                                                            cx.set(media_pos, v)
-                                                        }),
+                                                        .wavy_animated(media_playing),
                                                 ),
                                             ),
                                     )
@@ -624,7 +579,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                         .child(
                             div().w(px(340.)).child(
                                 Card::new()
-                                    .variant("filled")
+                                    .m3_filled()
                                     .title("Canvas inspector")
                                     .subtitle(tool_status)
                                     .child(FloatingToolbar::new(
@@ -651,7 +606,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                 )
                 .child(
                     Card::new()
-                        .variant("outlined")
+                        .m3_outlined()
                         .title("Recent files")
                         .subtitle("Type in the search bar above to filter live")
                         .child(

@@ -13,10 +13,8 @@ use solor::{
 };
 
 use crate::{
-    style::{MaterialMode, Resolved, State, StateSelector, StylePatch},
-    theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeRuntimeState, ThemeScope,
-    },
+    style::{Resolved, State, StateSelector, StylePatch},
+    theme::{ResolveContext, StyleError, ThemeRuntimeState, ThemeScope},
 };
 
 pub(crate) fn resolved_px(prop: &Resolved<Pixels>, default: f32) -> Pixels {
@@ -69,21 +67,6 @@ pub(crate) fn resolved_shadows(prop: &Resolved<Rc<[BoxShadow]>>) -> Rc<[BoxShado
         Resolved::Value(shadows) => shadows.clone(),
         Resolved::Clear | Resolved::Unset => Rc::from([]),
     }
-}
-
-pub(crate) fn resolve_material_mode(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    pref: MaterialPreference,
-) -> anyhow::Result<MaterialMode> {
-    Ok(match pref {
-        MaterialPreference::Fixed(mode) => mode,
-        MaterialPreference::Follow => *r.read(runtime.material_signal())?,
-        MaterialPreference::Dynamic(sig) => match *r.read(sig)? {
-            Some(mode) => mode,
-            None => *r.read(runtime.material_signal())?,
-        },
-    })
 }
 
 pub(crate) fn build_resolve_context<'a>(
@@ -238,7 +221,7 @@ impl<'a> StyleLayers<'a> {
             border_gradient: None,
             border_motion: None,
             border_style: None,
-            material: None,
+            field_chrome: None,
             ripple: None,
             font_weight: None,
             shadows: crate::style::ShadowOverride::Unset,
@@ -311,20 +294,12 @@ impl<'a> StyleLayers<'a> {
         &self,
         recipe: &crate::style::Recipe,
         variant: Option<&str>,
-        material: MaterialMode,
         context: &ResolveContext<'_>,
         states: &StateSelector,
         part: Option<&str>,
     ) -> Result<crate::style::ComputedStyle, StyleError> {
         let mut buf = [Self::EMPTY; 4];
-        recipe.resolve_layers(
-            variant,
-            material,
-            self.fill_slice(&mut buf),
-            context,
-            states,
-            part,
-        )
+        recipe.resolve_layers(variant, self.fill_slice(&mut buf), context, states, part)
     }
 }
 
@@ -365,7 +340,6 @@ impl PatchValidationCache {
 pub(crate) fn resolve_with_layers(
     recipe: &crate::style::Recipe,
     variant: Option<&str>,
-    material: MaterialMode,
     size_layer: Option<&StylePatch>,
     instance: &StylePatch,
     dynamic: Option<&StylePatch>,
@@ -375,14 +349,7 @@ pub(crate) fn resolve_with_layers(
 ) -> Result<crate::style::ComputedStyle, StyleError> {
     let layers = StyleLayers::from_parts(size_layer, instance, dynamic);
     let mut buf = [StyleLayers::EMPTY; 4];
-    recipe.resolve_layers(
-        variant,
-        material,
-        layers.fill_slice(&mut buf),
-        context,
-        states,
-        part,
-    )
+    recipe.resolve_layers(variant, layers.fill_slice(&mut buf), context, states, part)
 }
 
 pub(crate) const FIRST_FRAME_LEAD: Duration = Duration::from_millis(16);
@@ -584,6 +551,76 @@ impl SelectionValue {
             SelectionSource::ValueProperty(prop) => prop.read_in(cx).map(Some),
         }
     }
+
+    pub(crate) fn write(&self, value: Option<SharedString>, cx: &mut Context<'_>) {
+        match &self.0 {
+            SelectionSource::Signal(sig) => {
+                let _ = cx.set(*sig, value);
+            }
+            SelectionSource::ValueSignal(sig) => {
+                if let Some(v) = value {
+                    let _ = cx.set(*sig, v);
+                }
+            }
+            SelectionSource::Fixed(_)
+            | SelectionSource::Property(_)
+            | SelectionSource::ValueProperty(_) => {}
+        }
+    }
+}
+
+/// Reactive or read-only value binding supporting automatic two-way updates on [`Signal<T>`].
+#[derive(Clone)]
+pub enum ValueBinding<T: Clone + PartialEq + 'static> {
+    /// Two-way bound signal automatically updated by user interaction before `on_change` fires.
+    TwoWay(Signal<T>),
+    /// Read-only reactive property or constant value (never mutated directly by the widget).
+    ReadOnly(Property<T>),
+}
+
+impl<T: Clone + PartialEq + 'static> ValueBinding<T> {
+    pub(crate) fn into_parts(self) -> (Property<T>, Option<Signal<T>>) {
+        match self {
+            Self::TwoWay(sig) => (Property::from_signal(sig, T::clone), Some(sig)),
+            Self::ReadOnly(prop) => (prop, None),
+        }
+    }
+}
+
+/// Conversions into a [`ValueBinding<T>`] (`Signal<T>` binds two-way; `T` and `Property<T>` bind read-only).
+pub trait IntoValueBinding<T: Clone + PartialEq + 'static> {
+    /// Converts `self` into a value binding.
+    fn into_value_binding(self) -> ValueBinding<T>;
+}
+
+impl<T: Clone + PartialEq + 'static> IntoValueBinding<T> for ValueBinding<T> {
+    fn into_value_binding(self) -> ValueBinding<T> {
+        self
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> IntoValueBinding<T> for Signal<T> {
+    fn into_value_binding(self) -> ValueBinding<T> {
+        ValueBinding::TwoWay(self)
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> IntoValueBinding<T> for Property<T> {
+    fn into_value_binding(self) -> ValueBinding<T> {
+        ValueBinding::ReadOnly(self)
+    }
+}
+
+impl IntoValueBinding<bool> for bool {
+    fn into_value_binding(self) -> ValueBinding<bool> {
+        ValueBinding::ReadOnly(Property::from(self))
+    }
+}
+
+impl IntoValueBinding<f64> for f64 {
+    fn into_value_binding(self) -> ValueBinding<f64> {
+        ValueBinding::ReadOnly(Property::from(self))
+    }
 }
 
 /// Conversions into a reactive [`SelectionValue`].
@@ -763,7 +800,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        style::{MaterialMode, StyleValue, Token, WidgetStyled},
+        style::{StyleValue, Token, WidgetStyled},
         theme::{ModeValues, StyleSet, Theme, TokenDefinition},
     };
 
@@ -775,7 +812,6 @@ mod tests {
             TokenDefinition::Color(ModeValues::empty().mode("a", rgb(0x112233))),
         );
         let theme = Theme {
-            material: MaterialMode::Plain,
             modes: BTreeSet::from(["a".into(), "b".into()]),
             style_sets: BTreeMap::from([(
                 "base".into(),

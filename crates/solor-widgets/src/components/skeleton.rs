@@ -14,14 +14,12 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-    validate_component_style,
+    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
-    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -169,7 +167,6 @@ struct SkeletonConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl SkeletonConfig {
@@ -180,7 +177,6 @@ impl SkeletonConfig {
         animation: SkeletonAnimation,
     ) -> Result<SkeletonVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<SkeletonVisual, StyleError> {
@@ -213,7 +209,6 @@ impl SkeletonConfig {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -289,7 +284,6 @@ pub struct Skeleton {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Skeleton {
@@ -308,7 +302,6 @@ impl Skeleton {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -390,18 +383,6 @@ impl Skeleton {
     /// Selects a named `"skeleton"` recipe variant (`"default"` or `"subtle"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
-        self
-    }
-
-    /// Sets how this widget resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
         self
     }
 
@@ -540,7 +521,6 @@ impl Render for Skeleton {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let shape = self.shape;

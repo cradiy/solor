@@ -24,17 +24,14 @@ use state::{DEFAULT_ESTIMATED_CARD_HEIGHT, Entry, Motion, ShiftMotion};
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color, resolved_px,
-    resolved_shadows, validate_component_style,
+    read_dynamic_style, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
+    validate_component_style,
 };
 use crate::{
     StyleError,
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, Part, Resolved, StateSelector, StylePatch, WidgetStyled},
-    theme::{
-        MaterialPreference, ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
-    },
+    style::{ControlSize, Part, Resolved, StateSelector, StylePatch, WidgetStyled},
+    theme::{ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
 };
 
 const TOAST_PARTS: &[&str] = &["message", "description", "icon", "close"];
@@ -1035,7 +1032,6 @@ struct ToastStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 fn compute_toast_visual(
@@ -1043,7 +1039,6 @@ fn compute_toast_visual(
     style_cx: &ToastStyleContext,
 ) -> Result<ToastHostVisual> {
     let state = r.read(style_cx.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, style_cx.runtime, style_cx.material_pref)?;
     let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
 
     let build = || -> Result<ToastHostVisual, StyleError> {
@@ -1073,7 +1068,6 @@ fn compute_toast_visual(
                 resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     size_layer,
                     &style_cx.instance_patch,
                     dynamic_style,
@@ -1163,7 +1157,6 @@ pub struct ToastHost {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
 }
@@ -1183,7 +1176,6 @@ impl ToastHost {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
         }
@@ -1249,18 +1241,6 @@ impl ToastHost {
         self
     }
 
-    /// Pins all toast cards to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Binds a reactive [`StylePatch`] signal layered above static overrides.
     pub fn dynamic_style(mut self, style: Signal<StylePatch>) -> Self {
         self.dynamic_style = Some(style);
@@ -1308,7 +1288,6 @@ impl IntoElement for ToastHost {
                 instance_patch: self.style,
                 validation_cache: PatchValidationCache::default(),
                 dynamic_patch: self.dynamic_style,
-                material_pref: self.material,
             });
             let visual = cx
                 .derived({

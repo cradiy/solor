@@ -20,14 +20,13 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, circle_points,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-    resolved_opacity, resolved_px, validate_component_style,
+    read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+    validate_component_style,
 };
 use crate::{
-    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -245,14 +244,12 @@ fn compute_progress_visual(
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     indeterminate_sig: Signal<bool>,
     shape: ProgressShape,
     animated: bool,
 ) -> Result<ProgressVisual> {
     let state = r.read(runtime.state_signal())?;
     let indeterminate = *r.read(indeterminate_sig)?;
-    let material_mode = resolve_material_mode(r, runtime, material_pref)?;
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> std::result::Result<ProgressVisual, StyleError> {
@@ -281,7 +278,6 @@ fn compute_progress_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -292,7 +288,6 @@ fn compute_progress_visual(
         let track = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -303,7 +298,6 @@ fn compute_progress_visual(
         let fill = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -314,7 +308,6 @@ fn compute_progress_visual(
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -404,7 +397,6 @@ pub struct Progress {
     accessible_label: Option<Property<SharedString>>,
     variant: Option<String>,
     size: Option<ControlSize>,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -422,7 +414,6 @@ impl Progress {
             accessible_label: None,
             variant: None,
             size: None,
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -471,18 +462,6 @@ impl Progress {
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = Some(size);
-        self
-    }
-
-    /// Pins this progress indicator to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -563,7 +542,6 @@ impl Render for Progress {
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
-        let material_pref = self.material;
         let validation_cache = PatchValidationCache::default();
 
         let visual = cx
@@ -579,7 +557,6 @@ impl Render for Progress {
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,
-                    material_pref,
                     is_indeterminate,
                     shape,
                     is_animated,

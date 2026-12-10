@@ -6,10 +6,11 @@ use material_colors::{
     hct::Hct,
 };
 use solor::{Rgba, Ui, rgb};
-use solor_widgets::{
-    DesignPack, ResolveContext, StyleValue, ThemeRuntime, Token,
-    design::material3::{self, ColorSpec, SchemeOptions, SchemeVariant},
+use solor_material3::{
+    self as material3, ColorSpec, M3ButtonExt, M3CardExt, M3InputExt, M3TagExt,
+    MATERIAL3_RECIPE_CONTRACTS, Material3DesignPackExt, SchemeOptions, SchemeVariant,
 };
+use solor_widgets::{DesignPack, ResolveContext, StyleValue, ThemeRuntime, Token};
 
 fn resolve(pack: &DesignPack, mode: &str, token: &str) -> Rgba {
     let context = ResolveContext::new(&pack.theme, mode, &pack.style_set).expect("context");
@@ -187,21 +188,14 @@ fn foundation_tokens_expose_type_shape_elevation_and_motion() {
 #[test]
 fn material3_button_recipe_metrics_elevation_and_focus_ring() -> Result<()> {
     use solor::px;
-    use solor_widgets::{ControlSize, MaterialMode, RippleMode, State, StateSelector};
+    use solor_widgets::{ControlSize, RippleMode, State, StateSelector};
 
     let pack = DesignPack::material3(SchemeOptions::default());
     let ctx = ResolveContext::new(&pack.theme, "light", &pack.style_set)?;
     let recipe = pack.styles.recipe("button")?;
 
     // Base (Filled): 40dp tall, full pill, bounded ripple, on_primary state layer.
-    let base = recipe.resolve_layers(
-        Some("filled"),
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &StateSelector::default(),
-        None,
-    )?;
+    let base = recipe.resolve_layers(Some("filled"), &[], &ctx, &StateSelector::default(), None)?;
     assert_eq!(base.height.value().copied(), Some(px(40.0)));
     assert_eq!(base.radius.value().copied(), Some(px(9999.0)));
     assert_eq!(base.ripple, Some(RippleMode::Bounded));
@@ -209,7 +203,6 @@ fn material3_button_recipe_metrics_elevation_and_focus_ring() -> Result<()> {
     // Expressive size presets: Sm = 32dp, Lg = 56dp.
     let sm = recipe.resolve_layers(
         Some("filled"),
-        MaterialMode::Plain,
         &[recipe.size(Some(ControlSize::Sm)).expect("Sm preset")],
         &ctx,
         &StateSelector::default(),
@@ -217,7 +210,6 @@ fn material3_button_recipe_metrics_elevation_and_focus_ring() -> Result<()> {
     )?;
     let lg = recipe.resolve_layers(
         Some("filled"),
-        MaterialMode::Plain,
         &[recipe.size(Some(ControlSize::Lg)).expect("Lg preset")],
         &ctx,
         &StateSelector::default(),
@@ -229,7 +221,6 @@ fn material3_button_recipe_metrics_elevation_and_focus_ring() -> Result<()> {
     // Pressed Filled morphs corner radius to Small (8dp) and sets 0.10 state layer.
     let pressed = recipe.resolve_layers(
         Some("filled"),
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::Pressed),
@@ -241,7 +232,6 @@ fn material3_button_recipe_metrics_elevation_and_focus_ring() -> Result<()> {
     // Focus-visible uses 3dp width, 2dp offset, m3_secondary color.
     let focused = recipe.resolve_layers(
         Some("filled"),
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::FocusVisible),
@@ -255,17 +245,10 @@ fn material3_button_recipe_metrics_elevation_and_focus_ring() -> Result<()> {
     );
 
     // Elevated lifts from Level 1 (y=1, blur=3) to Level 2 (y=2, blur=6) on hover.
-    let elev_rest = recipe.resolve_layers(
-        Some("elevated"),
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &StateSelector::default(),
-        None,
-    )?;
+    let elev_rest =
+        recipe.resolve_layers(Some("elevated"), &[], &ctx, &StateSelector::default(), None)?;
     let elev_hover = recipe.resolve_layers(
         Some("elevated"),
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::Hovered),
@@ -426,7 +409,7 @@ fn material3_button_ripple_supports_min_duration_multi_wave_and_reduced_motion()
 #[test]
 fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
     use solor::px;
-    use solor_widgets::{MaterialMode, RippleMode, State, StateSelector};
+    use solor_widgets::{RippleMode, State, StateSelector};
 
     let pack = DesignPack::material3(SchemeOptions::default());
     pack.validate()?;
@@ -436,7 +419,6 @@ fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
     let cb = pack.styles.recipe("checkbox")?;
     let cb_ind = cb.resolve_layers(
         None,
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::FocusVisible),
@@ -452,7 +434,6 @@ fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
     let radio = pack.styles.recipe("radio")?;
     let radio_ind = radio.resolve_layers(
         None,
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::Selected),
@@ -460,7 +441,6 @@ fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
     )?;
     let radio_dot = radio.resolve_layers(
         None,
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::Selected),
@@ -473,27 +453,12 @@ fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
 
     // Switch: 52x32 track, thumb grows 16 -> 24 (selected) -> 28 (pressed).
     let sw = pack.styles.recipe("switch")?;
-    let sw_root = sw.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &StateSelector::default(),
-        None,
-    )?;
+    let sw_root = sw.resolve_layers(None, &[], &ctx, &StateSelector::default(), None)?;
     assert_eq!(sw_root.width.value().copied(), Some(px(52.0)));
     assert_eq!(sw_root.height.value().copied(), Some(px(32.0)));
-    let thumb_off = sw.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &StateSelector::default(),
-        Some("thumb"),
-    )?;
+    let thumb_off = sw.resolve_layers(None, &[], &ctx, &StateSelector::default(), Some("thumb"))?;
     let thumb_on = sw.resolve_layers(
         None,
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::Selected),
@@ -501,7 +466,6 @@ fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
     )?;
     let thumb_pressed = sw.resolve_layers(
         None,
-        MaterialMode::Plain,
         &[],
         &ctx,
         &(State::Selected & State::Pressed),
@@ -513,25 +477,10 @@ fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
 
     // Slider: 16dp track, 4x44dp vertical bar handle narrowing to 2dp on press.
     let sl = pack.styles.recipe("slider")?;
-    let sl_track = sl.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &StateSelector::default(),
-        Some("track"),
-    )?;
-    let sl_thumb = sl.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &StateSelector::default(),
-        Some("thumb"),
-    )?;
+    let sl_track = sl.resolve_layers(None, &[], &ctx, &StateSelector::default(), Some("track"))?;
+    let sl_thumb = sl.resolve_layers(None, &[], &ctx, &StateSelector::default(), Some("thumb"))?;
     let sl_pressed = sl.resolve_layers(
         None,
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::Pressed),
@@ -597,7 +546,7 @@ fn material3_slider_renders_split_track_and_bar_handle() -> Result<()> {
 #[test]
 fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
     use solor::{Draw, Styled, component, div, layout::Size, px, text::TextInputState};
-    use solor_widgets::{MaterialMode, State, StateSelector, TextInput, provide_theme};
+    use solor_widgets::{State, StateSelector, TextInput, provide_theme};
 
     let pack = DesignPack::material3(SchemeOptions::default());
     pack.validate()?;
@@ -605,17 +554,10 @@ fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
     let input = pack.styles.recipe("input")?;
 
     // Filled: 56dp height, 1dp indicator at rest -> 2dp primary on focus.
-    let filled_root = input.resolve_layers(
-        Some("filled"),
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &StateSelector::default(),
-        None,
-    )?;
+    let filled_root =
+        input.resolve_layers(Some("filled"), &[], &ctx, &StateSelector::default(), None)?;
     let filled_ind_rest = input.resolve_layers(
         Some("filled"),
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::default(),
@@ -623,7 +565,6 @@ fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
     )?;
     let filled_ind_focus = input.resolve_layers(
         Some("filled"),
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::FocusVisible),
@@ -638,17 +579,10 @@ fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
     );
 
     // Outlined: 1dp -> 2dp border on focus, indicator height 0.
-    let outlined_rest = input.resolve_layers(
-        Some("outlined"),
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &StateSelector::default(),
-        None,
-    )?;
+    let outlined_rest =
+        input.resolve_layers(Some("outlined"), &[], &ctx, &StateSelector::default(), None)?;
     let outlined_focus = input.resolve_layers(
         Some("outlined"),
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::FocusVisible),
@@ -656,7 +590,6 @@ fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
     )?;
     let outlined_ind = input.resolve_layers(
         Some("outlined"),
-        MaterialMode::Plain,
         &[],
         &ctx,
         &StateSelector::from(State::FocusVisible),
@@ -719,7 +652,7 @@ fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
 #[test]
 fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()> {
     use solor::px;
-    use solor_widgets::{MaterialMode, StateSelector};
+    use solor_widgets::StateSelector;
 
     let pack = DesignPack::material3(SchemeOptions::default());
     pack.validate()?;
@@ -727,14 +660,10 @@ fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()>
     let empty = StateSelector::default();
 
     // Dialog: 28dp ExtraLarge corners, surface_container_high, Level 3 shadow pair.
-    let dialog = pack.styles.recipe("dialog")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        Some("surface"),
-    )?;
+    let dialog =
+        pack.styles
+            .recipe("dialog")?
+            .resolve_layers(None, &[], &ctx, &empty, Some("surface"))?;
     assert_eq!(dialog.radius.value().copied(), Some(px(28.0)));
     assert_eq!(
         dialog.background.value().copied(),
@@ -743,42 +672,26 @@ fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()>
     assert_eq!(dialog.shadows.value().map(|s| s.len()), Some(2));
 
     // Menu: 4dp ExtraSmall corners, surface_container, 48dp item min-height.
-    let menu_popup = pack.styles.recipe("menu")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        Some("popup"),
-    )?;
-    let menu_item = pack.styles.recipe("menu")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        Some("item"),
-    )?;
+    let menu_popup =
+        pack.styles
+            .recipe("menu")?
+            .resolve_layers(None, &[], &ctx, &empty, Some("popup"))?;
+    let menu_item =
+        pack.styles
+            .recipe("menu")?
+            .resolve_layers(None, &[], &ctx, &empty, Some("item"))?;
     assert_eq!(menu_popup.radius.value().copied(), Some(px(4.0)));
     assert_eq!(menu_item.min_height.value().copied(), Some(px(48.0)));
 
     // Tabs: 48dp tall tab, 3dp primary indicator.
-    let tab = pack.styles.recipe("tabs")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        Some("tab"),
-    )?;
-    let tab_ind = pack.styles.recipe("tabs")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        Some("indicator"),
-    )?;
+    let tab = pack
+        .styles
+        .recipe("tabs")?
+        .resolve_layers(None, &[], &ctx, &empty, Some("tab"))?;
+    let tab_ind =
+        pack.styles
+            .recipe("tabs")?
+            .resolve_layers(None, &[], &ctx, &empty, Some("indicator"))?;
     assert_eq!(tab.height.value().copied(), Some(px(48.0)));
     assert_eq!(tab_ind.height.value().copied(), Some(px(3.0)));
     assert_eq!(
@@ -787,17 +700,12 @@ fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()>
     );
 
     // Segmented button: 40dp full pill, secondary_container indicator.
-    let seg = pack.styles.recipe("segmented")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        None,
-    )?;
+    let seg = pack
+        .styles
+        .recipe("segmented")?
+        .resolve_layers(None, &[], &ctx, &empty, None)?;
     let seg_ind = pack.styles.recipe("segmented")?.resolve_layers(
         None,
-        MaterialMode::Plain,
         &[],
         &ctx,
         &empty,
@@ -810,14 +718,10 @@ fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()>
     );
 
     // Chip (Tag): 32dp height, 8dp Small corners, filter variant uses secondary_container.
-    let chip = pack.styles.recipe("tag")?.resolve_layers(
-        Some("filter"),
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        None,
-    )?;
+    let chip =
+        pack.styles
+            .recipe("tag")?
+            .resolve_layers(Some("filter"), &[], &ctx, &empty, None)?;
     assert_eq!(chip.height.value().copied(), Some(px(32.0)));
     assert_eq!(chip.radius.value().copied(), Some(px(8.0)));
     assert_eq!(
@@ -826,14 +730,10 @@ fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()>
     );
 
     // Snackbar (Toast): inverse_surface + inverse_on_surface, 4dp corners, Level 3 shadow.
-    let toast = pack.styles.recipe("toast")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        None,
-    )?;
+    let toast = pack
+        .styles
+        .recipe("toast")?
+        .resolve_layers(None, &[], &ctx, &empty, None)?;
     assert_eq!(toast.radius.value().copied(), Some(px(4.0)));
     assert_eq!(
         toast.background.value().copied(),
@@ -846,14 +746,10 @@ fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()>
     assert_eq!(toast.shadows.value().map(|s| s.len()), Some(2));
 
     // Badge: 16dp error pill, on_error label.
-    let badge = pack.styles.recipe("badge")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        None,
-    )?;
+    let badge = pack
+        .styles
+        .recipe("badge")?
+        .resolve_layers(None, &[], &ctx, &empty, None)?;
     assert_eq!(badge.height.value().copied(), Some(px(16.0)));
     assert_eq!(
         badge.background.value().copied(),
@@ -861,14 +757,10 @@ fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()>
     );
 
     // Progress: 4dp secondary_container track.
-    let track = pack.styles.recipe("progress")?.resolve_layers(
-        None,
-        MaterialMode::Plain,
-        &[],
-        &ctx,
-        &empty,
-        Some("track"),
-    )?;
+    let track =
+        pack.styles
+            .recipe("progress")?
+            .resolve_layers(None, &[], &ctx, &empty, Some("track"))?;
     assert_eq!(track.height.value().copied(), Some(px(4.0)));
     assert_eq!(
         track.background.value().copied(),
@@ -1215,9 +1107,9 @@ fn material3_bento_loading_toolbar_fab_menu_and_rail_work() -> Result<()> {
         pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
         px,
     };
+    use solor_material3::{FabMenu, FabMenuItem, LoadingIndicator};
     use solor_widgets::{
-        FabMenu, FabMenuItem, FloatingToolbar, LoadingIndicator, NavigationRail,
-        NavigationRailItem, ToolbarItem, provide_theme,
+        FloatingToolbar, NavigationRail, NavigationRailItem, ToolbarItem, provide_theme,
     };
 
     let mut ui = Ui::new();
@@ -1669,5 +1561,216 @@ fn bottom_sheet_supports_drag_dismiss_snap_back_and_close_button() -> Result<()>
         "clicking header close button must dismiss sheet"
     );
     assert_eq!(*ui.context().read(close_count)?, 2);
+    Ok(())
+}
+
+#[test]
+fn contracts_invalid_state_and_dialog_default_action_work() -> Result<()> {
+    use solor::{
+        Styled, component, div,
+        keyboard::{Key, KeyEvent, KeyState, Modifiers},
+        layout::Size,
+        px,
+        text::TextInputState,
+    };
+    use solor_widgets::{
+        Button, Dialog, FieldChrome, State, StateSelector, TextInput, provide_theme,
+    };
+
+    // 1) DesignPack::validate enforces CORE_RECIPE_CONTRACTS (missing recipe or unsupported part fails).
+    let mut missing = DesignPack::neutral();
+    missing.styles.recipes.remove("button");
+    assert!(
+        missing.validate().is_err(),
+        "pack missing a required core recipe must fail validation"
+    );
+
+    let mut bad_part = DesignPack::neutral();
+    bad_part
+        .styles
+        .recipe_mut("button")?
+        .parts
+        .insert("bogus_part".into());
+    assert!(
+        bad_part.validate().is_err(),
+        "pack declaring an unsupported component part must fail validation"
+    );
+
+    // 2) Material 3 Outlined + Invalid keeps FieldChrome::Outlined, 0dp bottom indicator, and error border.
+    let m3 = DesignPack::material3(SchemeOptions::default());
+    m3.validate()?;
+    let ctx = ResolveContext::new(&m3.theme, "light", &m3.style_set)?;
+    let input_recipe = m3.styles.recipe("input")?;
+    let inv_sel = StateSelector::from(State::Invalid);
+    let outlined_inv = input_recipe.resolve_layers(Some("outlined"), &[], &ctx, &inv_sel, None)?;
+    let outlined_inv_ind =
+        input_recipe.resolve_layers(Some("outlined"), &[], &ctx, &inv_sel, Some("indicator"))?;
+    assert_eq!(outlined_inv.field_chrome, Some(FieldChrome::Outlined));
+    assert_eq!(
+        outlined_inv.border_color.value().copied(),
+        Some(resolve(&m3, "light", "m3_error"))
+    );
+    assert_eq!(outlined_inv_ind.height.value().copied(), Some(px(0.0)));
+
+    // Mounted M3 Outlined + .invalid(true) renders all 4 corners rounded (not top-only Filled corners).
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(&mut ui.context(), m3, "light")?;
+    let text_state = ui.context().signal(TextInputState::new("bad@"));
+    let dialog_open = ui.context().signal(true);
+    let confirmed = ui.context().signal(0_u32);
+    let cancelled = ui.context().signal(0_u32);
+
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .p(px(12.0))
+                .child(
+                    TextInput::new(text_state)
+                        .variant("outlined")
+                        .invalid(true)
+                        .label("Email"),
+                )
+                .child(
+                    Dialog::new(dialog_open)
+                        .title("Publish changes?")
+                        .confirm_on_enter(true)
+                        .footer(move || {
+                            div()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(
+                                    Button::new("Cancel")
+                                        .variant("text")
+                                        .on_press(move |cx| cx.update(cancelled, |n| *n += 1)),
+                                )
+                                .child(
+                                    Button::new("Publish")
+                                        .variant("filled")
+                                        .on_press(move |cx| cx.update(confirmed, |n| *n += 1)),
+                                )
+                        }),
+                ),
+        )
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(420.0),
+            height: px(320.0),
+        },
+    )?;
+    let pointer = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(pointer)?;
+
+    // 3) Pressing Enter inside Dialog invokes M3 "filled" confirm button over "text" cancel button.
+    let enter = KeyEvent {
+        state: KeyState::Down,
+        repeat: false,
+        key: Key::Enter,
+        modifiers: Modifiers::default(),
+    };
+    ui.dispatch_key(view, &enter)?;
+    assert_eq!(*ui.context().read(confirmed)?, 1);
+    assert_eq!(*ui.context().read(cancelled)?, 0);
+    Ok(())
+}
+
+#[test]
+fn typed_extensions_and_exclusive_widgets_adapt_across_m3_and_neutral() -> Result<()> {
+    use solor::{Draw, Fill, Styled, component, div, layout::Size, px, text::TextInputState};
+    use solor_material3::{FabMenu, FabMenuItem, LoadingIndicator};
+    use solor_widgets::{Button, Card, Tag, TextInput, provide_theme};
+
+    let m3 = DesignPack::material3(SchemeOptions::default());
+    m3.styles.validate_contracts(MATERIAL3_RECIPE_CONTRACTS)?;
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(&mut ui.context(), m3, "light")?;
+    let input = ui.context().signal(TextInputState::new("hello"));
+    let fab_open = ui.context().signal(true);
+
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .gap(px(12.0))
+                .child(Button::new("Save").m3_tonal())
+                .child(Card::new().m3_elevated().title("Overview"))
+                .child(TextInput::new(input).m3_outlined().label("Project"))
+                .child(Tag::new("Expressive").m3_filter())
+                .child(LoadingIndicator::new())
+                .child(FabMenu::new(fab_open, [FabMenuItem::new("Compose")])),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(420.0),
+        height: px(460.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+
+    let m3_frame = present(&mut ui)?;
+    let m3_poly_color = m3_frame
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Polygon {
+                fill: Fill::Solid(color),
+                ..
+            } => Some(*color),
+            _ => None,
+        })
+        .expect("loading indicator polygon in Material 3");
+    assert_eq!(
+        m3_poly_color,
+        runtime.resolve_color(&ui.context(), "m3_primary")?
+    );
+
+    // Switching to Neutral pack (which has no "loading_indicator" or "fab_menu" recipe)
+    // seamlessly adapts LoadingIndicator and FabMenu to Neutral semantic tokens in light and dark.
+    runtime.apply_design(&mut ui.context(), DesignPack::neutral())?;
+    let neutral_light = present(&mut ui)?;
+    let neutral_light_poly = neutral_light
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Polygon {
+                fill: Fill::Solid(color),
+                ..
+            } => Some(*color),
+            _ => None,
+        })
+        .expect("loading indicator polygon in Neutral light");
+    assert_eq!(
+        neutral_light_poly,
+        runtime.resolve_color(&ui.context(), "primary")?
+    );
+    assert_ne!(neutral_light_poly, m3_poly_color);
+
+    runtime.set_mode(&mut ui.context(), "dark")?;
+    let neutral_dark = present(&mut ui)?;
+    let neutral_dark_poly = neutral_dark
+        .draws()
+        .iter()
+        .find_map(|d| match d {
+            Draw::Polygon {
+                fill: Fill::Solid(color),
+                ..
+            } => Some(*color),
+            _ => None,
+        })
+        .expect("loading indicator polygon in Neutral dark");
+    assert_eq!(
+        neutral_dark_poly,
+        runtime.resolve_color(&ui.context(), "primary")?
+    );
     Ok(())
 }

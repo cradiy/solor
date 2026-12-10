@@ -13,15 +13,14 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-    resolved_border_fill, resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
+    resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -138,7 +137,6 @@ fn compute_tag_visual(
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_sig: Signal<bool>,
     hovered: Signal<bool>,
     pressed: Signal<bool>,
@@ -159,7 +157,6 @@ fn compute_tag_visual(
     let is_close_hovered = !disabled && *r.read(close_hovered)?;
     let is_close_pressed = !disabled && *r.read(close_pressed)?;
     let is_close_fv = !disabled && *r.read(close_focus_visible)?;
-    let material_mode = resolve_material_mode(r, runtime, material_pref)?;
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> std::result::Result<TagVisual, StyleError> {
@@ -199,7 +196,6 @@ fn compute_tag_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -210,7 +206,6 @@ fn compute_tag_visual(
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -221,7 +216,6 @@ fn compute_tag_visual(
         let icon = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -232,7 +226,6 @@ fn compute_tag_visual(
         let close_btn = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -323,7 +316,6 @@ pub struct Tag {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Tag {
@@ -351,7 +343,6 @@ impl Tag {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -458,18 +449,6 @@ impl Tag {
         self
     }
 
-    /// Pins this tag to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -562,7 +541,6 @@ impl Render for Tag {
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
-        let material_pref = self.material;
         let pill = self.pill;
         let validation_cache = PatchValidationCache::default();
 
@@ -578,7 +556,6 @@ impl Render for Tag {
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,
-                    material_pref,
                     is_disabled,
                     hovered,
                     pressed,

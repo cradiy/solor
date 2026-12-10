@@ -18,16 +18,18 @@ use solor::{
 use super::{
     interaction::{FeedbackLayer, FeedbackSpec},
     shared::{
-        build_resolve_context, focus_ring_from, resolve_with_layers, resolved_color, resolved_px,
+        IntoValueBinding, ValueBinding, build_resolve_context, focus_ring_from,
+        resolve_with_layers, resolved_color, resolved_px,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, Resolved, State, StateSelector, StylePatch},
+    style::{ControlSize, Resolved, State, StateSelector, StylePatch},
     theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
 };
 
 type ChangeCallback<T> = Rc<dyn Fn(&T, &mut Context<'_>) -> Result<()>>;
+type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 
 /// Position of a segment within a connected button row.
@@ -88,8 +90,8 @@ fn compute_segment_visual(
         height: px(40.0),
         padding_x: px(16.0),
         gap: px(8.0),
-        bg: Fill::Solid(rgb(0xe8def8)),
-        fg: rgb(0x1d192b),
+        bg: Fill::Solid(rgb(0xf0f0f0)),
+        fg: rgb(0x202126),
         font_size: px(14.0),
         font_weight: 500,
         border_width: px(0.0),
@@ -138,7 +140,6 @@ fn compute_segment_visual(
     let Ok(rest) = resolve_with_layers(
         recipe,
         effective_variant,
-        MaterialMode::Plain,
         size_layer,
         &empty_patch,
         None,
@@ -151,7 +152,6 @@ fn compute_segment_visual(
     let Ok(root) = resolve_with_layers(
         recipe,
         effective_variant,
-        MaterialMode::Plain,
         size_layer,
         &empty_patch,
         None,
@@ -197,8 +197,8 @@ fn compute_segment_visual(
         }
     };
 
-    let bg = Fill::Solid(resolved_color(&root.background, rgb(0xe8def8)));
-    let fg = resolved_color(&root.foreground, rgb(0x1d192b));
+    let bg = Fill::Solid(resolved_color(&root.background, rgb(0xf0f0f0)));
+    let fg = resolved_color(&root.foreground, rgb(0x202126));
     let font_size = resolved_px(&root.font_size, 14.0);
     let font_weight = root.font_weight.unwrap_or(500);
     let border_width = resolved_px(&root.border_width, 0.0);
@@ -571,9 +571,10 @@ pub struct SplitButton {
     variant: Option<String>,
     size: Option<ControlSize>,
     disabled: Property<bool>,
-    open: Property<bool>,
+    open: ValueBinding<bool>,
     on_press: Option<PressCallback>,
     on_menu_press: Option<PressCallback>,
+    on_open_change: Option<OpenChangeCallback>,
     icons: WidgetIcons,
     theme: Option<ThemeRuntime>,
 }
@@ -588,9 +589,10 @@ impl SplitButton {
             variant: None,
             size: None,
             disabled: Property::from(false),
-            open: Property::from(false),
+            open: false.into_value_binding(),
             on_press: None,
             on_menu_press: None,
+            on_open_change: None,
             icons: WidgetIcons::default(),
             theme: None,
         }
@@ -626,9 +628,9 @@ impl SplitButton {
         self
     }
 
-    /// Reflects whether the associated menu is currently open (morphs trailing half to a pill).
-    pub fn open(mut self, open: impl Into<Property<bool>>) -> Self {
-        self.open = open.into();
+    /// Reflects whether the associated menu is currently open (`Signal<bool>` toggles two-way automatically).
+    pub fn open(mut self, open: impl IntoValueBinding<bool>) -> Self {
+        self.open = open.into_value_binding();
         self
     }
 
@@ -641,6 +643,15 @@ impl SplitButton {
     /// Registers the callback invoked when the trailing menu trigger is activated.
     pub fn on_menu_press(mut self, f: impl Fn(&mut Context<'_>) -> Result<()> + 'static) -> Self {
         self.on_menu_press = Some(Rc::new(f));
+        self
+    }
+
+    /// Registers a notification invoked with the toggled open state when [`Self::open`] is bound.
+    pub fn on_open_change(
+        mut self,
+        f: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(f));
         self
     }
 
@@ -814,7 +825,8 @@ impl Render for SplitButton {
         let trail_pressed = cx.signal(false);
         let trail_focus = cx.signal(false);
         let trail_disabled = self.disabled.clone();
-        let trail_open = self.open.clone();
+        let (open_prop, open_writer) = self.open.into_parts();
+        let trail_open = open_prop.clone();
         let trail_visual = cx
             .derived(move |r| {
                 let dis = r.read_prop(&trail_disabled)?;
@@ -841,7 +853,7 @@ impl Render for SplitButton {
 
         let is_open_sig = cx
             .derived({
-                let open = self.open.clone();
+                let open = open_prop;
                 move |r| Ok(r.read_prop(&open)?)
             })
             .expect("split button open signal");
@@ -855,10 +867,20 @@ impl Render for SplitButton {
         let chevron_up = resolved_icons.resolve(BuiltinIcon::ChevronUp);
 
         let on_menu_press = self.on_menu_press;
+        let on_open_change = self.on_open_change;
         let disabled_for_trail = self.disabled.clone();
         let trail_press = Pressable::new(move |cx| {
             if disabled_for_trail.read_in(cx)? {
                 return Ok(());
+            }
+            let next = !*cx.read(is_open_sig)?;
+            if on_menu_press.is_none()
+                && let Some(sig) = open_writer
+            {
+                let _ = cx.set(sig, next);
+            }
+            if let Some(cb) = &on_open_change {
+                cb(next, cx)?;
             }
             if let Some(cb) = &on_menu_press {
                 cb(cx)?;

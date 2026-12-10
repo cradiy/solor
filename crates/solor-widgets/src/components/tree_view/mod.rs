@@ -29,20 +29,15 @@ use super::{
     TextInput, ThemedScrollbar,
     shared::{
         IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_material_mode,
-        resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-        validate_component_style,
+        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
+        resolved_color, resolved_opacity, resolved_px, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{
-        ComputedStyle, ControlSize, MaterialMode, Resolved, ResolvedGradient, StylePatch,
-        WidgetStyled,
-    },
+    style::{ComputedStyle, ControlSize, Resolved, ResolvedGradient, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -68,7 +63,7 @@ type RenameCallback = Rc<dyn Fn(SharedString, SharedString, &mut Context<'_>) ->
 type RenameCancelCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type DropCallback = Rc<dyn Fn(TreeDropEvent, &mut Context<'_>) -> Result<()>>;
 type RowRenderer = Rc<dyn Fn(&TreeRowContext, &mut Context<'_>) -> AnyElement>;
-type ResolvedTreeParts = std::result::Result<(Vec<ComputedStyle>, MaterialMode), StyleError>;
+type ResolvedTreeParts = std::result::Result<Vec<ComputedStyle>, StyleError>;
 
 const DEFAULT_ROW_HEIGHT_PX: f32 = 28.0;
 const MIN_ROW_HEIGHT_PX: f32 = 16.0;
@@ -87,7 +82,6 @@ struct TreeStyleConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl TreeStyleConfig {
@@ -98,7 +92,6 @@ impl TreeStyleConfig {
         parts: &[Option<&str>],
     ) -> Result<ResolvedTreeParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -133,7 +126,6 @@ impl TreeStyleConfig {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -142,7 +134,7 @@ impl TreeStyleConfig {
                     *part,
                 )?);
             }
-            Ok((resolved, material_mode))
+            Ok(resolved)
         };
 
         Ok(build())
@@ -252,7 +244,7 @@ fn compute_root_visual(
         ],
     )?;
 
-    let Ok((parts, _)) = resolved else {
+    let Ok(parts) = resolved else {
         return Ok(TreeRootVisual::error_fallback(disabled));
     };
 
@@ -436,7 +428,7 @@ fn compute_row_visual(
         ],
     )?;
 
-    let Ok((parts, _)) = resolved else {
+    let Ok(parts) = resolved else {
         return Ok(TreeRowVisual::error_fallback(
             disabled,
             is_selected,
@@ -503,7 +495,7 @@ fn compute_checkbox_visual(
     );
     let resolved = cfg.resolve_parts(r, &states, &[Some("checkbox")])?;
 
-    let Ok((parts, _)) = resolved else {
+    let Ok(parts) = resolved else {
         return Ok(TreeCheckboxVisual::error_fallback(disabled, state));
     };
     let cb = &parts[0];
@@ -563,7 +555,6 @@ pub struct TreeView {
     variant: Option<String>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
 }
@@ -611,7 +602,6 @@ impl TreeView {
             variant: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
         }
@@ -882,18 +872,6 @@ impl TreeView {
     /// Pins this tree view to a specific [`ThemeRuntime`] instead of resolving from context.
     pub fn theme(mut self, theme: ThemeRuntime) -> Self {
         self.theme = Some(theme);
-        self
-    }
-
-    /// Pins this widget to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -1404,7 +1382,6 @@ impl Render for TreeView {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let nodes_source = self.nodes;

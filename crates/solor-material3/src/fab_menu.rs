@@ -17,16 +17,9 @@ use solor::{
     text,
 };
 
-use super::{
-    interaction::{FeedbackLayer, FeedbackSpec},
-    shared::{
-        build_resolve_context, focus_ring_from, resolve_with_layers, resolved_color, resolved_px,
-    },
-};
-use crate::{
-    icon::{IconContext, IconSource},
-    style::{MaterialMode, Resolved, State, StateSelector, StylePatch},
-    theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
+use solor_widgets::{
+    FeedbackLayer, FeedbackSpec, IconContext, IconSource, Resolved, State, StateSelector,
+    StyleValue, ThemeRuntime, ThemeScope, Token, resolve_runtime, resolve_scope_stack,
 };
 
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
@@ -155,24 +148,50 @@ fn compute_trigger_visual(
     } else {
         0.0
     };
+    let ctx = state.resolve_context(scopes, &[]).ok();
+    let tok = |name: &str, def: Rgba| -> Rgba {
+        ctx.as_ref()
+            .and_then(|c| c.resolve(&StyleValue::from(Token::<Rgba>::new(name))).ok())
+            .unwrap_or(def)
+    };
+    let fallback_bg = if pressed {
+        tok("primary_pressed", rgb(0x1b4f9c))
+    } else if hovered {
+        tok("primary_hover", rgb(0x2158ad))
+    } else {
+        tok("primary", rgb(0x2866c7))
+    };
+    let fallback_fg = tok("on_primary", rgb(0xffffff));
+    let (fb_style, fb_width, fb_offset, fb_color) = if focus_visible {
+        (
+            BorderStyle::Solid,
+            px(2.0).into(),
+            px(2.0).into(),
+            tok("focus", rgb(0x2866c7)),
+        )
+    } else {
+        (
+            BorderStyle::None,
+            px(0.0).into(),
+            px(0.0).into(),
+            Rgba::new(0, 0, 0, 0),
+        )
+    };
     let fallback = FabTriggerVisual {
-        size: 56.0,
-        radius: 16.0,
+        size: 48.0,
+        radius: 12.0 + 2.0 * p.clamp(0.0, 1.0),
         angle: 45.0 * p,
-        bg: rgb(0x6750a4),
-        fg: rgb(0xffffff),
+        bg: fallback_bg,
+        fg: fallback_fg,
         shadows: Rc::from([]),
-        outline_style: BorderStyle::None,
-        outline_width: px(0.0).into(),
-        outline_offset: px(0.0).into(),
-        outline_color: Rgba::new(0, 0, 0, 0),
+        outline_style: fb_style,
+        outline_width: fb_width,
+        outline_offset: fb_offset,
+        outline_color: fb_color,
         feedback: FeedbackSpec::default(),
         animations_enabled,
     };
-    let (Ok(recipe), Ok(ctx)) = (
-        state.styles.recipe("fab_menu"),
-        build_resolve_context(state, scopes, &[]),
-    ) else {
+    let (Ok(recipe), Some(ctx)) = (state.styles.recipe("fab_menu"), ctx.as_ref()) else {
         return Ok(fallback);
     };
     let mut open_sel = StateSelector::default();
@@ -191,48 +210,18 @@ fn compute_trigger_visual(
         active_sel.0.insert(State::FocusVisible);
     }
     let (Ok(rest), Ok(opened), Ok(active)) = (
-        resolve_with_layers(
-            recipe,
-            None,
-            MaterialMode::Plain,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &StateSelector::default(),
-            Some("trigger"),
-        ),
-        resolve_with_layers(
-            recipe,
-            None,
-            MaterialMode::Plain,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &open_sel,
-            Some("trigger"),
-        ),
-        resolve_with_layers(
-            recipe,
-            None,
-            MaterialMode::Plain,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &active_sel,
-            Some("trigger"),
-        ),
+        recipe.resolve_layers(None, &[], ctx, &StateSelector::default(), Some("trigger")),
+        recipe.resolve_layers(None, &[], ctx, &open_sel, Some("trigger")),
+        recipe.resolve_layers(None, &[], ctx, &active_sel, Some("trigger")),
     ) else {
         return Ok(fallback);
     };
-    let size = resolved_px(&rest.width, 56.0).get();
-    let rest_r = resolved_px(&rest.radius, 12.0).get();
-    let open_r = resolved_px(&opened.radius, rest_r).get();
+    let size = rest.width.px_or(56.0).get();
+    let rest_r = rest.radius.px_or(12.0).get();
+    let open_r = opened.radius.px_or(rest_r).get();
     let base_r = rest_r + (open_r - rest_r) * p.clamp(0.0, 1.15);
     let radius = if pressed && !is_open {
-        resolved_px(&active.radius, rest_r).get()
+        active.radius.px_or(rest_r).get()
     } else {
         base_r.clamp(8.0, size * 0.5)
     };
@@ -241,13 +230,13 @@ fn compute_trigger_visual(
         Resolved::Clear | Resolved::Unset => Rc::from([]),
     };
     let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring_from(focus_visible, false, &active);
+        active.focus_ring(focus_visible, false);
     let state_opacity = match active.state_layer_opacity {
         Resolved::Value(o) => o,
         Resolved::Clear | Resolved::Unset => 0.0,
     };
     let feedback = FeedbackSpec {
-        color: resolved_color(&active.state_layer_color, Rgba::new(0, 0, 0, 0)),
+        color: active.state_layer_color.color_or(Rgba::new(0, 0, 0, 0)),
         state_opacity,
         ripple: active.ripple,
         radius: px(radius).into(),
@@ -257,8 +246,8 @@ fn compute_trigger_visual(
         size,
         radius,
         angle: 45.0 * p,
-        bg: resolved_color(&active.background, rgb(0x6750a4)),
-        fg: resolved_color(&active.foreground, rgb(0xffffff)),
+        bg: active.background.color_or(fallback_bg),
+        fg: active.foreground.color_or(fallback_fg),
         shadows,
         outline_style,
         outline_width,
@@ -277,24 +266,36 @@ fn compute_item_visual(
     pressed: bool,
 ) -> Result<FabItemVisual> {
     let state = r.read(runtime.state_signal())?;
+    let ctx = state.resolve_context(scopes, &[]).ok();
+    let tok = |name: &str, def: Rgba| -> Rgba {
+        ctx.as_ref()
+            .and_then(|c| c.resolve(&StyleValue::from(Token::<Rgba>::new(name))).ok())
+            .unwrap_or(def)
+    };
+    let fallback_bg = if pressed {
+        tok("fill_pressed", rgb(0xe5e7eb))
+    } else if hovered {
+        tok("fill_hover", rgb(0xf3f4f6))
+    } else {
+        tok("surface_raised", rgb(0xffffff))
+    };
+    let fallback_border = tok("edge", rgb(0xdadce0));
+    let fallback_fg = tok("foreground", rgb(0x1f2328));
     let fallback = FabItemVisual {
         height: 38.0,
         pad_x: 14.0,
         gap: 8.0,
         radius: 8.0,
-        bg: rgb(0xffffff),
+        bg: fallback_bg,
         border_width: 1.0,
-        border_color: rgb(0xdadce0),
-        fg: rgb(0x1d1b20),
+        border_color: fallback_border,
+        fg: fallback_fg,
         font_size: 14.0,
         font_weight: 500,
         shadows: Rc::from([]),
         feedback: FeedbackSpec::default(),
     };
-    let (Ok(recipe), Ok(ctx)) = (
-        state.styles.recipe("fab_menu"),
-        build_resolve_context(state, scopes, &[]),
-    ) else {
+    let (Ok(recipe), Some(ctx)) = (state.styles.recipe("fab_menu"), ctx.as_ref()) else {
         return Ok(fallback);
     };
     let mut sel = StateSelector::default();
@@ -304,20 +305,10 @@ fn compute_item_visual(
     if pressed {
         sel.0.insert(State::Pressed);
     }
-    let Ok(item) = resolve_with_layers(
-        recipe,
-        None,
-        MaterialMode::Plain,
-        None,
-        &StylePatch::default(),
-        None,
-        &ctx,
-        &sel,
-        Some("item"),
-    ) else {
+    let Ok(item) = recipe.resolve_layers(None, &[], ctx, &sel, Some("item")) else {
         return Ok(fallback);
     };
-    let radius = resolved_px(&item.radius, 8.0).get();
+    let radius = item.radius.px_or(8.0).get();
     let shadows = match &item.shadows {
         Resolved::Value(s) => Rc::clone(s),
         Resolved::Clear | Resolved::Unset => Rc::from([]),
@@ -327,22 +318,22 @@ fn compute_item_visual(
         Resolved::Clear | Resolved::Unset => 0.0,
     };
     let feedback = FeedbackSpec {
-        color: resolved_color(&item.state_layer_color, Rgba::new(0, 0, 0, 0)),
+        color: item.state_layer_color.color_or(Rgba::new(0, 0, 0, 0)),
         state_opacity,
         ripple: item.ripple,
         radius: px(radius).into(),
         animations_enabled: !state.reduced_motion,
     };
     Ok(FabItemVisual {
-        height: resolved_px(&item.height, 38.0).get(),
-        pad_x: resolved_px(&item.padding_left, 14.0).get(),
-        gap: resolved_px(&item.gap, 8.0).get(),
+        height: item.height.px_or(38.0).get(),
+        pad_x: item.padding_left.px_or(14.0).get(),
+        gap: item.gap.px_or(8.0).get(),
         radius,
-        bg: resolved_color(&item.background, rgb(0xffffff)),
-        border_width: resolved_px(&item.border_width, 0.0).get(),
-        border_color: resolved_color(&item.border_color, Rgba::new(0, 0, 0, 0)),
-        fg: resolved_color(&item.foreground, rgb(0x1d1b20)),
-        font_size: resolved_px(&item.font_size, 14.0).get(),
+        bg: item.background.color_or(fallback_bg),
+        border_width: item.border_width.px_or(0.0).get(),
+        border_color: item.border_color.color_or(Rgba::new(0, 0, 0, 0)),
+        fg: item.foreground.color_or(fallback_fg),
+        font_size: item.font_size.px_or(14.0).get(),
         font_weight: item.font_weight.unwrap_or(500),
         shadows,
         feedback,

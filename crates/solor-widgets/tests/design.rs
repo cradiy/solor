@@ -2,8 +2,7 @@
 use anyhow::Result;
 use solor::{NodeId, Ui, ViewId, component, div, layout::Size, px};
 use solor_widgets::{
-    Button, ControlSize, DesignPack, MaterialMode, StylePatch, ThemeRuntime, Token, WidgetStyled,
-    provide_theme,
+    Button, ControlSize, DesignPack, StylePatch, ThemeRuntime, Token, WidgetStyled, provide_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId) -> Result<()> {
@@ -89,7 +88,7 @@ fn neutral_pack_supplies_the_size_presets() -> Result<()> {
 }
 
 #[test]
-fn applying_a_pack_replaces_geometry_and_keeps_mode_and_material() -> Result<()> {
+fn applying_a_pack_replaces_geometry_and_keeps_mode() -> Result<()> {
     let mut ui = Ui::new();
     let runtime = ThemeRuntime::default_in(&mut ui.context());
     runtime.set_mode(&mut ui.context(), "dark")?;
@@ -101,7 +100,6 @@ fn applying_a_pack_replaces_geometry_and_keeps_mode_and_material() -> Result<()>
     // Sm is absent from the compact pack, so that button keeps the pack's base geometry.
     assert_eq!(heights(&ui, view)?, [24.0, 24.0, 30.0]);
     assert_eq!(runtime.mode(&ui.context())?, "dark");
-    assert_eq!(runtime.material_mode(&ui.context())?, MaterialMode::Plain);
     assert_eq!(runtime.revision(&ui.context())?, revision + 1);
 
     runtime.apply_design(&mut ui.context(), DesignPack::neutral())?;

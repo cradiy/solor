@@ -21,7 +21,7 @@ use super::{
     },
 };
 use crate::{
-    style::{MaterialMode, Resolved, State, StateSelector, StylePatch},
+    style::{Resolved, State, StateSelector, StylePatch},
     theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
 };
 
@@ -68,11 +68,11 @@ fn compute_card_visual(
         gap: 10.0,
         radius: 12.0,
         bg: rgb(0xffffff),
-        fg: rgb(0x1d1b20),
+        fg: rgb(0x202126),
         border_width: 1.0,
         border_color: rgb(0xdadce0),
         shadows: Rc::from([]),
-        title_fg: rgb(0x1d1b20),
+        title_fg: rgb(0x202126),
         title_size: 15.0,
         title_weight: 600,
         subtitle_fg: rgb(0x5f6368),
@@ -108,7 +108,6 @@ fn compute_card_visual(
         resolve_with_layers(
             recipe,
             effective_variant,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -119,7 +118,6 @@ fn compute_card_visual(
         resolve_with_layers(
             recipe,
             effective_variant,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -130,7 +128,6 @@ fn compute_card_visual(
         resolve_with_layers(
             recipe,
             effective_variant,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -164,11 +161,11 @@ fn compute_card_visual(
         gap: resolved_px(&root.gap, 10.0).get(),
         radius,
         bg: resolved_color(&root.background, rgb(0xffffff)),
-        fg: resolved_color(&root.foreground, rgb(0x1d1b20)),
+        fg: resolved_color(&root.foreground, rgb(0x202126)),
         border_width: resolved_px(&root.border_width, 1.0).get(),
         border_color: resolved_color(&root.border_color, rgb(0xdadce0)),
         shadows,
-        title_fg: resolved_color(&title.foreground, rgb(0x1d1b20)),
+        title_fg: resolved_color(&title.foreground, rgb(0x202126)),
         title_size: resolved_px(&title.font_size, 15.0).get(),
         title_weight: title.font_weight.unwrap_or(600),
         subtitle_fg: resolved_color(&subtitle.foreground, rgb(0x5f6368)),
@@ -188,6 +185,7 @@ pub struct Card {
     title: Option<Property<SharedString>>,
     subtitle: Option<Property<SharedString>>,
     variant: Option<String>,
+    disabled: Property<bool>,
     children: Vec<AnyElement>,
     on_press: Option<PressCallback>,
     theme: Option<ThemeRuntime>,
@@ -206,6 +204,7 @@ impl Card {
             title: None,
             subtitle: None,
             variant: None,
+            disabled: Property::from(false),
             children: Vec::new(),
             on_press: None,
             theme: None,
@@ -227,6 +226,12 @@ impl Card {
     /// Selects a card variant (`"outlined"`, `"elevated"`, or `"filled"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
+        self
+    }
+
+    /// Disables pointer and keyboard activation when [`Self::on_press`] is set.
+    pub fn disabled(mut self, disabled: impl Into<Property<bool>>) -> Self {
+        self.disabled = disabled.into();
         self
     }
 
@@ -259,17 +264,26 @@ impl Render for Card {
         let focus_visible = cx.signal(false);
         let variant = self.variant;
 
+        let disabled_prop = self.disabled;
+        let is_disabled = cx
+            .derived({
+                let disabled_prop = disabled_prop.clone();
+                move |r| Ok(r.read_prop(&disabled_prop)?)
+            })
+            .expect("card disabled");
+
         let visual = cx
             .derived(move |r| {
+                let dis = *r.read(is_disabled)?;
                 compute_card_visual(
                     r,
                     runtime,
                     &ancestor_scopes,
                     variant.as_deref(),
-                    interactive,
-                    *r.read(hovered)?,
-                    *r.read(pressed)?,
-                    *r.read(focus_visible)?,
+                    interactive && !dis,
+                    !dis && *r.read(hovered)?,
+                    !dis && *r.read(pressed)?,
+                    !dis && *r.read(focus_visible)?,
                 )
             })
             .expect("card visual");
@@ -321,11 +335,24 @@ impl Render for Card {
         if let Some(on_press) = self.on_press {
             let fb_spec = cx.derived(move |r| Ok(r.read(visual)?.feedback)).ok();
             let feedback = fb_spec.and_then(|s| FeedbackLayer::mount(cx, s, pressed).ok());
-            let press = Pressable::new(move |cx| on_press(cx)).pressed_signal(pressed);
+            let press = Pressable::new(move |cx| {
+                if *cx.read(is_disabled)? {
+                    return Ok(());
+                }
+                on_press(cx)
+            })
+            .pressed_signal(pressed);
             card = card
-                .cursor(Cursor::Pointer)
+                .cursor(disabled_prop.clone().map(|d| {
+                    if d {
+                        Cursor::NotAllowed
+                    } else {
+                        Cursor::Pointer
+                    }
+                }))
                 .role(Role::Button)
-                .tab_stop(true)
+                .disabled(disabled_prop.clone())
+                .tab_stop(disabled_prop.map(|d| !d))
                 .on_hover(move |entered, cx| cx.set(hovered, entered))
                 .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
                 .pressable(press);

@@ -24,16 +24,15 @@ use super::{
     dialog::DialogDefaultActionRegistry,
     shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring, key_context,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_px, resolved_shadows, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
+        validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -41,8 +40,7 @@ type SlotFactory = Rc<dyn Fn() -> AnyElement>;
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type ResizeCallback = Rc<dyn Fn(Pixels, &mut Context<'_>) -> Result<()>>;
-type ResolvedDrawerParts =
-    std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedDrawerParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const DRAWER_PARTS: &[&str] = &[
     "backdrop",
@@ -142,7 +140,6 @@ struct DrawerStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     transition_duration: Duration,
     side: DrawerSide,
 }
@@ -155,7 +152,6 @@ impl DrawerStyleContext {
         parts: &[&str],
     ) -> Result<ResolvedDrawerParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -187,7 +183,6 @@ impl DrawerStyleContext {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -199,7 +194,6 @@ impl DrawerStyleContext {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -350,7 +344,7 @@ fn compute_drawer_visual(
         "footer",
     ];
     let (resolved, animations_enabled) = match style_cx.resolve(r, &states, &parts)? {
-        Ok((resolved, anim, _)) => (resolved, anim),
+        Ok((resolved, anim)) => (resolved, anim),
         Err(_) => return Ok(DrawerVisual::fallback(style_cx.side)),
     };
     let [backdrop, surface, header, title, description, body, footer] =
@@ -421,7 +415,7 @@ fn compute_close_button_visual(
         false,
     );
     let resolved = match style_cx.resolve(r, &states, &["close_button"])? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(_) => return Ok(CloseButtonVisual::fallback()),
     };
     let [close_btn] = resolved.try_into().expect("resolved close_button part");
@@ -451,7 +445,7 @@ fn compute_resize_handle_visual(
     let is_dragging = *r.read(dragging)?;
     let states = build_state_selector(false, is_hovered, is_dragging, false, false, false);
     let resolved = match style_cx.resolve(r, &states, &["resize_handle"])? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(_) => return Ok(ResizeHandleVisual::fallback()),
     };
     let [handle] = resolved.try_into().expect("resolved resize_handle part");
@@ -726,7 +720,6 @@ pub struct Drawer {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -764,7 +757,6 @@ impl Drawer {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(160),
@@ -939,18 +931,6 @@ impl Drawer {
         self
     }
 
-    /// Pins this drawer to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -1009,7 +989,6 @@ impl Render for Drawer {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             transition_duration: self.transition_duration,
             side: self.side,
         });

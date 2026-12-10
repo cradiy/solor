@@ -19,24 +19,22 @@ use super::{
     shared::{
         EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
         focus_ring, key_context, placement_entrance_transform, read_dynamic_style,
-        resolve_material_mode, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
+        resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
         validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type TriggerFactory = Box<dyn FnOnce(PopoverTrigger) -> AnyElement>;
 type ContentFactory = Rc<dyn Fn(PopoverTrigger) -> AnyElement>;
-type ResolvedPopoverParts =
-    std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedPopoverParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const POPOVER_PARTS: &[&str] = &[
     "popup",
@@ -117,7 +115,6 @@ struct PopoverStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     transition_duration: Duration,
 }
 
@@ -129,7 +126,6 @@ impl PopoverStyleContext {
         parts: &[&str],
     ) -> Result<ResolvedPopoverParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -161,7 +157,6 @@ impl PopoverStyleContext {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -173,7 +168,6 @@ impl PopoverStyleContext {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -282,7 +276,7 @@ fn compute_popover_visual(
     let states = build_state_selector(false, false, false, is_focus_visible, false, false);
     let parts = ["popup", "header", "title", "description", "body"];
     let (resolved, animations_enabled) = match style_cx.resolve(r, &states, &parts)? {
-        Ok((resolved, anim, _)) => (resolved, anim),
+        Ok((resolved, anim)) => (resolved, anim),
         Err(_) => return Ok(PopoverVisual::fallback()),
     };
     let [popup, header, title, description, body] =
@@ -339,7 +333,7 @@ fn compute_popover_close_visual(
         false,
     );
     let resolved = match style_cx.resolve(r, &states, &["close_button"])? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(_) => return Ok(PopoverCloseVisual::fallback()),
     };
     let [close_btn] = resolved.try_into().expect("resolved close_button part");
@@ -393,7 +387,6 @@ pub struct Popover {
     focus_handle: Option<FocusHandle>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -455,7 +448,6 @@ impl Popover {
             focus_handle: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -577,18 +569,6 @@ impl Popover {
         self
     }
 
-    /// Pins this popover to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -671,7 +651,6 @@ impl Render for Popover {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             transition_duration: self.transition_duration,
         });
 
@@ -991,11 +970,6 @@ impl Render for Popover {
                             set_open(!cur, cx)
                         }
                     });
-                match self.material {
-                    MaterialPreference::Fixed(mode) => button = button.material_mode(mode),
-                    MaterialPreference::Dynamic(sig) => button = button.material_mode_signal(sig),
-                    MaterialPreference::Follow => {}
-                }
                 if let Some(handle) = self.focus_handle {
                     button = button.focus_handle(handle);
                 }

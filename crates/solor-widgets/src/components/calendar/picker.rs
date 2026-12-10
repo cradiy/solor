@@ -23,16 +23,15 @@ use crate::{
         Popover, PopoverPart, PopoverTrigger,
         shared::{
             PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-            read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-            resolved_border_fill, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
+            read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
+            resolved_color, resolved_opacity, resolved_px, resolved_shadows,
             validate_component_style,
         },
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -88,7 +87,6 @@ struct DatePickerConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 #[derive(Clone, PartialEq)]
@@ -166,7 +164,6 @@ impl DatePickerConfig {
     ) -> Result<DatePickerVisual> {
         let state = r.read(self.runtime.state_signal())?;
         let styles = &state.styles;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<DatePickerVisual, StyleError> {
@@ -199,7 +196,6 @@ impl DatePickerConfig {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -299,7 +295,6 @@ pub struct DatePicker {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl DatePicker {
@@ -335,7 +330,6 @@ impl DatePicker {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -507,12 +501,6 @@ impl DatePicker {
         self
     }
 
-    /// Pins surface material mode.
-    pub fn material(mut self, material: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(material);
-        self
-    }
-
     /// Attaches a live reactive [`StylePatch`] override signal.
     pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
         self.dynamic_style = Some(patch);
@@ -560,7 +548,6 @@ impl Render for DatePicker {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let disabled_prop = self.disabled;

@@ -15,15 +15,14 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, StyleLayers, ValueTransition, build_resolve_context,
-    build_state_selector, focus_ring, read_dynamic_style, resolve_material_mode, resolved_color,
-    resolved_opacity, resolved_px, resolved_shadows,
+    build_state_selector, focus_ring, read_dynamic_style, resolved_color, resolved_opacity,
+    resolved_px, resolved_shadows,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, MaterialMode, Part, Recipe, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, Recipe, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -119,13 +118,11 @@ struct ComponentStyleConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 struct StyleResolveContext<'a> {
     recipe: &'a Recipe,
     variant: Option<&'a str>,
-    material_mode: MaterialMode,
     layers: &'a StyleLayers<'a>,
     context: &'a ResolveContext<'a>,
 }
@@ -136,14 +133,8 @@ impl<'a> StyleResolveContext<'a> {
         states: &crate::style::StateSelector,
         part: Option<&str>,
     ) -> Result<ComputedStyle, StyleError> {
-        self.layers.resolve(
-            self.recipe,
-            self.variant,
-            self.material_mode,
-            self.context,
-            states,
-            part,
-        )
+        self.layers
+            .resolve(self.recipe, self.variant, self.context, states, part)
     }
 }
 
@@ -367,7 +358,6 @@ fn with_component_resolve<T>(
     build: impl FnOnce(&StyleResolveContext<'_>, bool) -> Result<T, StyleError>,
 ) -> anyhow::Result<Option<T>> {
     let state = r.read(cfg.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, cfg.runtime, cfg.material_pref)?;
     let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
 
     let res = (|| -> Result<T, StyleError> {
@@ -404,7 +394,6 @@ fn with_component_resolve<T>(
         let resolver = StyleResolveContext {
             recipe,
             variant: cfg.variant.as_deref(),
-            material_mode,
             layers: &layers,
             context: &context,
         };
@@ -896,7 +885,6 @@ pub struct Disclosure {
     focus_handle: Option<FocusHandle>,
     accessible_label: Option<Property<SharedString>>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -922,7 +910,6 @@ impl Disclosure {
             focus_handle: None,
             accessible_label: None,
             transition_duration: Duration::from_millis(160),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -1011,18 +998,6 @@ impl Disclosure {
         self
     }
 
-    /// Pins this disclosure to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Applies an instance-level theme scope stack entry.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -1064,7 +1039,6 @@ impl Render for Disclosure {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let open_sig = self.open.unwrap_or_else(|| cx.signal(self.default_open));
@@ -1375,7 +1349,6 @@ pub struct Accordion {
     focus_handles: Vec<Option<FocusHandle>>,
     accessible_label: Option<Property<SharedString>>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -1401,7 +1374,6 @@ impl Accordion {
             focus_handles,
             accessible_label: None,
             transition_duration: Duration::from_millis(160),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -1489,18 +1461,6 @@ impl Accordion {
         self
     }
 
-    /// Pins this accordion to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Applies an instance-level theme scope stack entry.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -1542,7 +1502,6 @@ impl Render for Accordion {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let root_visual = cx

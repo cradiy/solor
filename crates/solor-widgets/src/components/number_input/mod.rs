@@ -21,18 +21,17 @@ use solor::{
 use super::{
     InputValidation, TextInput,
     shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring, key_context,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-        resolved_border_fill, resolved_color, resolved_opacity, resolved_px,
+        IntoValueBinding, PatchValidationCache, ValueBinding, build_resolve_context,
+        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
+        resolved_background, resolved_border_fill, resolved_color, resolved_opacity, resolved_px,
         validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, PartName, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -172,7 +171,6 @@ fn compute_number_input_visual(
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     full_width: bool,
     disabled_sig: Signal<bool>,
     invalid_sig: Signal<bool>,
@@ -202,7 +200,6 @@ fn compute_number_input_visual(
     let is_inc_pressed = *r.read(inc_pressed)?;
     let is_dec_hovered = *r.read(dec_hovered)?;
     let is_dec_pressed = *r.read(dec_pressed)?;
-    let material_mode = resolve_material_mode(r, runtime, material_pref)?;
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> std::result::Result<NumberInputVisual, StyleError> {
@@ -267,7 +264,6 @@ fn compute_number_input_visual(
             resolve_with_layers(
                 recipe,
                 effective_variant,
-                material_mode,
                 size_layer,
                 instance_patch,
                 dynamic_style,
@@ -373,7 +369,7 @@ fn set_input_text(cx: &mut Context<'_>, state: Signal<TextInputState>, text: &st
 /// Editable numeric input with bounds, steppers, pointer scrubbing, and `Role::SpinButton` semantics.
 #[derive(Clone)]
 pub struct NumberInput {
-    value: Option<Property<f64>>,
+    value: Option<ValueBinding<f64>>,
     default_value: f64,
     spec: NumberSpec,
     placeholder: Property<SharedString>,
@@ -402,7 +398,6 @@ pub struct NumberInput {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Default for NumberInput {
@@ -444,13 +439,12 @@ impl NumberInput {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
-    /// Binds a controlled numeric `Property<f64>` or `Signal<f64>`.
-    pub fn value(mut self, value: impl Into<Property<f64>>) -> Self {
-        self.value = Some(value.into());
+    /// Binds a numeric `Signal<f64>` (two-way) or `Property<f64>` (read-only).
+    pub fn value(mut self, value: impl IntoValueBinding<f64>) -> Self {
+        self.value = Some(value.into_value_binding());
         self
     }
 
@@ -676,18 +670,6 @@ impl NumberInput {
         self
     }
 
-    /// Pins this input to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -751,7 +733,13 @@ impl Render for NumberInput {
         let is_editing = cx.signal(false);
 
         let spec = self.spec;
-        let controlled_prop = self.value;
+        let (controlled_prop, value_writer) = match self.value {
+            Some(binding) => {
+                let (prop, writer) = binding.into_parts();
+                (Some(prop), writer)
+            }
+            None => (None, None),
+        };
         let is_controlled = controlled_prop.is_some();
         let initial_value = match &controlled_prop {
             Some(prop) => spec.normalize(prop.read_in(cx).unwrap_or(0.0), false),
@@ -851,7 +839,6 @@ impl Render for NumberInput {
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
-        let material_pref = self.material;
         let full_width = self.full_width;
         let validation_cache = PatchValidationCache::default();
 
@@ -867,7 +854,6 @@ impl Render for NumberInput {
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,
-                    material_pref,
                     full_width,
                     is_disabled,
                     is_invalid,
@@ -937,6 +923,8 @@ impl Render for NumberInput {
                 cx.set(is_editing, false)?;
                 if !is_controlled {
                     cx.set(internal_value, next)?;
+                } else if let Some(sig) = value_writer {
+                    let _ = cx.set(sig, next);
                 }
                 set_input_text(cx, input_state, &formatted)?;
                 if next != prev

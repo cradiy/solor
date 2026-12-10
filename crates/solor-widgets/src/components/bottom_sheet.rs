@@ -28,11 +28,12 @@ use super::{
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Resolved, State, StateSelector, StylePatch},
+    style::{Resolved, State, StateSelector, StylePatch},
     theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
 };
 
 type CloseCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
+type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type SlotBuilder = Rc<dyn Fn(&mut Context<'_>) -> AnyElement>;
 
 const SHEET_SLIDE_DISTANCE: f32 = 360.0;
@@ -112,7 +113,7 @@ fn compute_bottom_sheet_visual(
         gap: 12.0,
         top_radius: 16.0,
         bg: rgb(0xffffff),
-        fg: rgb(0x1d1b20),
+        fg: rgb(0x202126),
         border_width: 1.0,
         border_color: rgb(0xdadce0),
         shadows: Rc::from([]),
@@ -121,14 +122,14 @@ fn compute_bottom_sheet_visual(
         handle_h: 4.0,
         handle_radius: 999.0,
         handle_bg: Rgba::new(120, 120, 130, 120),
-        title_fg: rgb(0x1d1b20),
+        title_fg: rgb(0x202126),
         title_size: 18.0,
         title_weight: 600,
         desc_fg: rgb(0x5f6368),
         desc_size: 13.0,
         desc_weight: 400,
         close_fg: rgb(0x5f6368),
-        close_hover_fg: rgb(0x1d1b20),
+        close_hover_fg: rgb(0x202126),
         close_hover_bg: Rgba::new(0, 0, 0, 18),
         close_radius: 8.0,
         animations_enabled: !state.reduced_motion,
@@ -146,7 +147,6 @@ fn compute_bottom_sheet_visual(
         resolve_with_layers(
             recipe,
             None,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -176,7 +176,7 @@ fn compute_bottom_sheet_visual(
         gap: resolved_px(&root.gap, 12.0).get(),
         top_radius: resolved_px(&root.radius, 16.0).get(),
         bg: resolved_color(&root.background, rgb(0xffffff)),
-        fg: resolved_color(&root.foreground, rgb(0x1d1b20)),
+        fg: resolved_color(&root.foreground, rgb(0x202126)),
         border_width: resolved_px(&root.border_width, 0.0).get(),
         border_color: resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0)),
         shadows,
@@ -185,14 +185,14 @@ fn compute_bottom_sheet_visual(
         handle_h: resolved_px(&handle.height, 4.0).get(),
         handle_radius: resolved_px(&handle.radius, 999.0).get(),
         handle_bg: resolved_color(&handle.background, Rgba::new(120, 120, 130, 120)),
-        title_fg: resolved_color(&title.foreground, rgb(0x1d1b20)),
+        title_fg: resolved_color(&title.foreground, rgb(0x202126)),
         title_size: resolved_px(&title.font_size, 18.0).get(),
         title_weight: title.font_weight.unwrap_or(600),
         desc_fg: resolved_color(&desc.foreground, rgb(0x5f6368)),
         desc_size: resolved_px(&desc.font_size, 13.0).get(),
         desc_weight: desc.font_weight.unwrap_or(400),
         close_fg,
-        close_hover_fg: resolved_color(&close_hov.foreground, rgb(0x1d1b20)),
+        close_hover_fg: resolved_color(&close_hov.foreground, rgb(0x202126)),
         close_hover_bg: resolved_color(&close_hov.background, Rgba::new(0, 0, 0, 18)),
         close_radius: resolved_px(&close_rest.radius, 8.0).get(),
         animations_enabled: !state.reduced_motion,
@@ -206,12 +206,13 @@ pub struct BottomSheet {
     description: Option<Property<SharedString>>,
     show_drag_handle: bool,
     show_close_button: bool,
-    dismiss_on_backdrop: bool,
-    dismiss_on_escape: bool,
+    close_on_backdrop: bool,
+    close_on_escape: bool,
     max_width: f32,
     body: Option<SlotBuilder>,
     footer: Option<SlotBuilder>,
     on_close: Option<CloseCallback>,
+    on_open_change: Option<OpenChangeCallback>,
     icons: WidgetIcons,
     theme: Option<ThemeRuntime>,
 }
@@ -225,12 +226,13 @@ impl BottomSheet {
             description: None,
             show_drag_handle: true,
             show_close_button: true,
-            dismiss_on_backdrop: true,
-            dismiss_on_escape: true,
+            close_on_backdrop: true,
+            close_on_escape: true,
             max_width: 640.0,
             body: None,
             footer: None,
             on_close: None,
+            on_open_change: None,
             icons: WidgetIcons::default(),
             theme: None,
         }
@@ -261,15 +263,25 @@ impl BottomSheet {
     }
 
     /// Controls whether clicking the scrim backdrop closes the sheet (`true` by default).
-    pub fn dismiss_on_backdrop(mut self, dismiss: bool) -> Self {
-        self.dismiss_on_backdrop = dismiss;
+    pub fn close_on_backdrop(mut self, close: bool) -> Self {
+        self.close_on_backdrop = close;
         self
     }
 
     /// Controls whether pressing `Escape` closes the sheet (`true` by default).
-    pub fn dismiss_on_escape(mut self, dismiss: bool) -> Self {
-        self.dismiss_on_escape = dismiss;
+    pub fn close_on_escape(mut self, close: bool) -> Self {
+        self.close_on_escape = close;
         self
+    }
+
+    /// Alias for [`Self::close_on_backdrop`].
+    pub fn dismiss_on_backdrop(self, dismiss: bool) -> Self {
+        self.close_on_backdrop(dismiss)
+    }
+
+    /// Alias for [`Self::close_on_escape`].
+    pub fn dismiss_on_escape(self, dismiss: bool) -> Self {
+        self.close_on_escape(dismiss)
     }
 
     /// Sets the maximum width of the sheet surface in logical pixels (defaults to `640.0`).
@@ -296,6 +308,15 @@ impl BottomSheet {
         self
     }
 
+    /// Registers a callback invoked when user dismissal changes the open state to `false`.
+    pub fn on_open_change(
+        mut self,
+        f: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(f));
+        self
+    }
+
     /// Binds this bottom sheet to an explicit [`ThemeRuntime`].
     pub fn theme(mut self, theme: ThemeRuntime) -> Self {
         self.theme = Some(theme);
@@ -314,9 +335,13 @@ impl Render for BottomSheet {
             .expect("bottom sheet visual");
 
         let on_close = self.on_close;
+        let on_open_change = self.on_open_change;
         let close_sheet: CloseCallback = Rc::new(move |cx| {
             if *cx.read(open_sig)? {
                 cx.set(open_sig, false)?;
+                if let Some(cb) = &on_open_change {
+                    cb(false, cx)?;
+                }
                 if let Some(cb) = &on_close {
                     cb(cx)?;
                 }
@@ -342,8 +367,8 @@ impl Render for BottomSheet {
 
         let show_handle = self.show_drag_handle;
         let show_close = self.show_close_button;
-        let dismiss_backdrop = self.dismiss_on_backdrop;
-        let dismiss_escape = self.dismiss_on_escape;
+        let dismiss_backdrop = self.close_on_backdrop;
+        let dismiss_escape = self.close_on_escape;
         let max_width = self.max_width;
         let title = self.title;
         let description = self.description;

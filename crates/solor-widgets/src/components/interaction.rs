@@ -21,17 +21,17 @@ const UNBOUNDED_HALO_DIAMETER: f32 = 40.0;
 
 /// Declarative feedback parameters resolved from a widget's computed style.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct FeedbackSpec {
+pub struct FeedbackSpec {
     /// Ink color for both the state layer and ripple waves (typically the `on_*` role).
-    pub(crate) color: Rgba,
+    pub color: Rgba,
     /// Target opacity of the steady state layer (`0.0` at rest, `0.08` hover, `0.10` focus/press).
-    pub(crate) state_opacity: f32,
+    pub state_opacity: f32,
     /// Ripple mode (`None` disables ripple waves).
-    pub(crate) ripple: Option<RippleMode>,
+    pub ripple: Option<RippleMode>,
     /// Corner radius used to clip bounded state layers and ripples.
-    pub(crate) radius: AbsoluteLength,
+    pub radius: AbsoluteLength,
     /// Whether motion is enabled (false under reduced motion).
-    pub(crate) animations_enabled: bool,
+    pub animations_enabled: bool,
 }
 
 impl Default for FeedbackSpec {
@@ -72,14 +72,14 @@ type Waves = SmallVec<[Wave; MAX_WAVES]>;
 
 /// Cloneable trigger handle that starts a new ripple wave on pointer press or key activation.
 #[derive(Clone, Copy)]
-pub(crate) struct RippleTrigger {
+pub struct RippleTrigger {
     waves: Signal<Waves>,
     spec: Signal<FeedbackSpec>,
 }
 
 impl RippleTrigger {
     /// Starts a new ripple wave centered at `center` (`None` centers on the element).
-    pub(crate) fn begin(self, center: Option<Origin>, cx: &mut Context<'_>) -> Result<()> {
+    pub fn begin(self, center: Option<Origin>, cx: &mut Context<'_>) -> Result<()> {
         let spec = *cx.read(self.spec)?;
         if spec.ripple.is_none() || !spec.animations_enabled || spec.color.alpha == 0 {
             return Ok(());
@@ -104,9 +104,9 @@ impl RippleTrigger {
 }
 
 /// Mounted state-layer and multi-wave ripple controller attached to an interactive control.
-pub(crate) struct FeedbackLayer {
+pub struct FeedbackLayer {
     /// Trigger handle for starting waves from pointer or keyboard handlers.
-    pub(crate) trigger: RippleTrigger,
+    pub trigger: RippleTrigger,
     spec: Signal<FeedbackSpec>,
     waves: Signal<Waves>,
     pressed: Signal<bool>,
@@ -117,7 +117,7 @@ pub(crate) struct FeedbackLayer {
 
 impl FeedbackLayer {
     /// Mounts reactive signals for the state layer and multi-wave ripple.
-    pub(crate) fn mount(
+    pub fn mount(
         cx: &mut Context<'_>,
         spec: Signal<FeedbackSpec>,
         pressed: Signal<bool>,
@@ -152,7 +152,7 @@ impl FeedbackLayer {
     }
 
     /// Attaches the primary pointer-down listener that anchors the ripple to the press point.
-    pub(crate) fn attach_pointer(&self, node: Div) -> Div {
+    pub fn attach_pointer(&self, node: Div) -> Div {
         let trigger = self.trigger;
         node.on_pointer_down(move |event, cx| {
             if event.is_primary_action() {
@@ -165,7 +165,7 @@ impl FeedbackLayer {
     /// Attaches the state-layer and ripple overlays as non-interactive background children.
     ///
     /// Call this before appending foreground children so labels and icons stay sharp above ink.
-    pub(crate) fn attach_layers(self, node: Div, animated: bool) -> Div {
+    pub fn attach_layers(self, node: Div, animated: bool) -> Div {
         let spec = self.spec;
         let waves = self.waves;
         let pressed = self.pressed;

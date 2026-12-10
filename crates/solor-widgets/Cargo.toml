@@ -9,7 +9,6 @@ publish.workspace = true
 anyhow = { workspace = true }
 jiff = { workspace = true }
 log = { workspace = true }
-material-colors.workspace = true
 smallvec.workspace = true
 solor = { workspace = true }
 

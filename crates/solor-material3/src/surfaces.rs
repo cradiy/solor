@@ -3,12 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use solor::{Rgba, px};
 
-use crate::{
-    design::material3::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole},
-    style::{
-        ComponentStyles, PartName, Recipe, RippleMode, StylePatch, StyleValue, Token, WidgetStyled,
-    },
+use solor_widgets::{
+    ComponentStyles, PartName, Recipe, RippleMode, StylePatch, StyleValue, Token, WidgetStyled,
 };
+
+use crate::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole};
 
 fn role(name: &str) -> Token<Rgba> {
     Token::new(format!("{ROLE_PREFIX}{name}"))
@@ -24,78 +23,50 @@ fn part(name: &str) -> PartName {
 
 /// Applies Material 3 Expressive recipes for containers, navigation, and feedback controls.
 pub(super) fn apply(styles: &mut ComponentStyles) {
-    if let Ok(recipe) = styles.recipe_mut("dialog") {
-        adapt_dialog(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("menu") {
-        adapt_menu(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("popover") {
-        adapt_popover(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("drawer") {
-        adapt_drawer(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("tabs") {
-        adapt_tabs(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("segmented") {
-        adapt_segmented(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("select") {
-        adapt_select(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("tag") {
-        adapt_tag(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("toast") {
-        adapt_toast(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("tooltip") {
-        adapt_tooltip(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("progress") {
-        adapt_progress(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("progress_ring") {
-        adapt_progress(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("badge") {
-        adapt_badge(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("alert") {
-        adapt_alert(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("navigation_rail") {
-        adapt_navigation_rail(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("floating_toolbar") {
-        adapt_floating_toolbar(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("fab_menu") {
-        adapt_fab_menu(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("loading_indicator") {
-        adapt_loading_indicator(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("card") {
-        adapt_card(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("list_item") {
-        adapt_list_item(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("navigation_bar") {
-        adapt_navigation_bar(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("app_bar") {
-        adapt_app_bar(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("search_bar") {
-        adapt_search_bar(recipe);
-    }
-    if let Ok(recipe) = styles.recipe_mut("bottom_sheet") {
-        adapt_bottom_sheet(recipe);
-    }
+    adapt_dialog(styles.recipe_mut("dialog").expect("dialog recipe"));
+    adapt_menu(styles.recipe_mut("menu").expect("menu recipe"));
+    adapt_popover(styles.recipe_mut("popover").expect("popover recipe"));
+    adapt_drawer(styles.recipe_mut("drawer").expect("drawer recipe"));
+    adapt_tabs(styles.recipe_mut("tabs").expect("tabs recipe"));
+    adapt_segmented(styles.recipe_mut("segmented").expect("segmented recipe"));
+    adapt_select(styles.recipe_mut("select").expect("select recipe"));
+    adapt_tag(styles.recipe_mut("tag").expect("tag recipe"));
+    adapt_toast(styles.recipe_mut("toast").expect("toast recipe"));
+    adapt_tooltip(styles.recipe_mut("tooltip").expect("tooltip recipe"));
+    adapt_progress(styles.recipe_mut("progress").expect("progress recipe"));
+    adapt_progress(
+        styles
+            .recipe_mut("progress_ring")
+            .expect("progress_ring recipe"),
+    );
+    adapt_badge(styles.recipe_mut("badge").expect("badge recipe"));
+    adapt_alert(styles.recipe_mut("alert").expect("alert recipe"));
+    adapt_navigation_rail(
+        styles
+            .recipe_mut("navigation_rail")
+            .expect("navigation_rail recipe"),
+    );
+    adapt_floating_toolbar(
+        styles
+            .recipe_mut("floating_toolbar")
+            .expect("floating_toolbar recipe"),
+    );
+    styles.insert("fab_menu", fab_menu_recipe());
+    styles.insert("loading_indicator", loading_indicator_recipe());
+    adapt_card(styles.recipe_mut("card").expect("card recipe"));
+    adapt_list_item(styles.recipe_mut("list_item").expect("list_item recipe"));
+    adapt_navigation_bar(
+        styles
+            .recipe_mut("navigation_bar")
+            .expect("navigation_bar recipe"),
+    );
+    adapt_app_bar(styles.recipe_mut("app_bar").expect("app_bar recipe"));
+    adapt_search_bar(styles.recipe_mut("search_bar").expect("search_bar recipe"));
+    adapt_bottom_sheet(
+        styles
+            .recipe_mut("bottom_sheet")
+            .expect("bottom_sheet recipe"),
+    );
 }
 
 /// M3 Dialog: 28dp ExtraLarge shape, surface_container_high, Level 3 elevation, 24dp padding.
@@ -935,11 +906,11 @@ fn adapt_floating_toolbar(recipe: &mut Recipe) {
 
 /// M3 Expressive FAB Menu: 56dp Large-shape trigger morphing to full circle on open, with 44dp
 /// pill primary_container action items and Level 3 elevation.
-fn adapt_fab_menu(recipe: &mut Recipe) {
+fn fab_menu_recipe() -> Recipe {
     let label = TypeRole::LabelLarge.style();
     let transparent = Rgba::new(0, 0, 0, 0);
 
-    recipe.base = StylePatch::default()
+    let base = StylePatch::default()
         .part(part("trigger"), |s| {
             s.w(px(56.0))
                 .h(px(56.0))
@@ -978,15 +949,29 @@ fn adapt_fab_menu(recipe: &mut Recipe) {
                 .hover(|h| h.state_layer_opacity(0.08))
                 .pressed(|p| p.state_layer_opacity(0.10))
         });
+
+    Recipe {
+        parts: BTreeSet::from(["trigger".into(), "item".into()]),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
+    }
 }
 
 /// M3 Expressive Loading Indicator: primary morphing polygon inside secondary_container circle.
-fn adapt_loading_indicator(recipe: &mut Recipe) {
-    recipe.base = StylePatch::default()
+fn loading_indicator_recipe() -> Recipe {
+    let base = StylePatch::default()
         .w(px(48.0))
         .h(px(48.0))
         .bg(role("secondary_container"))
         .text_color(role("primary"));
+
+    Recipe {
+        parts: BTreeSet::new(),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
+    }
 }
 
 /// M3 Card: 12dp Medium shape, elevated / filled / outlined variants, bounded ink ripple.

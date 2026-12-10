@@ -17,16 +17,15 @@ use super::{
     interaction::{FeedbackLayer, FeedbackSpec},
     shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring_from,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+        resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -53,45 +52,95 @@ impl Part for CheckboxPart {
     }
 }
 
-/// Conversions into a reactive [`Property<Checked>`] accepted by [`Checkbox::new`].
+#[derive(Clone, Copy)]
+enum CheckedWriter {
+    Bool(Signal<bool>),
+    Checked(Signal<Checked>),
+}
+
+impl CheckedWriter {
+    fn write(self, next: bool, cx: &mut Context<'_>) {
+        match self {
+            Self::Bool(sig) => {
+                let _ = cx.set(sig, next);
+            }
+            Self::Checked(sig) => {
+                let _ = cx.set(sig, Checked::from(next));
+            }
+        }
+    }
+}
+
+/// Checked state binding supporting automatic two-way updates when constructed from [`Signal<bool>`] or [`Signal<Checked>`].
+#[derive(Clone)]
+pub struct CheckedBinding {
+    prop: Property<Checked>,
+    writer: Option<CheckedWriter>,
+}
+
+/// Conversions into a [`CheckedBinding`] accepted by [`Checkbox::new`].
 pub trait IntoCheckedProperty {
-    /// Converts `self` into a reactive `Property<Checked>`.
-    fn into_checked_property(self) -> Property<Checked>;
+    /// Converts `self` into a checked binding.
+    fn into_checked_property(self) -> CheckedBinding;
 }
 
-impl IntoCheckedProperty for Checked {
-    fn into_checked_property(self) -> Property<Checked> {
-        Property::from(self)
-    }
-}
-
-impl IntoCheckedProperty for bool {
-    fn into_checked_property(self) -> Property<Checked> {
-        Property::from(Checked::from(self))
-    }
-}
-
-impl IntoCheckedProperty for Signal<Checked> {
-    fn into_checked_property(self) -> Property<Checked> {
-        Property::from(self)
-    }
-}
-
-impl IntoCheckedProperty for Signal<bool> {
-    fn into_checked_property(self) -> Property<Checked> {
-        Property::from_signal(self, |value| Checked::from(*value))
-    }
-}
-
-impl IntoCheckedProperty for Property<Checked> {
-    fn into_checked_property(self) -> Property<Checked> {
+impl IntoCheckedProperty for CheckedBinding {
+    fn into_checked_property(self) -> CheckedBinding {
         self
     }
 }
 
+impl IntoCheckedProperty for Checked {
+    fn into_checked_property(self) -> CheckedBinding {
+        CheckedBinding {
+            prop: Property::from(self),
+            writer: None,
+        }
+    }
+}
+
+impl IntoCheckedProperty for bool {
+    fn into_checked_property(self) -> CheckedBinding {
+        CheckedBinding {
+            prop: Property::from(Checked::from(self)),
+            writer: None,
+        }
+    }
+}
+
+impl IntoCheckedProperty for Signal<Checked> {
+    fn into_checked_property(self) -> CheckedBinding {
+        CheckedBinding {
+            prop: Property::from(self),
+            writer: Some(CheckedWriter::Checked(self)),
+        }
+    }
+}
+
+impl IntoCheckedProperty for Signal<bool> {
+    fn into_checked_property(self) -> CheckedBinding {
+        CheckedBinding {
+            prop: Property::from_signal(self, |value| Checked::from(*value)),
+            writer: Some(CheckedWriter::Bool(self)),
+        }
+    }
+}
+
+impl IntoCheckedProperty for Property<Checked> {
+    fn into_checked_property(self) -> CheckedBinding {
+        CheckedBinding {
+            prop: self,
+            writer: None,
+        }
+    }
+}
+
 impl IntoCheckedProperty for Property<bool> {
-    fn into_checked_property(self) -> Property<Checked> {
-        self.map(Checked::from)
+    fn into_checked_property(self) -> CheckedBinding {
+        CheckedBinding {
+            prop: self.map(Checked::from),
+            writer: None,
+        }
     }
 }
 
@@ -166,7 +215,6 @@ fn compute_checkbox_visual(
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_prop: &Property<bool>,
     checked_sig: Signal<Checked>,
     hovered: Signal<bool>,
@@ -179,7 +227,6 @@ fn compute_checkbox_visual(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let material_mode = resolve_material_mode(r, runtime, material_pref)?;
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> Result<CheckboxVisual, StyleError> {
@@ -215,7 +262,6 @@ fn compute_checkbox_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -226,7 +272,6 @@ fn compute_checkbox_visual(
         let indicator = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -237,7 +282,6 @@ fn compute_checkbox_visual(
         let mark = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -248,7 +292,6 @@ fn compute_checkbox_visual(
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -338,7 +381,7 @@ fn compute_checkbox_visual(
 /// Interactive, theme- and icon-configurable checkbox supporting checked, unchecked, and
 /// indeterminate (`Mixed`) states.
 pub struct Checkbox {
-    checked: Property<Checked>,
+    checked: CheckedBinding,
     indeterminate: Property<bool>,
     label: Option<Property<SharedString>>,
     label_visible: bool,
@@ -350,7 +393,6 @@ pub struct Checkbox {
     icons: WidgetIcons,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -373,7 +415,6 @@ impl Checkbox {
             icons: WidgetIcons::default(),
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -468,18 +509,6 @@ impl Checkbox {
         self
     }
 
-    /// Pins this checkbox to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -536,7 +565,10 @@ impl Render for Checkbox {
         let pressed = cx.signal(false);
         let focus_visible = cx.signal(false);
 
-        let checked_prop = self.checked;
+        let CheckedBinding {
+            prop: checked_prop,
+            writer: checked_writer,
+        } = self.checked;
         let indeterminate_prop = self.indeterminate;
         let effective_checked = cx
             .derived(move |r| {
@@ -560,7 +592,6 @@ impl Render for Checkbox {
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
-        let material_pref = self.material;
         let disabled_prop = self.disabled;
         let is_disabled = cx
             .derived({
@@ -585,7 +616,6 @@ impl Render for Checkbox {
                         &instance_patch,
                         &validation_cache,
                         dynamic_patch,
-                        material_pref,
                         &disabled_prop,
                         effective_checked,
                         hovered,
@@ -679,6 +709,9 @@ impl Render for Checkbox {
             }
             let current = *cx.read(effective_checked)?;
             let next = !matches!(current, Checked::Checked);
+            if let Some(writer) = checked_writer {
+                writer.write(next, cx);
+            }
             if let Some(cb) = &on_change {
                 cb(next, cx)?;
             }

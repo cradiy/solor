@@ -1,5 +1,5 @@
-//! Integration tests for [`SearchBar`]: shared single-line editing behavior and recipe shape
-//! across the Neutral and Material 3 design packs.
+//! Integration tests for [`SearchBar`]: shared single-line editing behavior and recipe-driven
+//! container geometry across design packs.
 use anyhow::Result;
 use solor::{
     NodeId, Styled, Ui, ViewId, component, div,
@@ -9,9 +9,7 @@ use solor::{
     semantics::{Role, SemanticAction},
     text::{Preedit, TextInputEvent, TextInputState},
 };
-use solor_widgets::{
-    DesignPack, SearchBar, ThemeRuntime, design::material3::SchemeOptions, provide_theme,
-};
+use solor_widgets::{DesignPack, SearchBar, ThemeRuntime, WidgetStyled, provide_theme};
 
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
 
@@ -84,7 +82,7 @@ fn mount(pack: DesignPack) -> Result<Mounted> {
 
 #[test]
 fn search_bar_shares_text_input_editing_ime_undo_and_clear() -> Result<()> {
-    let (mut ui, view, state, changes) = mount(DesignPack::material3(SchemeOptions::default()))?;
+    let (mut ui, view, state, changes) = mount(DesignPack::neutral())?;
     let field = find_node(&ui, view, Role::TextInput, None)?;
     ui.focus(view, field)?;
     accept(&mut ui, view)?;
@@ -139,10 +137,15 @@ fn search_bar_shares_text_input_editing_ime_undo_and_clear() -> Result<()> {
 
 #[test]
 fn search_bar_recipe_drives_shape_in_both_packs() -> Result<()> {
-    for (pack, expected_height) in [
-        (DesignPack::material3(SchemeOptions::default()), 56.0),
-        (DesignPack::neutral(), 40.0),
-    ] {
+    let mut tall_pill = DesignPack::neutral();
+    tall_pill.name = "tall_pill".into();
+    let recipe = tall_pill.styles.recipe_mut("search_bar")?;
+    recipe.base = std::mem::take(&mut recipe.base)
+        .h(px(56.0))
+        .rounded(px(9999.0))
+        .border(px(0.0));
+
+    for (pack, expected_height) in [(tall_pill, 56.0), (DesignPack::neutral(), 40.0)] {
         pack.validate()?;
         let (ui, view, _, _) = mount(pack)?;
         let field = find_node(&ui, view, Role::TextInput, None)?;

@@ -25,19 +25,15 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, StyleLayers, build_resolve_context, build_state_selector,
-    read_dynamic_style, resolve_material_mode, resolved_color, resolved_px,
-    validate_component_style,
+    read_dynamic_style, resolved_color, resolved_px, validate_component_style,
 };
 use crate::{
     BuiltinIcon, WidgetIcons,
     icon::IconContext,
     provide_icons, resolve_icons,
-    style::{
-        ControlSize, MaterialMode, Part, PartName, StylePatch, StyleValue, Token, WidgetStyled,
-    },
+    style::{ControlSize, Part, PartName, StylePatch, StyleValue, Token, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -173,7 +169,6 @@ struct TitleBarStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     platform: TitleBarPlatform,
 }
 
@@ -327,7 +322,6 @@ fn compute_title_bar_visual(
     style_cx: &TitleBarStyleContext,
 ) -> anyhow::Result<TitleBarVisual> {
     let state = r.read(style_cx.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, style_cx.runtime, style_cx.material_pref)?;
     let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
 
     let build = || -> Result<TitleBarVisual, StyleError> {
@@ -369,14 +363,7 @@ fn compute_title_bar_visual(
         let press_state = build_state_selector(false, true, true, false, false, false);
 
         let resolve_part = |part_name: Option<&str>, selector: &crate::style::StateSelector| {
-            layers.resolve(
-                recipe,
-                variant,
-                material_mode,
-                &context,
-                selector,
-                part_name,
-            )
+            layers.resolve(recipe, variant, &context, selector, part_name)
         };
 
         let root = resolve_part(None, &rest_state)?;
@@ -726,7 +713,6 @@ pub struct TitleBar {
     size: Option<ControlSize>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
-    material: MaterialPreference,
 }
 
 impl Default for TitleBar {
@@ -760,7 +746,6 @@ impl TitleBar {
             size: None,
             style: StylePatch::default(),
             dynamic_style: None,
-            material: MaterialPreference::default(),
         }
     }
 
@@ -884,12 +869,6 @@ impl TitleBar {
         self
     }
 
-    /// Overrides the surface material mode.
-    pub fn material(mut self, material: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(material);
-        self
-    }
-
     /// Validates style patches against the resolved theme and `"title_bar"` recipe.
     pub fn validate(
         &self,
@@ -945,7 +924,6 @@ impl Render for TitleBar {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             platform: resolved_platform,
         });
 

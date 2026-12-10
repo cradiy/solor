@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     icon::{IconContext, IconSource},
-    style::{MaterialMode, Resolved, State, StateSelector, StylePatch},
+    style::{Resolved, State, StateSelector, StylePatch},
     theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
 };
 
@@ -128,7 +128,6 @@ fn compute_bar_container(
     let Ok(root) = resolve_with_layers(
         recipe,
         None,
-        MaterialMode::Plain,
         None,
         &StylePatch::default(),
         None,
@@ -209,7 +208,6 @@ fn compute_bar_item(
         resolve_with_layers(
             recipe,
             None,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -220,7 +218,6 @@ fn compute_bar_item(
         resolve_with_layers(
             recipe,
             None,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,

@@ -7,11 +7,18 @@ use solor::{
 };
 
 use crate::{
-    style::{
-        BorderMotion, Material, ResolvedGradient, StyleGradient, StyleShadow, StyleType, StyleValue,
-    },
+    style::{BorderMotion, ResolvedGradient, StyleGradient, StyleShadow, StyleType, StyleValue},
     theme::{ResolveContext, StyleError},
 };
+
+/// Structural chrome of a text input field (controls corner rounding and floating-label placement).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FieldChrome {
+    /// Enclosed box with uniform corner rounding and border notch cutout for floating labels.
+    Outlined,
+    /// Filled container with top-only corner rounding, inset floating label, and bottom indicator bar.
+    Filled,
+}
 
 /// Ink ripple feedback rendered on pointer press or keyboard activation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -93,8 +100,8 @@ macro_rules! declarations {
             pub border_motion: Option<BorderMotion>,
             /// Optional border stroke style (`Solid`, `Dashed`, `Dotted`, `None`).
             pub border_style: Option<BorderStyle>,
-            /// Optional surface material override or [`Material::Plain`].
-            pub material: Option<Material>,
+            /// Optional text field structural chrome (`Outlined` or `Filled`).
+            pub field_chrome: Option<FieldChrome>,
             /// Optional ink ripple feedback mode.
             pub ripple: Option<RippleMode>,
             /// Optional font weight (100..=900).
@@ -118,8 +125,8 @@ macro_rules! declarations {
             pub border_motion: Option<BorderMotion>,
             /// Resolved border stroke style.
             pub border_style: Option<BorderStyle>,
-            /// Resolved surface material (`None` when unset or plain).
-            pub material: Option<Material>,
+            /// Resolved text field structural chrome.
+            pub field_chrome: Option<FieldChrome>,
             /// Resolved ink ripple feedback mode.
             pub ripple: Option<RippleMode>,
             /// Resolved font weight.
@@ -172,10 +179,8 @@ macro_rules! declarations {
                     }
                     target.border_motion = Some(motion);
                 }
-                if let Some(material) = &self.material {
-                    target.material = match material {
-                        Material::Plain => None,
-                    };
+                if let Some(chrome) = self.field_chrome {
+                    target.field_chrome = Some(chrome);
                 }
                 if let Some(ripple) = self.ripple {
                     target.ripple = match ripple {
@@ -210,7 +215,7 @@ macro_rules! declarations {
                     && self.border_gradient.is_none()
                     && self.border_motion.is_none()
                     && self.border_style.is_none()
-                    && self.material.is_none()
+                    && self.field_chrome.is_none()
                     && self.ripple.is_none()
                     && self.font_weight.is_none()
                     && matches!(self.shadows, ShadowOverride::Unset)
@@ -245,7 +250,57 @@ declarations! {
     scale: f32,
 }
 
+impl Resolved<Pixels> {
+    /// Unwraps the resolved pixel value, `0px` if explicitly cleared, or `px(default)` if unset.
+    pub fn px_or(&self, default: f32) -> Pixels {
+        match self {
+            Self::Value(v) => *v,
+            Self::Clear => solor::px(0.0),
+            Self::Unset => solor::px(default),
+        }
+    }
+}
+
+impl Resolved<Rgba> {
+    /// Unwraps the resolved color, transparent if explicitly cleared, or `default` if unset.
+    pub fn color_or(&self, default: Rgba) -> Rgba {
+        match self {
+            Self::Value(c) => *c,
+            Self::Clear => Rgba::new(0, 0, 0, 0),
+            Self::Unset => default,
+        }
+    }
+}
+
 impl ComputedStyle {
+    /// Extracts `(outline_style, outline_width, outline_offset, outline_color)` for keyboard focus rings.
+    pub fn focus_ring(
+        &self,
+        focus_visible: bool,
+        disabled: bool,
+    ) -> (
+        BorderStyle,
+        solor::AbsoluteLength,
+        solor::AbsoluteLength,
+        Rgba,
+    ) {
+        let transparent = Rgba::new(0, 0, 0, 0);
+        if focus_visible && !disabled {
+            let width = self.focus_ring_width.px_or(2.0);
+            if width.get() > 0.0 {
+                let color = self.focus_ring_color.color_or(Rgba::new(40, 102, 199, 255));
+                let offset = self.focus_ring_offset.px_or(2.0);
+                return (BorderStyle::Solid, width.into(), offset.into(), color);
+            }
+        }
+        (
+            BorderStyle::None,
+            solor::px(0.0).into(),
+            solor::px(0.0).into(),
+            transparent,
+        )
+    }
+
     /// Validates resolved numeric invariants across lengths, opacity, and transform scale.
     pub fn validate(&self) -> Result<(), StyleError> {
         for (name, property) in [

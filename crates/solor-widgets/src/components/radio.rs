@@ -17,15 +17,14 @@ use super::{
     interaction::{FeedbackLayer, FeedbackSpec},
     shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring_from,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+        resolved_shadows, validate_component_style,
     },
 };
 use crate::{
-    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -104,6 +103,20 @@ impl RadioSelection {
             SelectionSource::Property(prop) => Ok(r.read_prop(prop)?),
             SelectionSource::ValueSignal(sig) => Ok(Some(r.read(*sig)?.clone())),
             SelectionSource::ValueProperty(prop) => Ok(Some(r.read_prop(prop)?)),
+        }
+    }
+
+    fn write(&self, value: SharedString, cx: &mut Context<'_>) {
+        match &self.0 {
+            SelectionSource::Signal(sig) => {
+                let _ = cx.set(*sig, Some(value));
+            }
+            SelectionSource::ValueSignal(sig) => {
+                let _ = cx.set(*sig, value);
+            }
+            SelectionSource::Fixed(_)
+            | SelectionSource::Property(_)
+            | SelectionSource::ValueProperty(_) => {}
         }
     }
 }
@@ -192,7 +205,6 @@ struct RadioStyleConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -263,7 +275,6 @@ fn compute_group_gap(
     group_disabled: bool,
 ) -> Result<AbsoluteLength> {
     let state = r.read(cfg.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, cfg.runtime, cfg.material_pref)?;
     let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
 
     let resolve_gap = || -> Result<AbsoluteLength, StyleError> {
@@ -274,7 +285,6 @@ fn compute_group_gap(
         let root = resolve_with_layers(
             recipe,
             cfg.variant.as_deref(),
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -303,7 +313,6 @@ fn compute_radio_item_visual(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let material_mode = resolve_material_mode(r, cfg.runtime, cfg.material_pref)?;
     let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
 
     let build_visual = || -> Result<RadioItemVisual, StyleError> {
@@ -342,7 +351,6 @@ fn compute_radio_item_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -353,7 +361,6 @@ fn compute_radio_item_visual(
         let item = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -364,7 +371,6 @@ fn compute_radio_item_visual(
         let indicator = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -375,7 +381,6 @@ fn compute_radio_item_visual(
         let dot = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -386,7 +391,6 @@ fn compute_radio_item_visual(
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -492,7 +496,6 @@ pub struct RadioGroup {
     size: Option<ControlSize>,
     focus_handles: Vec<Option<FocusHandle>>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -518,7 +521,6 @@ impl RadioGroup {
             size: None,
             focus_handles,
             transition_duration: Duration::from_millis(140),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -579,18 +581,6 @@ impl RadioGroup {
         self
     }
 
-    /// Pins this radio group to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -648,10 +638,10 @@ impl Render for RadioGroup {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let selected_prop = self.selected;
+        let selected_writer = selected_prop.clone();
         let selected_sig = cx
             .derived(move |r| selected_prop.read(r))
             .expect("radio selected signal");
@@ -708,6 +698,7 @@ impl Render for RadioGroup {
         let roving = RovingFocus::new(effective_active, {
             let option_meta = Rc::clone(&option_meta);
             let on_change = on_change.clone();
+            let selected_writer = selected_writer.clone();
             move |target_index, cx| {
                 cx.set(fallback_active, target_index)?;
                 if *cx.read(group_disabled_sig)? {
@@ -720,8 +711,11 @@ impl Render for RadioGroup {
                     return Ok(());
                 }
                 let already = cx.read(selected_sig)?.as_ref() == Some(val);
-                if !already && let Some(cb) = &on_change {
-                    cb(val.clone(), cx)?;
+                if !already {
+                    selected_writer.write(val.clone(), cx);
+                    if let Some(cb) = &on_change {
+                        cb(val.clone(), cx)?;
+                    }
                 }
                 Ok(())
             }
@@ -858,14 +852,18 @@ impl Render for RadioGroup {
             let press_behavior = Pressable::new({
                 let on_change = on_change.clone();
                 let opt_value = opt_value.clone();
+                let selected_writer = selected_writer.clone();
                 move |cx| {
                     if *cx.read(item_disabled_sig)? {
                         return Ok(());
                     }
                     cx.set(fallback_active, index)?;
                     let already = cx.read(selected_sig)?.as_ref() == Some(&opt_value);
-                    if !already && let Some(cb) = &on_change {
-                        cb(opt_value.clone(), cx)?;
+                    if !already {
+                        selected_writer.write(opt_value.clone(), cx);
+                        if let Some(cb) = &on_change {
+                            cb(opt_value.clone(), cx)?;
+                        }
                     }
                     Ok(())
                 }

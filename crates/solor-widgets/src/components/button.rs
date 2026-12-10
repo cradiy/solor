@@ -21,12 +21,11 @@ use super::{
 use crate::{
     icon::{IconContext, IconSource},
     style::{
-        BorderMotion, ComputedStyle, ControlSize, MaterialMode, Part, Resolved, ResolvedGradient,
-        State, StateSelector, StylePatch, WidgetStyled,
+        BorderMotion, ComputedStyle, ControlSize, Part, Resolved, ResolvedGradient, State,
+        StateSelector, StylePatch, WidgetStyled,
     },
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -179,7 +178,6 @@ fn compute_button_visual(
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_prop: &Property<bool>,
     selected_prop: &Property<bool>,
     hovered: Signal<bool>,
@@ -194,20 +192,6 @@ fn compute_button_visual(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-
-    let surface_free = matches!(variant, Some("text" | "link"));
-    let material_mode = if surface_free {
-        MaterialMode::Plain
-    } else {
-        match material_pref {
-            MaterialPreference::Fixed(mode) => mode,
-            MaterialPreference::Follow => *r.read(runtime.material_signal())?,
-            MaterialPreference::Dynamic(sig) => match *r.read(sig)? {
-                Some(mode) => mode,
-                None => *r.read(runtime.material_signal())?,
-            },
-        }
-    };
 
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
@@ -250,7 +234,6 @@ fn compute_button_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -261,7 +244,6 @@ fn compute_button_visual(
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -272,7 +254,6 @@ fn compute_button_visual(
         let icon = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -470,9 +451,9 @@ pub struct Button {
     selected: Property<bool>,
     full_width: bool,
     auto_focus: bool,
+    default_action: bool,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -498,9 +479,9 @@ impl Button {
             selected: false.into(),
             full_width: false,
             auto_focus: false,
+            default_action: false,
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -554,6 +535,12 @@ impl Button {
         self
     }
 
+    /// Marks this button as the explicit default confirm action inside a [`super::Dialog`] or [`super::Drawer`].
+    pub fn default_action(mut self, is_default: bool) -> Self {
+        self.default_action = is_default;
+        self
+    }
+
     /// Reuses an application-managed [`FocusHandle`].
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
@@ -563,18 +550,6 @@ impl Button {
     /// Sets the property transition duration (`Duration::ZERO` disables transitions and border flow).
     pub fn transition_duration(mut self, duration: Duration) -> Self {
         self.transition_duration = duration;
-        self
-    }
-
-    /// Pins this button to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material, `Some` pins).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -685,10 +660,14 @@ impl Render for Button {
         if let Some(registry) = cx.use_context::<super::dialog::DialogDefaultActionRegistry>()
             && let Some(on_press) = &self.on_press
         {
-            let priority = match self.variant.as_deref() {
-                Some("primary") => 3,
-                Some("destructive") => 2,
-                _ => 1,
+            let priority = if self.default_action {
+                4
+            } else {
+                match self.variant.as_deref() {
+                    Some("primary" | "filled") => 3,
+                    Some("destructive") => 2,
+                    _ => 1,
+                }
             };
             registry.register(priority, self.disabled.clone(), Rc::clone(on_press));
         }
@@ -706,7 +685,6 @@ impl Render for Button {
         let dynamic_patch = self.dynamic_style;
         let has_dynamic = dynamic_patch.is_some();
         let has_static_flow = has_flow_border(&instance_patch);
-        let material_pref = self.material;
         let disabled_prop = self.disabled;
         let selected_prop = self.selected;
         let full_width = self.full_width;
@@ -728,7 +706,6 @@ impl Render for Button {
                         &instance_patch,
                         &validation_cache,
                         dynamic_patch,
-                        material_pref,
                         &disabled_prop,
                         &selected_prop,
                         hovered,

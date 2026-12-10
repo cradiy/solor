@@ -16,16 +16,15 @@ use super::{
     NumberInput, NumberStepperStyle, Select, SelectOption,
     shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-        resolved_color, resolved_opacity, resolved_px, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_background, resolved_color,
+        resolved_opacity, resolved_px, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -342,13 +341,11 @@ struct PaginationConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl PaginationConfig {
     fn compute_chrome(&self, r: &ReadContext<'_>, disabled: bool) -> Result<ChromeVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<ChromeVisual, StyleError> {
@@ -379,7 +376,6 @@ impl PaginationConfig {
             let root = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -391,7 +387,6 @@ impl PaginationConfig {
             let summary = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -403,7 +398,6 @@ impl PaginationConfig {
             let nav = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -444,7 +438,6 @@ impl PaginationConfig {
         focus_visible: bool,
     ) -> Result<PartVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<PartVisual, StyleError> {
@@ -463,7 +456,6 @@ impl PaginationConfig {
             let style = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -547,7 +539,6 @@ pub struct Pagination {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Pagination {
@@ -579,7 +570,6 @@ impl Pagination {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -722,18 +712,6 @@ impl Pagination {
     /// Overrides icons used by navigation chevrons and embedded controls.
     pub fn icons(mut self, icons: WidgetIcons) -> Self {
         self.icons = icons;
-        self
-    }
-
-    /// Sets how this widget resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal (`None` follows theme default).
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
         self
     }
 
@@ -944,7 +922,6 @@ impl Render for Pagination {
             instance_patch: self.style.clone(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
@@ -1167,7 +1144,6 @@ impl Render for Pagination {
         let effective_size = self.size.unwrap_or(ControlSize::Md);
         let control_h = control_height_for_size(effective_size);
         let instance_scopes = self.scopes.clone();
-        let material = self.material;
         let accessible_label = self.accessible_label.clone();
 
         div()
@@ -1305,13 +1281,6 @@ impl Render for Pagination {
                             });
                         for scope in &instance_scopes {
                             input = input.scope(scope.clone());
-                        }
-                        match material {
-                            MaterialPreference::Follow => {}
-                            MaterialPreference::Fixed(mode) => input = input.material_mode(mode),
-                            MaterialPreference::Dynamic(sig) => {
-                                input = input.material_mode_signal(sig)
-                            }
                         }
 
                         let total_label = cx
@@ -1749,13 +1718,6 @@ impl Render for Pagination {
                         for scope in &instance_scopes {
                             select = select.scope(scope.clone());
                         }
-                        match material {
-                            MaterialPreference::Follow => {}
-                            MaterialPreference::Fixed(mode) => select = select.material_mode(mode),
-                            MaterialPreference::Dynamic(sig) => {
-                                select = select.material_mode_signal(sig)
-                            }
-                        }
                         row = row.child(select);
                     }
 
@@ -1786,13 +1748,6 @@ impl Render for Pagination {
                             });
                         for scope in &instance_scopes {
                             jumper = jumper.scope(scope.clone());
-                        }
-                        match material {
-                            MaterialPreference::Follow => {}
-                            MaterialPreference::Fixed(mode) => jumper = jumper.material_mode(mode),
-                            MaterialPreference::Dynamic(sig) => {
-                                jumper = jumper.material_mode_signal(sig)
-                            }
                         }
 
                         row = row.child(

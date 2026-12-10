@@ -19,12 +19,10 @@ pub mod dialog;
 pub mod divider;
 pub mod drawer;
 pub mod empty_state;
-pub mod fab_menu;
 pub mod floating_toolbar;
 pub mod input;
-pub(crate) mod interaction;
+pub mod interaction;
 pub mod list_item;
-pub mod loading_indicator;
 pub mod menu;
 pub mod navigation_bar;
 pub mod navigation_rail;
@@ -79,7 +77,7 @@ pub use calendar::{
     Weekday, YearCalendar, YearCalendarPart, YearMonth,
 };
 pub use card::Card;
-pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
+pub use checkbox::{Checkbox, CheckboxPart, CheckedBinding, IntoCheckedProperty};
 pub use color_picker::{
     AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerPart, ColorPickerState,
     ColorPickerTrigger, Hsva, format_hex_color, format_hsl_color, format_hsv_color,
@@ -95,14 +93,13 @@ pub use dialog::{AlertDialog, Dialog, DialogPart};
 pub use divider::{Divider, DividerLabelAlign, DividerOrientation, DividerPart};
 pub use drawer::{Drawer, DrawerPart, DrawerSide};
 pub use empty_state::{EmptyState, EmptyStatePart};
-pub use fab_menu::{FabMenu, FabMenuItem};
 pub use floating_toolbar::{FloatingToolbar, ToolbarItem};
 pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
+pub use interaction::{FeedbackLayer, FeedbackSpec, RippleTrigger};
 pub use list_item::ListItem;
-pub use loading_indicator::LoadingIndicator;
 pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
 pub use navigation_bar::{NavigationBar, NavigationBarItem};
 pub use navigation_rail::{NavigationRail, NavigationRailItem};
@@ -121,7 +118,9 @@ pub use scroll_area::{
 pub use search_bar::SearchBar;
 pub use segmented::{Segment, Segmented, SegmentedPart};
 pub use select::{Select, SelectAction, SelectOption, SelectPart};
-pub use shared::{IntoSelectionValue, SelectionValue, ShortcutHint, key_context};
+pub use shared::{
+    IntoSelectionValue, IntoValueBinding, SelectionValue, ShortcutHint, ValueBinding, key_context,
+};
 pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonPart, SkeletonShape};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use split_pane::{SplitAxis, SplitPane, SplitPanePart, SplitSizing};

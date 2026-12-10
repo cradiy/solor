@@ -17,10 +17,9 @@ use solor::{
     layout::Origin, px, rgb, semantics::Role, style::Property,
 };
 
-use super::shared::{build_resolve_context, resolve_with_layers, resolved_color, resolved_px};
-use crate::{
-    style::{ControlSize, MaterialMode, StateSelector, StylePatch},
-    theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
+use solor_widgets::{
+    ControlSize, StateSelector, StyleValue, ThemeRuntime, ThemeScope, Token, resolve_runtime,
+    resolve_scope_stack,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -73,44 +72,48 @@ fn compute_loading_visual(
 ) -> Result<LoadingVisual> {
     let state = r.read(runtime.state_signal())?;
     let is_animated = r.read_prop(animated)?;
+    let ctx = state.resolve_context(scopes, &[]).ok();
+    let default_shape = ctx
+        .as_ref()
+        .and_then(|c| {
+            c.resolve(&StyleValue::from(Token::<Rgba>::new("primary")))
+                .ok()
+        })
+        .unwrap_or_else(|| rgb(0x2866c7));
+    let default_container = ctx
+        .as_ref()
+        .and_then(|c| {
+            c.resolve(&StyleValue::from(Token::<Rgba>::new("primary_subtle")))
+                .ok()
+        })
+        .unwrap_or_else(|| rgb(0xe8f0fe));
     let fallback = LoadingVisual {
         diameter: match size {
             Some(ControlSize::Sm) => 36.0,
             Some(ControlSize::Lg) => 64.0,
             _ => 48.0,
         },
-        shape_color: rgb(0x6750a4),
-        container_color: rgb(0xe8def8),
+        shape_color: default_shape,
+        container_color: default_container,
         animations_enabled: !state.reduced_motion && is_animated,
     };
-    let (Ok(recipe), Ok(ctx)) = (
-        state.styles.recipe("loading_indicator"),
-        build_resolve_context(state, scopes, &[]),
-    ) else {
+    let (Ok(recipe), Some(ctx)) = (state.styles.recipe("loading_indicator"), ctx.as_ref()) else {
         return Ok(fallback);
     };
-    let Ok(root) = resolve_with_layers(
-        recipe,
-        None,
-        MaterialMode::Plain,
-        recipe.size(size),
-        &StylePatch::default(),
-        None,
-        &ctx,
-        &StateSelector::default(),
-        None,
-    ) else {
+    let size_layer = recipe.size(size);
+    let extra = size_layer.as_slice();
+    let Ok(root) = recipe.resolve_layers(None, extra, ctx, &StateSelector::default(), None) else {
         return Ok(fallback);
     };
     let diameter = match size {
         Some(ControlSize::Sm) => 36.0,
         Some(ControlSize::Lg) => 64.0,
-        _ => resolved_px(&root.width, 48.0).get(),
+        _ => root.width.px_or(48.0).get(),
     };
     Ok(LoadingVisual {
         diameter,
-        shape_color: resolved_color(&root.foreground, rgb(0x6750a4)),
-        container_color: resolved_color(&root.background, rgb(0xe8def8)),
+        shape_color: root.foreground.color_or(default_shape),
+        container_color: root.background.color_or(default_container),
         animations_enabled: !state.reduced_motion && is_animated,
     })
 }

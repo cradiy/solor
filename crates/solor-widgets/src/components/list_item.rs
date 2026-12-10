@@ -20,7 +20,7 @@ use super::{
     },
 };
 use crate::{
-    style::{MaterialMode, Resolved, State, StateSelector, StylePatch},
+    style::{Resolved, State, StateSelector, StylePatch},
     theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
 };
 
@@ -73,12 +73,12 @@ fn compute_list_item_visual(
         gap: 12.0,
         radius: 8.0,
         bg: Rgba::new(0, 0, 0, 0),
-        fg: rgb(0x1d1b20),
+        fg: rgb(0x202126),
         opacity: if disabled { 0.45 } else { 1.0 },
         overline_fg: rgb(0x6b7280),
         overline_size: 11.0,
         overline_weight: 500,
-        headline_fg: rgb(0x1d1b20),
+        headline_fg: rgb(0x202126),
         headline_size: 14.0,
         headline_weight: 500,
         supporting_fg: rgb(0x5f6368),
@@ -118,7 +118,6 @@ fn compute_list_item_visual(
         resolve_with_layers(
             recipe,
             None,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -129,7 +128,6 @@ fn compute_list_item_visual(
         resolve_with_layers(
             recipe,
             None,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -140,7 +138,6 @@ fn compute_list_item_visual(
         resolve_with_layers(
             recipe,
             None,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -151,7 +148,6 @@ fn compute_list_item_visual(
         resolve_with_layers(
             recipe,
             None,
-            MaterialMode::Plain,
             None,
             &StylePatch::default(),
             None,
@@ -201,12 +197,12 @@ fn compute_list_item_visual(
         gap: resolved_px(&root.gap, 12.0).get(),
         radius,
         bg: resolved_color(&root.background, Rgba::new(0, 0, 0, 0)),
-        fg: resolved_color(&root.foreground, rgb(0x1d1b20)),
+        fg: resolved_color(&root.foreground, rgb(0x202126)),
         opacity,
         overline_fg: resolved_color(&overline.foreground, rgb(0x6b7280)),
         overline_size: resolved_px(&overline.font_size, 11.0).get(),
         overline_weight: overline.font_weight.unwrap_or(500),
-        headline_fg: resolved_color(&headline.foreground, rgb(0x1d1b20)),
+        headline_fg: resolved_color(&headline.foreground, rgb(0x202126)),
         headline_size: resolved_px(&headline.font_size, 14.0).get(),
         headline_weight: headline.font_weight.unwrap_or(500),
         supporting_fg: resolved_color(&supporting.foreground, rgb(0x5f6368)),

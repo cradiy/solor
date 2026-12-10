@@ -15,16 +15,15 @@ use solor::{
 
 use super::shared::{
     IntoSelectionValue, PatchValidationCache, SelectionValue, ValueTransition,
-    build_resolve_context, build_state_selector, focus_ring, read_dynamic_style,
-    resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-    resolved_shadows, validate_component_style,
+    build_resolve_context, build_state_selector, focus_ring_from, read_dynamic_style,
+    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
+    validate_component_style,
 };
 use crate::{
     icon::{IconContext, IconSource},
-    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -108,7 +107,6 @@ struct SegmentedStyleConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     full_width: bool,
     transition_duration: Duration,
 }
@@ -121,6 +119,10 @@ struct SegmentedRootVisual {
     padding_y: AbsoluteLength,
     radius: AbsoluteLength,
     bg: Fill,
+    border_width: AbsoluteLength,
+    border_style: BorderStyle,
+    border_color: Rgba,
+    divider_width: f32,
     opacity: f32,
     indicator_bg: Fill,
     indicator_radius: f32,
@@ -141,6 +143,10 @@ impl SegmentedRootVisual {
             padding_y: px(4.0).into(),
             radius: px(999.0).into(),
             bg: Fill::Solid(rgb(0xe9ecf1)),
+            border_width: px(0.0).into(),
+            border_style: BorderStyle::None,
+            border_color: Rgba::new(0, 0, 0, 0),
+            divider_width: 0.0,
             opacity: 1.0,
             indicator_bg: Fill::Solid(rgb(0xffffff)),
             indicator_radius: 999.0,
@@ -155,6 +161,7 @@ struct SegmentItemVisual {
     padding_x: AbsoluteLength,
     gap: AbsoluteLength,
     radius: AbsoluteLength,
+    bg: Rgba,
     fg: Rgba,
     font_size: AbsoluteLength,
     font_weight: u16,
@@ -174,6 +181,7 @@ impl SegmentItemVisual {
             padding_x: px(10.0).into(),
             gap: px(6.0).into(),
             radius: px(999.0).into(),
+            bg: Rgba::new(0, 0, 0, 0),
             fg: rgb(0xb91c1c),
             font_size: px(14.0).into(),
             font_weight: 500,
@@ -195,7 +203,6 @@ fn compute_segmented_root(
     group_disabled: bool,
 ) -> Result<SegmentedRootVisual> {
     let state = r.read(cfg.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, cfg.runtime, cfg.material_pref)?;
     let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
 
     let build = || -> std::result::Result<SegmentedRootVisual, StyleError> {
@@ -229,7 +236,6 @@ fn compute_segmented_root(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -240,7 +246,6 @@ fn compute_segmented_root(
         let indicator = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -266,6 +271,14 @@ fn compute_segmented_root(
             }
         };
 
+        let border_px = resolved_px(&root.border_width, 0.0);
+        let border_color = resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0));
+        let border_style = if border_px.get() > 0.0 && border_color.alpha > 0 {
+            root.border_style.unwrap_or(BorderStyle::Solid)
+        } else {
+            BorderStyle::None
+        };
+
         Ok(SegmentedRootVisual {
             width,
             height: match root.height {
@@ -280,6 +293,14 @@ fn compute_segmented_root(
                 &root.background,
                 Rgba::new(233, 236, 241, 255),
             ),
+            border_width: border_px.into(),
+            border_style,
+            border_color,
+            divider_width: if border_style != BorderStyle::None {
+                border_px.get()
+            } else {
+                0.0
+            },
             opacity: resolved_opacity(&root.opacity, 1.0),
             indicator_bg: fill_of(
                 &indicator.background_gradient,
@@ -315,7 +336,6 @@ fn compute_segment_item(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let material_mode = resolve_material_mode(r, cfg.runtime, cfg.material_pref)?;
     let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
 
     let build = || -> std::result::Result<SegmentItemVisual, StyleError> {
@@ -335,7 +355,6 @@ fn compute_segment_item(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -346,7 +365,6 @@ fn compute_segment_item(
         let item = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -357,7 +375,6 @@ fn compute_segment_item(
         let icon = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -375,12 +392,13 @@ fn compute_segment_item(
             _ => px(15.0),
         };
         let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring(is_focus_visible, disabled, &item.focus_ring_color);
+            focus_ring_from(is_focus_visible, disabled, &item);
 
         Ok(SegmentItemVisual {
             padding_x: resolved_px(&item.padding_left, 10.0).into(),
             gap: resolved_px(&item.gap, 6.0).into(),
             radius: resolved_px(&item.radius, 999.0).into(),
+            bg: resolved_color(&item.background, Rgba::new(0, 0, 0, 0)),
             fg,
             font_size: resolved_px(&item.font_size, root_font_size.get()).into(),
             font_weight: item.font_weight.unwrap_or(root_font_weight),
@@ -414,7 +432,6 @@ pub struct Segmented {
     size: Option<ControlSize>,
     focus_handles: Vec<Option<FocusHandle>>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -440,7 +457,6 @@ impl Segmented {
             size: None,
             focus_handles,
             transition_duration: Duration::from_millis(160),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -501,18 +517,6 @@ impl Segmented {
         self
     }
 
-    /// Pins this segmented control to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -570,12 +574,12 @@ impl Render for Segmented {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             full_width: self.full_width,
             transition_duration: self.transition_duration,
         });
 
         let selected_prop = self.selected;
+        let selected_writer = selected_prop.clone();
         let selected_sig = cx
             .derived(move |r| selected_prop.read(r))
             .expect("segmented selected signal");
@@ -667,6 +671,7 @@ impl Render for Segmented {
         let roving = RovingFocus::new(effective_active, {
             let segment_meta = Rc::clone(&segment_meta);
             let on_change = on_change.clone();
+            let selected_writer = selected_writer.clone();
             move |target_index, cx| {
                 cx.set(fallback_active, target_index)?;
                 if *cx.read(group_disabled_sig)? {
@@ -679,8 +684,11 @@ impl Render for Segmented {
                     return Ok(());
                 }
                 let already = cx.read(selected_sig)?.as_ref() == Some(val);
-                if !already && let Some(cb) = &on_change {
-                    cb(val.clone(), cx)?;
+                if !already {
+                    selected_writer.write(Some(val.clone()), cx);
+                    if let Some(cb) = &on_change {
+                        cb(val.clone(), cx)?;
+                    }
                 }
                 Ok(())
             }
@@ -707,6 +715,9 @@ impl Render for Segmented {
             .bg(Property::from_signal(root_visual, |v| {
                 Background::Fixed(v.bg.clone())
             }))
+            .border(Property::from_signal(root_visual, |v| v.border_width))
+            .border_style(Property::from_signal(root_visual, |v| v.border_style))
+            .border_color(Property::from_signal(root_visual, |v| v.border_color))
             .opacity(Property::from_signal(root_visual, |v| v.opacity))
             .transition([TransitionProperty::Opacity], timing)
             .role(Role::Group)
@@ -726,36 +737,64 @@ impl Render for Segmented {
                 if count == 0 {
                     return Ok(());
                 }
-                let Some(target_idx) = *paint_cx.read(selected_index)? else {
-                    return Ok(());
-                };
                 let rv = paint_cx.read(root_visual)?.clone();
                 let w = paint_cx.size.width.get();
                 let h = paint_cx.size.height.get();
                 if w <= 0.0 || h <= 0.0 {
                     return Ok(());
                 }
-                let pos = if rv.animations_enabled {
-                    *paint_cx.read(anim_index)?
-                } else {
-                    target_idx as f32
-                };
                 let slot_w = w / (count as f32);
-                let ind_origin = Origin {
-                    x: px(slot_w * pos),
-                    y: px(0.0),
-                };
-                let ind_size = Size {
-                    width: px(slot_w),
-                    height: px(h),
-                };
-                let ind_radii = Corners::all(px(rv.indicator_radius.min(h * 0.5)));
-                for shadow in rv.indicator_shadows.iter().filter(|s| !s.inset) {
-                    paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
+                if rv.divider_width > 0.0 && rv.border_color.alpha > 0 {
+                    for split in 1..count {
+                        let x = (slot_w * split as f32).round() - rv.divider_width * 0.5;
+                        paint_cx.fill_rounded_rect(
+                            Origin {
+                                x: px(x),
+                                y: px(0.0),
+                            },
+                            Size {
+                                width: px(rv.divider_width),
+                                height: px(h),
+                            },
+                            Corners::all(px(0.0)),
+                            Fill::Solid(rv.border_color),
+                        )?;
+                    }
                 }
-                paint_cx.fill_rounded_rect(ind_origin, ind_size, ind_radii, rv.indicator_bg)?;
-                for shadow in rv.indicator_shadows.iter().filter(|s| s.inset) {
-                    paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
+                if let Some(target_idx) = *paint_cx.read(selected_index)? {
+                    let pos = if rv.animations_enabled {
+                        *paint_cx.read(anim_index)?
+                    } else {
+                        target_idx as f32
+                    };
+                    let ind_origin = Origin {
+                        x: px(slot_w * pos),
+                        y: px(0.0),
+                    };
+                    let ind_size = Size {
+                        width: px(slot_w),
+                        height: px(h),
+                    };
+                    let outer_r = rv.indicator_radius.min(h * 0.5);
+                    let ind_radii = if rv.divider_width > 0.0 && count > 1 {
+                        let left_r = outer_r * (1.0 - pos.clamp(0.0, 1.0));
+                        let right_r = outer_r * (1.0 - ((count - 1) as f32 - pos).clamp(0.0, 1.0));
+                        Corners {
+                            top_left: px(left_r),
+                            top_right: px(right_r),
+                            bottom_right: px(right_r),
+                            bottom_left: px(left_r),
+                        }
+                    } else {
+                        Corners::all(px(outer_r))
+                    };
+                    for shadow in rv.indicator_shadows.iter().filter(|s| !s.inset) {
+                        paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
+                    }
+                    paint_cx.fill_rounded_rect(ind_origin, ind_size, ind_radii, rv.indicator_bg)?;
+                    for shadow in rv.indicator_shadows.iter().filter(|s| s.inset) {
+                        paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
+                    }
                 }
                 Ok(())
             });
@@ -815,14 +854,18 @@ impl Render for Segmented {
             let press_behavior = Pressable::new({
                 let on_change = on_change.clone();
                 let seg_value = seg_value.clone();
+                let selected_writer = selected_writer.clone();
                 move |cx| {
                     if *cx.read(item_disabled_sig)? {
                         return Ok(());
                     }
                     cx.set(fallback_active, index)?;
                     let already = cx.read(selected_sig)?.as_ref() == Some(&seg_value);
-                    if !already && let Some(cb) = &on_change {
-                        cb(seg_value.clone(), cx)?;
+                    if !already {
+                        selected_writer.write(Some(seg_value.clone()), cx);
+                        if let Some(cb) = &on_change {
+                            cb(seg_value.clone(), cx)?;
+                        }
                     }
                     Ok(())
                 }
@@ -845,6 +888,9 @@ impl Render for Segmented {
                 .pr(Property::from_signal(visual, |v| v.padding_x))
                 .gap(Property::from_signal(visual, |v| v.gap))
                 .rounded(Property::from_signal(visual, |v| v.radius))
+                .bg(Property::from_signal(visual, |v| {
+                    Background::Fixed(Fill::Solid(v.bg))
+                }))
                 .outline_style(Property::from_signal(visual, |v| v.outline_style))
                 .outline_width(Property::from_signal(visual, |v| v.outline_width))
                 .outline_offset(Property::from_signal(visual, |v| v.outline_offset))

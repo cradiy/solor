@@ -21,16 +21,14 @@ use super::{
     ScrollArea, ScrollAreaAxis,
     shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-        resolved_border_fill, resolved_color, resolved_px, resolved_shadows,
-        validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
+        resolved_color, resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
-    style::{MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -117,7 +115,6 @@ struct ReorderConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl ReorderConfig {
@@ -129,7 +126,6 @@ impl ReorderConfig {
         handle_hovered: bool,
     ) -> Result<ReorderVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<ReorderVisual, StyleError> {
@@ -160,7 +156,6 @@ impl ReorderConfig {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
                     None,
                     &self.instance_patch,
                     dynamic_style,
@@ -403,7 +398,6 @@ pub struct ReorderableList {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl ReorderableList {
@@ -428,7 +422,6 @@ impl ReorderableList {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -474,18 +467,6 @@ impl ReorderableList {
     /// Selects a styled variant (`"default"` or `"plain"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
-        self
-    }
-
-    /// Overrides the active material mode.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a dynamic material mode signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
         self
     }
 
@@ -546,7 +527,6 @@ impl Render for ReorderableList {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let enabled_prop = self.enabled;

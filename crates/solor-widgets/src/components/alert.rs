@@ -13,15 +13,14 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-    resolved_border_fill, resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
+    resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -179,13 +178,11 @@ struct AlertConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl AlertConfig {
     fn compute_visual(&self, r: &ReadContext<'_>) -> Result<AlertVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<AlertVisual, StyleError> {
@@ -215,7 +212,6 @@ impl AlertConfig {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -274,7 +270,6 @@ impl AlertConfig {
         focus_visible: bool,
     ) -> Result<CloseButtonVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<CloseButtonVisual, StyleError> {
@@ -286,7 +281,6 @@ impl AlertConfig {
             let close = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -348,7 +342,6 @@ pub struct Alert {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Alert {
@@ -371,7 +364,6 @@ impl Alert {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -469,18 +461,6 @@ impl Alert {
         self
     }
 
-    /// Sets how this alert resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
-        self
-    }
-
     /// Appends a theme scope layer applied when resolving this component's recipe.
     pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
         self.scopes.push(scope.into());
@@ -547,7 +527,6 @@ impl Render for Alert {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let visual = cx

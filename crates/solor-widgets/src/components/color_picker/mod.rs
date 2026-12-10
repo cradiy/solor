@@ -26,14 +26,13 @@ pub use state::{ColorPickerEvent, ColorPickerState};
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-    resolved_border_fill, resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
+    resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
-    style::{ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -372,7 +371,6 @@ struct ColorPickerConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl ColorPickerConfig {
@@ -386,7 +384,6 @@ impl ColorPickerConfig {
         marker_override: Option<Pixels>,
     ) -> Result<PickerChromeVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<PickerChromeVisual, StyleError> {
@@ -419,7 +416,6 @@ impl ColorPickerConfig {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -495,7 +491,6 @@ impl ColorPickerConfig {
         focus_visible: bool,
     ) -> Result<FocusRingVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<FocusRingVisual, StyleError> {
@@ -514,7 +509,6 @@ impl ColorPickerConfig {
             let style = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -550,7 +544,6 @@ impl ColorPickerConfig {
         active: bool,
     ) -> Result<TriggerVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<TriggerVisual, StyleError> {
@@ -590,7 +583,6 @@ impl ColorPickerConfig {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -1084,7 +1076,6 @@ pub struct ColorPicker {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl ColorPicker {
@@ -1107,7 +1098,6 @@ impl ColorPicker {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -1207,18 +1197,6 @@ impl ColorPicker {
         self
     }
 
-    /// Sets how this widget resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
-        self
-    }
-
     /// Appends a theme scope layer applied when resolving this component's recipe.
     pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
         self.scopes.push(scope.into());
@@ -1277,7 +1255,6 @@ impl Render for ColorPicker {
             instance_patch: self.style.clone(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let disabled_prop = self.disabled.clone();
@@ -1338,11 +1315,6 @@ impl Render for ColorPicker {
             for scope in &self.scopes {
                 alpha = alpha.scope(scope.clone());
             }
-            match self.material {
-                MaterialPreference::Follow => {}
-                MaterialPreference::Fixed(m) => alpha = alpha.material_mode(m),
-                MaterialPreference::Dynamic(s) => alpha = alpha.material_mode_signal(s),
-            }
             if let Some(cb) = &self.callbacks.on_preview {
                 let cb = Rc::clone(cb);
                 alpha = alpha.on_preview(move |rgba, cx| cb(rgba, cx));
@@ -1400,7 +1372,6 @@ pub struct AlphaSlider {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl AlphaSlider {
@@ -1417,7 +1388,6 @@ impl AlphaSlider {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -1481,18 +1451,6 @@ impl AlphaSlider {
         self
     }
 
-    /// Sets how this widget resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
-        self
-    }
-
     /// Appends a theme scope layer applied when resolving this component's recipe.
     pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
         self.scopes.push(scope.into());
@@ -1551,7 +1509,6 @@ impl Render for AlphaSlider {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let disabled_prop = self.disabled;
@@ -1769,7 +1726,6 @@ pub struct ColorPickerTrigger {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl ColorPickerTrigger {
@@ -1789,7 +1745,6 @@ impl ColorPickerTrigger {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -1845,18 +1800,6 @@ impl ColorPickerTrigger {
     /// Selects a named `"color_picker"` recipe variant.
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
-        self
-    }
-
-    /// Sets how this widget resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
         self
     }
 
@@ -1918,7 +1861,6 @@ impl Render for ColorPickerTrigger {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let hovered = cx.signal(false);

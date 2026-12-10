@@ -16,16 +16,15 @@ use super::{
     DropdownMenu, MenuItem,
     shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-        resolved_color, resolved_opacity, resolved_px, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_background, resolved_color,
+        resolved_opacity, resolved_px, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -336,13 +335,11 @@ struct BreadcrumbStyleConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl BreadcrumbStyleConfig {
     fn compute_chrome(&self, r: &ReadContext<'_>, disabled: bool) -> Result<SegmentChrome> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<SegmentChrome, StyleError> {
@@ -374,7 +371,6 @@ impl BreadcrumbStyleConfig {
             let root = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -385,7 +381,6 @@ impl BreadcrumbStyleConfig {
             let sep = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -396,7 +391,6 @@ impl BreadcrumbStyleConfig {
             let icon = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -429,7 +423,6 @@ impl BreadcrumbStyleConfig {
         focus_visible: bool,
     ) -> Result<ItemVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<ItemVisual, StyleError> {
@@ -448,7 +441,6 @@ impl BreadcrumbStyleConfig {
             let style = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
                 size_layer,
                 &self.instance_patch,
                 dynamic_style,
@@ -549,7 +541,6 @@ pub struct Breadcrumb {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Breadcrumb {
@@ -571,7 +562,6 @@ impl Breadcrumb {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -635,18 +625,6 @@ impl Breadcrumb {
     /// Overrides the [`WidgetIcons`] set for this breadcrumb.
     pub fn icons(mut self, icons: WidgetIcons) -> Self {
         self.icons = icons;
-        self
-    }
-
-    /// Pins this breadcrumb to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -717,7 +695,6 @@ impl Render for Breadcrumb {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let chrome = cx

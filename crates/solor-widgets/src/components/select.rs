@@ -24,24 +24,21 @@ use super::{
     shared::{
         EntranceMotion, IntoSelectionValue, PatchValidationCache, SelectionValue,
         build_resolve_context, build_state_selector, focus_ring, key_context,
-        placement_entrance_transform, read_dynamic_style, resolve_material_mode,
-        resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-        validate_component_style,
+        placement_entrance_transform, read_dynamic_style, resolve_with_layers, resolved_color,
+        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
 type ChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
-type ResolvedSelectParts =
-    std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedSelectParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const SELECT_PARTS: &[&str] = &[
     "value",
@@ -181,7 +178,6 @@ struct SelectStyleConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     full_width: bool,
     transition_duration: Duration,
 }
@@ -194,7 +190,6 @@ impl SelectStyleConfig {
         parts: &[Option<&str>],
     ) -> Result<ResolvedSelectParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -226,7 +221,6 @@ impl SelectStyleConfig {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -238,7 +232,6 @@ impl SelectStyleConfig {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -507,7 +500,7 @@ fn compute_trigger_visual(
     )?;
 
     Ok(match resolved {
-        Ok((parts, animations_enabled, _)) => {
+        Ok((parts, animations_enabled)) => {
             let [root, value, placeholder, chevron, icon] = parts.try_into().expect("5 parts");
             let (outline_style, outline_width, outline_offset, outline_color) =
                 focus_ring(is_focus_visible, disabled, &root.focus_ring_color);
@@ -595,7 +588,7 @@ fn compute_popup_visual(r: &ReadContext<'_>, cfg: &SelectStyleConfig) -> Result<
     )?;
 
     Ok(match resolved {
-        Ok((parts, animations_enabled, _)) => {
+        Ok((parts, animations_enabled)) => {
             let [popup, option, desc, empty] = parts.try_into().expect("4 parts");
             let opt_min_h = resolved_px(&option.min_height, 32.0).get();
             let opt_py = resolved_px(&option.padding_top, 6.0).get()
@@ -660,7 +653,7 @@ fn compute_option_visual(
     )?;
 
     Ok(match resolved {
-        Ok((parts, _, _)) => {
+        Ok((parts, _)) => {
             let [option, desc, check, icon] = parts.try_into().expect("4 parts");
             let fg = resolved_color(&option.foreground, rgb(0x202126));
             SelectOptionVisual {
@@ -818,7 +811,6 @@ pub struct Select {
     key_bindings: Vec<(Shortcut, SelectAction)>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -848,7 +840,6 @@ impl Select {
             key_bindings: default_select_bindings(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -950,9 +941,14 @@ impl Select {
     }
 
     /// Sets an explicit accessible label on the [`Role::ComboBox`] trigger.
-    pub fn aria_label(mut self, label: impl Into<Property<SharedString>>) -> Self {
+    pub fn accessible_label(mut self, label: impl Into<Property<SharedString>>) -> Self {
         self.accessible_label = Some(label.into());
         self
+    }
+
+    /// Alias for [`Self::accessible_label`].
+    pub fn aria_label(self, label: impl Into<Property<SharedString>>) -> Self {
+        self.accessible_label(label)
     }
 
     /// Reuses an application-owned [`FocusHandle`] on the trigger.
@@ -976,18 +972,6 @@ impl Select {
     /// Pins this selector to a specific [`ThemeRuntime`] instead of resolving from context.
     pub fn theme(mut self, theme: ThemeRuntime) -> Self {
         self.theme = Some(theme);
-        self
-    }
-
-    /// Pins this widget to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -1042,7 +1026,6 @@ impl Render for Select {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             full_width: self.full_width,
             transition_duration: self.transition_duration,
         });
@@ -1050,6 +1033,7 @@ impl Render for Select {
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
         let options: Rc<[SelectOption]> = Rc::from(self.options);
         let value_prop = self.value;
+        let value_writer = value_prop.clone();
         let selected_sig = cx
             .derived(move |r| value_prop.read(r))
             .expect("select value signal");
@@ -1201,13 +1185,15 @@ impl Render for Select {
             let options = Rc::clone(&options);
             let on_change = on_change.clone();
             let set_open = Rc::clone(&set_open);
+            let value_writer = value_writer.clone();
             Rc::new(move |idx: usize, cx: &mut Context<'_>| -> Result<()> {
                 let Some(opt) = options.get(idx) else {
                     return Ok(());
                 };
                 if opt.disabled {
                     return Ok(());
-                }
+                };
+                value_writer.write(Some(opt.value.clone()), cx);
                 if let Some(cb) = &on_change {
                     cb(opt.value.clone(), cx)?;
                 }

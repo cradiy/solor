@@ -31,17 +31,16 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, SelectionValue, build_resolve_context, build_state_selector, key_context,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color, resolved_px,
-    resolved_shadows, validate_component_style,
+    read_dynamic_style, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
+    validate_component_style,
 };
 use crate::{
     BuiltinIcon, IntoSelectionValue, WidgetIcons,
     icon::IconContext,
     provide_theme, resolve_icons,
-    style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -855,7 +854,6 @@ struct TabStripStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 fn compute_tab_strip_visual(
@@ -863,7 +861,6 @@ fn compute_tab_strip_visual(
     style_cx: &TabStripStyleContext,
 ) -> Result<TabStripVisual> {
     let state = r.read(style_cx.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, style_cx.runtime, style_cx.material_pref)?;
     let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
 
     let build = || -> Result<TabStripVisual, StyleError> {
@@ -903,7 +900,6 @@ fn compute_tab_strip_visual(
             resolve_with_layers(
                 recipe,
                 variant,
-                material_mode,
                 size_layer,
                 &style_cx.instance_patch,
                 dynamic_style,
@@ -1236,7 +1232,6 @@ pub struct TabStrip {
     size: Option<ControlSize>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
-    material: MaterialPreference,
 }
 
 impl TabStrip {
@@ -1277,7 +1272,6 @@ impl TabStrip {
             size: None,
             style: StylePatch::default(),
             dynamic_style: None,
-            material: MaterialPreference::default(),
         }
     }
 
@@ -1493,12 +1487,6 @@ impl TabStrip {
         self
     }
 
-    /// Overrides the surface material mode.
-    pub fn material(mut self, material: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(material);
-        self
-    }
-
     /// Validates style patches against the resolved theme and `"tab_strip"` recipe.
     pub fn validate(
         &self,
@@ -1543,7 +1531,6 @@ impl Render for TabStrip {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let visual = cx

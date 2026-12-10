@@ -12,14 +12,12 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_material_mode, resolve_with_layers, resolved_color, resolved_px,
-    validate_component_style,
+    resolve_with_layers, resolved_color, resolved_px, validate_component_style,
 };
 use crate::{
-    style::{ComputedStyle, ControlSize, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -103,7 +101,6 @@ struct ScrollStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 struct ResolvedScrollParts {
@@ -120,7 +117,6 @@ impl ScrollStyleContext {
         r: &ReadContext<'_>,
     ) -> anyhow::Result<Result<ResolvedScrollParts, StyleError>> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> Result<_, StyleError> {
@@ -158,7 +154,6 @@ impl ScrollStyleContext {
                 resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     size_layer,
                     &self.instance_patch,
                     dynamic_style,
@@ -473,7 +468,6 @@ pub struct ThemedScrollbar {
     size: Option<ControlSize>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
-    material: MaterialPreference,
 }
 
 impl ThemedScrollbar {
@@ -489,7 +483,6 @@ impl ThemedScrollbar {
             size: None,
             style: StylePatch::default(),
             dynamic_style: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -561,12 +554,6 @@ impl ThemedScrollbar {
         self
     }
 
-    /// Overrides the surface material mode.
-    pub fn material(mut self, material: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(material);
-        self
-    }
-
     /// Validates style patches against the resolved theme and `"scroll_area"` recipe.
     pub fn validate(
         &self,
@@ -606,7 +593,6 @@ impl Render for ThemedScrollbar {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let visual = cx
@@ -642,7 +628,6 @@ pub struct ScrollArea {
     size: Option<ControlSize>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
-    material: MaterialPreference,
 }
 
 impl ScrollArea {
@@ -661,7 +646,6 @@ impl ScrollArea {
             size: None,
             style: StylePatch::default(),
             dynamic_style: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -770,12 +754,6 @@ impl ScrollArea {
         self
     }
 
-    /// Overrides the surface material mode.
-    pub fn material(mut self, material: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(material);
-        self
-    }
-
     /// Validates style patches against the resolved theme and `"scroll_area"` recipe.
     pub fn validate(
         &self,
@@ -815,7 +793,6 @@ impl Render for ScrollArea {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let handle = self.handle.unwrap_or_default();
