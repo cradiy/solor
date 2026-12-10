@@ -715,3 +715,288 @@ fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn material3_surface_navigation_and_feedback_recipes_match_specs() -> Result<()> {
+    use solor::px;
+    use solor_widgets::{MaterialMode, StateSelector};
+
+    let pack = DesignPack::material3(SchemeOptions::default());
+    pack.validate()?;
+    let ctx = ResolveContext::new(&pack.theme, "light", &pack.style_set)?;
+    let empty = StateSelector::default();
+
+    // Dialog: 28dp ExtraLarge corners, surface_container_high, Level 3 shadow pair.
+    let dialog = pack.styles.recipe("dialog")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        Some("surface"),
+    )?;
+    assert_eq!(dialog.radius.value().copied(), Some(px(28.0)));
+    assert_eq!(
+        dialog.background.value().copied(),
+        Some(resolve(&pack, "light", "m3_surface_container_high"))
+    );
+    assert_eq!(dialog.shadows.value().map(|s| s.len()), Some(2));
+
+    // Menu: 4dp ExtraSmall corners, surface_container, 48dp item min-height.
+    let menu_popup = pack.styles.recipe("menu")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        Some("popup"),
+    )?;
+    let menu_item = pack.styles.recipe("menu")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        Some("item"),
+    )?;
+    assert_eq!(menu_popup.radius.value().copied(), Some(px(4.0)));
+    assert_eq!(menu_item.min_height.value().copied(), Some(px(48.0)));
+
+    // Tabs: 48dp tall tab, 3dp primary indicator.
+    let tab = pack.styles.recipe("tabs")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        Some("tab"),
+    )?;
+    let tab_ind = pack.styles.recipe("tabs")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        Some("indicator"),
+    )?;
+    assert_eq!(tab.height.value().copied(), Some(px(48.0)));
+    assert_eq!(tab_ind.height.value().copied(), Some(px(3.0)));
+    assert_eq!(
+        tab_ind.background.value().copied(),
+        Some(resolve(&pack, "light", "m3_primary"))
+    );
+
+    // Segmented button: 40dp full pill, secondary_container indicator.
+    let seg = pack.styles.recipe("segmented")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        None,
+    )?;
+    let seg_ind = pack.styles.recipe("segmented")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        Some("indicator"),
+    )?;
+    assert_eq!(seg.height.value().copied(), Some(px(40.0)));
+    assert_eq!(
+        seg_ind.background.value().copied(),
+        Some(resolve(&pack, "light", "m3_secondary_container"))
+    );
+
+    // Chip (Tag): 32dp height, 8dp Small corners, filter variant uses secondary_container.
+    let chip = pack.styles.recipe("tag")?.resolve_layers(
+        Some("filter"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        None,
+    )?;
+    assert_eq!(chip.height.value().copied(), Some(px(32.0)));
+    assert_eq!(chip.radius.value().copied(), Some(px(8.0)));
+    assert_eq!(
+        chip.background.value().copied(),
+        Some(resolve(&pack, "light", "m3_secondary_container"))
+    );
+
+    // Snackbar (Toast): inverse_surface + inverse_on_surface, 4dp corners, Level 3 shadow.
+    let toast = pack.styles.recipe("toast")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        None,
+    )?;
+    assert_eq!(toast.radius.value().copied(), Some(px(4.0)));
+    assert_eq!(
+        toast.background.value().copied(),
+        Some(resolve(&pack, "light", "m3_inverse_surface"))
+    );
+    assert_eq!(
+        toast.foreground.value().copied(),
+        Some(resolve(&pack, "light", "m3_inverse_on_surface"))
+    );
+    assert_eq!(toast.shadows.value().map(|s| s.len()), Some(2));
+
+    // Badge: 16dp error pill, on_error label.
+    let badge = pack.styles.recipe("badge")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        None,
+    )?;
+    assert_eq!(badge.height.value().copied(), Some(px(16.0)));
+    assert_eq!(
+        badge.background.value().copied(),
+        Some(resolve(&pack, "light", "m3_error"))
+    );
+
+    // Progress: 4dp secondary_container track.
+    let track = pack.styles.recipe("progress")?.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &empty,
+        Some("track"),
+    )?;
+    assert_eq!(track.height.value().copied(), Some(px(4.0)));
+    assert_eq!(
+        track.background.value().copied(),
+        Some(resolve(&pack, "light", "m3_secondary_container"))
+    );
+    Ok(())
+}
+
+#[test]
+fn material3_wavy_progress_renders_polyline_wave_and_stops_when_complete() -> Result<()> {
+    use solor::{Draw, Styled, component, div, layout::Size, px};
+    use solor_widgets::{Progress, ProgressShape, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    let value = ui.context().signal(0.6_f32);
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .p(px(12.0))
+                .child(Progress::new(value).shape(ProgressShape::Wavy)),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(320.0),
+        height: px(64.0),
+    };
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let frame = ui.record_frame(view)?;
+    assert!(
+        frame.requests_animation_frame(),
+        "in-progress wavy bar should animate its wave phase"
+    );
+    let has_wave = frame.draws().iter().any(|draw| {
+        matches!(
+            draw,
+            Draw::Polyline { contours, .. } if contours.iter().any(|c| c.len() > 10)
+        )
+    });
+    assert!(has_wave, "expected wavy polyline for active segment");
+
+    // Reaching 100% stops requesting animation frames.
+    ui.context().set(value, 1.0)?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let done = ui.record_frame(view)?;
+    assert!(
+        !done.requests_animation_frame(),
+        "completed wavy bar must not request animation frames"
+    );
+    Ok(())
+}
+
+#[test]
+fn material3_wavy_slider_renders_wave_and_scrubs_with_pointer() -> Result<()> {
+    use solor::{
+        Draw, Styled, component, div,
+        keyboard::Modifiers,
+        layout::{Origin, Size},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px,
+    };
+    use solor_widgets::{Slider, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    let value = ui.context().signal(40.0_f64);
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div().p(px(12.0)).child(
+                Slider::new(value)
+                    .wavy(true)
+                    .on_change(move |next, cx| cx.set(value, next)),
+            ),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(320.0),
+        height: px(80.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+
+    let frame = present(&mut ui)?;
+    let has_wave = frame.draws().iter().any(|draw| {
+        matches!(
+            draw,
+            Draw::Polyline { contours, .. } if contours.iter().any(|c| c.len() > 10)
+        )
+    });
+    assert!(
+        has_wave,
+        "wavy slider should draw sine wave on active track"
+    );
+
+    // Click near the right side of the 280px slider (origin x=12, so x=240 is ~81%).
+    let target = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin {
+            x: px(240.0),
+            y: px(34.0),
+        },
+        modifiers: Modifiers::default(),
+    };
+    ui.dispatch_pointer(view, PointerInput::Down(target, PointerButton::Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(target, PointerButton::Primary))?;
+    present(&mut ui)?;
+    let updated = *ui.context().read(value)?;
+    assert!(
+        updated > 70.0,
+        "expected scrubbed value > 70, got {updated}"
+    );
+    Ok(())
+}

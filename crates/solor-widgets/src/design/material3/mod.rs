@@ -1,6 +1,7 @@
 //! Material 3 design pack: dynamic color schemes, foundation tokens, and widget mapping.
 mod color;
 mod recipes;
+mod surfaces;
 mod tokens;
 
 use std::collections::{BTreeMap, BTreeSet};

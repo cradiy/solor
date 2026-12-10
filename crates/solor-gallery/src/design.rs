@@ -14,7 +14,7 @@ use solor_widgets::{
     },
 };
 
-use crate::{INK, LINE, MUTED, label};
+use crate::{LINE, label};
 
 const DESIGNS: [(&str, &str); 2] = [("neutral", "Neutral"), ("material3", "Material 3")];
 const SEEDS: [u32; 6] = [0x6750a4, 0x0b57d0, 0x146c2e, 0xb3261e, 0x8c4f00, 0x006a6a];
@@ -106,7 +106,8 @@ impl DesignControls {
         )
     }
 
-    fn options(self) -> Div {
+    fn options(self, cx: &mut Context<'_>) -> Div {
+        let caption_color = themed(cx, self.theme, "foreground_secondary");
         let mode = Segmented::new(
             [("light", "Light"), ("dark", "Dark")].map(|(id, name)| Segment::new(id, name)),
             self.mode,
@@ -155,18 +156,22 @@ impl DesignControls {
             .flex_wrap()
             .items_center()
             .gap(px(18.))
-            .child(field("Design", self.switch()))
-            .child(field("Mode", mode))
-            .child(field("Scheme", div().w(px(150.)).child(variant)))
-            .child(field("Contrast", contrast))
-            .child(field("Seed", seeds))
+            .child(field("Design", caption_color, self.switch()))
+            .child(field("Mode", caption_color, mode))
+            .child(field(
+                "Scheme",
+                caption_color,
+                div().w(px(150.)).child(variant),
+            ))
+            .child(field("Contrast", caption_color, contrast))
+            .child(field("Seed", caption_color, seeds))
     }
 }
 
-fn field(caption: &'static str, control: impl IntoElement) -> Div {
+fn field(caption: &'static str, color: Signal<Rgba>, control: impl IntoElement) -> Div {
     div()
         .gap(px(6.))
-        .child(label(caption, 12., 16.).text_color(MUTED))
+        .child(label(caption, 12., 16.).text_color(color))
         .child(control)
 }
 
@@ -208,7 +213,7 @@ fn swatches(
         }))
 }
 
-fn row(caption: &'static str, content: impl IntoElement) -> Div {
+fn row(caption: &'static str, color: Signal<Rgba>, content: impl IntoElement) -> Div {
     div()
         .flex_row()
         .items_center()
@@ -216,18 +221,20 @@ fn row(caption: &'static str, content: impl IntoElement) -> Div {
         .child(
             div()
                 .w(px(96.))
-                .child(label(caption, 13., 18.).text_color(MUTED)),
+                .child(label(caption, 13., 18.).text_color(color)),
         )
         .child(content)
 }
 
 fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
+    let caption_color = themed(cx, theme, "foreground_secondary");
     let name = cx.signal(solor::text::TextInputState::new(""));
     let fruit = cx.signal(Some(SharedString::from("apple")));
     let checked = cx.signal(true);
     let switched = cx.signal(true);
     let radio = cx.signal(Some(SharedString::from("comfortable")));
     let volume = cx.signal(40.0_f64);
+    let playback = cx.signal(55.0_f64);
     let tab = cx.signal(SharedString::from("overview"));
     let density = cx.signal(SharedString::from("Day"));
     let buttons = div()
@@ -235,7 +242,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .flex_wrap()
         .gap(px(10.))
         .child(Button::new("Primary").variant("primary"))
-        .child(Button::new("Secondary"))
+        .child(Button::new("Secondary").variant("secondary"))
         .child(Button::new("Dashed").variant("dashed"))
         .child(Button::new("Text").variant("text"))
         .child(Button::new("Delete").variant("destructive"))
@@ -282,6 +289,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         );
     let ranges = div()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(18.))
         .child(
@@ -289,7 +297,19 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                 .w(px(220.))
                 .child(Slider::new(volume).on_change(move |value, cx| cx.set(volume, value))),
         )
+        .child(
+            div().w(px(220.)).child(
+                Slider::new(playback)
+                    .wavy(true)
+                    .on_change(move |value, cx| cx.set(playback, value)),
+            ),
+        )
         .child(div().w(px(180.)).child(Progress::new(0.62)))
+        .child(
+            div()
+                .w(px(180.))
+                .child(Progress::new(0.62).shape(ProgressShape::Wavy)),
+        )
         .child(Progress::new(0.62).shape(ProgressShape::Ring));
     let navigation = div()
         .flex_row()
@@ -321,7 +341,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(Tag::new("Outline").variant("outline"))
         .child(Badge::new(BadgeContent::Count(8)))
         .child(Badge::new(BadgeContent::Dot));
-    let alerts = div().gap(px(8.)).children(
+    let alerts = div().items_stretch().gap(px(8.)).children(
         [
             (AlertKind::Info, "Sync is scheduled"),
             (AlertKind::Success, "Changes saved"),
@@ -335,15 +355,19 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .gap(px(16.))
         .p(px(20.))
         .rounded(px(16.))
-        .bg(themed(cx, theme, "canvas"))
+        .bg(themed(cx, theme, "surface"))
         .text_color(themed(cx, theme, "foreground"))
-        .child(row("Buttons", buttons))
-        .child(row("Inputs", inputs))
-        .child(row("Selection", selection))
-        .child(row("Ranges", ranges))
-        .child(row("Navigation", navigation))
-        .child(row("Labels", labels))
-        .child(row("Alerts", div().w(px(420.)).child(alerts)))
+        .child(row("Buttons", caption_color, buttons))
+        .child(row("Inputs", caption_color, inputs))
+        .child(row("Selection", caption_color, selection))
+        .child(row("Ranges", caption_color, ranges))
+        .child(row("Navigation", caption_color, navigation))
+        .child(row("Labels", caption_color, labels))
+        .child(row(
+            "Alerts",
+            caption_color,
+            div().w(px(420.)).items_stretch().child(alerts),
+        ))
 }
 
 const SEMANTIC: [(&str, &str); 14] = [
@@ -471,6 +495,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         }),
     );
 
+    let caption_color = themed(cx, theme, "m3_on_surface_variant");
     let motion_fill = themed(cx, theme, "m3_tertiary_container");
     let motion_bar = |caption: &'static str, scheme: MotionScheme, token: SpringToken| {
         div()
@@ -480,7 +505,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
             .child(
                 div()
                     .w(px(156.))
-                    .child(label(caption, 12., 16.).text_color(MUTED)),
+                    .child(label(caption, 12., 16.).text_color(caption_color)),
             )
             .child(
                 div()
@@ -532,7 +557,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                 .child(
                     div()
                         .w(px(120.))
-                        .child(label(role.label(), 12., 16.).text_color(MUTED)),
+                        .child(label(role.label(), 12., 16.).text_color(caption_color)),
                 )
                 .child(
                     text(format!(
@@ -649,13 +674,16 @@ pub(super) fn page(controls: DesignControls) -> impl IntoElement {
     solor::component(move |cx| {
         let theme = controls.theme;
         let semantic = swatches(cx, theme, &SEMANTIC);
+        let page_bg = themed(cx, theme, "canvas");
+        let page_fg = themed(cx, theme, "foreground");
         div()
             .items_stretch()
             .p(px(22.))
             .gap(px(18.))
-            .text_color(INK)
+            .bg(page_bg)
+            .text_color(page_fg)
             .child(label("Design systems", 40., 52.).letter_spacing(px(-1.6)))
-            .child(controls.options())
+            .child(controls.options(cx))
             .child(sampler(cx, theme))
             .child_when(controls.material, move || {
                 solor::component(move |cx| {

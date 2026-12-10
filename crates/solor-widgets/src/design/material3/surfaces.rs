@@ -1,0 +1,812 @@
+//! Material 3 Expressive recipes for surfaces, navigation, and feedback components.
+use std::collections::BTreeMap;
+
+use solor::{Rgba, px};
+
+use crate::{
+    design::material3::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole},
+    style::{ComponentStyles, PartName, Recipe, StylePatch, StyleValue, Token, WidgetStyled},
+};
+
+fn role(name: &str) -> Token<Rgba> {
+    Token::new(format!("{ROLE_PREFIX}{name}"))
+}
+
+fn mix(base: &str, layer: &str, weight: f32) -> StyleValue<Rgba> {
+    StyleValue::from(role(base)).mix(role(layer), weight)
+}
+
+fn part(name: &str) -> PartName {
+    PartName(name.into())
+}
+
+/// Applies Material 3 Expressive recipes for containers, navigation, and feedback controls.
+pub(super) fn apply(styles: &mut ComponentStyles) {
+    if let Ok(recipe) = styles.recipe_mut("dialog") {
+        adapt_dialog(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("menu") {
+        adapt_menu(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("popover") {
+        adapt_popover(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("drawer") {
+        adapt_drawer(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("tabs") {
+        adapt_tabs(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("segmented") {
+        adapt_segmented(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("select") {
+        adapt_select(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("tag") {
+        adapt_tag(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("toast") {
+        adapt_toast(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("tooltip") {
+        adapt_tooltip(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("progress") {
+        adapt_progress(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("progress_ring") {
+        adapt_progress(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("badge") {
+        adapt_badge(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("alert") {
+        adapt_alert(recipe);
+    }
+}
+
+/// M3 Dialog: 28dp ExtraLarge shape, surface_container_high, Level 3 elevation, 24dp padding.
+fn adapt_dialog(recipe: &mut Recipe) {
+    let title = TypeRole::HeadlineSmall.style();
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .w(px(312.0))
+        .p(px(24.0))
+        .gap(px(16.0))
+        .rounded(ShapeScale::ExtraLarge.radius())
+        .bg(role("surface_container_high"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .text_size(body.size)
+        .shadow(Elevation::Level3.shadows())
+        .part(part("backdrop"), |s| {
+            s.bg(StyleValue::from(role("scrim")).opacity(0.32))
+        })
+        .part(part("surface"), |s| {
+            s.p(px(24.0))
+                .gap(px(16.0))
+                .rounded(ShapeScale::ExtraLarge.radius())
+                .bg(role("surface_container_high"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .shadow(Elevation::Level3.shadows())
+        })
+        .part(part("header"), |s| s.gap(px(8.0)))
+        .part(part("title"), |s| {
+            s.text_size(title.size)
+                .font_weight(title.weight)
+                .text_color(role("on_surface"))
+        })
+        .part(part("description"), |s| {
+            s.text_size(body.size)
+                .font_weight(body.weight)
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("body"), |s| {
+            s.gap(px(12.0))
+                .text_size(body.size)
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("footer"), |s| s.gap(px(8.0)).pt(px(8.0)))
+        .part(part("close_button"), |s| {
+            s.w(px(32.0))
+                .h(px(32.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .hover(|h| {
+                    h.bg(StyleValue::from(role("on_surface_variant")).opacity(0.08))
+                        .text_color(role("on_surface"))
+                })
+                .pressed(|p| p.bg(StyleValue::from(role("on_surface_variant")).opacity(0.10)))
+                .focus_visible(|f| {
+                    f.focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+        });
+}
+
+/// M3 Menu: 4dp ExtraSmall corners, surface_container, Level 2 elevation, 48dp rows.
+fn adapt_menu(recipe: &mut Recipe) {
+    let label = TypeRole::LabelLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    recipe.base = StylePatch::default()
+        .min_w(px(200.0))
+        .rounded(ShapeScale::ExtraSmall.radius())
+        .bg(role("surface_container"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .shadow(Elevation::Level2.shadows())
+        .part(part("popup"), |s| {
+            s.min_w(px(200.0))
+                .py(px(8.0))
+                .px(px(0.0))
+                .rounded(ShapeScale::ExtraSmall.radius())
+                .bg(role("surface_container"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .shadow(Elevation::Level2.shadows())
+        })
+        .part(part("item"), |s| {
+            s.min_h(px(48.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .gap(px(12.0))
+                .rounded(ShapeScale::None.radius())
+                .bg(transparent)
+                .text_color(role("on_surface"))
+                .hover(|h| h.bg(mix("surface_container", "on_surface", 0.08)))
+                .pressed(|p| p.bg(mix("surface_container", "on_surface", 0.10)))
+                .selected_style(|st| {
+                    st.bg(role("secondary_container"))
+                        .text_color(role("on_secondary_container"))
+                })
+                .focus_visible(|f| {
+                    f.bg(mix("surface_container", "on_surface", 0.10))
+                        .focus_ring_color(role("secondary"))
+                })
+                .disabled_style(|d| d.bg(transparent).text_color(disabled_ink.clone()))
+        })
+        .part(part("destructive_item"), |s| {
+            s.text_color(role("error"))
+                .hover(|h| {
+                    h.bg(mix("surface_container", "error", 0.08))
+                        .text_color(role("error"))
+                })
+                .pressed(|p| {
+                    p.bg(mix("surface_container", "error", 0.10))
+                        .text_color(role("error"))
+                })
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("label"), |s| {
+            s.text_size(label.size)
+                .font_weight(label.weight)
+                .text_color(role("on_surface"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("shortcut"), |s| {
+            s.text_size(px(12.0))
+                .text_color(role("on_surface_variant"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("icon"), |s| {
+            s.w(px(20.0))
+                .h(px(20.0))
+                .text_color(role("on_surface_variant"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("indicator"), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .text_color(role("primary"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("chevron"), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("section"), |s| {
+            s.px(px(12.0))
+                .pt(px(8.0))
+                .pb(px(4.0))
+                .text_size(px(11.0))
+                .font_weight(500)
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("separator"), |s| {
+            s.h(px(1.0)).py(px(8.0)).bg(role("outline_variant"))
+        });
+}
+
+/// M3 Rich Popover: 12dp Medium corners, surface_container, Level 2 elevation.
+fn adapt_popover(recipe: &mut Recipe) {
+    let title = TypeRole::TitleSmall.style();
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .min_w(px(240.0))
+        .p(px(16.0))
+        .gap(px(10.0))
+        .rounded(ShapeScale::Medium.radius())
+        .bg(role("surface_container"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .shadow(Elevation::Level2.shadows())
+        .part(part("popup"), |s| {
+            s.min_w(px(240.0))
+                .p(px(16.0))
+                .gap(px(10.0))
+                .rounded(ShapeScale::Medium.radius())
+                .bg(role("surface_container"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .shadow(Elevation::Level2.shadows())
+        })
+        .part(part("header"), |s| s.gap(px(4.0)))
+        .part(part("title"), |s| {
+            s.text_size(title.size)
+                .font_weight(title.weight)
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("description"), |s| {
+            s.text_size(body.size)
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("body"), |s| {
+            s.gap(px(8.0))
+                .text_size(body.size)
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("close_button"), |s| {
+            s.w(px(28.0))
+                .h(px(28.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .hover(|h| h.bg(StyleValue::from(role("on_surface_variant")).opacity(0.08)))
+        });
+}
+
+/// M3 Navigation Drawer / Modal Sheet: 16dp Large corners, surface_container_low, Level 1 elevation.
+fn adapt_drawer(recipe: &mut Recipe) {
+    let title = TypeRole::TitleLarge.style();
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .w(px(360.0))
+        .h(px(320.0))
+        .p(px(24.0))
+        .gap(px(16.0))
+        .rounded(ShapeScale::Large.radius())
+        .bg(role("surface_container_low"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .shadow(Elevation::Level1.shadows())
+        .part(part("backdrop"), |s| {
+            s.bg(StyleValue::from(role("scrim")).opacity(0.32))
+        })
+        .part(part("surface"), |s| {
+            s.p(px(24.0))
+                .gap(px(16.0))
+                .rounded(ShapeScale::Large.radius())
+                .bg(role("surface_container_low"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .shadow(Elevation::Level1.shadows())
+        })
+        .part(part("header"), |s| s.gap(px(6.0)))
+        .part(part("title"), |s| {
+            s.text_size(title.size)
+                .font_weight(title.weight)
+                .text_color(role("on_surface"))
+        })
+        .part(part("description"), |s| {
+            s.text_size(body.size)
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("body"), |s| s.gap(px(12.0)))
+        .part(part("footer"), |s| s.gap(px(8.0)).pt(px(8.0)))
+        .part(part("close_button"), |s| {
+            s.w(px(32.0))
+                .h(px(32.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .hover(|h| h.bg(StyleValue::from(role("on_surface_variant")).opacity(0.08)))
+        })
+        .part(part("resize_handle"), |s| {
+            s.bg(role("outline_variant"))
+                .hover(|h| h.bg(role("primary")))
+        });
+}
+
+/// M3 Primary Tabs: 48dp height, 3dp primary indicator, outline_variant divider.
+fn adapt_tabs(recipe: &mut Recipe) {
+    let label = TypeRole::TitleSmall.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    recipe.base = StylePatch::default()
+        .gap(px(16.0))
+        .text_size(label.size)
+        .text_color(role("on_surface"))
+        .part(part("list"), |s| {
+            s.gap(px(0.0))
+                .bg(role("surface"))
+                .border_color(role("outline_variant"))
+        })
+        .part(part("tab"), |s| {
+            s.h(px(48.0))
+                .px(px(16.0))
+                .gap(px(8.0))
+                .rounded(ShapeScale::None.radius())
+                .text_size(label.size)
+                .font_weight(label.weight)
+                .text_color(role("on_surface_variant"))
+                .bg(transparent)
+                .hover(|h| {
+                    h.text_color(role("on_surface"))
+                        .bg(StyleValue::from(role("on_surface")).opacity(0.08))
+                })
+                .pressed(|p| p.bg(StyleValue::from(role("on_surface")).opacity(0.10)))
+                .selected_style(|st| {
+                    st.text_color(role("primary"))
+                        .hover(|h| h.bg(StyleValue::from(role("primary")).opacity(0.08)))
+                })
+                .focus_visible(|f| {
+                    f.focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.bg(transparent).text_color(disabled_ink.clone()))
+        })
+        .part(part("indicator"), |s| {
+            s.h(px(3.0))
+                .rounded(px(3.0))
+                .bg(role("primary"))
+                .disabled_style(|d| d.bg(disabled_ink.clone()))
+        })
+        .part(part("icon"), |s| {
+            s.w(px(20.0))
+                .h(px(20.0))
+                .text_color(role("on_surface_variant"))
+                .selected_style(|st| st.text_color(role("primary")))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("panel"), |s| s.p(px(16.0)));
+}
+
+/// M3 Segmented Button: 40dp full pill, 1dp outline border, secondary_container selected pill.
+fn adapt_segmented(recipe: &mut Recipe) {
+    let label = TypeRole::LabelLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    recipe.base = StylePatch::default()
+        .w(px(300.0))
+        .h(px(40.0))
+        .p(px(0.0))
+        .rounded(ShapeScale::Full.radius())
+        .bg(transparent)
+        .border(px(1.0))
+        .border_solid()
+        .border_color(role("outline"))
+        .disabled_style(|d| {
+            d.border_color(StyleValue::from(role("on_surface")).opacity(0.12))
+                .opacity(1.0)
+        })
+        .part(part("item"), |s| {
+            s.px(px(12.0))
+                .gap(px(8.0))
+                .rounded(ShapeScale::Full.radius())
+                .text_size(label.size)
+                .font_weight(label.weight)
+                .text_color(role("on_surface"))
+                .hover(|h| h.bg(StyleValue::from(role("on_surface")).opacity(0.08)))
+                .pressed(|p| p.bg(StyleValue::from(role("on_surface")).opacity(0.10)))
+                .selected_style(|st| st.text_color(role("on_secondary_container")))
+                .focus_visible(|f| {
+                    f.focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("indicator"), |s| {
+            s.rounded(ShapeScale::Full.radius())
+                .bg(role("secondary_container"))
+                .clear_shadow()
+                .disabled_style(|d| d.bg(StyleValue::from(role("on_surface")).opacity(0.12)))
+        })
+        .part(part("icon"), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .text_color(role("on_surface"))
+                .selected_style(|st| st.text_color(role("on_secondary_container")))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        });
+}
+
+/// M3 Exposed Dropdown Select: Outlined/Filled trigger + M3 surface_container Level 2 menu popup.
+fn adapt_select(recipe: &mut Recipe) {
+    let body = TypeRole::BodyLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    recipe.base = StylePatch::default()
+        .w(px(240.0))
+        .min_w(px(120.0))
+        .h(px(48.0))
+        .px(px(16.0))
+        .gap(px(8.0))
+        .rounded(ShapeScale::ExtraSmall.radius())
+        .border(px(1.0))
+        .border_solid()
+        .border_color(role("outline"))
+        .bg(transparent)
+        .text_color(role("on_surface"))
+        .text_size(body.size)
+        .font_weight(body.weight)
+        .hover(|h| h.border_color(role("on_surface")))
+        .focus_visible(|f| {
+            f.border(px(2.0))
+                .border_color(role("primary"))
+                .focus_ring_color(role("secondary"))
+        })
+        .disabled_style(|d| {
+            d.border_color(StyleValue::from(role("on_surface")).opacity(0.12))
+                .text_color(disabled_ink.clone())
+        })
+        .part(part("value"), |s| {
+            s.text_color(role("on_surface"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("placeholder"), |s| {
+            s.text_color(role("on_surface_variant"))
+        })
+        .part(part("chevron"), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("icon"), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("popup"), |s| {
+            s.py(px(8.0))
+                .px(px(0.0))
+                .rounded(ShapeScale::ExtraSmall.radius())
+                .bg(role("surface_container"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .shadow(Elevation::Level2.shadows())
+        })
+        .part(part("option"), |s| {
+            s.min_h(px(44.0))
+                .px(px(16.0))
+                .py(px(8.0))
+                .gap(px(12.0))
+                .rounded(ShapeScale::None.radius())
+                .bg(transparent)
+                .text_color(role("on_surface"))
+                .hover(|h| h.bg(mix("surface_container", "on_surface", 0.08)))
+                .selected_style(|st| {
+                    st.bg(role("secondary_container"))
+                        .text_color(role("on_secondary_container"))
+                })
+                .disabled_style(|d| d.bg(transparent).text_color(disabled_ink.clone()))
+        })
+        .part(part("option_description"), |s| {
+            s.text_size(px(12.0)).text_color(role("on_surface_variant"))
+        })
+        .part(part("check"), |s| {
+            s.w(px(18.0)).h(px(18.0)).text_color(role("primary"))
+        })
+        .part(part("empty"), |s| {
+            s.py(px(12.0))
+                .px(px(16.0))
+                .text_color(role("on_surface_variant"))
+        });
+
+    recipe.variants.insert(
+        "filled".into(),
+        StylePatch::default()
+            .bg(role("surface_container_highest"))
+            .border(px(0.0))
+            .border_color(transparent),
+    );
+    recipe.variants.insert(
+        "outline".into(),
+        StylePatch::default()
+            .clear_bg()
+            .border(px(1.0))
+            .border_color(role("outline")),
+    );
+}
+
+/// M3 Chip (Tag): 32dp height, 8dp Small corners, 1dp outline_variant border, LabelLarge.
+fn adapt_tag(recipe: &mut Recipe) {
+    let label = TypeRole::LabelLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    recipe.base = StylePatch::default()
+        .h(px(32.0))
+        .px(px(12.0))
+        .gap(px(8.0))
+        .rounded(ShapeScale::Small.radius())
+        .border(px(1.0))
+        .border_solid()
+        .border_color(role("outline_variant"))
+        .bg(transparent)
+        .text_color(role("on_surface_variant"))
+        .text_size(label.size)
+        .font_weight(label.weight)
+        .hover(|h| h.bg(StyleValue::from(role("on_surface_variant")).opacity(0.08)))
+        .pressed(|p| p.bg(StyleValue::from(role("on_surface_variant")).opacity(0.10)))
+        .selected_style(|st| {
+            st.bg(role("secondary_container"))
+                .border_color(transparent)
+                .text_color(role("on_secondary_container"))
+        })
+        .focus_visible(|f| {
+            f.focus_ring_color(role("secondary"))
+                .focus_ring_width(px(3.0))
+                .focus_ring_offset(px(2.0))
+        })
+        .disabled_style(|d| {
+            d.border_color(StyleValue::from(role("on_surface")).opacity(0.12))
+                .text_color(disabled_ink.clone())
+        })
+        .part(part("label"), |s| {
+            s.text_size(label.size)
+                .font_weight(label.weight)
+                .text_color(role("on_surface_variant"))
+                .selected_style(|st| st.text_color(role("on_secondary_container")))
+        })
+        .part(part("icon"), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .text_color(role("primary"))
+                .selected_style(|st| st.text_color(role("on_secondary_container")))
+        })
+        .part(part("close_button"), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .rounded(ShapeScale::Full.radius())
+                .text_color(role("on_surface_variant"))
+                .hover(|h| h.bg(StyleValue::from(role("on_surface_variant")).opacity(0.12)))
+        });
+
+    let filter = StylePatch::default()
+        .bg(role("secondary_container"))
+        .border_color(transparent)
+        .text_color(role("on_secondary_container"))
+        .part(part("label"), |s| {
+            s.text_color(role("on_secondary_container"))
+        });
+    let elevated = StylePatch::default()
+        .bg(role("surface_container_low"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .shadow(Elevation::Level1.shadows());
+    recipe
+        .variants
+        .insert("assist".into(), StylePatch::default());
+    recipe.variants.insert("filter".into(), filter);
+    recipe
+        .variants
+        .insert("input".into(), StylePatch::default());
+    recipe
+        .variants
+        .insert("suggestion".into(), StylePatch::default());
+    recipe.variants.insert("elevated".into(), elevated);
+}
+
+/// M3 Snackbar (Toast): 4dp corners, inverse_surface + inverse_on_surface, Level 3 elevation.
+fn adapt_toast(recipe: &mut Recipe) {
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .w(px(344.0))
+        .min_h(px(48.0))
+        .px(px(16.0))
+        .py(px(14.0))
+        .gap(px(12.0))
+        .rounded(ShapeScale::ExtraSmall.radius())
+        .bg(role("inverse_surface"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("inverse_on_surface"))
+        .text_size(body.size)
+        .font_weight(body.weight)
+        .shadow(Elevation::Level3.shadows())
+        .part(part("message"), |s| {
+            s.text_size(body.size)
+                .font_weight(body.weight)
+                .text_color(role("inverse_on_surface"))
+        })
+        .part(part("description"), |s| {
+            s.text_size(px(13.0))
+                .text_color(StyleValue::from(role("inverse_on_surface")).opacity(0.85))
+        })
+        .part(part("icon"), |s| {
+            s.w(px(20.0))
+                .h(px(20.0))
+                .text_color(role("inverse_primary"))
+        })
+        .part(part("close"), |s| {
+            s.w(px(24.0))
+                .h(px(24.0))
+                .rounded(ShapeScale::Full.radius())
+                .text_color(role("inverse_on_surface"))
+                .hover(|h| h.bg(StyleValue::from(role("inverse_on_surface")).opacity(0.12)))
+        });
+}
+
+/// M3 Plain Tooltip: 4dp ExtraSmall corners, inverse_surface + inverse_on_surface.
+fn adapt_tooltip(recipe: &mut Recipe) {
+    let body = TypeRole::BodySmall.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(ShapeScale::ExtraSmall.radius())
+        .bg(role("inverse_surface"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("inverse_on_surface"))
+        .text_size(body.size)
+        .font_weight(body.weight)
+        .clear_shadow()
+        .part(part("shortcut"), |s| {
+            s.text_size(px(11.0))
+                .text_color(StyleValue::from(role("inverse_on_surface")).opacity(0.75))
+        });
+}
+
+/// M3 Progress Indicator: 4dp rounded secondary_container track + primary fill.
+fn adapt_progress(recipe: &mut Recipe) {
+    let label = TypeRole::LabelMedium.style();
+
+    recipe.base = StylePatch::default()
+        .gap(px(10.0))
+        .text_color(role("on_surface"))
+        .text_size(label.size)
+        .font_weight(label.weight)
+        .part(part("track"), |s| {
+            s.h(px(4.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(role("secondary_container"))
+        })
+        .part(part("fill"), |s| s.bg(role("primary")))
+        .part(part("label"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .text_size(label.size)
+                .font_weight(label.weight)
+        });
+}
+
+/// M3 Badge: error container fill + on_error label, 16dp pill height, LabelSmall.
+fn adapt_badge(recipe: &mut Recipe) {
+    let label = TypeRole::LabelSmall.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .min_w(px(16.0))
+        .h(px(16.0))
+        .px(px(4.0))
+        .rounded(ShapeScale::Full.radius())
+        .bg(role("error"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_error"))
+        .text_size(label.size)
+        .font_weight(label.weight)
+        .part(part("label"), |s| {
+            s.text_color(role("on_error"))
+                .text_size(label.size)
+                .font_weight(label.weight)
+        });
+}
+
+/// M3 Banner/Card Alert: 12dp Medium corners, harmonized status container roles.
+fn adapt_alert(recipe: &mut Recipe) {
+    let title = TypeRole::TitleSmall.style();
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .p(px(16.0))
+        .gap(px(12.0))
+        .rounded(ShapeScale::Medium.radius())
+        .bg(role("surface_container_high"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .text_size(body.size)
+        .part(part("title"), |s| {
+            s.text_size(title.size)
+                .font_weight(title.weight)
+                .text_color(role("on_surface"))
+        })
+        .part(part("description"), |s| {
+            s.text_size(body.size)
+                .text_color(role("on_surface_variant"))
+        })
+        .part(part("icon"), |s| {
+            s.w(px(20.0)).h(px(20.0)).text_color(role("primary"))
+        })
+        .part(part("actions"), |s| s.gap(px(8.0)))
+        .part(part("close_button"), |s| {
+            s.w(px(28.0))
+                .h(px(28.0))
+                .rounded(ShapeScale::Full.radius())
+                .text_color(role("on_surface_variant"))
+                .hover(|h| h.bg(StyleValue::from(role("on_surface_variant")).opacity(0.08)))
+        });
+
+    let mut variants = BTreeMap::new();
+    for (name, bg_role, fg_role, icon_role) in [
+        (
+            "neutral",
+            "surface_container_high",
+            "on_surface",
+            "on_surface_variant",
+        ),
+        ("info", "info_container", "on_info_container", "info"),
+        (
+            "success",
+            "success_container",
+            "on_success_container",
+            "success",
+        ),
+        (
+            "warning",
+            "warning_container",
+            "on_warning_container",
+            "warning",
+        ),
+        ("error", "error_container", "on_error_container", "error"),
+    ] {
+        variants.insert(
+            name.into(),
+            StylePatch::default()
+                .bg(role(bg_role))
+                .text_color(role(fg_role))
+                .part(part("title"), |s| s.text_color(role(fg_role)))
+                .part(part("description"), |s| s.text_color(role(fg_role)))
+                .part(part("icon"), |s| s.text_color(role(icon_role))),
+        );
+    }
+    variants.insert(
+        "solid".into(),
+        StylePatch::default()
+            .bg(role("inverse_surface"))
+            .text_color(role("inverse_on_surface"))
+            .part(part("title"), |s| s.text_color(role("inverse_on_surface")))
+            .part(part("description"), |s| {
+                s.text_color(role("inverse_on_surface"))
+            })
+            .part(part("icon"), |s| s.text_color(role("inverse_primary"))),
+    );
+    recipe.variants = variants;
+}

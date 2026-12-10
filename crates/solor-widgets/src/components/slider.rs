@@ -1,5 +1,11 @@
 //! Accessible, theme- and range-aware [`Slider`] numeric input widget.
-use std::{cell::RefCell, fmt, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    f32::consts::TAU,
+    fmt,
+    rc::Rc,
+    time::Duration,
+};
 
 use anyhow::Result;
 use solor::{
@@ -380,6 +386,7 @@ pub struct Slider {
     disabled: Property<bool>,
     variant: Option<String>,
     size: Option<ControlSize>,
+    wavy: bool,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
     material: MaterialPreference,
@@ -401,6 +408,7 @@ impl Slider {
             disabled: false.into(),
             variant: None,
             size: None,
+            wavy: false,
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
             material: MaterialPreference::Follow,
@@ -453,6 +461,12 @@ impl Slider {
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = Some(size);
+        self
+    }
+
+    /// Enables a Material 3 Expressive animated sine-wave active track while keeping full drag support.
+    pub fn wavy(mut self, wavy: bool) -> Self {
+        self.wavy = wavy;
         self
     }
 
@@ -587,10 +601,24 @@ impl Render for Slider {
             })
             .expect("slider derived visual signal");
 
+        let wavy = self.wavy;
+        let wave_phase = cx.signal(0.0_f32);
+        let wave_start = Rc::new(Cell::new(None::<Duration>));
         let anim_needs_tick = cx
             .derived(move |r| {
                 let v = r.read(visual)?;
-                if !v.animations_enabled || r.read(drag_frac)?.is_some() {
+                if !v.animations_enabled {
+                    return Ok(false);
+                }
+                let dragging = r.read(drag_frac)?;
+                if wavy {
+                    let frac = dragging
+                        .unwrap_or_else(|| range.fraction(*r.read(snapped_value).unwrap_or(&0.0)));
+                    if frac > 0.0 {
+                        return Ok(true);
+                    }
+                }
+                if dragging.is_some() {
                     return Ok(false);
                 }
                 let target = range.fraction(*r.read(snapped_value)?);
@@ -786,12 +814,29 @@ impl Render for Slider {
                 }
             })
             .on_frame_when(anim_needs_tick, move |now, cx| {
-                let target = range.fraction(*cx.read(snapped_value)?);
-                let current = *cx.read(anim_frac)?;
-                let next = slide_state
-                    .borrow_mut()
-                    .step(now, current, target, timing_duration);
-                cx.set(anim_frac, next)
+                if wavy {
+                    let origin = match wave_start.get() {
+                        Some(t) => t,
+                        None => {
+                            wave_start.set(Some(now));
+                            now
+                        }
+                    };
+                    let elapsed = now.saturating_sub(origin).as_secs_f32();
+                    cx.set(wave_phase, (elapsed / 1.4).rem_euclid(1.0))?;
+                }
+                if cx.read(drag_frac)?.is_none() {
+                    let target = range.fraction(*cx.read(snapped_value)?);
+                    let current = *cx.read(anim_frac)?;
+                    if (current - target).abs() > 1e-3 {
+                        let next =
+                            slide_state
+                                .borrow_mut()
+                                .step(now, current, target, timing_duration);
+                        cx.set(anim_frac, next)?;
+                    }
+                }
+                Ok(())
             })
             .paint(move |paint_cx| {
                 let v = paint_cx.read(visual)?.clone();
@@ -807,7 +852,11 @@ impl Render for Slider {
                 };
 
                 let thumb_w = v.thumb_width.min(w);
-                let thumb_h = v.thumb_height.min(h);
+                let thumb_h = if wavy {
+                    v.thumb_height.min(h).min(28.0)
+                } else {
+                    v.thumb_height.min(h)
+                };
                 let pad_x = thumb_w * 0.5;
                 let track_w = (w - thumb_w).max(0.0);
                 let center_y = h * 0.5;
@@ -819,9 +868,64 @@ impl Render for Slider {
                 let thumb_y = center_y - thumb_h * 0.5;
                 let bar_handle = thumb_h > thumb_w * 1.5;
 
-                // Track background & fill (bar handles use Material 3 split track with 6dp gap)
+                // Track background & fill
                 if track_w > 0.0 {
-                    if bar_handle {
+                    if wavy {
+                        let stroke = 4.0_f32.min(h * 0.35);
+                        let cap_r = stroke * 0.5;
+                        let gap = 6.0_f32;
+                        let amp = ((h - stroke) * 0.28).clamp(2.0, 3.6);
+                        let wavelength = 28.0_f32;
+                        let cur_phase = if v.animations_enabled {
+                            *paint_cx.read(wave_phase)?
+                        } else {
+                            0.25
+                        };
+
+                        let active_start = pad_x + cap_r;
+                        let active_end = (thumb_x - gap - cap_r).max(active_start);
+                        if active_end > active_start + 1.0
+                            && let Fill::Solid(fill_color) = v.fill_bg
+                        {
+                            let span = active_end - active_start;
+                            let steps = (span / 2.0).ceil().max(4.0) as usize;
+                            let pts: Vec<Origin> = (0..=steps)
+                                .map(|i| {
+                                    let t = i as f32 / steps as f32;
+                                    let x = active_start + span * t;
+                                    let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
+                                    let y = center_y
+                                        + amp * edge * ((x / wavelength - cur_phase) * TAU).sin();
+                                    Origin { x: px(x), y: px(y) }
+                                })
+                                .collect();
+                            if let Some(&first) = pts.first() {
+                                paint_cx.fill_circle(first, px(cap_r), fill_color)?;
+                            }
+                            if let Some(&last) = pts.last() {
+                                paint_cx.fill_circle(last, px(cap_r), fill_color)?;
+                            }
+                            paint_cx.stroke_polyline(pts, px(stroke), fill_color)?;
+                        }
+
+                        let inactive_start =
+                            (thumb_x + thumb_w + gap).clamp(pad_x, pad_x + track_w);
+                        let inactive_w = (pad_x + track_w - inactive_start).max(0.0);
+                        if inactive_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(inactive_start),
+                                    y: px(center_y - stroke * 0.5),
+                                },
+                                Size {
+                                    width: px(inactive_w),
+                                    height: px(stroke),
+                                },
+                                Corners::all(px(cap_r.min(inactive_w * 0.5))),
+                                v.track_bg.clone(),
+                            )?;
+                        }
+                    } else if bar_handle {
                         let gap = 6.0_f32;
                         let outer_r = (track_h * 0.5).min(v.track_radius);
                         let inner_r = 2.0_f32.min(outer_r);

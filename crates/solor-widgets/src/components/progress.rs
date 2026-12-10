@@ -39,6 +39,8 @@ pub enum ProgressShape {
     Bar,
     /// Circular progress ring with an optional centered percentage label.
     Ring,
+    /// Material 3 Expressive horizontal wavy progress indicator.
+    Wavy,
 }
 
 /// Sub-part selectors exposed by [`Progress`] through [`WidgetStyled::part`].
@@ -225,7 +227,7 @@ impl ProgressVisual {
 
 fn progress_recipe_name(shape: ProgressShape) -> &'static str {
     match shape {
-        ProgressShape::Bar => "progress",
+        ProgressShape::Bar | ProgressShape::Wavy => "progress",
         ProgressShape::Ring => "progress_ring",
     }
 }
@@ -345,7 +347,11 @@ fn compute_progress_visual(
         let thickness = resolved_px(&track.height, if is_ring { 5.0 } else { 6.0 })
             .get()
             .max(2.0);
-        let default_h = if is_ring { 52.0 } else { thickness.max(12.0) };
+        let default_h = match shape {
+            ProgressShape::Ring => 52.0,
+            ProgressShape::Wavy => (thickness + 10.0).max(16.0),
+            ProgressShape::Bar => thickness.max(12.0),
+        };
 
         let graphic_w = match root.width {
             Resolved::Value(v) => v,
@@ -578,7 +584,10 @@ impl Render for Progress {
         let phase = cx.signal(0.25_f32);
         let phase_active = cx
             .derived(move |r| {
-                Ok(*r.read(is_indeterminate)? && r.read(visual)?.animate_indeterminate)
+                let indeterminate = *r.read(is_indeterminate)?;
+                let wavy_moving = shape == ProgressShape::Wavy
+                    && r.read(normalized)?.is_some_and(|v| v > 0.0 && v < 1.0);
+                Ok((indeterminate || wavy_moving) && r.read(visual)?.animate_indeterminate)
             })
             .expect("progress phase_active signal");
         let anim_start = Rc::new(Cell::new(None::<Duration>));
@@ -650,6 +659,105 @@ impl Render for Progress {
                             }
                         }
                     }
+                    ProgressShape::Wavy => {
+                        let stroke = v.thickness.min(h * 0.45).max(2.0);
+                        let cap_r = stroke * 0.5;
+                        let center_y = h * 0.5;
+                        let amp = ((h - stroke) * 0.42).clamp(2.0, 4.0);
+                        let wavelength = 28.0_f32;
+                        let gap = 6.0_f32;
+
+                        let (start_frac, end_frac) = match current_val {
+                            Some(val) => (0.0, val),
+                            None => {
+                                let center = (1.0 - (cur_phase * TAU).cos()) * 0.5;
+                                (center * 0.65, center * 0.65 + 0.35)
+                            }
+                        };
+
+                        let active_start = (w * start_frac + cap_r).min(w - cap_r);
+                        let active_end = (w * end_frac - cap_r).max(0.0);
+
+                        // Active wavy segment (sine wave + rounded pill endcaps).
+                        if active_end > active_start + 1.0 {
+                            let span = active_end - active_start;
+                            let steps = (span / 2.0).ceil().max(4.0) as usize;
+                            let pts: Vec<Origin> = (0..=steps)
+                                .map(|i| {
+                                    let t = i as f32 / steps as f32;
+                                    let x = active_start + span * t;
+                                    // Smoothly damp wave amplitude at the end so it meets the gap cleanly.
+                                    let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
+                                    let y = center_y
+                                        + amp * edge * ((x / wavelength - cur_phase) * TAU).sin();
+                                    Origin { x: px(x), y: px(y) }
+                                })
+                                .collect();
+                            if let Some(&first) = pts.first() {
+                                paint_cx.fill_circle(first, px(cap_r), v.fill_color)?;
+                            }
+                            if let Some(&last) = pts.last() {
+                                paint_cx.fill_circle(last, px(cap_r), v.fill_color)?;
+                            }
+                            paint_cx.stroke_polyline(pts, px(stroke), v.fill_color)?;
+                        }
+
+                        // Straight inactive track after the gap.
+                        let inactive_start = if end_frac > 0.0 {
+                            (w * end_frac + gap).clamp(0.0, w)
+                        } else {
+                            0.0
+                        };
+                        let inactive_w = (w - inactive_start).max(0.0);
+                        if inactive_w > 0.0 {
+                            let y = center_y - stroke * 0.5;
+                            let r = v.track_radius.min(cap_r).min(inactive_w * 0.5);
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(inactive_start),
+                                    y: px(y),
+                                },
+                                Size {
+                                    width: px(inactive_w),
+                                    height: px(stroke),
+                                },
+                                Corners::all(px(r)),
+                                v.track_fill.clone(),
+                            )?;
+                            // Material 3 end-stop dot on the inactive track.
+                            if current_val.is_some() && inactive_w >= stroke * 2.5 {
+                                paint_cx.fill_circle(
+                                    Origin {
+                                        x: px(w - cap_r),
+                                        y: px(center_y),
+                                    },
+                                    px(cap_r),
+                                    v.fill_color,
+                                )?;
+                            }
+                        }
+
+                        // Leading inactive segment for indeterminate wavy progress.
+                        if current_val.is_none() && start_frac > 0.0 {
+                            let lead_w = (w * start_frac - gap).max(0.0);
+                            if lead_w > 0.0 {
+                                let y = center_y - stroke * 0.5;
+                                let r = v.track_radius.min(cap_r).min(lead_w * 0.5);
+                                paint_cx.fill_rounded_rect(
+                                    Origin {
+                                        x: px(0.0),
+                                        y: px(y),
+                                    },
+                                    Size {
+                                        width: px(lead_w),
+                                        height: px(stroke),
+                                    },
+                                    Corners::all(px(r)),
+                                    v.track_fill,
+                                )?;
+                            }
+                        }
+                    }
                     ProgressShape::Ring => {
                         let diameter = w.min(h);
                         let stroke = v.thickness.min(diameter * 0.4).max(1.5);
@@ -710,7 +818,7 @@ impl Render for Progress {
         };
 
         let mut root = match shape {
-            ProgressShape::Bar => div()
+            ProgressShape::Bar | ProgressShape::Wavy => div()
                 .flex()
                 .flex_row()
                 .items_center()

@@ -32,6 +32,7 @@ pub(super) fn styles() -> ComponentStyles {
     styles.insert("radio", radio_recipe());
     styles.insert("switch", switch_recipe());
     styles.insert("slider", slider_recipe());
+    super::surfaces::apply(&mut styles);
     styles
 }
 
