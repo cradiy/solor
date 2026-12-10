@@ -573,6 +573,28 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                 .size(solor_widgets::ControlSize::Lg),
         );
 
+    let m3_filled_input = cx.signal(solor::text::TextInputState::new(""));
+    let m3_outlined_input = cx.signal(solor::text::TextInputState::new(""));
+    let m3_fields = div()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div().w(px(240.)).child(
+                TextInput::new(m3_filled_input)
+                    .variant("filled")
+                    .placeholder("Filled text field"),
+            ),
+        )
+        .child(
+            div().w(px(240.)).child(
+                TextInput::new(m3_outlined_input)
+                    .variant("outlined")
+                    .placeholder("Outlined text field"),
+            ),
+        );
+
     div()
         .items_stretch()
         .gap(px(16.))
@@ -588,6 +610,14 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
             .text_color(themed(cx, theme, "m3_on_surface")),
         )
         .child(m3_buttons)
+        .child(
+            label("Material 3 text fields (Filled & Outlined)", 15., 22.).text_color(themed(
+                cx,
+                theme,
+                "m3_on_surface",
+            )),
+        )
+        .child(m3_fields)
         .child(label("Shape scale & morph", 15., 22.).text_color(themed(
             cx,
             theme,

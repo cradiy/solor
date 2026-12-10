@@ -26,6 +26,8 @@ fn state_number(name: &str) -> Token<f32> {
 pub(super) fn styles() -> ComponentStyles {
     let mut styles = default_styles();
     styles.insert("button", button_recipe());
+    styles.insert("input", input_recipe(false));
+    styles.insert("textarea", input_recipe(true));
     styles.insert("checkbox", checkbox_recipe());
     styles.insert("radio", radio_recipe());
     styles.insert("switch", switch_recipe());
@@ -612,5 +614,158 @@ fn slider_recipe() -> Recipe {
                     .part(PartName("thumb".into()), |s| s.w(px(4.0)).h(px(52.0))),
             ),
         ]),
+    }
+}
+
+fn input_recipe(multiline: bool) -> Recipe {
+    let body = TypeRole::BodyLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_bg = StyleValue::from(role("on_surface")).opacity(0.04);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    // Base follows Material 3 Filled text field: 56dp height, top-only 4dp corners,
+    // surface_container_highest fill, and bottom active indicator (1dp -> 2dp primary on focus).
+    let base = StylePatch::default()
+        .text_size(body.size)
+        .font_weight(body.weight)
+        .rounded(ShapeScale::ExtraSmall.radius())
+        .border(px(0.0))
+        .border_solid()
+        .border_color(transparent)
+        .bg(role("surface_container_highest"))
+        .text_color(role("on_surface"))
+        .gap(px(12.0))
+        .hover(|h| {
+            h.bg(StyleValue::from(role("surface_container_highest")).mix(role("on_surface"), 0.08))
+        })
+        .focus_visible(|f| f.focus_ring_width(px(0.0)))
+        .disabled_style(|d| {
+            d.bg(disabled_bg.clone())
+                .text_color(disabled_ink.clone())
+                .opacity(1.0)
+        })
+        .part(PartName("placeholder".into()), |s| {
+            s.text_color(role("on_surface_variant"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(PartName("caret".into()), |s| {
+            s.text_color(role("primary")).w(px(2.0))
+        })
+        .part(PartName("selection".into()), |s| {
+            s.bg(StyleValue::from(role("primary")).opacity(0.24))
+        })
+        .part(PartName("action_button".into()), |s| {
+            s.text_color(role("on_surface_variant"))
+                .rounded(ShapeScale::Full.radius())
+                .hover(|h| {
+                    h.bg(StyleValue::from(role("on_surface_variant")).opacity(0.08))
+                        .text_color(role("on_surface"))
+                })
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.h(px(1.0))
+                .bg(role("on_surface_variant"))
+                .hover(|h| h.bg(role("on_surface")))
+                .focus_visible(|f| f.h(px(2.0)).bg(role("primary")))
+                .disabled_style(|d| d.h(px(1.0)).bg(disabled_ink.clone()))
+        });
+
+    let base = if multiline {
+        base.w(px(320.0))
+            .min_w(px(120.0))
+            .px(px(16.0))
+            .py(px(12.0))
+            .part(PartName("resize_handle".into()), |s| {
+                s.text_color(role("on_surface_variant"))
+                    .hover(|h| h.text_color(role("primary")))
+            })
+            .part(PartName("scrollbar".into()), |s| {
+                s.text_color(StyleValue::from(role("on_surface_variant")).opacity(0.45))
+                    .hover(|h| {
+                        h.text_color(StyleValue::from(role("on_surface_variant")).opacity(0.75))
+                            .bg(StyleValue::from(role("on_surface")).opacity(0.08))
+                    })
+                    .pressed(|p| p.text_color(role("primary")))
+            })
+    } else {
+        base.w(px(240.0)).min_w(px(120.0)).h(px(56.0)).px(px(16.0))
+    };
+
+    let outlined = StylePatch::default()
+        .clear_bg()
+        .border(px(1.0))
+        .border_solid()
+        .border_color(role("outline"))
+        .hover(|h| h.clear_bg().border_color(role("on_surface")))
+        .focus_visible(|f| {
+            f.border(px(2.0))
+                .border_color(role("primary"))
+                .focus_ring_width(px(0.0))
+        })
+        .disabled_style(|d| {
+            d.clear_bg()
+                .border_color(StyleValue::from(role("on_surface")).opacity(0.12))
+                .text_color(disabled_ink.clone())
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.h(px(0.0))
+                .focus_visible(|f| f.h(px(0.0)))
+                .disabled_style(|d| d.h(px(0.0)))
+        });
+
+    let invalid = StylePatch::default()
+        .border_color(role("error"))
+        .focus_visible(|f| f.border_color(role("error")).focus_ring_width(px(0.0)))
+        .part(PartName("caret".into()), |s| s.text_color(role("error")))
+        .part(PartName("indicator".into()), |s| {
+            s.h(px(1.0))
+                .bg(role("error"))
+                .hover(|h| h.bg(role("error")))
+                .focus_visible(|f| f.h(px(2.0)).bg(role("error")))
+        });
+
+    let mut parts = BTreeSet::from([
+        "placeholder".into(),
+        "caret".into(),
+        "selection".into(),
+        "action_button".into(),
+        "indicator".into(),
+    ]);
+    if multiline {
+        parts.insert("resize_handle".into());
+        parts.insert("scrollbar".into());
+    }
+
+    let sizes = if multiline {
+        BTreeMap::new()
+    } else {
+        BTreeMap::from([
+            (
+                ControlSize::Sm,
+                StylePatch::default()
+                    .h(px(40.0))
+                    .px(px(12.0))
+                    .text_size(px(14.0)),
+            ),
+            (
+                ControlSize::Lg,
+                StylePatch::default()
+                    .h(px(64.0))
+                    .px(px(16.0))
+                    .text_size(px(16.0)),
+            ),
+        ])
+    };
+
+    Recipe {
+        parts,
+        base,
+        variants: BTreeMap::from([
+            ("filled".into(), StylePatch::default()),
+            ("outlined".into(), outlined),
+            ("invalid".into(), invalid),
+        ]),
+        materials: HashMap::new(),
+        sizes,
     }
 }

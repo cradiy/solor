@@ -593,3 +593,125 @@ fn material3_slider_renders_split_track_and_bar_handle() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
+    use solor::{Draw, Styled, component, div, layout::Size, px, text::TextInputState};
+    use solor_widgets::{MaterialMode, State, StateSelector, TextInput, provide_theme};
+
+    let pack = DesignPack::material3(SchemeOptions::default());
+    pack.validate()?;
+    let ctx = ResolveContext::new(&pack.theme, "light", &pack.style_set)?;
+    let input = pack.styles.recipe("input")?;
+
+    // Filled: 56dp height, 1dp indicator at rest -> 2dp primary on focus.
+    let filled_root = input.resolve_layers(
+        Some("filled"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        None,
+    )?;
+    let filled_ind_rest = input.resolve_layers(
+        Some("filled"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        Some("indicator"),
+    )?;
+    let filled_ind_focus = input.resolve_layers(
+        Some("filled"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::FocusVisible),
+        Some("indicator"),
+    )?;
+    assert_eq!(filled_root.height.value().copied(), Some(px(56.0)));
+    assert_eq!(filled_ind_rest.height.value().copied(), Some(px(1.0)));
+    assert_eq!(filled_ind_focus.height.value().copied(), Some(px(2.0)));
+    assert_eq!(
+        filled_ind_focus.background.value().copied(),
+        Some(resolve(&pack, "light", "m3_primary"))
+    );
+
+    // Outlined: 1dp -> 2dp border on focus, indicator height 0.
+    let outlined_rest = input.resolve_layers(
+        Some("outlined"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        None,
+    )?;
+    let outlined_focus = input.resolve_layers(
+        Some("outlined"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::FocusVisible),
+        None,
+    )?;
+    let outlined_ind = input.resolve_layers(
+        Some("outlined"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::FocusVisible),
+        Some("indicator"),
+    )?;
+    assert_eq!(outlined_rest.border_width.value().copied(), Some(px(1.0)));
+    assert_eq!(outlined_focus.border_width.value().copied(), Some(px(2.0)));
+    assert_eq!(outlined_ind.height.value().copied(), Some(px(0.0)));
+
+    // Mounted Filled TextInput renders top-only 4dp corners and a 1dp bottom indicator bar.
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(&mut ui.context(), pack, "light")?;
+    let state = ui.context().signal(TextInputState::new(""));
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .p(px(12.0))
+                .child(TextInput::new(state).variant("filled").placeholder("Name")),
+        )
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(320.0),
+            height: px(100.0),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+    let top_only_corners = frame.draws().iter().any(|draw| {
+        matches!(
+            draw,
+            Draw::Fill {
+                size,
+                corner_radii,
+                ..
+            } if (size.height.get() - 56.0).abs() < 0.2
+                && (corner_radii.top_left.get() - 4.0).abs() < 0.2
+                && (corner_radii.top_right.get() - 4.0).abs() < 0.2
+                && corner_radii.bottom_left.get() == 0.0
+                && corner_radii.bottom_right.get() == 0.0
+        )
+    });
+    let bottom_indicator = frame.draws().iter().any(|draw| {
+        matches!(
+            draw,
+            Draw::Fill { size, .. }
+                if (size.height.get() - 1.0).abs() < 0.1 && size.width.get() > 200.0
+        )
+    });
+    assert!(top_only_corners, "Filled field must round only top corners");
+    assert!(
+        bottom_indicator,
+        "Filled field must render 1dp bottom active indicator"
+    );
+    Ok(())
+}

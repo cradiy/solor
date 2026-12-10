@@ -122,6 +122,9 @@ struct InputVisual {
     padding_left: Pixels,
     gap: Pixels,
     radius: AbsoluteLength,
+    bottom_radius: AbsoluteLength,
+    indicator_height: Pixels,
+    indicator_bg: Rgba,
     bg: Fill,
     fg: Rgba,
     font_size: Pixels,
@@ -178,6 +181,9 @@ impl InputVisual {
             padding_left: px(12.0),
             gap: px(8.0),
             radius: px(8.0).into(),
+            bottom_radius: px(8.0).into(),
+            indicator_height: px(0.0),
+            indicator_bg: Rgba::new(0, 0, 0, 0),
             bg: Fill::Solid(rgb(0xffffff)),
             fg: rgb(0x202126),
             font_size: px(14.0),
@@ -292,9 +298,16 @@ fn compute_input_visual(
                 "action_button",
                 "resize_handle",
                 "scrollbar",
+                "indicator",
             ]
         } else {
-            &["placeholder", "caret", "selection", "action_button"]
+            &[
+                "placeholder",
+                "caret",
+                "selection",
+                "action_button",
+                "indicator",
+            ]
         };
         let allowed: BTreeSet<&str> = expected_parts.iter().copied().collect();
         if recipe.parts.iter().any(|p| !allowed.contains(p.as_str())) {
@@ -434,24 +447,45 @@ fn compute_input_visual(
             resolved_length(&root.height)
         };
 
-        let (outline_style, outline_width, outline_offset, outline_color) = if is_focus_visible
-            && !disabled
-        {
-            let ring_color = resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255));
+        let (indicator_height, indicator_bg) = if recipe.parts.contains("indicator") {
+            let ind = resolve_part(Some("indicator"), &states)?;
             (
-                BorderStyle::Solid,
-                px(2.0).into(),
-                px(1.0).into(),
-                ring_color,
+                resolved_px(&ind.height, 0.0),
+                resolved_color(&ind.background, transparent),
             )
         } else {
-            (
-                BorderStyle::None,
-                px(0.0).into(),
-                px(0.0).into(),
-                transparent,
-            )
+            (px(0.0), transparent)
         };
+
+        let (outline_style, outline_width, outline_offset, outline_color) =
+            if is_focus_visible && !disabled {
+                let ring_width = resolved_px(&root.focus_ring_width, 2.0);
+                if ring_width.get() > 0.0 {
+                    let ring_color =
+                        resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255));
+                    let ring_offset = resolved_px(&root.focus_ring_offset, 1.0);
+                    (
+                        BorderStyle::Solid,
+                        ring_width.into(),
+                        ring_offset.into(),
+                        ring_color,
+                    )
+                } else {
+                    (
+                        BorderStyle::None,
+                        px(0.0).into(),
+                        px(0.0).into(),
+                        transparent,
+                    )
+                }
+            } else {
+                (
+                    BorderStyle::None,
+                    px(0.0).into(),
+                    px(0.0).into(),
+                    transparent,
+                )
+            };
 
         let opacity = match root.opacity {
             Resolved::Value(v) => v,
@@ -479,6 +513,13 @@ fn compute_input_visual(
             padding_left,
             gap: resolved_px(&root.gap, 8.0),
             radius: resolved_px(&root.radius, 8.0).into(),
+            bottom_radius: if indicator_height.get() > 0.0 {
+                px(0.0).into()
+            } else {
+                resolved_px(&root.radius, 8.0).into()
+            },
+            indicator_height,
+            indicator_bg,
             bg,
             fg,
             font_size,
@@ -1398,7 +1439,13 @@ impl TextInput {
         }
         self.style.validate(
             &scoped,
-            &["placeholder", "caret", "selection", "action_button"],
+            &[
+                "placeholder",
+                "caret",
+                "selection",
+                "action_button",
+                "indicator",
+            ],
         )?;
         if let Some(variant) = self.variant.as_deref() {
             let recipe = styles.recipe("input")?;
@@ -1510,6 +1557,7 @@ impl TextArea {
                 "action_button",
                 "resize_handle",
                 "scrollbar",
+                "indicator",
             ],
         )?;
         if let Some(variant) = self.variant.as_deref() {
@@ -1836,6 +1884,7 @@ impl Render for TextInput {
         }
 
         let mut frame = div()
+            .relative()
             .flex()
             .flex_row()
             .items_center()
@@ -1859,7 +1908,10 @@ impl Render for TextInput {
             .gap(Property::from_signal(visual, |v| {
                 AbsoluteLength::from(v.gap)
             }))
-            .rounded(Property::from_signal(visual, |v| v.radius))
+            .rounded_tl(Property::from_signal(visual, |v| v.radius))
+            .rounded_tr(Property::from_signal(visual, |v| v.radius))
+            .rounded_bl(Property::from_signal(visual, |v| v.bottom_radius))
+            .rounded_br(Property::from_signal(visual, |v| v.bottom_radius))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.bg.clone())
             }))
@@ -1877,6 +1929,7 @@ impl Render for TextInput {
                 [
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
+                    TransitionProperty::BorderWidth,
                     TransitionProperty::Opacity,
                     TransitionProperty::OutlineColor,
                 ],
@@ -2010,6 +2063,32 @@ impl Render for TextInput {
                     cx,
                 ));
             }
+        }
+
+        if let Ok(has_indicator) =
+            cx.derived(move |r| Ok(r.read(visual)?.indicator_height.get() > 0.0))
+        {
+            frame = frame.child_when(has_indicator, move || {
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .h(Property::from_signal(visual, |v| {
+                        Length::from(v.indicator_height)
+                    }))
+                    .bg(Property::from_signal(visual, |v| {
+                        Background::Fixed(Fill::Solid(v.indicator_bg))
+                    }))
+                    .pointer_events(PointerEvents::None)
+                    .transition(
+                        [
+                            TransitionProperty::BackgroundColor,
+                            TransitionProperty::Height,
+                        ],
+                        timing,
+                    )
+            });
         }
 
         frame
@@ -2402,7 +2481,10 @@ impl Render for TextArea {
             .h(Property::from_signal(effective_height, Clone::clone))
             .min_w(Property::from_signal(visual, |v| v.min_width))
             .min_h(Property::from_signal(visual, |v| v.min_height))
-            .rounded(Property::from_signal(visual, |v| v.radius))
+            .rounded_tl(Property::from_signal(visual, |v| v.radius))
+            .rounded_tr(Property::from_signal(visual, |v| v.radius))
+            .rounded_bl(Property::from_signal(visual, |v| v.bottom_radius))
+            .rounded_br(Property::from_signal(visual, |v| v.bottom_radius))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.bg.clone())
             }))
@@ -2420,6 +2502,7 @@ impl Render for TextArea {
                 [
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
+                    TransitionProperty::BorderWidth,
                     TransitionProperty::Opacity,
                     TransitionProperty::OutlineColor,
                 ],
@@ -2543,6 +2626,32 @@ impl Render for TextArea {
                         .child(solor::component(move |cx| grip_icon.render(&grip_cx, cx))),
                 )
         });
+
+        if let Ok(has_indicator) =
+            cx.derived(move |r| Ok(r.read(visual)?.indicator_height.get() > 0.0))
+        {
+            frame = frame.child_when(has_indicator, move || {
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .h(Property::from_signal(visual, |v| {
+                        Length::from(v.indicator_height)
+                    }))
+                    .bg(Property::from_signal(visual, |v| {
+                        Background::Fixed(Fill::Solid(v.indicator_bg))
+                    }))
+                    .pointer_events(PointerEvents::None)
+                    .transition(
+                        [
+                            TransitionProperty::BackgroundColor,
+                            TransitionProperty::Height,
+                        ],
+                        timing,
+                    )
+            });
+        }
 
         frame
     }
