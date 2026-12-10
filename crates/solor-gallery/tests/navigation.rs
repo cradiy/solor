@@ -1730,3 +1730,129 @@ fn design_page_switches_between_neutral_and_material_packs() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "debug/release frame cost measurement for Design systems page"]
+fn design_systems_frame_cost() -> Result<()> {
+    use std::{hint::black_box, time::Instant};
+
+    let size = Size {
+        width: px(800.0),
+        height: px(560.0),
+    };
+
+    let (design_pt, m3_pt) = {
+        let (mut ui, root) = gallery()?;
+        let view = ui.mount(root)?;
+        submit_labels(&mut ui, view)?;
+        let d = click_label(&mut ui, view, "Design systems")?;
+        submit_labels(&mut ui, view)?;
+        let m = click_label(&mut ui, view, "Material 3")?;
+        submit_labels(&mut ui, view)?;
+
+        let mut rec_times = Vec::with_capacity(40);
+        for i in 0..45 {
+            let t0 = Instant::now();
+            ui.flush()?;
+            ui.layout(view, size)?;
+            let f = ui.record_frame(view)?;
+            black_box(f.draws().len());
+            if i >= 5 {
+                rec_times.push(t0.elapsed());
+            }
+        }
+        rec_times.sort_unstable();
+        eprintln!(
+            "UI-only (flush+layout+record): p50_us={} p95_us={} draws={}",
+            rec_times[rec_times.len() / 2].as_micros(),
+            rec_times[(rec_times.len() * 95) / 100].as_micros(),
+            ui.record_frame(view)?.draws().len(),
+        );
+        (d.position, m.position)
+    };
+
+    let (ui, root) = gallery()?;
+    let mut window = CpuWindow::mount(ui, root)?;
+    window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
+    click(&mut window, design_pt.x.get(), design_pt.y.get())?;
+    window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
+    click(&mut window, m3_pt.x.get(), m3_pt.y.get())?;
+    window.frame(size, RasterScale::ONE)?;
+    window.frame_submitted()?;
+
+    let mut times = Vec::with_capacity(40);
+    let mut damage_rects = 0usize;
+    let mut damage_area = 0u64;
+    let mut raf_count = 0usize;
+    for i in 0..75 {
+        let start = Instant::now();
+        window.event(WindowEvent::FrameReady(Duration::from_millis(16 * (i + 1))))?;
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let elapsed = start.elapsed();
+        black_box(frame.rgba);
+        if i >= 35 {
+            times.push(elapsed);
+            let rects = frame.damage.rects();
+            damage_rects += rects.len();
+            damage_area += rects
+                .iter()
+                .map(|r| (r.right - r.left).max(0) as u64 * (r.bottom - r.top).max(0) as u64)
+                .sum::<u64>();
+            if frame.request_callback {
+                raf_count += 1;
+            }
+        }
+        window.frame_submitted()?;
+    }
+    times.sort_unstable();
+    let n = times.len();
+    eprintln!(
+        "CpuWindow idle/wavy frame (800x560, scale=1): p50_us={} p95_us={} avg_damage_rects={:.1} avg_damage_px={} raf={}/{}",
+        times[n / 2].as_micros(),
+        times[(n * 95) / 100].as_micros(),
+        damage_rects as f64 / n as f64,
+        damage_area / n as u64,
+        raf_count,
+        n,
+    );
+
+    // Measure scroll frame cost on Design systems (Material 3) in debug mode.
+    let mut scroll_times = Vec::with_capacity(20);
+    for i in 0..25 {
+        let start = Instant::now();
+        let sample = PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Mouse,
+            position: Origin {
+                x: px(400.0),
+                y: px(320.0),
+            },
+            modifiers: solor::keyboard::Modifiers::default(),
+        };
+        let dy = if i < 12 { -40.0 } else { 40.0 };
+        window.event(WindowEvent::Pointer(PointerInput::Scroll(
+            sample,
+            solor::pointer::ScrollDelta {
+                x: px(0.0),
+                y: px(dy),
+            },
+        )))?;
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let elapsed = start.elapsed();
+        black_box(frame.rgba);
+        if i >= 5 {
+            scroll_times.push(elapsed);
+        }
+        window.frame_submitted()?;
+    }
+    scroll_times.sort_unstable();
+    let sn = scroll_times.len();
+    eprintln!(
+        "CpuWindow scroll frame (800x560, scale=1): p50_us={} p95_us={}",
+        scroll_times[sn / 2].as_micros(),
+        scroll_times[(sn * 95) / 100].as_micros(),
+    );
+    Ok(())
+}

@@ -398,7 +398,7 @@ pub struct Progress {
     value: ProgressValue,
     shape: ProgressShape,
     show_value: bool,
-    animated: bool,
+    animated: Property<bool>,
     accessible_label: Option<Property<SharedString>>,
     variant: Option<String>,
     size: Option<ControlSize>,
@@ -416,7 +416,7 @@ impl Progress {
             value: value.into_progress_value(),
             shape: ProgressShape::Bar,
             show_value: false,
-            animated: true,
+            animated: true.into(),
             accessible_label: None,
             variant: None,
             size: None,
@@ -440,9 +440,12 @@ impl Progress {
         self
     }
 
-    /// Controls whether indeterminate progress animates continuously (`true` by default).
-    pub fn animated(mut self, animated: bool) -> Self {
-        self.animated = animated;
+    /// Controls whether indeterminate or wavy progress animates continuously (`true` by default).
+    ///
+    /// For [`ProgressShape::Wavy`], setting this to `false` flattens the wave into a straight
+    /// track and stops requesting animation frames, matching Material 3's paused state.
+    pub fn animated(mut self, animated: impl Into<Property<bool>>) -> Self {
+        self.animated = animated.into();
         self
     }
 
@@ -563,6 +566,7 @@ impl Render for Progress {
 
         let visual = cx
             .derived(move |r| {
+                let is_animated = r.read_prop(&animated)?;
                 compute_progress_visual(
                     r,
                     runtime,
@@ -576,7 +580,7 @@ impl Render for Progress {
                     material_pref,
                     is_indeterminate,
                     shape,
-                    animated,
+                    is_animated,
                 )
             })
             .expect("progress derived visual signal");
@@ -678,28 +682,51 @@ impl Render for Progress {
                         let active_start = (w * start_frac + cap_r).min(w - cap_r);
                         let active_end = (w * end_frac - cap_r).max(0.0);
 
-                        // Active wavy segment (sine wave + rounded pill endcaps).
+                        // Active segment: flowing sine wave when active, flattened straight bar when paused or complete.
+                        let wave_flowing = v.animate_indeterminate
+                            && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
                         if active_end > active_start + 1.0 {
-                            let span = active_end - active_start;
-                            let steps = (span / 2.0).ceil().max(4.0) as usize;
-                            let pts: Vec<Origin> = (0..=steps)
-                                .map(|i| {
-                                    let t = i as f32 / steps as f32;
-                                    let x = active_start + span * t;
-                                    // Smoothly damp wave amplitude at the end so it meets the gap cleanly.
-                                    let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
-                                    let y = center_y
-                                        + amp * edge * ((x / wavelength - cur_phase) * TAU).sin();
-                                    Origin { x: px(x), y: px(y) }
-                                })
-                                .collect();
-                            if let Some(&first) = pts.first() {
-                                paint_cx.fill_circle(first, px(cap_r), v.fill_color)?;
+                            if wave_flowing {
+                                let span = active_end - active_start;
+                                let steps = (span / 3.0).ceil().max(4.0) as usize;
+                                let pts: Vec<Origin> = (0..=steps)
+                                    .map(|i| {
+                                        let t = i as f32 / steps as f32;
+                                        let x = active_start + span * t;
+                                        // Smoothly damp wave amplitude at the end so it meets the gap cleanly.
+                                        let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
+                                        let y = center_y
+                                            + amp
+                                                * edge
+                                                * ((x / wavelength - cur_phase) * TAU).sin();
+                                        Origin { x: px(x), y: px(y) }
+                                    })
+                                    .collect();
+                                if let Some(&first) = pts.first() {
+                                    paint_cx.fill_circle(first, px(cap_r), v.fill_color)?;
+                                }
+                                if let Some(&last) = pts.last() {
+                                    paint_cx.fill_circle(last, px(cap_r), v.fill_color)?;
+                                }
+                                paint_cx.stroke_polyline(pts, px(stroke), v.fill_color)?;
+                            } else {
+                                let bar_x = w * start_frac;
+                                let bar_w = (w * end_frac - bar_x).max(0.0);
+                                if bar_w > 0.0 {
+                                    paint_cx.fill_rounded_rect(
+                                        Origin {
+                                            x: px(bar_x),
+                                            y: px(center_y - stroke * 0.5),
+                                        },
+                                        Size {
+                                            width: px(bar_w),
+                                            height: px(stroke),
+                                        },
+                                        Corners::all(px(cap_r.min(bar_w * 0.5))),
+                                        v.fill_fill,
+                                    )?;
+                                }
                             }
-                            if let Some(&last) = pts.last() {
-                                paint_cx.fill_circle(last, px(cap_r), v.fill_color)?;
-                            }
-                            paint_cx.stroke_polyline(pts, px(stroke), v.fill_color)?;
                         }
 
                         // Straight inactive track after the gap.

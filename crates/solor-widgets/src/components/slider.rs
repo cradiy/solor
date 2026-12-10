@@ -387,6 +387,7 @@ pub struct Slider {
     variant: Option<String>,
     size: Option<ControlSize>,
     wavy: bool,
+    wavy_animated: Property<bool>,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
     material: MaterialPreference,
@@ -409,6 +410,7 @@ impl Slider {
             variant: None,
             size: None,
             wavy: false,
+            wavy_animated: true.into(),
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
             material: MaterialPreference::Follow,
@@ -467,6 +469,15 @@ impl Slider {
     /// Enables a Material 3 Expressive animated sine-wave active track while keeping full drag support.
     pub fn wavy(mut self, wavy: bool) -> Self {
         self.wavy = wavy;
+        self
+    }
+
+    /// Controls whether the wavy active track animates (`true` by default when [`Self::wavy`] is enabled).
+    ///
+    /// When `false` (for example while media playback is paused), the active track flattens into
+    /// a straight bar and stops requesting animation frames.
+    pub fn wavy_animated(mut self, animated: impl Into<Property<bool>>) -> Self {
+        self.wavy_animated = animated.into();
         self
     }
 
@@ -602,6 +613,10 @@ impl Render for Slider {
             .expect("slider derived visual signal");
 
         let wavy = self.wavy;
+        let wavy_animated = self.wavy_animated;
+        let wavy_flowing = cx
+            .derived(move |r| Ok(wavy && r.read_prop(&wavy_animated)?))
+            .expect("slider wavy flowing signal");
         let wave_phase = cx.signal(0.0_f32);
         let wave_start = Rc::new(Cell::new(None::<Duration>));
         let anim_needs_tick = cx
@@ -611,7 +626,7 @@ impl Render for Slider {
                     return Ok(false);
                 }
                 let dragging = r.read(drag_frac)?;
-                if wavy {
+                if *r.read(wavy_flowing)? {
                     let frac = dragging
                         .unwrap_or_else(|| range.fraction(*r.read(snapped_value).unwrap_or(&0.0)));
                     if frac > 0.0 {
@@ -884,28 +899,49 @@ impl Render for Slider {
 
                         let active_start = pad_x + cap_r;
                         let active_end = (thumb_x - gap - cap_r).max(active_start);
+                        let is_flowing = *paint_cx.read(wavy_flowing)? && v.animations_enabled;
                         if active_end > active_start + 1.0
                             && let Fill::Solid(fill_color) = v.fill_bg
                         {
-                            let span = active_end - active_start;
-                            let steps = (span / 2.0).ceil().max(4.0) as usize;
-                            let pts: Vec<Origin> = (0..=steps)
-                                .map(|i| {
-                                    let t = i as f32 / steps as f32;
-                                    let x = active_start + span * t;
-                                    let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
-                                    let y = center_y
-                                        + amp * edge * ((x / wavelength - cur_phase) * TAU).sin();
-                                    Origin { x: px(x), y: px(y) }
-                                })
-                                .collect();
-                            if let Some(&first) = pts.first() {
-                                paint_cx.fill_circle(first, px(cap_r), fill_color)?;
+                            if is_flowing {
+                                let span = active_end - active_start;
+                                let steps = (span / 3.0).ceil().max(4.0) as usize;
+                                let pts: Vec<Origin> = (0..=steps)
+                                    .map(|i| {
+                                        let t = i as f32 / steps as f32;
+                                        let x = active_start + span * t;
+                                        let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
+                                        let y = center_y
+                                            + amp
+                                                * edge
+                                                * ((x / wavelength - cur_phase) * TAU).sin();
+                                        Origin { x: px(x), y: px(y) }
+                                    })
+                                    .collect();
+                                if let Some(&first) = pts.first() {
+                                    paint_cx.fill_circle(first, px(cap_r), fill_color)?;
+                                }
+                                if let Some(&last) = pts.last() {
+                                    paint_cx.fill_circle(last, px(cap_r), fill_color)?;
+                                }
+                                paint_cx.stroke_polyline(pts, px(stroke), fill_color)?;
+                            } else {
+                                let bar_w = (thumb_x - gap - pad_x).max(0.0);
+                                if bar_w > 0.0 {
+                                    paint_cx.fill_rounded_rect(
+                                        Origin {
+                                            x: px(pad_x),
+                                            y: px(center_y - stroke * 0.5),
+                                        },
+                                        Size {
+                                            width: px(bar_w),
+                                            height: px(stroke),
+                                        },
+                                        Corners::all(px(cap_r.min(bar_w * 0.5))),
+                                        v.fill_bg.clone(),
+                                    )?;
+                                }
                             }
-                            if let Some(&last) = pts.last() {
-                                paint_cx.fill_circle(last, px(cap_r), fill_color)?;
-                            }
-                            paint_cx.stroke_polyline(pts, px(stroke), fill_color)?;
                         }
 
                         let inactive_start =

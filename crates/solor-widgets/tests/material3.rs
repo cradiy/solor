@@ -889,12 +889,15 @@ fn material3_wavy_progress_renders_polyline_wave_and_stops_when_complete() -> Re
         "light",
     )?;
     let value = ui.context().signal(0.6_f32);
+    let playing = ui.context().signal(true);
     let view = ui.mount(component(move |_| {
         provide_theme(
             runtime,
-            div()
-                .p(px(12.0))
-                .child(Progress::new(value).shape(ProgressShape::Wavy)),
+            div().p(px(12.0)).child(
+                Progress::new(value)
+                    .shape(ProgressShape::Wavy)
+                    .animated(playing),
+            ),
         )
     }))?;
     let viewport = Size {
@@ -916,7 +919,25 @@ fn material3_wavy_progress_renders_polyline_wave_and_stops_when_complete() -> Re
     });
     assert!(has_wave, "expected wavy polyline for active segment");
 
-    // Reaching 100% stops requesting animation frames.
+    // Pausing flattens the wave into a straight bar and stops animation frames.
+    ui.context().set(playing, false)?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let paused = ui.record_frame(view)?;
+    assert!(
+        !paused.requests_animation_frame(),
+        "paused wavy bar must not request animation frames"
+    );
+    assert!(
+        !paused
+            .draws()
+            .iter()
+            .any(|draw| matches!(draw, Draw::Polyline { .. })),
+        "paused wavy bar should flatten to a straight bar"
+    );
+
+    // Resuming and reaching 100% stops requesting animation frames.
+    ui.context().set(playing, true)?;
     ui.context().set(value, 1.0)?;
     ui.flush()?;
     ui.layout(view, viewport)?;
@@ -946,12 +967,14 @@ fn material3_wavy_slider_renders_wave_and_scrubs_with_pointer() -> Result<()> {
         "light",
     )?;
     let value = ui.context().signal(40.0_f64);
+    let playing = ui.context().signal(true);
     let view = ui.mount(component(move |_| {
         provide_theme(
             runtime,
             div().p(px(12.0)).child(
                 Slider::new(value)
                     .wavy(true)
+                    .wavy_animated(playing)
                     .on_change(move |next, cx| cx.set(value, next)),
             ),
         )
@@ -979,8 +1002,27 @@ fn material3_wavy_slider_renders_wave_and_scrubs_with_pointer() -> Result<()> {
         has_wave,
         "wavy slider should draw sine wave on active track"
     );
+    assert!(
+        frame.requests_animation_frame(),
+        "playing wavy slider should request animation frames"
+    );
 
-    // Click near the right side of the 280px slider (origin x=12, so x=240 is ~81%).
+    // Pausing flattens the wavy slider and stops requesting animation frames.
+    ui.context().set(playing, false)?;
+    let paused = present(&mut ui)?;
+    assert!(
+        !paused.requests_animation_frame(),
+        "paused wavy slider must not request animation frames"
+    );
+    assert!(
+        !paused
+            .draws()
+            .iter()
+            .any(|draw| matches!(draw, Draw::Polyline { .. })),
+        "paused wavy slider should flatten to a straight bar"
+    );
+
+    // Clicking while paused still scrubs the value cleanly.
     let target = PointerSample {
         id: PointerId(1),
         kind: PointerKind::Mouse,

@@ -323,16 +323,23 @@ fn input_recipe(multiline: bool) -> Recipe {
             .px(px(12.0))
     };
 
-    let variants = BTreeMap::from([(
-        "invalid".into(),
-        StylePatch::default()
-            .border_color(color("error"))
-            .hover(|s| s.border_color(color("error_hover")))
-            .focus_visible(|s| {
-                s.border_color(color("error"))
-                    .focus_ring_color(color("error").opacity(0.35))
-            }),
-    )]);
+    let variants = BTreeMap::from([
+        (
+            "invalid".into(),
+            StylePatch::default()
+                .border_color(color("error"))
+                .hover(|s| s.border_color(color("error_hover")))
+                .focus_visible(|s| {
+                    s.border_color(color("error"))
+                        .focus_ring_color(color("error").opacity(0.35))
+                }),
+        ),
+        ("outlined".into(), StylePatch::default()),
+        (
+            "filled".into(),
+            StylePatch::default().bg(color("muted_surface")),
+        ),
+    ]);
 
     let mut parts = BTreeSet::from([
         "placeholder".into(),

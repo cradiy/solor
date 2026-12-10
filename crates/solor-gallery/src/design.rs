@@ -222,9 +222,10 @@ fn row(caption: &'static str, color: Signal<Rgba>, content: impl IntoElement) ->
         .child(
             div()
                 .w(px(96.))
+                .flex_shrink(0.)
                 .child(label(caption, 13., 18.).text_color(color)),
         )
-        .child(content)
+        .child(div().flex_1().min_w(px(0.)).items_stretch().child(content))
 }
 
 fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
@@ -239,6 +240,16 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
     let radio = cx.signal(Some(SharedString::from("comfortable")));
     let volume = cx.signal(40.0_f64);
     let playback = cx.signal(55.0_f64);
+    let wavy_playing = cx.signal(false);
+    let play_label = cx
+        .derived(move |r| {
+            Ok(if *r.read(wavy_playing)? {
+                SharedString::from_static("Pause wave")
+            } else {
+                SharedString::from_static("Play wave")
+            })
+        })
+        .expect("wave toggle label");
     let tab = cx.signal(SharedString::from("overview"));
     let density = cx.signal(SharedString::from("Day"));
     let buttons = div()
@@ -338,14 +349,23 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
             div().w(px(220.)).child(
                 Slider::new(playback)
                     .wavy(true)
+                    .wavy_animated(wavy_playing)
                     .on_change(move |value, cx| cx.set(playback, value)),
             ),
         )
         .child(div().w(px(180.)).child(Progress::new(0.62)))
         .child(
-            div()
-                .w(px(180.))
-                .child(Progress::new(0.62).shape(ProgressShape::Wavy)),
+            div().w(px(180.)).child(
+                Progress::new(0.62)
+                    .shape(ProgressShape::Wavy)
+                    .animated(wavy_playing),
+            ),
+        )
+        .child(
+            Button::new(play_label)
+                .variant("secondary")
+                .size(solor_widgets::ControlSize::Sm)
+                .on_press(move |cx| cx.update(wavy_playing, |v| *v = !*v)),
         )
         .child(Progress::new(0.62).shape(ProgressShape::Ring));
     let navigation = div()
