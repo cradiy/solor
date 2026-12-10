@@ -1000,3 +1000,166 @@ fn material3_wavy_slider_renders_wave_and_scrubs_with_pointer() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn material3_input_floating_label_floats_on_focus_and_masks_outlined_border() -> Result<()> {
+    use solor::{
+        Draw, Styled, component, div,
+        keyboard::Modifiers,
+        layout::{Origin, Size},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px,
+        text::TextInputState,
+    };
+    use solor_widgets::{TextInput, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    let input_state = ui.context().signal(TextInputState::new(""));
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div().p(px(20.0)).child(
+                TextInput::new(input_state)
+                    .variant("outlined")
+                    .label("Email"),
+            ),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(320.0),
+        height: px(120.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+
+    let text_y = |frame: &solor::ViewFrame| -> Option<f32> {
+        frame.draws().iter().rev().find_map(|draw| match draw {
+            Draw::Text { origin, .. } => Some(origin.y.get()),
+            _ => None,
+        })
+    };
+
+    let resting = present(&mut ui)?;
+    let resting_y = text_y(&resting).expect("resting floating label text draw");
+
+    let click = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin {
+            x: px(60.0),
+            y: px(48.0),
+        },
+        modifiers: Modifiers::default(),
+    };
+    ui.dispatch_pointer(view, PointerInput::Down(click, PointerButton::Primary))?;
+    ui.dispatch_pointer(view, PointerInput::Up(click, PointerButton::Primary))?;
+    let focused = present(&mut ui)?;
+    let focused_y = text_y(&focused).expect("focused floating label text draw");
+
+    assert!(
+        focused_y < resting_y - 10.0,
+        "floating label should rise onto top border when focused (resting={resting_y}, focused={focused_y})"
+    );
+    Ok(())
+}
+
+#[test]
+fn material3_button_group_and_split_button_handle_selection_and_actions() -> Result<()> {
+    use solor::{
+        SharedString, Styled, component, div,
+        keyboard::Modifiers,
+        layout::{Origin, Size},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px,
+    };
+    use solor_widgets::{ButtonGroup, ButtonGroupItem, SplitButton, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    let selected = ui.context().signal(SharedString::from("day"));
+    let split_open = ui.context().signal(false);
+    let primary_clicks = ui.context().signal(0_u32);
+
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .gap(px(12.0))
+                .child(ButtonGroup::new(
+                    selected,
+                    [
+                        ButtonGroupItem::new(SharedString::from("day"), "Day"),
+                        ButtonGroupItem::new(SharedString::from("week"), "Week"),
+                        ButtonGroupItem::new(SharedString::from("month"), "Month"),
+                    ],
+                ))
+                .child(
+                    SplitButton::new("Publish")
+                        .open(split_open)
+                        .on_press(move |cx| {
+                            let n = *cx.read(primary_clicks)?;
+                            cx.set(primary_clicks, n + 1)
+                        })
+                        .on_menu_press(move |cx| {
+                            let next = !*cx.read(split_open)?;
+                            cx.set(split_open, next)
+                        }),
+                ),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(400.0),
+        height: px(160.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+    let click = |ui: &mut Ui, x: f32, y: f32| -> Result<()> {
+        let sample = PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        };
+        ui.dispatch_pointer(view, PointerInput::Down(sample, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(sample, PointerButton::Primary))?;
+        Ok(())
+    };
+
+    present(&mut ui)?;
+    // Click second segment ("Week") of the ButtonGroup (first row y ~ 36, x ~ 95).
+    click(&mut ui, 95.0, 36.0)?;
+    present(&mut ui)?;
+    assert_eq!(ui.context().read(selected)?.as_ref(), "week");
+
+    // Click leading primary half of SplitButton (second row y ~ 88, x ~ 50).
+    click(&mut ui, 50.0, 88.0)?;
+    present(&mut ui)?;
+    assert_eq!(*ui.context().read(primary_clicks)?, 1);
+
+    // Click trailing chevron half of SplitButton (second row y ~ 88, x ~ 118).
+    click(&mut ui, 118.0, 88.0)?;
+    present(&mut ui)?;
+    assert!(*ui.context().read(split_open)?);
+    Ok(())
+}

@@ -49,6 +49,8 @@ type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 /// Sub-part selectors exposed by [`TextInput`] and [`TextArea`] through [`WidgetStyled::part`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputPart {
+    /// Floating label rendered inside the field at rest and above it when focused or non-empty.
+    Label,
     /// Placeholder text rendered when the field is empty and not composing IME input.
     Placeholder,
     /// Focused insertion caret (`text_color` controls caret color, `w` controls caret width).
@@ -66,6 +68,7 @@ pub enum InputPart {
 impl Part for InputPart {
     fn name(&self) -> &str {
         match self {
+            Self::Label => "label",
             Self::Placeholder => "placeholder",
             Self::Caret => "caret",
             Self::Selection => "selection",
@@ -125,6 +128,10 @@ struct InputVisual {
     bottom_radius: AbsoluteLength,
     indicator_height: Pixels,
     indicator_bg: Rgba,
+    label_fg: Rgba,
+    label_notch_bg: Rgba,
+    is_outlined: bool,
+    box_height: Pixels,
     bg: Fill,
     fg: Rgba,
     font_size: Pixels,
@@ -184,6 +191,10 @@ impl InputVisual {
             bottom_radius: px(8.0).into(),
             indicator_height: px(0.0),
             indicator_bg: Rgba::new(0, 0, 0, 0),
+            label_fg: rgb(0x626c7b),
+            label_notch_bg: rgb(0xffffff),
+            is_outlined: true,
+            box_height: px(34.0),
             bg: Fill::Solid(rgb(0xffffff)),
             fg: rgb(0x202126),
             font_size: px(14.0),
@@ -292,6 +303,7 @@ fn compute_input_visual(
         let size_layer = recipe.size(spec.size);
         let expected_parts: &[&str] = if spec.multiline {
             &[
+                "label",
                 "placeholder",
                 "caret",
                 "selection",
@@ -302,6 +314,7 @@ fn compute_input_visual(
             ]
         } else {
             &[
+                "label",
                 "placeholder",
                 "caret",
                 "selection",
@@ -456,6 +469,23 @@ fn compute_input_visual(
         } else {
             (px(0.0), transparent)
         };
+        let is_outlined = indicator_height.get() <= 0.0 && border_width.get() > 0.0;
+        let placeholder_fg = resolved_color(&placeholder.foreground, rgb(0x626c7b));
+        let (label_fg, label_notch_bg) = if recipe.parts.contains("label") {
+            let lbl = resolve_part(Some("label"), &states)?;
+            (
+                resolved_color(&lbl.foreground, placeholder_fg),
+                resolved_color(&lbl.background, transparent),
+            )
+        } else {
+            (
+                placeholder_fg,
+                match &bg {
+                    Fill::Solid(c) if c.alpha > 0 => *c,
+                    _ => rgb(0xffffff),
+                },
+            )
+        };
 
         let (outline_style, outline_width, outline_offset, outline_color) =
             if is_focus_visible && !disabled {
@@ -520,6 +550,10 @@ fn compute_input_visual(
             },
             indicator_height,
             indicator_bg,
+            label_fg,
+            label_notch_bg,
+            is_outlined,
+            box_height: resolved_px(&root.height, 34.0),
             bg,
             fg,
             font_size,
@@ -534,7 +568,7 @@ fn compute_input_visual(
             outline_width,
             outline_offset,
             outline_color,
-            placeholder_fg: resolved_color(&placeholder.foreground, rgb(0x626c7b)),
+            placeholder_fg,
             caret_fg: resolved_color(&caret.foreground, rgb(0x1677ff)),
             caret_width: resolved_px(&caret.width, 1.5).max(px(0.5)),
             selection_bg: resolved_color(&selection.background, Rgba::new(22, 119, 255, 56)),
@@ -1004,6 +1038,7 @@ fn clear_input_state(
 pub struct TextInput {
     state: Signal<TextInputState>,
     mode: TextInputMode,
+    floating_label: Option<Property<SharedString>>,
     placeholder: Property<SharedString>,
     accessible_label: Option<Property<SharedString>>,
     disabled: Property<bool>,
@@ -1329,6 +1364,7 @@ impl TextInput {
         Self {
             state,
             mode: TextInputMode::Text,
+            floating_label: None,
             placeholder: Property::from(SharedString::from_static("")),
             accessible_label: None,
             disabled: Property::from(false),
@@ -1360,6 +1396,12 @@ impl TextInput {
             material: MaterialPreference::Follow,
             transition_duration: Duration::from_millis(140),
         }
+    }
+
+    /// Sets an optional floating label that rests inside the field and floats upward on focus or input.
+    pub fn label(mut self, text: impl Into<Property<SharedString>>) -> Self {
+        self.floating_label = Some(text.into());
+        self
     }
 
     /// Creates a masked single-line password input with reveal toggle enabled by default.
@@ -1723,10 +1765,22 @@ impl Render for TextInput {
             .expect("input visual signal");
 
         let state_sig = self.state;
+        let has_floating_label = self.floating_label.is_some();
+        let label_floated = cx
+            .derived(move |r| {
+                let s = r.read(state_sig)?;
+                Ok(*r.read(focused)? || !s.text().is_empty() || s.preedit().is_some())
+            })
+            .expect("floating label state signal");
         let show_placeholder = cx
             .derived(move |r| {
                 let s = r.read(state_sig)?;
-                Ok(s.text().is_empty() && s.preedit().is_none())
+                let empty = s.text().is_empty() && s.preedit().is_none();
+                if has_floating_label {
+                    Ok(empty && *r.read(label_floated)?)
+                } else {
+                    Ok(empty)
+                }
             })
             .expect("placeholder visibility signal");
 
@@ -1776,7 +1830,7 @@ impl Render for TextInput {
             })
             .expect("input ime_enabled");
 
-        let editable_base = div()
+        let mut editable_base = div()
             .relative()
             .flex()
             .flex_row()
@@ -1799,6 +1853,15 @@ impl Render for TextInput {
             .disabled(self.disabled.clone())
             .tab_stop(self.disabled.clone().map(|d| !d))
             .track_focus(focus_handle);
+        if has_floating_label {
+            editable_base = editable_base
+                .pt(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(if v.is_outlined { px(0.0) } else { px(14.0) })
+                }))
+                .pb(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(if v.is_outlined { px(0.0) } else { px(2.0) })
+                }));
+        }
 
         let mut editable_bound = if is_password {
             editable_base.password_text_input(state_sig)
@@ -1871,6 +1934,8 @@ impl Render for TextInput {
 
         if let Some(a11y) = self.accessible_label {
             editable = editable.label(a11y);
+        } else if let Some(ref lbl) = self.floating_label {
+            editable = editable.label(lbl.clone());
         }
         if let Some(action) = self.submit_action {
             let on_submit = self.on_submit.clone();
@@ -2089,6 +2154,83 @@ impl Render for TextInput {
                         timing,
                     )
             });
+        }
+
+        if let Some(floating_label) = self.floating_label {
+            let label_layout = cx
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    let floated = *r.read(label_floated)?;
+                    let box_h = v.box_height.get();
+                    let top_margin = if !floated {
+                        ((box_h - v.font_size.get() * 1.25) * 0.5).max(4.0)
+                    } else if v.is_outlined {
+                        -8.0
+                    } else {
+                        6.0
+                    };
+                    let left_offset = if floated && v.is_outlined {
+                        (v.padding_left.get() - 4.0).max(4.0)
+                    } else {
+                        v.padding_left.get()
+                    };
+                    let pad_x = if floated && v.is_outlined { 4.0 } else { 0.0 };
+                    let notch_bg = if floated && v.is_outlined {
+                        v.label_notch_bg
+                    } else {
+                        Rgba::new(0, 0, 0, 0)
+                    };
+                    let font_size = if floated { px(12.0) } else { v.font_size };
+                    let fg = if floated {
+                        v.label_fg
+                    } else {
+                        v.placeholder_fg
+                    };
+                    Ok((
+                        px(left_offset),
+                        px(top_margin),
+                        px(pad_x),
+                        notch_bg,
+                        font_size,
+                        fg,
+                    ))
+                })
+                .expect("floating label layout signal");
+
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(Property::from_signal(label_layout, |l| Length::from(l.0)))
+                    .mt(Property::from_signal(label_layout, |l| {
+                        AbsoluteLength::from(l.1)
+                    }))
+                    .px(Property::from_signal(label_layout, |l| {
+                        AbsoluteLength::from(l.2)
+                    }))
+                    .bg(Property::from_signal(label_layout, |l| {
+                        Background::Fixed(Fill::Solid(l.3))
+                    }))
+                    .rounded(px(2.0))
+                    .pointer_events(PointerEvents::None)
+                    .transition(
+                        [
+                            TransitionProperty::Margin,
+                            TransitionProperty::Padding,
+                            TransitionProperty::BackgroundColor,
+                        ],
+                        timing,
+                    )
+                    .child(
+                        text(floating_label)
+                            .whitespace_nowrap()
+                            .text_size(Property::from_signal(label_layout, |l| {
+                                AbsoluteLength::from(l.4)
+                            }))
+                            .text_color(Property::from_signal(label_layout, |l| l.5))
+                            .transition([TransitionProperty::TextColor], timing),
+                    ),
+            );
         }
 
         frame

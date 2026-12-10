@@ -6,6 +6,7 @@ pub mod avatar;
 pub mod badge;
 pub mod breadcrumb;
 pub mod button;
+pub mod button_group;
 pub mod calendar;
 pub mod checkbox;
 pub mod color_picker;
@@ -59,6 +60,7 @@ pub use breadcrumb::{
     IntoBreadcrumbItems,
 };
 pub use button::{Button, ButtonPart};
+pub use button_group::{ButtonGroup, ButtonGroupItem, SplitButton};
 pub use calendar::{
     Calendar, CalendarDate, CalendarDayLabel, CalendarLocale, CalendarPanelView, CalendarPart,
     CalendarSelection, CalendarSelectionMode, CalendarState, DatePicker, DatePickerPart, DateRange,

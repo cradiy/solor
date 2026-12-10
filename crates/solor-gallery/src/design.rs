@@ -5,9 +5,10 @@ use solor::{
     Styled, TransitionProperty, div, px, rgb, style::BoxShadow, text,
 };
 use solor_widgets::{
-    Alert, AlertKind, Badge, BadgeContent, Button, Checkbox, DesignPack, Progress, ProgressShape,
-    RadioGroup, RadioOption, ResolveContext, Segment, Segmented, Select, SelectOption, Slider,
-    StyleValue, Switch, Tab, Tabs, Tag, TextInput, ThemeRuntime, Token,
+    Alert, AlertKind, Badge, BadgeContent, Button, ButtonGroup, ButtonGroupItem, Checkbox,
+    DesignPack, Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, Segment,
+    Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag,
+    TextInput, ThemeRuntime, Token,
     design::material3::{
         ColorSpec, Elevation, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
         TypeRole,
@@ -229,7 +230,10 @@ fn row(caption: &'static str, color: Signal<Rgba>, content: impl IntoElement) ->
 fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
     let caption_color = themed(cx, theme, "foreground_secondary");
     let name = cx.signal(solor::text::TextInputState::new(""));
+    let email = cx.signal(solor::text::TextInputState::new(""));
     let fruit = cx.signal(Some(SharedString::from("apple")));
+    let group_mode = cx.signal(SharedString::from("week"));
+    let split_open = cx.signal(false);
     let checked = cx.signal(true);
     let switched = cx.signal(true);
     let radio = cx.signal(Some(SharedString::from("comfortable")));
@@ -247,13 +251,46 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(Button::new("Text").variant("text"))
         .child(Button::new("Delete").variant("destructive"))
         .child(Button::new("Disabled").disabled(true));
+    let expressive = div()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(14.))
+        .child(ButtonGroup::new(
+            group_mode,
+            [
+                ButtonGroupItem::new(SharedString::from("day"), "Day"),
+                ButtonGroupItem::new(SharedString::from("week"), "Week"),
+                ButtonGroupItem::new(SharedString::from("month"), "Month"),
+            ],
+        ))
+        .child(
+            SplitButton::new("Publish")
+                .open(split_open)
+                .on_menu_press(move |cx| {
+                    let next = !*cx.read(split_open)?;
+                    cx.set(split_open, next)
+                }),
+        );
     let inputs = div()
         .flex_row()
-        .gap(px(10.))
+        .flex_wrap()
+        .items_center()
+        .gap(px(12.))
         .child(
-            div()
-                .w(px(220.))
-                .child(TextInput::new(name).placeholder("Your name")),
+            div().w(px(220.)).child(
+                TextInput::new(name)
+                    .label("Workspace")
+                    .placeholder("solor-app"),
+            ),
+        )
+        .child(
+            div().w(px(220.)).child(
+                TextInput::new(email)
+                    .variant("outlined")
+                    .label("Email")
+                    .placeholder("you@example.com"),
+            ),
         )
         .child(div().w(px(180.)).child(Select::new(
             fruit,
@@ -358,6 +395,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .bg(themed(cx, theme, "surface"))
         .text_color(themed(cx, theme, "foreground"))
         .child(row("Buttons", caption_color, buttons))
+        .child(row("Expressive", caption_color, expressive))
         .child(row("Inputs", caption_color, inputs))
         .child(row("Selection", caption_color, selection))
         .child(row("Ranges", caption_color, ranges))

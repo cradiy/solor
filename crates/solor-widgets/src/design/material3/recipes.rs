@@ -645,6 +645,12 @@ fn input_recipe(multiline: bool) -> Recipe {
                 .text_color(disabled_ink.clone())
                 .opacity(1.0)
         })
+        .part(PartName("label".into()), |s| {
+            s.text_color(role("on_surface_variant"))
+                .bg(transparent)
+                .focus_visible(|f| f.text_color(role("primary")))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
         .part(PartName("placeholder".into()), |s| {
             s.text_color(role("on_surface_variant"))
                 .disabled_style(|d| d.text_color(disabled_ink.clone()))
@@ -708,6 +714,12 @@ fn input_recipe(multiline: bool) -> Recipe {
                 .border_color(StyleValue::from(role("on_surface")).opacity(0.12))
                 .text_color(disabled_ink.clone())
         })
+        .part(PartName("label".into()), |s| {
+            s.bg(role("surface"))
+                .text_color(role("on_surface_variant"))
+                .focus_visible(|f| f.text_color(role("primary")))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
         .part(PartName("indicator".into()), |s| {
             s.h(px(0.0))
                 .focus_visible(|f| f.h(px(0.0)))
@@ -717,6 +729,10 @@ fn input_recipe(multiline: bool) -> Recipe {
     let invalid = StylePatch::default()
         .border_color(role("error"))
         .focus_visible(|f| f.border_color(role("error")).focus_ring_width(px(0.0)))
+        .part(PartName("label".into()), |s| {
+            s.text_color(role("error"))
+                .focus_visible(|f| f.text_color(role("error")))
+        })
         .part(PartName("caret".into()), |s| s.text_color(role("error")))
         .part(PartName("indicator".into()), |s| {
             s.h(px(1.0))
@@ -726,6 +742,7 @@ fn input_recipe(multiline: bool) -> Recipe {
         });
 
     let mut parts = BTreeSet::from([
+        "label".into(),
         "placeholder".into(),
         "caret".into(),
         "selection".into(),
