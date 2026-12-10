@@ -6,8 +6,8 @@ use solor::{Pixels, Rgba, style::BorderStyle};
 use crate::{
     style::{
         BorderMotion, ComputedStyle, ControlSize, Declarations, IntoStyleShadows, Material,
-        MaterialMode, ShadowOverride, State, StateSelector, StyleGradient, StyleProperty,
-        StyleValue,
+        MaterialMode, RippleMode, ShadowOverride, State, StateSelector, StyleGradient,
+        StyleProperty, StyleValue,
     },
     theme::{ResolveContext, StyleError},
 };
@@ -86,8 +86,24 @@ pub trait WidgetStyled: Sized {
         border => border_width: Pixels,
         text_color => foreground: Rgba,
         focus_ring_color => focus_ring_color: Rgba,
+        focus_ring_width => focus_ring_width: Pixels,
+        focus_ring_offset => focus_ring_offset: Pixels,
+        state_layer_color => state_layer_color: Rgba,
+        state_layer_opacity => state_layer_opacity: f32,
         opacity => opacity: f32,
         scale => scale: f32,
+    }
+
+    /// Sets the ink ripple feedback mode for this style layer.
+    fn ripple(mut self, mode: RippleMode) -> Self {
+        self.style_mut().properties.ripple = Some(mode);
+        self
+    }
+
+    /// Clears any state layer color inherited from lower layers.
+    fn clear_state_layer_color(mut self) -> Self {
+        self.style_mut().properties.state_layer_color = StyleProperty::Clear;
+        self
     }
 
     /// Sets a uniform padding on all four sides.

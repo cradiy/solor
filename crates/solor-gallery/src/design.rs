@@ -550,12 +550,44 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         }),
     );
 
+    let m3_buttons = div()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.))
+        .child(Button::new("Filled").variant("filled"))
+        .child(Button::new("Tonal").variant("tonal"))
+        .child(Button::new("Elevated").variant("elevated"))
+        .child(Button::new("Outlined").variant("outlined"))
+        .child(Button::new("Text").variant("text"))
+        .child(Button::new("+ Compose").variant("fab"))
+        .child(Button::new("★").variant("icon"))
+        .child(
+            Button::new("XS")
+                .variant("filled")
+                .size(solor_widgets::ControlSize::Sm),
+        )
+        .child(
+            Button::new("M")
+                .variant("tonal")
+                .size(solor_widgets::ControlSize::Lg),
+        );
+
     div()
         .items_stretch()
         .gap(px(16.))
         .p(px(20.))
         .rounded(ShapeScale::Large.radius())
         .bg(themed(cx, theme, "m3_surface"))
+        .child(
+            label(
+                "Material 3 Expressive buttons (press for ripple & shape morph)",
+                15.,
+                22.,
+            )
+            .text_color(themed(cx, theme, "m3_on_surface")),
+        )
+        .child(m3_buttons)
         .child(label("Shape scale & morph", 15., 22.).text_color(themed(
             cx,
             theme,

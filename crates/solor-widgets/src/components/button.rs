@@ -12,8 +12,11 @@ use solor::{
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
+use super::{
+    interaction::{FeedbackLayer, FeedbackSpec},
+    shared::{
+        PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
+    },
 };
 use crate::{
     icon::{IconContext, IconSource},
@@ -84,6 +87,7 @@ struct ButtonVisual {
     cursor: Cursor,
     touch_min_target: Pixels,
     animations_enabled: bool,
+    feedback: FeedbackSpec,
     error: Option<StyleError>,
 }
 
@@ -125,6 +129,7 @@ impl ButtonVisual {
             cursor: Cursor::Default,
             touch_min_target: px(44.0),
             animations_enabled: false,
+            feedback: FeedbackSpec::default(),
             error: Some(error),
         }
     }
@@ -356,10 +361,12 @@ fn materialize_visual(
     let (outline_style, outline_width, outline_offset, outline_color) =
         if focus_visible && !disabled {
             let ring_color = resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255));
+            let ring_width = resolved_px(&root.focus_ring_width, 2.0);
+            let ring_offset = resolved_px(&root.focus_ring_offset, 2.0);
             (
                 BorderStyle::Solid,
-                px(2.0).into(),
-                px(2.0).into(),
+                ring_width.into(),
+                ring_offset.into(),
                 ring_color,
             )
         } else {
@@ -389,6 +396,24 @@ fn materialize_visual(
         resolved_length(&root.width)
     };
 
+    let radius: AbsoluteLength = resolved_px(&root.radius, 8.0).into();
+    let state_layer_color = resolved_color(&root.state_layer_color, transparent);
+    let state_layer_opacity = if disabled {
+        0.0
+    } else {
+        match root.state_layer_opacity {
+            Resolved::Value(v) => v,
+            Resolved::Clear | Resolved::Unset => 0.0,
+        }
+    };
+    let feedback = FeedbackSpec {
+        color: state_layer_color,
+        state_opacity: state_layer_opacity,
+        ripple: if disabled { None } else { root.ripple },
+        radius,
+        animations_enabled,
+    };
+
     ButtonVisual {
         width,
         height: resolved_length(&root.height),
@@ -399,7 +424,7 @@ fn materialize_visual(
         padding_bottom: resolved_px(&root.padding_bottom, 0.0).into(),
         padding_left: resolved_px(&root.padding_left, 0.0).into(),
         gap: resolved_px(&root.gap, 8.0).into(),
-        radius: resolved_px(&root.radius, 8.0).into(),
+        radius,
         bg,
         fg,
         font_size: font_size.into(),
@@ -427,6 +452,7 @@ fn materialize_visual(
         },
         touch_min_target,
         animations_enabled,
+        feedback,
         error: None,
     }
 }
@@ -749,6 +775,13 @@ impl Render for Button {
             transition_duration
         };
         let timing = Transition::new(timing_duration).ease_out();
+        let shape_timing = if initial_reduced_motion || timing_duration.is_zero() {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::spring(800.0, 0.7)
+        };
+        let feedback_spec = cx.derived(move |r| Ok(r.read(visual)?.feedback)).ok();
+        let feedback = feedback_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, pressed).ok());
 
         let on_press = self.on_press.unwrap_or_else(|| Rc::new(|_| Ok(())));
         let press_behavior = Pressable::new(move |cx| on_press(cx)).pressed_signal(pressed);
@@ -832,11 +865,13 @@ impl Render for Button {
                 [
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
+                    TransitionProperty::BoxShadow,
                     TransitionProperty::Opacity,
                     TransitionProperty::OutlineColor,
                 ],
                 timing,
             )
+            .transition(TransitionProperty::BorderRadius, shape_timing)
             .role(Role::Button)
             .label(a11y_label)
             .touch_min_size(Size {
@@ -848,8 +883,31 @@ impl Render for Button {
         if let Some(expanded) = self.expanded {
             node = node.expanded(expanded);
         }
-        if let Some(on_key_down) = self.on_key_down {
-            node = node.on_key_down(move |event, cx| on_key_down(event, cx));
+        let trigger = feedback.as_ref().map(|layer| layer.trigger);
+        if let Some(layer) = feedback {
+            node = layer.attach_pointer(node);
+            node = layer.attach_layers(node, !initial_reduced_motion && !timing_duration.is_zero());
+        }
+        if self.on_key_down.is_some() || trigger.is_some() {
+            let on_key_down = self.on_key_down;
+            node = node.on_key_down(move |event, cx| {
+                if let Some(handler) = &on_key_down {
+                    handler(event, cx)?;
+                }
+                if let Some(trigger) = trigger
+                    && !event.repeat
+                    && !event.modifiers.alt
+                    && !event.modifiers.control
+                    && !event.modifiers.meta
+                    && matches!(
+                        event.key,
+                        solor::keyboard::Key::Space | solor::keyboard::Key::Enter
+                    )
+                {
+                    trigger.begin(None, cx)?;
+                }
+                Ok(())
+            });
         }
         let mut node = node
             .pressable(press_behavior)

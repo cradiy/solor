@@ -13,6 +13,18 @@ use crate::{
     theme::{ResolveContext, StyleError},
 };
 
+/// Ink ripple feedback rendered on pointer press or keyboard activation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RippleMode {
+    /// No ink ripple.
+    #[default]
+    None,
+    /// Ripple clipped to the element's border radius (buttons, chips, tabs, list items).
+    Bounded,
+    /// Circular ripple centered on the control (checkboxes, radios, switches, icon buttons).
+    Unbounded,
+}
+
 /// Tri-state declaration on a style layer (`Unset` inherits, `Clear` removes lower layers).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum StyleProperty<T: StyleType> {
@@ -83,6 +95,8 @@ macro_rules! declarations {
             pub border_style: Option<BorderStyle>,
             /// Optional surface material override or [`Material::Plain`].
             pub material: Option<Material>,
+            /// Optional ink ripple feedback mode.
+            pub ripple: Option<RippleMode>,
             /// Optional font weight (100..=900).
             pub font_weight: Option<u16>,
             /// Optional box shadow override.
@@ -106,6 +120,8 @@ macro_rules! declarations {
             pub border_style: Option<BorderStyle>,
             /// Resolved surface material (`None` when unset or plain).
             pub material: Option<Material>,
+            /// Resolved ink ripple feedback mode.
+            pub ripple: Option<RippleMode>,
             /// Resolved font weight.
             pub font_weight: Option<u16>,
             /// Resolved box shadows.
@@ -161,6 +177,12 @@ macro_rules! declarations {
                         Material::Plain => None,
                     };
                 }
+                if let Some(ripple) = self.ripple {
+                    target.ripple = match ripple {
+                        RippleMode::None => None,
+                        mode => Some(mode),
+                    };
+                }
                 if let Some(border_style) = self.border_style {
                     target.border_style = Some(border_style);
                 }
@@ -189,6 +211,7 @@ macro_rules! declarations {
                     && self.border_motion.is_none()
                     && self.border_style.is_none()
                     && self.material.is_none()
+                    && self.ripple.is_none()
                     && self.font_weight.is_none()
                     && matches!(self.shadows, ShadowOverride::Unset)
                     $(&& self.$field.is_unset())*
@@ -214,6 +237,10 @@ declarations! {
     foreground: Rgba,
     border_color: Rgba,
     focus_ring_color: Rgba,
+    focus_ring_width: Pixels,
+    focus_ring_offset: Pixels,
+    state_layer_color: Rgba,
+    state_layer_opacity: f32,
     opacity: f32,
     scale: f32,
 }
@@ -234,6 +261,7 @@ impl ComputedStyle {
             ("gap", &self.gap),
             ("radius", &self.radius),
             ("border_width", &self.border_width),
+            ("focus_ring_width", &self.focus_ring_width),
         ] {
             if let Resolved::Value(value) = property
                 && (!value.get().is_finite() || value.get() < 0.0)
@@ -243,6 +271,22 @@ impl ComputedStyle {
                     "expected a finite nonnegative length",
                 ));
             }
+        }
+        if let Resolved::Value(value) = self.focus_ring_offset
+            && !value.get().is_finite()
+        {
+            return Err(StyleError::new(
+                "focus_ring_offset",
+                "expected a finite length",
+            ));
+        }
+        if let Resolved::Value(value) = self.state_layer_opacity
+            && (!value.is_finite() || !(0.0..=1.0).contains(&value))
+        {
+            return Err(StyleError::new(
+                "state_layer_opacity",
+                "expected a number in 0.0..=1.0",
+            ));
         }
         if let Resolved::Value(value) = self.opacity
             && (!value.is_finite() || !(0.0..=1.0).contains(&value))

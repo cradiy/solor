@@ -14,7 +14,7 @@ mod value;
 
 pub use components::ComponentStyles;
 pub use computed::{
-    ComputedStyle, Declarations, Resolved, ShadowOverride, StyleChanges, StyleProperty,
+    ComputedStyle, Declarations, Resolved, RippleMode, ShadowOverride, StyleChanges, StyleProperty,
 };
 pub use defaults::default_styles;
 pub use gradient::{BorderMotion, GradientStop, ResolvedGradient, StyleGradient};

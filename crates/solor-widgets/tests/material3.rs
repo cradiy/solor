@@ -183,3 +183,242 @@ fn foundation_tokens_expose_type_shape_elevation_and_motion() {
         "emphasized decelerate rises quickly: {p_early}"
     );
 }
+
+#[test]
+fn material3_button_recipe_metrics_elevation_and_focus_ring() -> Result<()> {
+    use solor::px;
+    use solor_widgets::{ControlSize, MaterialMode, RippleMode, State, StateSelector};
+
+    let pack = DesignPack::material3(SchemeOptions::default());
+    let ctx = ResolveContext::new(&pack.theme, "light", &pack.style_set)?;
+    let recipe = pack.styles.recipe("button")?;
+
+    // Base (Filled): 40dp tall, full pill, bounded ripple, on_primary state layer.
+    let base = recipe.resolve_layers(
+        Some("filled"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        None,
+    )?;
+    assert_eq!(base.height.value().copied(), Some(px(40.0)));
+    assert_eq!(base.radius.value().copied(), Some(px(9999.0)));
+    assert_eq!(base.ripple, Some(RippleMode::Bounded));
+
+    // Expressive size presets: Sm = 32dp, Lg = 56dp.
+    let sm = recipe.resolve_layers(
+        Some("filled"),
+        MaterialMode::Plain,
+        &[recipe.size(Some(ControlSize::Sm)).expect("Sm preset")],
+        &ctx,
+        &StateSelector::default(),
+        None,
+    )?;
+    let lg = recipe.resolve_layers(
+        Some("filled"),
+        MaterialMode::Plain,
+        &[recipe.size(Some(ControlSize::Lg)).expect("Lg preset")],
+        &ctx,
+        &StateSelector::default(),
+        None,
+    )?;
+    assert_eq!(sm.height.value().copied(), Some(px(32.0)));
+    assert_eq!(lg.height.value().copied(), Some(px(56.0)));
+
+    // Pressed Filled morphs corner radius to Small (8dp) and sets 0.10 state layer.
+    let pressed = recipe.resolve_layers(
+        Some("filled"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::Pressed),
+        None,
+    )?;
+    assert_eq!(pressed.radius.value().copied(), Some(px(8.0)));
+    assert_eq!(pressed.state_layer_opacity.value().copied(), Some(0.10));
+
+    // Focus-visible uses 3dp width, 2dp offset, m3_secondary color.
+    let focused = recipe.resolve_layers(
+        Some("filled"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::FocusVisible),
+        None,
+    )?;
+    assert_eq!(focused.focus_ring_width.value().copied(), Some(px(3.0)));
+    assert_eq!(focused.focus_ring_offset.value().copied(), Some(px(2.0)));
+    assert_eq!(
+        focused.focus_ring_color.value().copied(),
+        Some(resolve(&pack, "light", "m3_secondary"))
+    );
+
+    // Elevated lifts from Level 1 (y=1, blur=3) to Level 2 (y=2, blur=6) on hover.
+    let elev_rest = recipe.resolve_layers(
+        Some("elevated"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        None,
+    )?;
+    let elev_hover = recipe.resolve_layers(
+        Some("elevated"),
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::Hovered),
+        None,
+    )?;
+    let rest_shadows = elev_rest.shadows.value().expect("elevated rest shadow");
+    let hover_shadows = elev_hover.shadows.value().expect("elevated hover shadow");
+    assert_eq!(rest_shadows.len(), 2);
+    assert_eq!(hover_shadows.len(), 2);
+    assert_eq!(rest_shadows[1].blur, px(3.0).into());
+    assert_eq!(hover_shadows[1].blur, px(6.0).into());
+    Ok(())
+}
+
+#[test]
+fn material3_button_ripple_supports_min_duration_multi_wave_and_reduced_motion() -> Result<()> {
+    use std::time::Duration;
+
+    use solor::{
+        Draw, Fill, Styled, component, div,
+        keyboard::Modifiers,
+        layout::{Origin, Size},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px,
+    };
+    use solor_widgets::{Button, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .child(Button::new("Save").variant("filled")),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(240.0),
+        height: px(100.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+    let on_primary = runtime.resolve_color(&ui.context(), "m3_on_primary")?;
+    let count_ripple_circles = |frame: &solor::ViewFrame| -> usize {
+        frame
+            .draws()
+            .iter()
+            .filter(|draw| {
+                matches!(
+                    draw,
+                    Draw::Fill {
+                        size,
+                        fill: Fill::Solid(c),
+                        corner_radii,
+                        ..
+                    } if c.red == on_primary.red
+                        && c.green == on_primary.green
+                        && c.blue == on_primary.blue
+                        && c.alpha > 0
+                        && c.alpha <= 32
+                        && corner_radii.top_left.get() > 0.0
+                        && (size.width - size.height).get().abs() < 0.5
+                )
+            })
+            .count()
+    };
+
+    let frame = present(&mut ui)?;
+    assert!(!frame.requests_animation_frame());
+
+    let point = PointerSample {
+        id: PointerId(1),
+        kind: PointerKind::Mouse,
+        position: Origin {
+            x: px(40.0),
+            y: px(36.0),
+        },
+        modifiers: Modifiers::default(),
+    };
+    // Quick 10ms tap: ripple stays visible through min-visible window (120ms) then retires.
+    ui.dispatch_pointer(view, PointerInput::Down(point, PointerButton::Primary))?;
+    present(&mut ui)?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    present(&mut ui)?;
+    ui.dispatch_pointer(view, PointerInput::Up(point, PointerButton::Primary))?;
+    present(&mut ui)?;
+    ui.dispatch_frame(view, Duration::from_millis(60))?;
+    let mid = present(&mut ui)?;
+    assert!(mid.requests_animation_frame());
+    assert!(
+        count_ripple_circles(&mid) >= 1,
+        "quick tap ripple must remain visible during min hold window"
+    );
+
+    // Second click while first wave is still alive creates overlapping waves.
+    ui.dispatch_pointer(view, PointerInput::Down(point, PointerButton::Primary))?;
+    present(&mut ui)?;
+    ui.dispatch_frame(view, Duration::from_millis(90))?;
+    present(&mut ui)?;
+    ui.dispatch_frame(view, Duration::from_millis(110))?;
+    let overlap = present(&mut ui)?;
+    assert!(
+        count_ripple_circles(&overlap) >= 2,
+        "overlapping taps should render concurrent waves"
+    );
+    ui.dispatch_pointer(view, PointerInput::Up(point, PointerButton::Primary))?;
+    present(&mut ui)?;
+
+    // Advance past expand + fade; ripple must retire completely.
+    for ms in [220, 380, 560, 750] {
+        ui.dispatch_frame(view, Duration::from_millis(ms))?;
+        present(&mut ui)?;
+    }
+    let settled = present(&mut ui)?;
+    assert!(!settled.requests_animation_frame());
+
+    // Under live reduced motion, pointer down must not spawn expanding ripple waves.
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    present(&mut ui)?;
+    ui.dispatch_pointer(view, PointerInput::Down(point, PointerButton::Primary))?;
+    let reduced = present(&mut ui)?;
+    assert_eq!(count_ripple_circles(&reduced), 0);
+
+    // When mounted under reduced motion, pressing requests no animation frames at all.
+    let reduced_view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .child(Button::new("Save").variant("filled")),
+        )
+    }))?;
+    ui.flush()?;
+    ui.layout(reduced_view, viewport)?;
+    let pointer = ui.prepare_pointer_frame(reduced_view)?;
+    ui.accept_pointer_frame(pointer)?;
+    ui.record_frame(reduced_view)?;
+    ui.dispatch_pointer(
+        reduced_view,
+        PointerInput::Down(point, PointerButton::Primary),
+    )?;
+    ui.flush()?;
+    ui.layout(reduced_view, viewport)?;
+    assert!(!ui.record_frame(reduced_view)?.requests_animation_frame());
+    Ok(())
+}

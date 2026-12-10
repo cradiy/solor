@@ -1,5 +1,6 @@
 //! Material 3 design pack: dynamic color schemes, foundation tokens, and widget mapping.
 mod color;
+mod recipes;
 mod tokens;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +15,7 @@ pub use tokens::{
 
 use crate::{
     design::DesignPack,
-    style::{MaterialMode, StyleValue, Token, default_styles},
+    style::{MaterialMode, StyleValue, Token},
     theme::{ModeValues, StyleSet, Theme, TokenDefinition},
 };
 
@@ -195,15 +196,12 @@ pub fn theme(options: &SchemeOptions) -> Theme {
 }
 
 impl DesignPack {
-    /// Material 3 pack whose color scheme is generated from `options`.
-    ///
-    /// Component recipes currently reuse the neutral geometry through token aliases;
-    /// Material 3 recipes replace them component by component.
+    /// Material 3 Expressive design pack whose color scheme is generated from `options`.
     pub fn material3(options: SchemeOptions) -> Self {
         Self {
             name: "material3".into(),
             theme: theme(&options),
-            styles: default_styles(),
+            styles: recipes::styles(),
             style_set: STYLE_SET.into(),
         }
     }
