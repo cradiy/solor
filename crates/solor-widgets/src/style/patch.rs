@@ -6,7 +6,8 @@ use solor::{Pixels, Rgba, style::BorderStyle};
 use crate::{
     style::{
         BorderMotion, ComputedStyle, ControlSize, Declarations, FieldChrome, IntoStyleShadows,
-        RippleMode, ShadowOverride, State, StateSelector, StyleGradient, StyleProperty, StyleValue,
+        LabelPlacement, RippleMode, ShadowOverride, State, StateSelector, StyleGradient,
+        StyleProperty, StyleValue,
     },
     theme::{ResolveContext, StyleError},
 };
@@ -216,6 +217,12 @@ pub trait WidgetStyled: Sized {
     /// Sets the structural [`FieldChrome`] (`Outlined` or `Filled`) for text input controls.
     fn field_chrome(mut self, chrome: FieldChrome) -> Self {
         self.style_mut().properties.field_chrome = Some(chrome);
+        self
+    }
+
+    /// Sets how a text field places its `.label(...)` caption (`Outside` above box or `Floating` inside).
+    fn label_placement(mut self, placement: LabelPlacement) -> Self {
+        self.style_mut().properties.label_placement = Some(placement);
         self
     }
 

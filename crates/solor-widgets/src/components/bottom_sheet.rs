@@ -1,6 +1,6 @@
 //! Animated, draggable modal [`BottomSheet`] styled through the `"bottom_sheet"` recipe.
 //!
-//! Follows GPUI / Material 3 modal sheet ergonomics:
+//! Modal sheet interaction and presentation:
 //! - Smooth damped-spring slide-up on open and slide-down before unmount on close;
 //! - Interactive drag handle with 1:1 downward tracking, elastic upward resistance, velocity /
 //!   distance dismiss threshold (`72px`), and spring snap-back when released early;

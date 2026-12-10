@@ -708,7 +708,7 @@ impl ThemeStore {
 /// Complete validated application appearance selection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeConfig {
-    /// Theme definition (modes, style sets, and material mode).
+    /// Theme definition (color modes and style sets).
     pub theme: Theme,
     /// Initial active color mode.
     pub mode: String,

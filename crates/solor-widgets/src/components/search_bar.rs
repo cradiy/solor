@@ -2,9 +2,8 @@
 //!
 //! The bar is a [`TextInput`] resolved from the `"search_bar"` recipe instead of `"input"`, so
 //! editing, IME composition, selection, clipboard, undo, focus handling, and the clear button
-//! behave exactly like every other single-line field. The bar only contributes its shape, a
-//! leading search icon, and an optional trailing slot. Neutral renders a 40px bordered field;
-//! Material 3 renders a 56dp full-pill `surface_container_high` bar.
+//! behave like every other single-line field. The bar contributes its recipe-driven container
+//! geometry, a leading search icon, and an optional trailing slot.
 use std::rc::Rc;
 
 use anyhow::Result;

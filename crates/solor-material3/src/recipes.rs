@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use solor::{Rgba, px};
 
 use solor_widgets::{
-    ComponentStyles, ControlSize, FieldChrome, PartName, Recipe, RippleMode, State, StylePatch,
-    StyleValue, Token, WidgetStyled, default_styles,
+    ComponentStyles, ControlSize, FieldChrome, LabelPlacement, PartName, Recipe, RippleMode, State,
+    StylePatch, StyleValue, Token, WidgetStyled, default_styles,
 };
 
 use crate::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole};
@@ -616,6 +616,7 @@ fn input_recipe(multiline: bool) -> Recipe {
     // surface_container_highest fill, and bottom active indicator (1dp -> 2dp primary on focus).
     let base = StylePatch::default()
         .field_chrome(FieldChrome::Filled)
+        .label_placement(LabelPlacement::Floating)
         .text_size(body.size)
         .font_weight(body.weight)
         .rounded(ShapeScale::ExtraSmall.radius())

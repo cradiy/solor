@@ -54,6 +54,10 @@ pub const CORE_RECIPE_CONTRACTS: &[RecipeContract] = &[
         allowed_parts: &["label", "icon"],
     },
     RecipeContract {
+        name: "button_group",
+        allowed_parts: &["item", "divider"],
+    },
+    RecipeContract {
         name: "calendar",
         allowed_parts: &[
             "root",

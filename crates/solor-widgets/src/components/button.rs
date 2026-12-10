@@ -1,4 +1,4 @@
-//! Highly customizable, theme- and material-aware [`Button`] widget.
+//! Highly customizable, theme-aware [`Button`] widget.
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use anyhow::Result;
@@ -438,7 +438,7 @@ fn materialize_visual(
     }
 }
 
-/// Interactive, theme- and material-aware button supporting variants, slots, sub-parts, and live style patches.
+/// Interactive, theme-aware button supporting variants, slots, sub-parts, and live style patches.
 pub struct Button {
     label: Property<SharedString>,
     accessible_label: Option<Property<SharedString>>,

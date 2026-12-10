@@ -38,7 +38,7 @@ pub enum ProgressShape {
     Bar,
     /// Circular progress ring with an optional centered percentage label.
     Ring,
-    /// Material 3 Expressive horizontal wavy progress indicator.
+    /// Horizontal wavy progress indicator with a flowing sine-wave active segment.
     Wavy,
     /// Circular wavy progress indicator with a flowing radial sine wave (flattens when paused).
     WavyRing,
@@ -436,7 +436,7 @@ impl Progress {
     /// Controls whether indeterminate or wavy progress animates continuously (`true` by default).
     ///
     /// For [`ProgressShape::Wavy`], setting this to `false` flattens the wave into a straight
-    /// track and stops requesting animation frames, matching Material 3's paused state.
+    /// track and stops requesting animation frames.
     pub fn animated(mut self, animated: impl Into<Property<bool>>) -> Self {
         self.animated = animated.into();
         self
@@ -730,7 +730,7 @@ impl Render for Progress {
                                 Corners::all(px(r)),
                                 v.track_fill.clone(),
                             )?;
-                            // Material 3 end-stop dot on the inactive track.
+                            // End-stop dot on the inactive track.
                             if current_val.is_some() && inactive_w >= stroke * 2.5 {
                                 paint_cx.fill_circle(
                                     Origin {

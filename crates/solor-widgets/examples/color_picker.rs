@@ -16,7 +16,7 @@ use solor_widgets::{
     format_rgb_color, parse_hex_color, provide_theme,
 };
 
-const MATERIAL_PALETTE: [u32; 24] = [
+const PRESET_PALETTE: [u32; 24] = [
     0xf44336, 0xe91e63, 0x9c27b0, 0x673ab7, 0x3f51b5, 0x2196f3, 0x03a9f4, 0x00bcd4, 0x009688,
     0x4caf50, 0x8bc34a, 0xcddb39, 0xffeb3b, 0xffc107, 0xff9800, 0xff5722, 0x795548, 0x9e9e9e,
     0x607d8b, 0x111827, 0x374151, 0x6b7280, 0xd1d5db, 0xffffff,
@@ -186,7 +186,7 @@ fn main() -> Result<()> {
                 set_input_text(cx, hex_input, format_hex_color(c).as_str())
             };
 
-            let swatch_rows = MATERIAL_PALETTE.chunks(12).map(move |chunk| {
+            let swatch_rows = PRESET_PALETTE.chunks(12).map(move |chunk| {
                 let row_items = chunk.iter().copied().map(move |hex| {
                     let c = rgb(hex);
                     let label = format_hex_color(c);
@@ -267,7 +267,7 @@ fn main() -> Result<()> {
                         ),
                 )
                 .child(studio_card(
-                    "Interactive Picker, Standalone AlphaSlider & Material Palette",
+                    "Interactive Picker, Standalone AlphaSlider & Preset Palette",
                     runtime,
                     div()
                         .w_full()
@@ -445,7 +445,7 @@ fn main() -> Result<()> {
                                         .flex_col()
                                         .gap(px(8.0))
                                         .child(
-                                            text("Material Swatches")
+                                            text("Preset Swatches")
                                                 .text_size(px(12.0))
                                                 .font_weight(500)
                                                 .text_color(Property::from_signal(muted_fg, |&c| c)),

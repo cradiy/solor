@@ -10,10 +10,10 @@ use solor::{
     pointer::{
         PointerButton::Primary,
         PointerId,
-        PointerInput::{Down, Up},
+        PointerInput::{Down, Move, Up},
         PointerKind, PointerSample,
     },
-    px,
+    px, rgb,
     semantics::{Checked, Role, SemanticAction},
     style::BoxShadow,
     text::TextInputState,
@@ -480,6 +480,85 @@ fn segmented_indicator_paints_theme_aware_shadows_and_clears_when_disabled() -> 
         disabled_shadows.is_empty(),
         "disabled segmented indicator should not paint shadows"
     );
+
+    Ok(())
+}
+
+#[test]
+fn segmented_divided_items_clamp_inner_hover_corners_to_dividers() -> Result<()> {
+    use solor::{Fill, Rgba};
+
+    let hover_color = Rgba::new(20, 30, 40, 24);
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |cx| {
+        let runtime = ThemeRuntime::default_in(cx);
+        provide_theme(
+            runtime,
+            div().w(px(360.0)).h(px(100.0)).p(px(12.0)).child(
+                Segmented::new(
+                    [
+                        Segment::new("day", "Day"),
+                        Segment::new("week", "Week"),
+                        Segment::new("month", "Month"),
+                    ],
+                    "day",
+                )
+                .p(px(0.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(rgb(0x888888))
+                .part(SegmentedPart::Item, move |s| {
+                    s.rounded(px(999.0)).hover(move |h| h.bg(hover_color))
+                })
+                .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 360.0, 100.0)?;
+    let radios = find_nodes_by_role(&ui, view, Role::Radio)?;
+    assert_eq!(radios.len(), 3);
+
+    let hover_radii_of =
+        |ui: &mut Ui, index: usize| -> Result<solor::style::Corners<solor::Pixels>> {
+            let r = view_rect(ui, view, radios[index])?;
+            let cx_pt = r.origin.x.get() + r.size.width.get() * 0.5;
+            let cy_pt = r.origin.y.get() + r.size.height.get() * 0.5;
+            ui.dispatch_pointer(view, Move(mouse_sample(1, cx_pt, cy_pt)))?;
+            accept(ui, view, 360.0, 100.0)?;
+            let mut draws = Vec::new();
+            ui.paint(view, radios[index], &mut draws)?;
+            draws
+                .into_iter()
+                .find_map(|d| match d {
+                    Draw::Fill {
+                        fill: Fill::Solid(c),
+                        corner_radii,
+                        ..
+                    } if c == hover_color => Some(corner_radii),
+                    _ => None,
+                })
+                .ok_or_else(|| anyhow::anyhow!("missing hover fill on segment {index}"))
+        };
+
+    // First item ("Day"): rounded outer left corners, flush 0px inner right corners.
+    let first = hover_radii_of(&mut ui, 0)?;
+    assert!(first.top_left.get() > 10.0 && first.bottom_left.get() > 10.0);
+    assert_eq!(first.top_right, px(0.0));
+    assert_eq!(first.bottom_right, px(0.0));
+
+    // Middle item ("Week"): flush 0px on all four corners between the two dividers.
+    let middle = hover_radii_of(&mut ui, 1)?;
+    assert_eq!(middle.top_left, px(0.0));
+    assert_eq!(middle.top_right, px(0.0));
+    assert_eq!(middle.bottom_right, px(0.0));
+    assert_eq!(middle.bottom_left, px(0.0));
+
+    // Last item ("Month"): flush 0px inner left corners, rounded outer right corners.
+    let last = hover_radii_of(&mut ui, 2)?;
+    assert_eq!(last.top_left, px(0.0));
+    assert_eq!(last.bottom_left, px(0.0));
+    assert!(last.top_right.get() > 10.0 && last.bottom_right.get() > 10.0);
 
     Ok(())
 }

@@ -1,8 +1,8 @@
 //! Horizontal [`NavigationBar`] widget styled through the `"navigation_bar"` recipe.
 //!
-//! Renders top-level destinations in a horizontal bar with a dedicated active indicator pill
-//! behind each destination's icon/glyph (`64×32dp` full pill in Material 3, rounded rect in
-//! Neutral) and a label beneath.
+//! Renders top-level destinations in a horizontal bar. When the `"indicator"` sub-part defines
+//! positive width and height, wraps each icon/glyph in an indicator container above the label;
+//! otherwise highlights the destination item container as a whole.
 use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;
@@ -171,8 +171,8 @@ fn compute_bar_item(
         font_size: 12.0,
         font_weight: 500,
         opacity: if disabled { 0.45 } else { 1.0 },
-        ind_w: 56.0,
-        ind_h: 28.0,
+        ind_w: 0.0,
+        ind_h: 0.0,
         ind_radius: 8.0,
         ind_bg: Rgba::new(0, 0, 0, 0),
         outline_style: BorderStyle::None,
@@ -245,12 +245,19 @@ fn compute_bar_item(
         Resolved::Value(o) => o,
         Resolved::Clear | Resolved::Unset => 0.0,
     };
+    let ind_w = resolved_px(&ind.width, 0.0).get();
+    let ind_h = resolved_px(&ind.height, 0.0).get();
     let ind_radius = resolved_px(&ind.radius, 8.0).get();
+    let feedback_radius = if ind_w > 0.0 && ind_h > 0.0 {
+        ind_radius
+    } else {
+        radius
+    };
     let feedback = FeedbackSpec {
         color: resolved_color(&item.state_layer_color, Rgba::new(0, 0, 0, 0)),
         state_opacity: if disabled { 0.0 } else { state_opacity },
         ripple: if disabled { None } else { item.ripple },
-        radius: px(ind_radius).into(),
+        radius: px(feedback_radius).into(),
         animations_enabled: !state.reduced_motion && !disabled,
     };
     Ok(BarItemVisual {
@@ -259,12 +266,12 @@ fn compute_bar_item(
         gap: resolved_px(&item.gap, 4.0).get(),
         radius,
         bg: resolved_color(&item.background, Rgba::new(0, 0, 0, 0)),
-        fg: resolved_color(&item.foreground, rgb(0x49454f)),
+        fg: resolved_color(&item.foreground, rgb(0x525866)),
         font_size: resolved_px(&item.font_size, 12.0).get(),
         font_weight: item.font_weight.unwrap_or(500),
         opacity,
-        ind_w: resolved_px(&ind.width, 56.0).get(),
-        ind_h: resolved_px(&ind.height, 28.0).get(),
+        ind_w,
+        ind_h,
         ind_radius,
         ind_bg: resolved_color(&ind.background, Rgba::new(0, 0, 0, 0)),
         outline_style,
@@ -323,6 +330,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
         };
 
         let mut bar = div()
+            .w_full()
             .flex()
             .flex_row()
             .items_center()
@@ -401,16 +409,24 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 .items_center()
                 .justify_center()
                 .w(Property::from_signal(item_visual, |v| {
-                    Length::from(px(v.ind_w))
+                    Length::from(px(if v.ind_w > 0.0 { v.ind_w } else { 20.0 }))
                 }))
                 .h(Property::from_signal(item_visual, |v| {
-                    Length::from(px(v.ind_h))
+                    Length::from(px(if v.ind_h > 0.0 { v.ind_h } else { 20.0 }))
                 }))
                 .rounded(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.ind_radius))
+                    AbsoluteLength::from(px(if v.ind_w > 0.0 && v.ind_h > 0.0 {
+                        v.ind_radius
+                    } else {
+                        0.0
+                    }))
                 }))
                 .bg(Property::from_signal(item_visual, |v| {
-                    Background::Fixed(Fill::Solid(v.ind_bg))
+                    Background::Fixed(Fill::Solid(if v.ind_w > 0.0 && v.ind_h > 0.0 {
+                        v.ind_bg
+                    } else {
+                        Rgba::new(0, 0, 0, 0)
+                    }))
                 }))
                 .transition([TransitionProperty::BackgroundColor], timing);
 
@@ -438,6 +454,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 .flex()
                 .flex_col()
                 .flex_1()
+                .min_w(px(64.0))
                 .items_center()
                 .justify_center()
                 .px(Property::from_signal(item_visual, |v| {

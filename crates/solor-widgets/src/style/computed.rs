@@ -20,6 +20,16 @@ pub enum FieldChrome {
     Filled,
 }
 
+/// Placement of a field's `.label(...)` caption relative to the input box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LabelPlacement {
+    /// Conventional static form caption rendered above the input box (Neutral default).
+    #[default]
+    Outside,
+    /// Animated caption inside the input box that shrinks and floats upward on focus or non-empty text.
+    Floating,
+}
+
 /// Ink ripple feedback rendered on pointer press or keyboard activation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RippleMode {
@@ -102,6 +112,8 @@ macro_rules! declarations {
             pub border_style: Option<BorderStyle>,
             /// Optional text field structural chrome (`Outlined` or `Filled`).
             pub field_chrome: Option<FieldChrome>,
+            /// Optional field label placement (`Outside` above box or `Floating` inside box).
+            pub label_placement: Option<LabelPlacement>,
             /// Optional ink ripple feedback mode.
             pub ripple: Option<RippleMode>,
             /// Optional font weight (100..=900).
@@ -127,6 +139,8 @@ macro_rules! declarations {
             pub border_style: Option<BorderStyle>,
             /// Resolved text field structural chrome.
             pub field_chrome: Option<FieldChrome>,
+            /// Resolved field label placement.
+            pub label_placement: Option<LabelPlacement>,
             /// Resolved ink ripple feedback mode.
             pub ripple: Option<RippleMode>,
             /// Resolved font weight.
@@ -182,6 +196,9 @@ macro_rules! declarations {
                 if let Some(chrome) = self.field_chrome {
                     target.field_chrome = Some(chrome);
                 }
+                if let Some(placement) = self.label_placement {
+                    target.label_placement = Some(placement);
+                }
                 if let Some(ripple) = self.ripple {
                     target.ripple = match ripple {
                         RippleMode::None => None,
@@ -216,6 +233,7 @@ macro_rules! declarations {
                     && self.border_motion.is_none()
                     && self.border_style.is_none()
                     && self.field_chrome.is_none()
+                    && self.label_placement.is_none()
                     && self.ripple.is_none()
                     && self.font_weight.is_none()
                     && matches!(self.shadows, ShadowOverride::Unset)

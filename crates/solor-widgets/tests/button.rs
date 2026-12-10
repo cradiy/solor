@@ -1,4 +1,4 @@
-//! Integration tests for [`Button`], [`ThemeRuntime`], material isolation, scopes, and semantics.
+//! Integration tests for [`Button`], [`ThemeRuntime`], scopes, and semantics.
 use std::time::Duration;
 
 use anyhow::Result;

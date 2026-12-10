@@ -1,7 +1,7 @@
 //! Top [`AppBar`] widget styled through the `"app_bar"` recipe.
 //!
 //! Provides a horizontal header bar with optional leading navigation slot, left- or center-aligned
-//! title, trailing action slots, and reactive `"scrolled"` tonal elevation state.
+//! title, trailing action slots, and reactive `"scrolled"` surface elevation state.
 use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;
@@ -138,7 +138,7 @@ impl AppBar {
         self
     }
 
-    /// Toggles the `"scrolled"` tonal elevation variant reactively.
+    /// Toggles the `"scrolled"` elevated variant reactively.
     pub fn scrolled(mut self, scrolled: impl Into<Property<bool>>) -> Self {
         self.scrolled = scrolled.into();
         self

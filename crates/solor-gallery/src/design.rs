@@ -7,7 +7,7 @@ use solor::{
     Styled, TransitionProperty, div, platform::WindowHandle, px, rgb, style::BoxShadow, text,
 };
 use solor_material3::{
-    ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3CardExt, M3InputExt,
+    ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3InputExt,
     Material3DesignPackExt, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
     TypeRole,
 };
@@ -274,7 +274,7 @@ fn row(caption: &'static str, color: Signal<Rgba>, content: impl IntoElement) ->
         .child(div().flex_1().min_w(px(0.)).items_stretch().child(content))
 }
 
-fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
+fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime, material: Signal<bool>) -> Div {
     let caption_color = themed(cx, theme, "foreground_secondary");
     let name = cx.signal(solor::text::TextInputState::new(""));
     let email = cx.signal(solor::text::TextInputState::new(""));
@@ -308,7 +308,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(Button::new("Text").variant("text"))
         .child(Button::new("Delete").variant("destructive"))
         .child(Button::new("Disabled").disabled(true));
-    let expressive = div()
+    let button_groups = div()
         .flex_row()
         .flex_wrap()
         .items_center()
@@ -325,7 +325,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
     let inputs = div()
         .flex_row()
         .flex_wrap()
-        .items_center()
+        .items_end()
         .gap(px(12.))
         .child(
             div().w(px(220.)).child(
@@ -337,7 +337,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(
             div().w(px(220.)).child(
                 TextInput::new(email)
-                    .m3_outlined()
+                    .variant("outlined")
                     .label("Email")
                     .placeholder("you@example.com"),
             ),
@@ -622,11 +622,11 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                                                             .shape(ProgressShape::WavyRing)
                                                             .animated(media_playing),
                                                     )
-                                                    .child(
+                                                    .child_when(material, move || {
                                                         LoadingIndicator::new()
                                                             .size(solor_widgets::ControlSize::Sm)
-                                                            .animated(media_playing),
-                                                    ),
+                                                            .animated(media_playing)
+                                                    }),
                                             ),
                                     ),
                             ),
@@ -634,7 +634,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                         .child(
                             div().w(px(340.)).child(
                                 Card::new()
-                                    .m3_filled()
+                                    .variant("filled")
                                     .title("Canvas inspector")
                                     .subtitle(tool_status)
                                     .child(FloatingToolbar::new(
@@ -661,7 +661,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                 )
                 .child(
                     Card::new()
-                        .m3_outlined()
+                        .variant("outlined")
                         .title("Recent files")
                         .subtitle("Type in the search bar above to filter live")
                         .child(
@@ -706,7 +706,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                     ),
                 ),
         )
-        .child(
+        .child_when(material, move || {
             div()
                 .absolute()
                 .right(px(20.))
@@ -731,8 +731,8 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
                                 })
                             }),
                     ],
-                )),
-        )
+                ))
+        })
         .child(
             BottomSheet::new(sheet_open)
                 .title("Workspace quick actions")
@@ -802,7 +802,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .text_color(themed(cx, theme, "foreground"))
         .child(workspace_scenario)
         .child(row("Buttons", caption_color, buttons))
-        .child(row("Expressive", caption_color, expressive))
+        .child(row("Button groups", caption_color, button_groups))
         .child(row("Inputs", caption_color, inputs))
         .child(row("Selection", caption_color, selection))
         .child(row("Ranges", caption_color, ranges))
@@ -1053,14 +1053,14 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(
             div().w(px(240.)).child(
                 TextInput::new(m3_filled_input)
-                    .variant("filled")
+                    .m3_filled()
                     .placeholder("Filled text field"),
             ),
         )
         .child(
             div().w(px(240.)).child(
                 TextInput::new(m3_outlined_input)
-                    .variant("outlined")
+                    .m3_outlined()
                     .placeholder("Outlined text field"),
             ),
         );
@@ -1129,7 +1129,7 @@ pub(super) fn page(controls: DesignControls) -> impl IntoElement {
             .text_color(page_fg)
             .child(label("Design systems", 40., 52.).letter_spacing(px(-1.6)))
             .child(controls.options(cx))
-            .child(sampler(cx, theme))
+            .child(sampler(cx, theme, controls.material))
             .child_when(controls.material, move || {
                 solor::component(move |cx| {
                     div()

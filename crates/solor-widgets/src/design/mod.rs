@@ -15,7 +15,7 @@ pub struct DesignPack {
     pub name: String,
     /// Semantic tokens referenced by `styles`.
     pub theme: Theme,
-    /// Component recipes, including variants, size presets, and material adaptations.
+    /// Component recipes, including variants and size presets.
     pub styles: ComponentStyles,
     /// Style set selected when the pack is applied.
     pub style_set: String,

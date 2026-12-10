@@ -457,7 +457,7 @@ impl Slider {
         self
     }
 
-    /// Enables a Material 3 Expressive animated sine-wave active track while keeping full drag support.
+    /// Enables an animated sine-wave active track while keeping full drag support.
     pub fn wavy(mut self, wavy: bool) -> Self {
         self.wavy = wavy;
         self
@@ -993,7 +993,7 @@ impl Render for Slider {
                                 },
                                 v.track_bg.clone(),
                             )?;
-                            // Material 3 end-stop dot on the inactive track.
+                            // End-stop dot on the inactive track when split around a vertical bar handle.
                             if inactive_w >= 12.0
                                 && let Fill::Solid(dot_color) = v.fill_bg
                             {

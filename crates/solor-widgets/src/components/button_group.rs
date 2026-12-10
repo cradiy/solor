@@ -1,9 +1,10 @@
-//! Connected [`ButtonGroup`] and [`SplitButton`] widgets with asymmetric corner geometry.
+//! Connected [`ButtonGroup`] and [`SplitButton`] widgets styled through the `"button"` and
+//! `"button_group"` recipes.
 //!
-//! Both components resolve visual tokens (fill, ink, typography, elevation, focus ring, state
-//! layer, and ripple) from the active `"button"` recipe so they adapt automatically across
-//! Neutral and Material 3 design packs, light/dark modes, and [`ControlSize`] presets while
-//! applying connected 2px spacing and asymmetric inner/outer corner morphing.
+//! Visual properties (fill, ink, typography, shadows, focus ring, state layer, and ripple) resolve
+//! from the active `"button"` recipe overlaid with `"button_group"`'s `"item"` part, while segment
+//! spacing, outer group corners, inner segment corners, and split-button divider strokes resolve
+//! from `"button_group"`.
 use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;
@@ -11,7 +12,7 @@ use solor::{
     AbsoluteLength, Context, Fill, IntoElement, Length, Pixels, Pressable, ReadContext, Render,
     Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div, px, rgb,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Property},
+    style::{Background, BorderStyle, BoxShadow, Cursor, PointerEvents, Property},
     text,
 };
 
@@ -41,9 +42,17 @@ enum SegmentSlot {
     Last,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GroupChrome {
+    gap: Pixels,
+    divider_width: Pixels,
+    divider_color: Rgba,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct SegmentVisual {
     height: Pixels,
+    trigger_width: Pixels,
     padding_x: Pixels,
     gap: Pixels,
     bg: Fill,
@@ -63,9 +72,54 @@ struct SegmentVisual {
     radius_tr: AbsoluteLength,
     radius_br: AbsoluteLength,
     radius_bl: AbsoluteLength,
+    collapse_offset: Length,
+    z_index: i32,
+    show_inner_divider: bool,
+    divider_width: Pixels,
+    divider_color: Rgba,
     feedback: FeedbackSpec,
     animations_enabled: bool,
-    is_pill_pack: bool,
+}
+
+fn compute_group_chrome(
+    r: &ReadContext<'_>,
+    runtime: ThemeRuntime,
+    ancestor_scopes: &[ThemeScope],
+) -> Result<GroupChrome> {
+    let state = r.read(runtime.state_signal())?;
+    let fallback = GroupChrome {
+        gap: px(0.0),
+        divider_width: px(1.0),
+        divider_color: Rgba::new(255, 255, 255, 72),
+    };
+    let (Ok(group_recipe), Ok(ctx)) = (
+        state.styles.recipe("button_group"),
+        build_resolve_context(state, ancestor_scopes, &[]),
+    ) else {
+        return Ok(fallback);
+    };
+    let empty = StylePatch::default();
+    let sel = StateSelector::default();
+    let Ok(root) = resolve_with_layers(group_recipe, None, None, &empty, None, &ctx, &sel, None)
+    else {
+        return Ok(fallback);
+    };
+    let div_part = resolve_with_layers(
+        group_recipe,
+        None,
+        None,
+        &empty,
+        None,
+        &ctx,
+        &sel,
+        Some("divider"),
+    )
+    .unwrap_or_default();
+    Ok(GroupChrome {
+        gap: resolved_px(&root.gap, 0.0),
+        divider_width: resolved_px(&div_part.width, 1.0),
+        divider_color: resolved_color(&div_part.background, Rgba::new(255, 255, 255, 72)),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -74,31 +128,33 @@ fn compute_segment_visual(
     runtime: ThemeRuntime,
     ancestor_scopes: &[ThemeScope],
     variant: Option<&str>,
+    apply_group_item_fill: bool,
     size: Option<ControlSize>,
     slot: SegmentSlot,
-    full_pill_override: bool,
+    selected_or_open: bool,
     hovered: bool,
     pressed: bool,
     focus_visible: bool,
     disabled: bool,
 ) -> Result<SegmentVisual> {
     let state = r.read(runtime.state_signal())?;
-    let recipe = state.styles.recipe("button");
+    let btn_recipe = state.styles.recipe("button");
     let context = build_resolve_context(state, ancestor_scopes, &[]);
 
     let fallback = SegmentVisual {
-        height: px(40.0),
-        padding_x: px(16.0),
-        gap: px(8.0),
-        bg: Fill::Solid(rgb(0xf0f0f0)),
-        fg: rgb(0x202126),
-        font_size: px(14.0),
+        height: px(34.0),
+        trigger_width: px(34.0),
+        padding_x: px(14.0),
+        gap: px(6.0),
+        bg: Fill::Solid(rgb(0xffffff)),
+        fg: rgb(0x1f2328),
+        font_size: px(13.5),
         font_weight: 500,
-        border_width: px(0.0),
-        border_style: BorderStyle::None,
-        border_color: Rgba::new(0, 0, 0, 0),
+        border_width: px(1.0),
+        border_style: BorderStyle::Solid,
+        border_color: rgb(0xdadce0),
         shadows: Rc::from([]),
-        opacity: if disabled { 0.5 } else { 1.0 },
+        opacity: if disabled { 0.45 } else { 1.0 },
         outline_style: BorderStyle::None,
         outline_width: px(0.0).into(),
         outline_offset: px(0.0).into(),
@@ -107,12 +163,16 @@ fn compute_segment_visual(
         radius_tr: px(8.0).into(),
         radius_br: px(8.0).into(),
         radius_bl: px(8.0).into(),
+        collapse_offset: Length::from(px(0.0)),
+        z_index: 0,
+        show_inner_divider: false,
+        divider_width: px(1.0),
+        divider_color: Rgba::new(255, 255, 255, 72),
         feedback: FeedbackSpec::default(),
         animations_enabled: !state.reduced_motion && !disabled,
-        is_pill_pack: false,
     };
 
-    let (Ok(recipe), Ok(context)) = (recipe, context) else {
+    let (Ok(recipe), Ok(context)) = (btn_recipe, context) else {
         return Ok(fallback);
     };
 
@@ -149,7 +209,7 @@ fn compute_segment_visual(
     ) else {
         return Ok(fallback);
     };
-    let Ok(root) = resolve_with_layers(
+    let Ok(mut root) = resolve_with_layers(
         recipe,
         effective_variant,
         size_layer,
@@ -162,44 +222,110 @@ fn compute_segment_visual(
         return Ok(fallback);
     };
 
-    let height = resolved_px(&root.height, 40.0);
-    let padding_x = resolved_px(&root.padding_left, 16.0);
-    let gap = resolved_px(&root.gap, 8.0);
-    let rest_radius = resolved_px(&rest.radius, 8.0).get();
-    let is_pill_pack = rest_radius >= 900.0;
+    let mut group_gap = 0.0_f32;
+    let btn_rest_radius = resolved_px(&rest.radius, 8.0).get();
+    let mut outer_r = btn_rest_radius;
+    let mut inner_r = 0.0_f32;
+    let mut trigger_extra = 0.0_f32;
+    let mut divider_width = px(1.0);
+    let mut divider_color = Rgba::new(255, 255, 255, 72);
 
-    // Asymmetric connected corners:
-    // - Selected / open items morph to full outer radius (pill in M3).
-    // - Unselected connected items keep pill outer corners and tight inner corners
-    //   (4dp in M3, 2dp in Neutral), expanding to 8dp on press in M3 Expressive.
-    let outer_r = rest_radius;
-    let inner_r = if is_pill_pack {
-        if pressed && !disabled { 8.0 } else { 4.0 }
-    } else if pressed && !disabled {
-        4.0
-    } else {
-        2.0
-    };
+    if let Ok(group_recipe) = state.styles.recipe("button_group") {
+        let mut item_states = active_states.clone();
+        if selected_or_open {
+            item_states.0.insert(State::Selected);
+        }
+        let group_size = group_recipe.size(size);
+        if let Ok(g_root) = resolve_with_layers(
+            group_recipe,
+            None,
+            group_size,
+            &empty_patch,
+            None,
+            &context,
+            &item_states,
+            None,
+        ) {
+            group_gap = resolved_px(&g_root.gap, 0.0).get();
+            outer_r = resolved_px(&g_root.radius, btn_rest_radius).get();
+        }
+        if let Ok(g_item) = resolve_with_layers(
+            group_recipe,
+            None,
+            group_size,
+            &empty_patch,
+            None,
+            &context,
+            &item_states,
+            Some("item"),
+        ) {
+            inner_r = resolved_px(&g_item.radius, 0.0).get();
+            trigger_extra = resolved_px(&g_item.min_width, 0.0).get();
+            if apply_group_item_fill {
+                if !matches!(g_item.background, Resolved::Unset) {
+                    root.background = g_item.background;
+                }
+                if !matches!(g_item.foreground, Resolved::Unset) {
+                    root.foreground = g_item.foreground;
+                }
+                if !matches!(g_item.border_width, Resolved::Unset) {
+                    root.border_width = g_item.border_width;
+                }
+                if !matches!(g_item.border_color, Resolved::Unset) {
+                    root.border_color = g_item.border_color;
+                }
+                if !matches!(g_item.state_layer_color, Resolved::Unset) {
+                    root.state_layer_color = g_item.state_layer_color;
+                }
+                if !matches!(g_item.shadows, Resolved::Unset) {
+                    root.shadows = g_item.shadows;
+                }
+            }
+        }
+        if let Ok(g_div) = resolve_with_layers(
+            group_recipe,
+            None,
+            group_size,
+            &empty_patch,
+            None,
+            &context,
+            &rest_states,
+            Some("divider"),
+        ) {
+            divider_width = resolved_px(&g_div.width, 1.0);
+            divider_color = resolved_color(&g_div.background, divider_color);
+        }
+    }
 
-    let (tl, tr, br, bl) = if full_pill_override {
-        let r = if is_pill_pack && pressed && !disabled {
-            12.0
-        } else {
-            outer_r
-        };
-        (r, r, r, r)
-    } else {
-        match slot {
-            SegmentSlot::Single => (outer_r, outer_r, outer_r, outer_r),
-            SegmentSlot::First => (outer_r, inner_r, inner_r, outer_r),
-            SegmentSlot::Middle => (inner_r, inner_r, inner_r, inner_r),
-            SegmentSlot::Last => (inner_r, outer_r, outer_r, inner_r),
+    let height = resolved_px(&root.height, 34.0);
+    let trigger_width = height + px(trigger_extra);
+    let padding_x = resolved_px(&root.padding_left, 14.0);
+    let gap = resolved_px(&root.gap, 6.0);
+
+    let (tl, tr, br, bl) = match slot {
+        SegmentSlot::Single => (outer_r, outer_r, outer_r, outer_r),
+        SegmentSlot::First => {
+            let out = if selected_or_open && inner_r > 0.0 {
+                inner_r.min(outer_r)
+            } else {
+                outer_r
+            };
+            (out, inner_r, inner_r, out)
+        }
+        SegmentSlot::Middle => (inner_r, inner_r, inner_r, inner_r),
+        SegmentSlot::Last => {
+            let out = if selected_or_open && inner_r > 0.0 {
+                inner_r.min(outer_r)
+            } else {
+                outer_r
+            };
+            (inner_r, out, out, inner_r)
         }
     };
 
-    let bg = Fill::Solid(resolved_color(&root.background, rgb(0xf0f0f0)));
-    let fg = resolved_color(&root.foreground, rgb(0x202126));
-    let font_size = resolved_px(&root.font_size, 14.0);
+    let bg = Fill::Solid(resolved_color(&root.background, rgb(0xffffff)));
+    let fg = resolved_color(&root.foreground, rgb(0x1f2328));
+    let font_size = resolved_px(&root.font_size, 13.5);
     let font_weight = root.font_weight.unwrap_or(500);
     let border_width = resolved_px(&root.border_width, 0.0);
     let border_style = root.border_style.unwrap_or(BorderStyle::Solid);
@@ -212,7 +338,7 @@ fn compute_segment_visual(
         Resolved::Value(o) => o,
         Resolved::Clear | Resolved::Unset => {
             if disabled {
-                0.5
+                0.45
             } else {
                 1.0
             }
@@ -220,6 +346,23 @@ fn compute_segment_visual(
     };
     let (outline_style, outline_width, outline_offset, outline_color) =
         focus_ring_from(focus_visible, disabled, &root);
+
+    let flush_joined = group_gap <= 0.0 && matches!(slot, SegmentSlot::Middle | SegmentSlot::Last);
+    let collapse_offset = if flush_joined && border_width.get() > 0.0 {
+        Length::from(px(-border_width.get()))
+    } else {
+        Length::from(px(0.0))
+    };
+    let z_index = if focus_visible {
+        3
+    } else if selected_or_open {
+        2
+    } else if hovered || pressed {
+        1
+    } else {
+        0
+    };
+    let show_inner_divider = flush_joined && border_color.alpha == 0 && divider_width.get() > 0.0;
 
     let animations_enabled = !state.reduced_motion && !disabled;
     let state_layer_color = resolved_color(&root.state_layer_color, Rgba::new(0, 0, 0, 0));
@@ -237,6 +380,7 @@ fn compute_segment_visual(
 
     Ok(SegmentVisual {
         height,
+        trigger_width,
         padding_x,
         gap,
         bg,
@@ -256,9 +400,13 @@ fn compute_segment_visual(
         radius_tr: px(tr).into(),
         radius_br: px(br).into(),
         radius_bl: px(bl).into(),
+        collapse_offset,
+        z_index,
+        show_inner_divider,
+        divider_width,
+        divider_color,
         feedback,
         animations_enabled,
-        is_pill_pack,
     })
 }
 
@@ -295,11 +443,7 @@ impl<T> ButtonGroupItem<T> {
     }
 }
 
-/// Material 3 Expressive connected button group for single-choice toggle actions.
-///
-/// Connected items sit with a 2px gap, pill outer corners, and tight inner corners (`4dp` in
-/// Material 3). The selected item morphs into a full pill (`999dp`) and switches to the active
-/// button variant, while pressing smoothly animates corner radii.
+/// Connected single-choice toggle button group styled by the `"button"` and `"button_group"` recipes.
 pub struct ButtonGroup<T: Clone + PartialEq + 'static> {
     selected: Signal<T>,
     items: Vec<ButtonGroupItem<T>>,
@@ -326,8 +470,7 @@ impl<T: Clone + PartialEq + 'static> ButtonGroup<T> {
         }
     }
 
-    /// Selects the `"button"` recipe variant used for unselected items (defaults to `"tonal"` /
-    /// `"secondary"`).
+    /// Selects the `"button"` recipe variant used for unselected items (defaults to `"secondary"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -369,12 +512,18 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
         let runtime = resolve_runtime(cx, self.theme);
         let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
         let count = self.items.len();
+        let scopes_group = Rc::clone(&ancestor_scopes);
+        let group_chrome = cx
+            .derived(move |r| compute_group_chrome(r, runtime, &scopes_group))
+            .expect("button group chrome");
 
         let mut row = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.0))
+            .gap(Property::from_signal(group_chrome, |c| {
+                AbsoluteLength::from(c.gap)
+            }))
             .role(Role::Group);
 
         for (index, item) in self.items.into_iter().enumerate() {
@@ -403,7 +552,12 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
                 .derived(move |r| Ok(item_disabled || r.read_prop(&group_disabled)?))
                 .expect("button group disabled signal");
 
-            let unselected_variant = self.variant.clone();
+            let custom_unselected = self.variant.is_some();
+            let custom_selected = self.selected_variant.is_some();
+            let unselected_variant = self
+                .variant
+                .clone()
+                .unwrap_or_else(|| "secondary".to_string());
             let active_variant = self
                 .selected_variant
                 .clone()
@@ -418,13 +572,24 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
                     let hov = *r.read(hovered)?;
                     let prs = *r.read(pressed)?;
                     let foc = *r.read(focus_visible)?;
-                    let variant = if sel {
-                        Some(active_variant.as_str())
+                    let (variant, apply_group_fill) = if sel {
+                        (Some(active_variant.as_str()), !custom_selected)
                     } else {
-                        unselected_variant.as_deref().or(Some("tonal"))
+                        (Some(unselected_variant.as_str()), !custom_unselected)
                     };
                     compute_segment_visual(
-                        r, runtime, &scopes, variant, size, slot, sel, hov, prs, foc, dis,
+                        r,
+                        runtime,
+                        &scopes,
+                        variant,
+                        apply_group_fill,
+                        size,
+                        slot,
+                        sel,
+                        hov,
+                        prs,
+                        foc,
+                        dis,
                     )
                 })
                 .expect("button group segment visual");
@@ -434,17 +599,8 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
             let feedback =
                 feedback_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, pressed).ok());
 
-            let motion_timing = if initial.animations_enabled {
-                if initial.is_pill_pack {
-                    Transition::spring(1400.0, 0.9)
-                } else {
-                    Transition::new(Duration::from_millis(140)).ease_out()
-                }
-            } else {
-                Transition::new(Duration::ZERO)
-            };
-            let color_timing = if initial.animations_enabled {
-                Transition::new(Duration::from_millis(140)).ease_out()
+            let timing = if initial.animations_enabled {
+                Transition::new(Duration::from_millis(150)).ease_out()
             } else {
                 Transition::new(Duration::ZERO)
             };
@@ -474,6 +630,8 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
                 .flex_row()
                 .items_center()
                 .justify_center()
+                .ml(Property::from_signal(visual, |v| v.collapse_offset))
+                .z_index(Property::from_signal(visual, |v| v.z_index))
                 .h(Property::from_signal(visual, |v| Length::from(v.height)))
                 .px(Property::from_signal(visual, |v| {
                     AbsoluteLength::from(v.padding_x)
@@ -510,15 +668,15 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
                 .label(label.clone())
                 .disabled(Property::from_signal(is_disabled, |d| *d))
                 .tab_stop(Property::from_signal(is_disabled, |d| !*d))
-                .transition([TransitionProperty::BorderRadius], motion_timing)
                 .transition(
                     [
+                        TransitionProperty::BorderRadius,
                         TransitionProperty::BackgroundColor,
                         TransitionProperty::BorderColor,
                         TransitionProperty::Opacity,
                         TransitionProperty::BoxShadow,
                     ],
-                    color_timing,
+                    timing,
                 )
                 .on_hover(move |entered, cx| cx.set(hovered, entered))
                 .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
@@ -548,7 +706,7 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
                         AbsoluteLength::from(v.font_size)
                     }))
                     .font_weight(Property::from_signal(visual, |v| v.font_weight))
-                    .transition([TransitionProperty::TextColor], color_timing),
+                    .transition([TransitionProperty::TextColor], timing),
             );
 
             row = row.child(seg);
@@ -558,12 +716,8 @@ impl<T: Clone + PartialEq + 'static> Render for ButtonGroup<T> {
     }
 }
 
-/// Material 3 Expressive split button pairing a primary action with a trailing menu trigger.
-///
-/// The leading button carries a pill outer-left corner and tight inner-right corner (`4dp`),
-/// separated by a 2px gap from the trailing chevron button (`4dp` inner-left, pill outer-right).
-/// When [`SplitButton::open`] is true, the trailing trigger morphs into a full pill and flips
-/// its chevron upward.
+/// Split button pairing a leading primary action with a trailing menu trigger, styled by the
+/// `"button"` and `"button_group"` recipes.
 pub struct SplitButton {
     label: Property<SharedString>,
     menu_label: Property<SharedString>,
@@ -669,6 +823,10 @@ impl Render for SplitButton {
         let resolved_icons = resolve_icons(cx, &self.icons);
         let variant_name = self.variant.unwrap_or_else(|| "primary".to_string());
         let size = self.size;
+        let scopes_group = Rc::clone(&ancestor_scopes);
+        let group_chrome = cx
+            .derived(move |r| compute_group_chrome(r, runtime, &scopes_group))
+            .expect("split button group chrome");
 
         // Leading primary action half
         let lead_hovered = cx.signal(false);
@@ -685,6 +843,7 @@ impl Render for SplitButton {
                     runtime,
                     &lead_scopes,
                     Some(lead_variant.as_str()),
+                    false,
                     size,
                     SegmentSlot::First,
                     false,
@@ -701,17 +860,8 @@ impl Render for SplitButton {
         let lead_feedback =
             lead_feedback_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, lead_pressed).ok());
 
-        let motion_timing = if lead_initial.animations_enabled {
-            if lead_initial.is_pill_pack {
-                Transition::spring(1400.0, 0.9)
-            } else {
-                Transition::new(Duration::from_millis(140)).ease_out()
-            }
-        } else {
-            Transition::new(Duration::ZERO)
-        };
-        let color_timing = if lead_initial.animations_enabled {
-            Transition::new(Duration::from_millis(140)).ease_out()
+        let timing = if lead_initial.animations_enabled {
+            Transition::new(Duration::from_millis(150)).ease_out()
         } else {
             Transition::new(Duration::ZERO)
         };
@@ -736,14 +886,12 @@ impl Render for SplitButton {
             .flex_row()
             .items_center()
             .justify_center()
+            .z_index(Property::from_signal(lead_visual, |v| v.z_index))
             .h(Property::from_signal(lead_visual, |v| {
                 Length::from(v.height)
             }))
-            .pl(Property::from_signal(lead_visual, |v| {
+            .px(Property::from_signal(lead_visual, |v| {
                 AbsoluteLength::from(v.padding_x)
-            }))
-            .pr(Property::from_signal(lead_visual, |v| {
-                AbsoluteLength::from((v.padding_x - px(4.0)).max(px(10.0)))
             }))
             .gap(Property::from_signal(lead_visual, |v| {
                 AbsoluteLength::from(v.gap)
@@ -779,15 +927,15 @@ impl Render for SplitButton {
             .label(self.label.clone())
             .disabled(self.disabled.clone())
             .tab_stop(self.disabled.clone().map(|d| !d))
-            .transition([TransitionProperty::BorderRadius], motion_timing)
             .transition(
                 [
+                    TransitionProperty::BorderRadius,
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
                     TransitionProperty::Opacity,
                     TransitionProperty::BoxShadow,
                 ],
-                color_timing,
+                timing,
             )
             .on_hover(move |entered, cx| cx.set(lead_hovered, entered))
             .on_focus_visible(move |visible, cx| cx.set(lead_focus, visible))
@@ -817,7 +965,7 @@ impl Render for SplitButton {
                     AbsoluteLength::from(v.font_size)
                 }))
                 .font_weight(Property::from_signal(lead_visual, |v| v.font_weight))
-                .transition([TransitionProperty::TextColor], color_timing),
+                .transition([TransitionProperty::TextColor], timing),
         );
 
         // Trailing chevron trigger half
@@ -836,6 +984,7 @@ impl Render for SplitButton {
                     runtime,
                     &ancestor_scopes,
                     Some(variant_name.as_str()),
+                    false,
                     size,
                     SegmentSlot::Last,
                     is_open,
@@ -860,6 +1009,9 @@ impl Render for SplitButton {
         let is_closed_sig = cx
             .derived(move |r| Ok(!*r.read(is_open_sig)?))
             .expect("split button closed signal");
+        let show_divider = cx
+            .derived(move |r| Ok(r.read(trail_visual)?.show_inner_divider))
+            .expect("split button divider signal");
         let chevron_fg = cx
             .derived(move |r| Ok(r.read(trail_visual)?.fg))
             .expect("split button chevron fg");
@@ -896,11 +1048,13 @@ impl Render for SplitButton {
             .flex_row()
             .items_center()
             .justify_center()
+            .ml(Property::from_signal(trail_visual, |v| v.collapse_offset))
+            .z_index(Property::from_signal(trail_visual, |v| v.z_index))
             .h(Property::from_signal(trail_visual, |v| {
                 Length::from(v.height)
             }))
             .w(Property::from_signal(trail_visual, |v| {
-                Length::from(v.height + px(4.0))
+                Length::from(v.trigger_width)
             }))
             .bg(Property::from_signal(trail_visual, |v| {
                 Background::Fixed(v.bg.clone())
@@ -933,15 +1087,15 @@ impl Render for SplitButton {
             .label(self.menu_label)
             .disabled(self.disabled.clone())
             .tab_stop(self.disabled.map(|d| !d))
-            .transition([TransitionProperty::BorderRadius], motion_timing)
             .transition(
                 [
+                    TransitionProperty::BorderRadius,
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
                     TransitionProperty::Opacity,
                     TransitionProperty::BoxShadow,
                 ],
-                color_timing,
+                timing,
             )
             .on_hover(move |entered, cx| cx.set(trail_hovered, entered))
             .on_focus_visible(move |visible, cx| cx.set(trail_focus, visible))
@@ -953,10 +1107,24 @@ impl Render for SplitButton {
         }
 
         trailing = trailing
+            .child_when(show_divider, move || {
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(Property::from_signal(trail_visual, |v| {
+                        Length::from(v.divider_width)
+                    }))
+                    .bg(Property::from_signal(trail_visual, |v| {
+                        Background::Fixed(Fill::Solid(v.divider_color))
+                    }))
+                    .pointer_events(PointerEvents::None)
+            })
             .child_when(is_closed_sig, move || {
                 let icon = chevron_down.clone();
                 let icon_ctx = IconContext {
-                    size: Property::from(Length::from(px(16.0))),
+                    size: Property::from(Length::from(px(15.0))),
                     color: chevron_fg,
                 };
                 solor::component(move |cx| icon.render(&icon_ctx, cx))
@@ -964,7 +1132,7 @@ impl Render for SplitButton {
             .child_when(is_open_sig, move || {
                 let icon = chevron_up.clone();
                 let icon_ctx = IconContext {
-                    size: Property::from(Length::from(px(16.0))),
+                    size: Property::from(Length::from(px(15.0))),
                     color: chevron_fg,
                 };
                 solor::component(move |cx| icon.render(&icon_ctx, cx))
@@ -974,7 +1142,9 @@ impl Render for SplitButton {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.0))
+            .gap(Property::from_signal(group_chrome, |c| {
+                AbsoluteLength::from(c.gap)
+            }))
             .role(Role::Group)
             .child(leading)
             .child(trailing)

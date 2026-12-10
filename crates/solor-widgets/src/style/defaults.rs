@@ -7,8 +7,8 @@ use std::{
 use solor::{Rgba, px};
 
 use crate::style::{
-    ComponentStyles, FieldChrome, PartName, Recipe, State, StylePatch, StyleShadow, StyleValue,
-    Token, WidgetStyled,
+    ComponentStyles, FieldChrome, LabelPlacement, PartName, Recipe, State, StylePatch, StyleShadow,
+    StyleValue, Token, WidgetStyled,
 };
 
 fn shadow_token() -> Token<Rgba> {
@@ -213,6 +213,7 @@ pub fn default_styles() -> ComponentStyles {
 
     let mut styles = ComponentStyles::new();
     styles.insert("button", button);
+    styles.insert("button_group", button_group_recipe());
     styles.insert("input", input_recipe(false));
     styles.insert("textarea", input_recipe(true));
     styles.insert("checkbox", checkbox_recipe());
@@ -276,6 +277,7 @@ fn input_recipe(multiline: bool) -> Recipe {
 
     let base = StylePatch::default()
         .field_chrome(FieldChrome::Outlined)
+        .label_placement(LabelPlacement::Outside)
         .text_size(length("font_body"))
         .font_weight(400)
         .rounded(length("radius_control"))
@@ -303,6 +305,13 @@ fn input_recipe(multiline: bool) -> Recipe {
                 .text_color(color("foreground_disabled"))
                 .border_color(color("edge_subtle"))
                 .opacity(0.65)
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .text_size(px(12.5))
+                .font_weight(500)
+                .invalid_style(|inv| inv.text_color(color("error")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
         })
         .part(PartName("placeholder".into()), |s| {
             s.text_color(color("placeholder"))
@@ -371,6 +380,7 @@ fn input_recipe(multiline: bool) -> Recipe {
     ]);
 
     let mut parts = BTreeSet::from([
+        "label".into(),
         "placeholder".into(),
         "caret".into(),
         "selection".into(),
@@ -385,6 +395,25 @@ fn input_recipe(multiline: bool) -> Recipe {
         parts,
         base,
         variants,
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn button_group_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+
+    let base = StylePatch::default()
+        .gap(px(0.0))
+        .part(PartName("item".into()), |s| s.rounded(px(0.0)))
+        .part(PartName("divider".into()), |s| {
+            s.w(px(1.0))
+                .bg(StyleValue::from(color("on_primary")).opacity(0.28))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["item".into(), "divider".into()]),
+        base,
+        variants: BTreeMap::new(),
         sizes: BTreeMap::new(),
     }
 }
@@ -4108,23 +4137,22 @@ fn navigation_rail_recipe() -> Recipe {
 
 fn floating_toolbar_recipe() -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
-    let length = |name| Token::<solor::Pixels>::new(name);
     let transparent = Rgba::new(0, 0, 0, 0);
 
     let base = StylePatch::default()
-        .p(px(5.0))
-        .gap(px(4.0))
-        .rounded(px(12.0))
+        .p(px(4.0))
+        .gap(px(2.0))
+        .rounded(px(10.0))
         .bg(color("surface_raised"))
         .border(px(1.0))
         .border_solid()
         .border_color(color("edge"))
-        .shadow(shadow_popover())
+        .shadow(shadow_control())
         .part(PartName("item".into()), |s| {
-            s.h(px(34.0))
+            s.h(px(32.0))
                 .px(px(12.0))
                 .gap(px(6.0))
-                .rounded(length("radius_control"))
+                .rounded(px(6.0))
                 .bg(transparent)
                 .text_color(color("foreground_secondary"))
                 .text_size(px(13.0))
@@ -4132,11 +4160,7 @@ fn floating_toolbar_recipe() -> Recipe {
                 .ripple(crate::style::RippleMode::None)
                 .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
                 .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
-                .selected_style(|st| {
-                    st.bg(color("primary"))
-                        .text_color(color("on_primary"))
-                        .px(px(14.0))
-                })
+                .selected_style(|st| st.bg(color("primary")).text_color(color("on_primary")))
                 .focus_visible(|f| {
                     f.focus_ring_color(color("focus"))
                         .focus_ring_width(px(2.0))
@@ -4269,10 +4293,10 @@ fn navigation_bar_recipe() -> Recipe {
     let transparent = Rgba::new(0, 0, 0, 0);
 
     let base = StylePatch::default()
-        .h(px(60.0))
-        .px(px(8.0))
+        .h(px(56.0))
+        .px(px(6.0))
         .gap(px(4.0))
-        .rounded(px(12.0))
+        .rounded(px(10.0))
         .bg(color("surface"))
         .border(px(1.0))
         .border_solid()
@@ -4280,8 +4304,8 @@ fn navigation_bar_recipe() -> Recipe {
         .part(PartName("item".into()), |s| {
             s.px(px(12.0))
                 .py(px(6.0))
-                .gap(px(4.0))
-                .rounded(px(8.0))
+                .gap(px(3.0))
+                .rounded(px(7.0))
                 .bg(transparent)
                 .text_color(color("foreground_secondary"))
                 .text_size(px(12.0))
@@ -4289,7 +4313,11 @@ fn navigation_bar_recipe() -> Recipe {
                 .ripple(crate::style::RippleMode::None)
                 .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
                 .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
-                .selected_style(|st| st.text_color(color("primary_foreground")).font_weight(600))
+                .selected_style(|st| {
+                    st.bg(color("primary_subtle"))
+                        .text_color(color("primary_foreground"))
+                        .font_weight(600)
+                })
                 .focus_visible(|f| {
                     f.focus_ring_color(color("focus"))
                         .focus_ring_width(px(2.0))
@@ -4298,11 +4326,7 @@ fn navigation_bar_recipe() -> Recipe {
                 .disabled_style(|d| d.opacity(0.45))
         })
         .part(PartName("indicator".into()), |s| {
-            s.w(px(56.0))
-                .h(px(28.0))
-                .rounded(px(8.0))
-                .bg(transparent)
-                .selected_style(|st| st.bg(color("primary_subtle")))
+            s.w(px(0.0)).h(px(0.0)).bg(transparent)
         });
 
     Recipe {

@@ -160,7 +160,10 @@ impl SegmentedRootVisual {
 struct SegmentItemVisual {
     padding_x: AbsoluteLength,
     gap: AbsoluteLength,
-    radius: AbsoluteLength,
+    radius_tl: AbsoluteLength,
+    radius_tr: AbsoluteLength,
+    radius_br: AbsoluteLength,
+    radius_bl: AbsoluteLength,
     bg: Rgba,
     fg: Rgba,
     font_size: AbsoluteLength,
@@ -180,7 +183,10 @@ impl SegmentItemVisual {
         Self {
             padding_x: px(10.0).into(),
             gap: px(6.0).into(),
-            radius: px(999.0).into(),
+            radius_tl: px(999.0).into(),
+            radius_tr: px(999.0).into(),
+            radius_br: px(999.0).into(),
+            radius_bl: px(999.0).into(),
             bg: Rgba::new(0, 0, 0, 0),
             fg: rgb(0xb91c1c),
             font_size: px(14.0).into(),
@@ -321,9 +327,12 @@ fn compute_segmented_root(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_segment_item(
     r: &ReadContext<'_>,
     cfg: &SegmentedStyleConfig,
+    index: usize,
+    count: usize,
     disabled_sig: Signal<bool>,
     selected_sig: Signal<bool>,
     hovered: Signal<bool>,
@@ -394,10 +403,34 @@ fn compute_segment_item(
         let (outline_style, outline_width, outline_offset, outline_color) =
             focus_ring_from(is_focus_visible, disabled, &item);
 
+        let border_px = resolved_px(&root.border_width, 0.0);
+        let border_color = resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0));
+        let has_dividers = border_px.get() > 0.0
+            && border_color.alpha > 0
+            && root.border_style.unwrap_or(BorderStyle::Solid) != BorderStyle::None
+            && count > 1;
+        let item_radius: AbsoluteLength = resolved_px(&item.radius, 999.0).into();
+        let zero_radius: AbsoluteLength = px(0.0).into();
+        let (left_r, right_r) = if has_dividers {
+            (
+                if index == 0 { item_radius } else { zero_radius },
+                if index + 1 == count {
+                    item_radius
+                } else {
+                    zero_radius
+                },
+            )
+        } else {
+            (item_radius, item_radius)
+        };
+
         Ok(SegmentItemVisual {
             padding_x: resolved_px(&item.padding_left, 10.0).into(),
             gap: resolved_px(&item.gap, 6.0).into(),
-            radius: resolved_px(&item.radius, 999.0).into(),
+            radius_tl: left_r,
+            radius_tr: right_r,
+            radius_br: right_r,
+            radius_bl: left_r,
             bg: resolved_color(&item.background, Rgba::new(0, 0, 0, 0)),
             fg,
             font_size: resolved_px(&item.font_size, root_font_size.get()).into(),
@@ -744,23 +777,6 @@ impl Render for Segmented {
                     return Ok(());
                 }
                 let slot_w = w / (count as f32);
-                if rv.divider_width > 0.0 && rv.border_color.alpha > 0 {
-                    for split in 1..count {
-                        let x = (slot_w * split as f32).round() - rv.divider_width * 0.5;
-                        paint_cx.fill_rounded_rect(
-                            Origin {
-                                x: px(x),
-                                y: px(0.0),
-                            },
-                            Size {
-                                width: px(rv.divider_width),
-                                height: px(h),
-                            },
-                            Corners::all(px(0.0)),
-                            Fill::Solid(rv.border_color),
-                        )?;
-                    }
-                }
                 if let Some(target_idx) = *paint_cx.read(selected_index)? {
                     let pos = if rv.animations_enabled {
                         *paint_cx.read(anim_index)?
@@ -794,6 +810,23 @@ impl Render for Segmented {
                     paint_cx.fill_rounded_rect(ind_origin, ind_size, ind_radii, rv.indicator_bg)?;
                     for shadow in rv.indicator_shadows.iter().filter(|s| s.inset) {
                         paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
+                    }
+                }
+                if rv.divider_width > 0.0 && rv.border_color.alpha > 0 {
+                    for split in 1..count {
+                        let x = (slot_w * split as f32 - rv.divider_width * 0.5).round();
+                        paint_cx.fill_rounded_rect(
+                            Origin {
+                                x: px(x),
+                                y: px(0.0),
+                            },
+                            Size {
+                                width: px(rv.divider_width),
+                                height: px(h),
+                            },
+                            Corners::all(px(0.0)),
+                            Fill::Solid(rv.border_color),
+                        )?;
                     }
                 }
                 Ok(())
@@ -836,6 +869,8 @@ impl Render for Segmented {
                         compute_segment_item(
                             r,
                             &cfg,
+                            index,
+                            count,
                             item_disabled_sig,
                             is_selected,
                             hovered,
@@ -887,7 +922,10 @@ impl Render for Segmented {
                 .pl(Property::from_signal(visual, |v| v.padding_x))
                 .pr(Property::from_signal(visual, |v| v.padding_x))
                 .gap(Property::from_signal(visual, |v| v.gap))
-                .rounded(Property::from_signal(visual, |v| v.radius))
+                .rounded_tl(Property::from_signal(visual, |v| v.radius_tl))
+                .rounded_tr(Property::from_signal(visual, |v| v.radius_tr))
+                .rounded_br(Property::from_signal(visual, |v| v.radius_br))
+                .rounded_bl(Property::from_signal(visual, |v| v.radius_bl))
                 .bg(Property::from_signal(visual, |v| {
                     Background::Fixed(Fill::Solid(v.bg))
                 }))

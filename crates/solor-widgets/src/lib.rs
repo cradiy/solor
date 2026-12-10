@@ -55,8 +55,8 @@ pub use jiff;
 pub use solor::Checked;
 pub use style::{
     BorderMotion, CORE_RECIPE_CONTRACTS, ComponentStyles, ComputedStyle, ControlSize, FieldChrome,
-    IntoStyleShadows, Part, PartName, Recipe, RecipeContract, Resolved, RippleMode, State,
-    StateSelector, StyleGradient, StylePatch, StyleShadow, StyleValue, Token, WidgetStyled,
+    IntoStyleShadows, LabelPlacement, Part, PartName, Recipe, RecipeContract, Resolved, RippleMode,
+    State, StateSelector, StyleGradient, StylePatch, StyleShadow, StyleValue, Token, WidgetStyled,
     default_styles, resolve_style,
 };
 pub use theme::{
@@ -116,9 +116,9 @@ pub mod prelude {
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,
     };
     pub use crate::style::{
-        BorderMotion, ControlSize, FieldChrome, IntoStyleShadows, Part, RecipeContract, RippleMode,
-        State, StyleGradient, StylePatch, StyleShadow, StyleValue, Token, WidgetStyled,
-        default_styles,
+        BorderMotion, ControlSize, FieldChrome, IntoStyleShadows, LabelPlacement, Part,
+        RecipeContract, RippleMode, State, StyleGradient, StylePatch, StyleShadow, StyleValue,
+        Token, WidgetStyled, default_styles,
     };
     pub use crate::theme::{
         ModeValues, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope, ThemeStore,

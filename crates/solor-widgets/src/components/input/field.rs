@@ -24,8 +24,8 @@ use super::super::shared::key_context;
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     style::{
-        BorderMotion, ControlSize, FieldChrome, Part, Resolved, ResolvedGradient, State,
-        StateSelector, StylePatch, WidgetStyled,
+        BorderMotion, ControlSize, FieldChrome, LabelPlacement, Part, Resolved, ResolvedGradient,
+        State, StateSelector, StylePatch, WidgetStyled,
     },
     theme::{
         ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
@@ -128,6 +128,9 @@ struct InputVisual {
     indicator_bg: Rgba,
     label_fg: Rgba,
     label_notch_bg: Rgba,
+    label_font_size: Pixels,
+    label_font_weight: u16,
+    label_placement: LabelPlacement,
     is_outlined: bool,
     box_height: Pixels,
     bg: Fill,
@@ -191,6 +194,9 @@ impl InputVisual {
             indicator_bg: Rgba::new(0, 0, 0, 0),
             label_fg: rgb(0x626c7b),
             label_notch_bg: rgb(0xffffff),
+            label_font_size: px(12.5),
+            label_font_weight: 500,
+            label_placement: LabelPlacement::Outside,
             is_outlined: true,
             box_height: px(34.0),
             bg: Fill::Solid(rgb(0xffffff)),
@@ -477,22 +483,28 @@ fn compute_input_visual(
                 FieldChrome::Outlined
             });
         let is_outlined = chrome == FieldChrome::Outlined;
+        let label_placement = root.label_placement.unwrap_or(LabelPlacement::Outside);
         let placeholder_fg = resolved_color(&placeholder.foreground, rgb(0x626c7b));
-        let (label_fg, label_notch_bg) = if recipe.parts.contains("label") {
-            let lbl = resolve_part(Some("label"), &states)?;
-            (
-                resolved_color(&lbl.foreground, placeholder_fg),
-                resolved_color(&lbl.background, transparent),
-            )
-        } else {
-            (
-                placeholder_fg,
-                match &bg {
-                    Fill::Solid(c) if c.alpha > 0 => *c,
-                    _ => rgb(0xffffff),
-                },
-            )
-        };
+        let (label_fg, label_notch_bg, label_font_size, label_font_weight) =
+            if recipe.parts.contains("label") {
+                let lbl = resolve_part(Some("label"), &states)?;
+                (
+                    resolved_color(&lbl.foreground, placeholder_fg),
+                    resolved_color(&lbl.background, transparent),
+                    resolved_px(&lbl.font_size, 12.5),
+                    lbl.font_weight.unwrap_or(500),
+                )
+            } else {
+                (
+                    placeholder_fg,
+                    match &bg {
+                        Fill::Solid(c) if c.alpha > 0 => *c,
+                        _ => rgb(0xffffff),
+                    },
+                    px(12.5),
+                    500,
+                )
+            };
 
         let (outline_style, outline_width, outline_offset, outline_color) =
             if is_focus_visible && !disabled {
@@ -559,6 +571,9 @@ fn compute_input_visual(
             indicator_bg,
             label_fg,
             label_notch_bg,
+            label_font_size,
+            label_font_weight,
+            label_placement,
             is_outlined,
             box_height: resolved_px(&root.height, 34.0),
             bg,
@@ -1772,7 +1787,7 @@ impl Render for TextInput {
             .expect("input visual signal");
 
         let state_sig = self.state;
-        let has_floating_label = self.floating_label.is_some();
+        let has_label = self.floating_label.is_some();
         let label_floated = cx
             .derived(move |r| {
                 let s = r.read(state_sig)?;
@@ -1783,7 +1798,7 @@ impl Render for TextInput {
             .derived(move |r| {
                 let s = r.read(state_sig)?;
                 let empty = s.text().is_empty() && s.preedit().is_none();
-                if has_floating_label {
+                if has_label && r.read(visual)?.label_placement == LabelPlacement::Floating {
                     Ok(empty && *r.read(label_floated)?)
                 } else {
                     Ok(empty)
@@ -1860,13 +1875,25 @@ impl Render for TextInput {
             .disabled(self.disabled.clone())
             .tab_stop(self.disabled.clone().map(|d| !d))
             .track_focus(focus_handle);
-        if has_floating_label {
+        if has_label {
             editable_base = editable_base
                 .pt(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(if v.is_outlined { px(0.0) } else { px(14.0) })
+                    AbsoluteLength::from(
+                        if v.label_placement == LabelPlacement::Floating && !v.is_outlined {
+                            px(14.0)
+                        } else {
+                            px(0.0)
+                        },
+                    )
                 }))
                 .pb(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(if v.is_outlined { px(0.0) } else { px(2.0) })
+                    AbsoluteLength::from(
+                        if v.label_placement == LabelPlacement::Floating && !v.is_outlined {
+                            px(2.0)
+                        } else {
+                            px(0.0)
+                        },
+                    )
                 }));
         }
 
@@ -1927,13 +1954,29 @@ impl Render for TextInput {
                         .items_center()
                         .overflow_hidden()
                         .pointer_events(PointerEvents::None);
-                    if has_floating_label {
+                    if has_label {
                         ph = ph
                             .pt(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(if v.is_outlined { px(0.0) } else { px(14.0) })
+                                AbsoluteLength::from(
+                                    if v.label_placement == LabelPlacement::Floating
+                                        && !v.is_outlined
+                                    {
+                                        px(14.0)
+                                    } else {
+                                        px(0.0)
+                                    },
+                                )
                             }))
                             .pb(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(if v.is_outlined { px(0.0) } else { px(2.0) })
+                                AbsoluteLength::from(
+                                    if v.label_placement == LabelPlacement::Floating
+                                        && !v.is_outlined
+                                    {
+                                        px(2.0)
+                                    } else {
+                                        px(0.0)
+                                    },
+                                )
                             }));
                     }
                     ph.child(
@@ -2172,14 +2215,20 @@ impl Render for TextInput {
             });
         }
 
-        if let Some(floating_label) = self.floating_label {
+        if let Some(field_label) = self.floating_label {
+            let show_floating = cx
+                .derived(move |r| Ok(r.read(visual)?.label_placement == LabelPlacement::Floating))
+                .expect("show floating label");
+            let show_outside = cx
+                .derived(move |r| Ok(r.read(visual)?.label_placement == LabelPlacement::Outside))
+                .expect("show outside label");
             let label_layout = cx
                 .derived(move |r| {
                     let v = r.read(visual)?;
                     let floated = *r.read(label_floated)?;
                     let box_h = v.box_height.get();
                     let top_margin = if !floated {
-                        ((box_h - v.font_size.get() * 1.25) * 0.5).max(4.0)
+                        ((box_h - v.line_height.get()) * 0.5).max(2.0)
                     } else if v.is_outlined {
                         -8.0
                     } else {
@@ -2213,7 +2262,9 @@ impl Render for TextInput {
                 })
                 .expect("floating label layout signal");
 
-            frame = frame.child(
+            let floating_text = field_label.clone();
+            frame = frame.w_full().child_when(show_floating, move || {
+                let floating_text = floating_text.clone();
                 div()
                     .absolute()
                     .top(px(0.0))
@@ -2238,15 +2289,34 @@ impl Render for TextInput {
                         timing,
                     )
                     .child(
-                        text(floating_label)
+                        text(floating_text)
                             .whitespace_nowrap()
                             .text_size(Property::from_signal(label_layout, |l| {
                                 AbsoluteLength::from(l.4)
                             }))
                             .text_color(Property::from_signal(label_layout, |l| l.5))
                             .transition([TransitionProperty::TextColor], timing),
-                    ),
-            );
+                    )
+            });
+
+            return div()
+                .flex()
+                .flex_col()
+                .items_stretch()
+                .gap(px(5.0))
+                .when(!self.full_width, |d| d.flex_shrink(0.0))
+                .w(Property::from_signal(visual, |v| v.width))
+                .min_w(Property::from_signal(visual, |v| v.min_width))
+                .child_when(show_outside, move || {
+                    text(field_label.clone())
+                        .whitespace_nowrap()
+                        .text_size(Property::from_signal(visual, |v| {
+                            AbsoluteLength::from(v.label_font_size)
+                        }))
+                        .font_weight(Property::from_signal(visual, |v| v.label_font_weight))
+                        .text_color(Property::from_signal(visual, |v| v.label_fg))
+                })
+                .child(frame);
         }
 
         frame

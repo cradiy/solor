@@ -13,8 +13,8 @@ mod value;
 
 pub use components::{CORE_RECIPE_CONTRACTS, ComponentStyles, RecipeContract};
 pub use computed::{
-    ComputedStyle, Declarations, FieldChrome, Resolved, RippleMode, ShadowOverride, StyleChanges,
-    StyleProperty,
+    ComputedStyle, Declarations, FieldChrome, LabelPlacement, Resolved, RippleMode, ShadowOverride,
+    StyleChanges, StyleProperty,
 };
 pub use defaults::default_styles;
 pub use gradient::{BorderMotion, GradientStop, ResolvedGradient, StyleGradient};

@@ -1,4 +1,4 @@
-//! Accessible, draggable, theme- and material-aware [`Switch`] toggle widget.
+//! Accessible, draggable, theme-aware [`Switch`] toggle widget.
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -393,7 +393,7 @@ fn compute_switch_visual(
     })
 }
 
-/// Interactive, draggable, theme- and material-aware toggle switch widget.
+/// Interactive, draggable, theme-aware toggle switch widget.
 pub struct Switch {
     checked: ValueBinding<bool>,
     label: Option<Property<SharedString>>,

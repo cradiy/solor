@@ -222,6 +222,7 @@ impl<'a> StyleLayers<'a> {
             border_motion: None,
             border_style: None,
             field_chrome: None,
+            label_placement: None,
             ripple: None,
             font_weight: None,
             shadows: crate::style::ShadowOverride::Unset,

@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use solor::{Rgba, px};
 
 use solor_widgets::{
-    ComponentStyles, PartName, Recipe, RippleMode, StylePatch, StyleValue, Token, WidgetStyled,
+    ComponentStyles, PartName, Recipe, RippleMode, State, StylePatch, StyleValue, Token,
+    WidgetStyled,
 };
 
 use crate::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole};
@@ -23,6 +24,11 @@ fn part(name: &str) -> PartName {
 
 /// Applies Material 3 Expressive recipes for containers, navigation, and feedback controls.
 pub(super) fn apply(styles: &mut ComponentStyles) {
+    adapt_button_group(
+        styles
+            .recipe_mut("button_group")
+            .expect("button_group recipe"),
+    );
     adapt_dialog(styles.recipe_mut("dialog").expect("dialog recipe"));
     adapt_menu(styles.recipe_mut("menu").expect("menu recipe"));
     adapt_popover(styles.recipe_mut("popover").expect("popover recipe"));
@@ -67,6 +73,58 @@ pub(super) fn apply(styles: &mut ComponentStyles) {
             .recipe_mut("bottom_sheet")
             .expect("bottom_sheet recipe"),
     );
+}
+
+/// M3 Expressive Connected Button Group & Split Button: 2dp gap, full-pill outer corners,
+/// 4dp inner corners morphing to 8dp on press and full-pill when selected (12dp when selected+pressed),
+/// tonal secondary_container unselected segments, and primary selected segment.
+fn adapt_button_group(recipe: &mut Recipe) {
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_bg = StyleValue::from(role("on_surface")).opacity(0.12);
+    let disabled_fg = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    recipe.base = StylePatch::default()
+        .gap(px(2.0))
+        .rounded(ShapeScale::Full.radius())
+        .part(part("item"), |s| {
+            s.min_w(px(4.0))
+                .rounded(px(4.0))
+                .bg(role("secondary_container"))
+                .text_color(role("on_secondary_container"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .state_layer_color(role("on_secondary_container"))
+                .clear_shadow()
+                .hover(|h| h.shadow(Elevation::Level1.shadows()))
+                .pressed(|p| p.rounded(px(8.0)).clear_shadow())
+                .selected_style(|st| {
+                    st.rounded(ShapeScale::Full.radius())
+                        .bg(role("primary"))
+                        .text_color(role("on_primary"))
+                        .state_layer_color(role("on_primary"))
+                })
+                .state(State::Selected & State::Hovered, |st| {
+                    st.shadow(Elevation::Level1.shadows())
+                })
+                .state(State::Selected & State::Pressed, |st| {
+                    st.rounded(px(12.0)).clear_shadow()
+                })
+                .disabled_style(|d| {
+                    d.bg(disabled_bg.clone())
+                        .text_color(disabled_fg.clone())
+                        .border(px(0.0))
+                        .border_color(transparent)
+                        .clear_shadow()
+                })
+                .state(State::Selected & State::Disabled, |d| {
+                    d.bg(disabled_bg.clone())
+                        .text_color(disabled_fg.clone())
+                        .border(px(0.0))
+                        .border_color(transparent)
+                        .clear_shadow()
+                })
+        })
+        .part(part("divider"), |s| s.w(px(0.0)).bg(transparent));
 }
 
 /// M3 Dialog: 28dp ExtraLarge shape, surface_container_high, Level 3 elevation, 24dp padding.
@@ -422,6 +480,12 @@ fn adapt_segmented(recipe: &mut Recipe) {
                 .hover(|h| h.bg(StyleValue::from(role("on_surface")).opacity(0.08)))
                 .pressed(|p| p.bg(StyleValue::from(role("on_surface")).opacity(0.10)))
                 .selected_style(|st| st.text_color(role("on_secondary_container")))
+                .state(State::Selected & State::Hovered, |st| {
+                    st.bg(StyleValue::from(role("on_secondary_container")).opacity(0.08))
+                })
+                .state(State::Selected & State::Pressed, |st| {
+                    st.bg(StyleValue::from(role("on_secondary_container")).opacity(0.10))
+                })
                 .focus_visible(|f| {
                     f.focus_ring_color(role("secondary"))
                         .focus_ring_width(px(3.0))
