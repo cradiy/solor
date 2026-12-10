@@ -1037,6 +1037,7 @@ fn clear_input_state(
 /// Customizable single-line text or password input widget (`"input"` recipe).
 pub struct TextInput {
     state: Signal<TextInputState>,
+    recipe: &'static str,
     mode: TextInputMode,
     floating_label: Option<Property<SharedString>>,
     placeholder: Property<SharedString>,
@@ -1363,6 +1364,7 @@ impl TextInput {
     pub fn new(state: Signal<TextInputState>) -> Self {
         Self {
             state,
+            recipe: "input",
             mode: TextInputMode::Text,
             floating_label: None,
             placeholder: Property::from(SharedString::from_static("")),
@@ -1465,7 +1467,22 @@ impl TextInput {
 
     /// Inserts the configured search icon (`WidgetIcons::search` or built-in default) in the prefix slot.
     pub fn search_icon(mut self) -> Self {
-        self.leading.push(InputAdornment::SearchIcon);
+        self.leading.push(InputAdornment::SearchIcon { size: None });
+        self
+    }
+
+    /// Inserts the configured search icon at an explicit size in the prefix slot.
+    pub(crate) fn search_icon_sized(mut self, size: Pixels) -> Self {
+        self.leading
+            .push(InputAdornment::SearchIcon { size: Some(size) });
+        self
+    }
+
+    /// Resolves visuals from `recipe` instead of `"input"`.
+    ///
+    /// The recipe must only declare parts supported by single-line inputs.
+    pub(crate) fn recipe(mut self, recipe: &'static str) -> Self {
+        self.recipe = recipe;
         self
     }
 
@@ -1490,7 +1507,7 @@ impl TextInput {
             ],
         )?;
         if let Some(variant) = self.variant.as_deref() {
-            let recipe = styles.recipe("input")?;
+            let recipe = styles.recipe(self.recipe)?;
             if !recipe.variants.contains_key(variant) {
                 return Err(StyleError::new(
                     format!("variants.{variant}"),
@@ -1694,9 +1711,9 @@ fn render_input_adornment(
             };
             icon.render(&icon_cx, cx)
         }
-        InputAdornment::SearchIcon => {
+        InputAdornment::SearchIcon { size } => {
             let icon_cx = IconContext {
-                size: Property::from(Length::from(px(14.0))),
+                size: Property::from(Length::from(size.unwrap_or(px(14.0)))),
                 color: adornment_fg,
             };
             resolved_icons
@@ -1740,7 +1757,7 @@ impl Render for TextInput {
         });
 
         let spec = VisualSpec {
-            recipe_name: "input",
+            recipe_name: self.recipe,
             multiline: false,
             rows: 1,
             ancestor_scopes,

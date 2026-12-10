@@ -4466,15 +4466,26 @@ fn search_bar_recipe() -> Recipe {
                 .focus_ring_offset(px(1.0))
         })
         .disabled_style(|d| d.opacity(0.55))
-        .part(PartName("icon".into()), |s| {
-            s.text_color(color("foreground_secondary"))
-        })
         .part(PartName("placeholder".into()), |s| {
             s.text_color(color("foreground_muted"))
+        })
+        .part(PartName("caret".into()), |s| {
+            s.text_color(color("primary")).w(px(1.5))
+        })
+        .part(PartName("selection".into()), |s| s.bg(color("selection")))
+        .part(PartName("action_button".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .rounded(px(999.0))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
         });
 
     Recipe {
-        parts: BTreeSet::from(["icon".into(), "placeholder".into()]),
+        parts: BTreeSet::from([
+            "placeholder".into(),
+            "caret".into(),
+            "selection".into(),
+            "action_button".into(),
+        ]),
         base,
         variants: BTreeMap::new(),
         materials: HashMap::new(),

@@ -1,5 +1,5 @@
 //! Material 3 Expressive recipes for surfaces, navigation, and feedback components.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use solor::{Rgba, px};
 
@@ -1200,10 +1200,27 @@ fn adapt_search_bar(recipe: &mut Recipe) {
                 .focus_ring_offset(px(2.0))
         })
         .disabled_style(|d| d.opacity(0.38))
-        .part(part("icon"), |s| s.text_color(role("on_surface_variant")))
         .part(part("placeholder"), |s| {
             s.text_color(role("on_surface_variant"))
+        })
+        .part(part("caret"), |s| s.text_color(role("primary")).w(px(2.0)))
+        .part(part("selection"), |s| {
+            s.bg(StyleValue::from(role("primary")).opacity(0.24))
+        })
+        .part(part("action_button"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .rounded(ShapeScale::Full.radius())
+                .hover(|h| {
+                    h.bg(StyleValue::from(role("on_surface_variant")).opacity(0.08))
+                        .text_color(role("on_surface"))
+                })
         });
+    recipe.parts = BTreeSet::from([
+        "placeholder".into(),
+        "caret".into(),
+        "selection".into(),
+        "action_button".into(),
+    ]);
 }
 
 /// M3 Modal Bottom Sheet: 28dp ExtraLarge top corners, surface_container_low, 32x4dp drag handle.
