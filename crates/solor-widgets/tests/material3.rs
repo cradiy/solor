@@ -1205,3 +1205,120 @@ fn material3_button_group_and_split_button_handle_selection_and_actions() -> Res
     assert!(*ui.context().read(split_open)?);
     Ok(())
 }
+
+#[test]
+fn material3_bento_loading_toolbar_fab_menu_and_rail_work() -> Result<()> {
+    use solor::{
+        Draw, SharedString, Styled, component, div,
+        keyboard::Modifiers,
+        layout::{Origin, Size},
+        pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
+        px,
+    };
+    use solor_widgets::{
+        FabMenu, FabMenuItem, FloatingToolbar, LoadingIndicator, NavigationRail,
+        NavigationRailItem, ToolbarItem, provide_theme,
+    };
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    let anim = ui.context().signal(true);
+    let tool = ui.context().signal(SharedString::from("draw"));
+    let fab_open = ui.context().signal(false);
+    let rail = ui.context().signal(SharedString::from("friends"));
+
+    let view = ui.mount(component(move |_| {
+        provide_theme(
+            runtime,
+            div()
+                .p(px(16.0))
+                .gap(px(12.0))
+                .child(LoadingIndicator::new().animated(anim))
+                .child(FloatingToolbar::new(
+                    tool,
+                    [
+                        ToolbarItem::new(SharedString::from("draw"), "Draw"),
+                        ToolbarItem::new(SharedString::from("crop"), "Crop"),
+                    ],
+                ))
+                .child(FabMenu::new(
+                    fab_open,
+                    [FabMenuItem::new("Select"), FabMenuItem::new("Search")],
+                ))
+                .child(NavigationRail::new(
+                    rail,
+                    [
+                        NavigationRailItem::new(SharedString::from("friends"), "Friends"),
+                        NavigationRailItem::new(SharedString::from("alarms"), "Alarms"),
+                    ],
+                )),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(420.0),
+        height: px(460.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+    let click = |ui: &mut Ui, x: f32, y: f32| -> Result<()> {
+        let sample = PointerSample {
+            id: PointerId(1),
+            kind: PointerKind::Mouse,
+            position: Origin { x: px(x), y: px(y) },
+            modifiers: Modifiers::default(),
+        };
+        ui.dispatch_pointer(view, PointerInput::Down(sample, PointerButton::Primary))?;
+        ui.dispatch_pointer(view, PointerInput::Up(sample, PointerButton::Primary))?;
+        Ok(())
+    };
+
+    let running = present(&mut ui)?;
+    assert!(
+        running.requests_animation_frame(),
+        "active loading indicator should request animation frames"
+    );
+    assert!(
+        running
+            .draws()
+            .iter()
+            .any(|d| matches!(d, Draw::Polygon { .. })),
+        "loading indicator should draw morphed polygon"
+    );
+
+    // Pausing stops animation frames.
+    ui.context().set(anim, false)?;
+    let paused = present(&mut ui)?;
+    assert!(
+        !paused.requests_animation_frame(),
+        "paused loading indicator must not request animation frames"
+    );
+
+    // Click second toolbar item ("Crop"): y ~ 16 + 48 + 12 + 26 = 102, x ~ 105.
+    click(&mut ui, 105.0, 102.0)?;
+    present(&mut ui)?;
+    assert_eq!(ui.context().read(tool)?.as_ref(), "crop");
+
+    // Click FAB trigger (y ~ 16 + 48 + 12 + 54 + 12 + 28 = 170, x ~ 44).
+    click(&mut ui, 44.0, 170.0)?;
+    present(&mut ui)?;
+    assert!(*ui.context().read(fab_open)?);
+
+    // Collapse FAB menu again so rail coordinates stay predictable.
+    ui.context().set(fab_open, false)?;
+    present(&mut ui)?;
+
+    // Click second NavigationRail destination ("Alarms"): y ~ 16 + 48 + 12 + 54 + 12 + 56 + 12 + 12 + 48 + 6 + 24 = 300, x ~ 80.
+    click(&mut ui, 80.0, 300.0)?;
+    present(&mut ui)?;
+    assert_eq!(ui.context().read(rail)?.as_ref(), "alarms");
+    Ok(())
+}

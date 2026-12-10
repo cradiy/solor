@@ -6,9 +6,10 @@ use solor::{
 };
 use solor_widgets::{
     Alert, AlertKind, Badge, BadgeContent, Button, ButtonGroup, ButtonGroupItem, Checkbox,
-    DesignPack, Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, Segment,
+    DesignPack, FabMenu, FabMenuItem, FloatingToolbar, LoadingIndicator, NavigationRail,
+    NavigationRailItem, Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, Segment,
     Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag,
-    TextInput, ThemeRuntime, Token,
+    TextInput, ThemeRuntime, Token, ToolbarItem,
     design::material3::{
         ColorSpec, Elevation, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
         TypeRole,
@@ -370,6 +371,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(Progress::new(0.62).shape(ProgressShape::Ring));
     let navigation = div()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap(px(18.))
         .child(
@@ -407,6 +409,97 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         ]
         .map(|(kind, title)| Alert::new(title).kind(kind)),
     );
+    let fab_open = cx.signal(false);
+    let active_tool = cx.signal(SharedString::from("layers"));
+    let rail_dest = cx.signal(SharedString::from("friends"));
+    let loading_anim = cx.signal(false);
+    let loading_btn_label = cx
+        .derived(move |r| {
+            Ok(if *r.read(loading_anim)? {
+                SharedString::from_static("Pause loader")
+            } else {
+                SharedString::from_static("Play loader")
+            })
+        })
+        .expect("loader toggle label");
+    let card_bg = themed(cx, theme, "muted_surface");
+    let bento = div()
+        .flex_row()
+        .flex_wrap()
+        .items_start()
+        .gap(px(14.))
+        .child(
+            div()
+                .w(px(236.))
+                .h(px(296.))
+                .p(px(18.))
+                .rounded(px(20.))
+                .bg(card_bg)
+                .justify_between()
+                .child(label("FAB menu", 13., 18.).text_color(caption_color))
+                .child(div().w_full().flex_row().justify_end().child(FabMenu::new(
+                    fab_open,
+                    [
+                        FabMenuItem::new("Select"),
+                        FabMenuItem::new("Add photos"),
+                        FabMenuItem::new("Share album"),
+                        FabMenuItem::new("Search"),
+                    ],
+                ))),
+        )
+        .child(
+            div()
+                .p(px(16.))
+                .rounded(px(20.))
+                .bg(card_bg)
+                .gap(px(14.))
+                .child(
+                    label("Floating toolbar & Loading indicator", 13., 18.)
+                        .text_color(caption_color),
+                )
+                .child(FloatingToolbar::new(
+                    active_tool,
+                    [
+                        ToolbarItem::new(SharedString::from("draw"), "Draw"),
+                        ToolbarItem::new(SharedString::from("crop"), "Crop"),
+                        ToolbarItem::new(SharedString::from("layers"), "Layers"),
+                        ToolbarItem::new(SharedString::from("tune"), "Tune"),
+                    ],
+                ))
+                .child(
+                    div()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(14.))
+                        .child(
+                            LoadingIndicator::new()
+                                .size(solor_widgets::ControlSize::Lg)
+                                .animated(loading_anim),
+                        )
+                        .child(
+                            LoadingIndicator::new()
+                                .contained(false)
+                                .animated(loading_anim),
+                        )
+                        .child(
+                            Button::new(loading_btn_label)
+                                .variant("secondary")
+                                .size(solor_widgets::ControlSize::Sm)
+                                .on_press(move |cx| cx.update(loading_anim, |v| *v = !*v)),
+                        ),
+                ),
+        )
+        .child(
+            NavigationRail::new(
+                rail_dest,
+                [
+                    NavigationRailItem::new(SharedString::from("friends"), "Friends"),
+                    NavigationRailItem::new(SharedString::from("alarms"), "Alarms"),
+                    NavigationRailItem::new(SharedString::from("map"), "Map"),
+                ],
+            )
+            .header(Button::new("+ Add friend").variant("primary")),
+        );
     div()
         .items_stretch()
         .gap(px(16.))
@@ -421,6 +514,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
         .child(row("Ranges", caption_color, ranges))
         .child(row("Navigation", caption_color, navigation))
         .child(row("Labels", caption_color, labels))
+        .child(row("Bento", caption_color, bento))
         .child(row(
             "Alerts",
             caption_color,

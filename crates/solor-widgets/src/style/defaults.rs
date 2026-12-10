@@ -258,6 +258,10 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("date_picker", date_picker_recipe());
     styles.insert("year_calendar", year_calendar_recipe());
     styles.insert("tags_input", tags_input_recipe());
+    styles.insert("navigation_rail", navigation_rail_recipe());
+    styles.insert("floating_toolbar", floating_toolbar_recipe());
+    styles.insert("fab_menu", fab_menu_recipe());
+    styles.insert("loading_indicator", loading_indicator_recipe());
     super::default_sizes::insert_sizes(&mut styles);
     styles
 }
@@ -4067,6 +4071,169 @@ fn tags_input_recipe() -> Recipe {
         ]),
         base,
         variants,
+        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn navigation_rail_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(200.0))
+        .p(px(10.0))
+        .gap(px(4.0))
+        .rounded(px(12.0))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .part(PartName("item".into()), |s| {
+            s.h(px(38.0))
+                .px(px(12.0))
+                .gap(px(10.0))
+                .rounded(length("radius_control"))
+                .bg(transparent)
+                .text_color(color("foreground_secondary"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .ripple(crate::style::RippleMode::None)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .selected_style(|st| {
+                    st.bg(color("primary_subtle"))
+                        .text_color(color("primary_foreground"))
+                        .font_weight(600)
+                })
+                .focus_visible(|f| {
+                    f.focus_ring_color(color("focus"))
+                        .focus_ring_width(px(2.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.opacity(0.45))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["item".into()]),
+        base,
+        variants: BTreeMap::new(),
+        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn floating_toolbar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .p(px(5.0))
+        .gap(px(4.0))
+        .rounded(px(12.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .shadow(shadow_popover())
+        .part(PartName("item".into()), |s| {
+            s.h(px(34.0))
+                .px(px(12.0))
+                .gap(px(6.0))
+                .rounded(length("radius_control"))
+                .bg(transparent)
+                .text_color(color("foreground_secondary"))
+                .text_size(px(13.0))
+                .font_weight(500)
+                .ripple(crate::style::RippleMode::None)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .selected_style(|st| {
+                    st.bg(color("primary"))
+                        .text_color(color("on_primary"))
+                        .px(px(14.0))
+                })
+                .focus_visible(|f| {
+                    f.focus_ring_color(color("focus"))
+                        .focus_ring_width(px(2.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.opacity(0.45))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["item".into()]),
+        base,
+        variants: BTreeMap::new(),
+        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn fab_menu_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+
+    let base = StylePatch::default()
+        .part(PartName("trigger".into()), |s| {
+            s.w(px(48.0))
+                .h(px(48.0))
+                .rounded(px(12.0))
+                .bg(color("primary"))
+                .text_color(color("on_primary"))
+                .shadow(shadow_popover())
+                .ripple(crate::style::RippleMode::None)
+                .hover(|h| h.bg(color("primary_hover")))
+                .pressed(|p| p.bg(color("primary_pressed")))
+                .selected_style(|st| st.rounded(px(14.0)))
+                .focus_visible(|f| {
+                    f.focus_ring_color(color("focus"))
+                        .focus_ring_width(px(2.0))
+                        .focus_ring_offset(px(2.0))
+                })
+        })
+        .part(PartName("item".into()), |s| {
+            s.h(px(38.0))
+                .px(px(14.0))
+                .gap(px(8.0))
+                .rounded(length("radius_control"))
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(color("edge"))
+                .text_color(color("foreground"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .shadow(shadow_control())
+                .ripple(crate::style::RippleMode::None)
+                .hover(|h| h.bg(color("fill_hover")))
+                .pressed(|p| p.bg(color("fill_pressed")))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["trigger".into(), "item".into()]),
+        base,
+        variants: BTreeMap::new(),
+        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn loading_indicator_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+
+    let base = StylePatch::default()
+        .w(px(48.0))
+        .h(px(48.0))
+        .bg(color("primary_subtle"))
+        .text_color(color("primary"));
+
+    Recipe {
+        parts: BTreeSet::new(),
+        base,
+        variants: BTreeMap::new(),
         materials: HashMap::new(),
         sizes: BTreeMap::new(),
     }

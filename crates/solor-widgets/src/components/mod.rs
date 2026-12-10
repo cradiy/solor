@@ -16,9 +16,13 @@ pub mod dialog;
 pub mod divider;
 pub mod drawer;
 pub mod empty_state;
+pub mod fab_menu;
+pub mod floating_toolbar;
 pub mod input;
 pub(crate) mod interaction;
+pub mod loading_indicator;
 pub mod menu;
+pub mod navigation_rail;
 pub mod number_input;
 pub mod pagination;
 pub(crate) mod picker;
@@ -82,11 +86,15 @@ pub use dialog::{AlertDialog, Dialog, DialogPart};
 pub use divider::{Divider, DividerLabelAlign, DividerOrientation, DividerPart};
 pub use drawer::{Drawer, DrawerPart, DrawerSide};
 pub use empty_state::{EmptyState, EmptyStatePart};
+pub use fab_menu::{FabMenu, FabMenuItem};
+pub use floating_toolbar::{FloatingToolbar, ToolbarItem};
 pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
+pub use loading_indicator::LoadingIndicator;
 pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
+pub use navigation_rail::{NavigationRail, NavigationRailItem};
 pub use number_input::{NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle};
 pub use pagination::{Pagination, PaginationBinding, PaginationPart, PaginationSummary};
 pub use popover::{Popover, PopoverPart, PopoverTrigger};

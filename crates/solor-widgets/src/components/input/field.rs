@@ -1912,23 +1912,32 @@ impl Render for TextInput {
             .child_when(show_placeholder, {
                 let placeholder = self.placeholder;
                 move || {
-                    div()
+                    let mut ph = div()
                         .absolute()
                         .inset(px(0.0))
                         .flex()
                         .flex_row()
                         .items_center()
                         .overflow_hidden()
-                        .pointer_events(PointerEvents::None)
-                        .child(
-                            text(placeholder.clone())
-                                .whitespace_nowrap()
-                                .text_color(Property::from_signal(visual, |v| v.placeholder_fg))
-                                .text_size(Property::from_signal(visual, |v| {
-                                    AbsoluteLength::from(v.font_size)
-                                }))
-                                .font_weight(Property::from_signal(visual, |v| v.font_weight)),
-                        )
+                        .pointer_events(PointerEvents::None);
+                    if has_floating_label {
+                        ph = ph
+                            .pt(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(if v.is_outlined { px(0.0) } else { px(14.0) })
+                            }))
+                            .pb(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(if v.is_outlined { px(0.0) } else { px(2.0) })
+                            }));
+                    }
+                    ph.child(
+                        text(placeholder.clone())
+                            .whitespace_nowrap()
+                            .text_color(Property::from_signal(visual, |v| v.placeholder_fg))
+                            .text_size(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(v.font_size)
+                            }))
+                            .font_weight(Property::from_signal(visual, |v| v.font_weight)),
+                    )
                 }
             });
 

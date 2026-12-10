@@ -5,7 +5,9 @@ use solor::{Rgba, px};
 
 use crate::{
     design::material3::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole},
-    style::{ComponentStyles, PartName, Recipe, StylePatch, StyleValue, Token, WidgetStyled},
+    style::{
+        ComponentStyles, PartName, Recipe, RippleMode, StylePatch, StyleValue, Token, WidgetStyled,
+    },
 };
 
 fn role(name: &str) -> Token<Rgba> {
@@ -63,6 +65,18 @@ pub(super) fn apply(styles: &mut ComponentStyles) {
     }
     if let Ok(recipe) = styles.recipe_mut("alert") {
         adapt_alert(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("navigation_rail") {
+        adapt_navigation_rail(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("floating_toolbar") {
+        adapt_floating_toolbar(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("fab_menu") {
+        adapt_fab_menu(recipe);
+    }
+    if let Ok(recipe) = styles.recipe_mut("loading_indicator") {
+        adapt_loading_indicator(recipe);
     }
 }
 
@@ -809,4 +823,150 @@ fn adapt_alert(recipe: &mut Recipe) {
             .part(part("icon"), |s| s.text_color(role("inverse_primary"))),
     );
     recipe.variants = variants;
+}
+
+/// M3 Navigation Rail: 20dp surface_container_low rail, 48dp pill destinations, secondary_container
+/// active indicator, bounded ink ripple, and 3dp secondary focus ring.
+fn adapt_navigation_rail(recipe: &mut Recipe) {
+    let label = TypeRole::LabelLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .w(px(210.0))
+        .p(px(12.0))
+        .gap(px(6.0))
+        .rounded(px(20.0))
+        .bg(role("surface_container_low"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(role("outline_variant"))
+        .part(part("item"), |s| {
+            s.h(px(48.0))
+                .px(px(16.0))
+                .gap(px(12.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .text_size(label.size)
+                .font_weight(500)
+                .state_layer_color(role("on_surface"))
+                .state_layer_opacity(0.0)
+                .ripple(RippleMode::Bounded)
+                .hover(|h| h.state_layer_opacity(0.08))
+                .pressed(|p| p.state_layer_opacity(0.10))
+                .selected_style(|st| {
+                    st.bg(role("secondary_container"))
+                        .text_color(role("on_secondary_container"))
+                        .font_weight(600)
+                        .state_layer_color(role("on_secondary_container"))
+                })
+                .focus_visible(|f| {
+                    f.state_layer_opacity(0.08)
+                        .focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.opacity(0.38).ripple(RippleMode::None))
+        });
+}
+
+/// M3 Expressive Floating Toolbar: full-pill surface_container_high bar with Level 3 shadow,
+/// 40dp pill actions, primary active pill, and pressed corner morphing.
+fn adapt_floating_toolbar(recipe: &mut Recipe) {
+    let label = TypeRole::LabelLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .p(px(6.0))
+        .gap(px(4.0))
+        .rounded(ShapeScale::Full.radius())
+        .bg(role("surface_container_high"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(role("outline_variant"))
+        .shadow(Elevation::Level3.shadows())
+        .part(part("item"), |s| {
+            s.h(px(40.0))
+                .px(px(12.0))
+                .gap(px(6.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .text_size(label.size)
+                .font_weight(500)
+                .state_layer_color(role("on_surface"))
+                .state_layer_opacity(0.0)
+                .ripple(RippleMode::Bounded)
+                .hover(|h| h.state_layer_opacity(0.08))
+                .pressed(|p| p.rounded(px(12.0)).state_layer_opacity(0.10))
+                .selected_style(|st| {
+                    st.bg(role("primary"))
+                        .text_color(role("on_primary"))
+                        .px(px(18.0))
+                        .state_layer_color(role("on_primary"))
+                })
+                .focus_visible(|f| {
+                    f.state_layer_opacity(0.08)
+                        .focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.opacity(0.38).ripple(RippleMode::None))
+        });
+}
+
+/// M3 Expressive FAB Menu: 56dp Large-shape trigger morphing to full circle on open, with 44dp
+/// pill primary_container action items and Level 3 elevation.
+fn adapt_fab_menu(recipe: &mut Recipe) {
+    let label = TypeRole::LabelLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    recipe.base = StylePatch::default()
+        .part(part("trigger"), |s| {
+            s.w(px(56.0))
+                .h(px(56.0))
+                .rounded(ShapeScale::Large.radius())
+                .bg(role("primary"))
+                .text_color(role("on_primary"))
+                .shadow(Elevation::Level3.shadows())
+                .state_layer_color(role("on_primary"))
+                .state_layer_opacity(0.0)
+                .ripple(RippleMode::Bounded)
+                .hover(|h| h.state_layer_opacity(0.08))
+                .pressed(|p| p.rounded(px(12.0)).state_layer_opacity(0.10))
+                .selected_style(|st| st.rounded(px(28.0)))
+                .focus_visible(|f| {
+                    f.state_layer_opacity(0.08)
+                        .focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+        })
+        .part(part("item"), |s| {
+            s.h(px(44.0))
+                .px(px(18.0))
+                .gap(px(10.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(role("primary_container"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .text_color(role("on_primary_container"))
+                .text_size(label.size)
+                .font_weight(500)
+                .shadow(Elevation::Level3.shadows())
+                .state_layer_color(role("on_primary_container"))
+                .state_layer_opacity(0.0)
+                .ripple(RippleMode::Bounded)
+                .hover(|h| h.state_layer_opacity(0.08))
+                .pressed(|p| p.state_layer_opacity(0.10))
+        });
+}
+
+/// M3 Expressive Loading Indicator: primary morphing polygon inside secondary_container circle.
+fn adapt_loading_indicator(recipe: &mut Recipe) {
+    recipe.base = StylePatch::default()
+        .w(px(48.0))
+        .h(px(48.0))
+        .bg(role("secondary_container"))
+        .text_color(role("primary"));
 }
