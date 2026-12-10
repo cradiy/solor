@@ -27,7 +27,7 @@ Use `cargo solor` from the Solor checkout and the installed `solor` command from
 
 ## Compose the UI
 
-Use `solor` for UI declarations and state and `solor-platform` for app startup. A window takes a `Render` root. Use `component(|cx| ...)` for a closure or implement `Render` for a named component. Helpers that build children can return `impl IntoElement`. Import `Styled` for layout and style setters and give dimensions units such as `px(12.0)`.
+Use `solor` for UI declarations and state and `solor-platform` for app startup. A window takes a `Render` root. Use `component(|cx| ...)` for a closure or implement `Render` for a named component. Helpers that build children can return `impl IntoElement`. Import `Styled` for layout and style setters and give dimensions units such as `px(12.0)`. Use `solor::Instant` rather than `std::time::Instant` for monotonic timestamps so timing logic works on Web (`wasm32-unknown-unknown`) as well as desktop and Android.
 
 ```rust
 use solor::{Styled, Ui, component, div, px, text};

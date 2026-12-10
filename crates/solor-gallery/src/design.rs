@@ -1,8 +1,10 @@
 //! Design system selection and a widget sampler for comparing design packs.
+use std::{cell::RefCell, rc::Rc, task::Waker};
+
 use anyhow::Result;
 use solor::{
     AbsoluteLength, Context, Div, IntoElement, Length, ReadContext, Rgba, SharedString, Signal,
-    Styled, TransitionProperty, div, px, rgb, style::BoxShadow, text,
+    Styled, TransitionProperty, div, platform::WindowHandle, px, rgb, style::BoxShadow, text,
 };
 use solor_material3::{
     ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3CardExt, M3InputExt,
@@ -65,6 +67,59 @@ impl DesignControls {
             seed: cx.signal(rgb(SEEDS[0])),
             material,
         }
+    }
+
+    /// Synchronizes the host window's reduced-motion accessibility setting into [`ThemeRuntime`].
+    pub(super) fn bind_window(self, cx: &mut Context<'_>, window: &WindowHandle) {
+        #[derive(Default)]
+        struct MotionSync {
+            reduced: bool,
+            dirty: bool,
+            waker: Option<Waker>,
+        }
+
+        let initial = window.prefers_reduced_motion();
+        let _ = self.theme.set_reduced_motion(cx, initial);
+        let sync = Rc::new(RefCell::new(MotionSync {
+            reduced: initial,
+            dirty: false,
+            waker: None,
+        }));
+        let observed = Rc::clone(&sync);
+        window
+            .observe_reduced_motion(move |reduced| {
+                let mut state = observed.borrow_mut();
+                if state.reduced != reduced {
+                    state.reduced = reduced;
+                    state.dirty = true;
+                    if let Some(waker) = state.waker.take() {
+                        waker.wake();
+                    }
+                }
+            })
+            .bind_to(cx);
+
+        let state_sig = self.theme.state_signal();
+        cx.spawn(move |async_cx| async move {
+            let mut current = initial;
+            loop {
+                let next = std::future::poll_fn(|task_cx| {
+                    let mut state = sync.borrow_mut();
+                    if state.dirty {
+                        state.dirty = false;
+                        std::task::Poll::Ready(state.reduced)
+                    } else {
+                        state.waker = Some(task_cx.waker().clone());
+                        std::task::Poll::Pending
+                    }
+                })
+                .await;
+                if next != current {
+                    current = next;
+                    async_cx.update_in_place(state_sig, |s| s.reduced_motion = current)?;
+                }
+            }
+        });
     }
 
     fn pack(self, cx: &Context<'_>) -> Result<DesignPack> {

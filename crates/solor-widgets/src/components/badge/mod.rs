@@ -6,13 +6,13 @@ mod paint;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pixels, ReadContext, Rgba,
-    SharedString, Signal, Styled, component, div,
+    AbsoluteLength, AnyElement, Context, Fill, Instant, IntoElement, Length, Pixels, ReadContext,
+    Rgba, SharedString, Signal, Styled, component, div,
     pointer::PointerId,
     px, rgb,
     semantics::Role,

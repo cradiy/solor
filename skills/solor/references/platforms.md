@@ -56,6 +56,7 @@ Use `[package.metadata.solor.android.gradle]` when the application owns the Grad
 
 | Need | Shared API and platform behavior |
 | --- | --- |
+| Monotonic timestamps | Use `solor::Instant` instead of `std::time::Instant` so timing code runs on Web (`wasm32-unknown-unknown`) as well as desktop and Android. |
 | App foreground or background state | Read `app_lifecycle()` and subscribe with `observe_app_lifecycle` on Android or Web. It follows Activity or page visibility. Desktop hosts without lifecycle support return an unsupported error. |
 | Light or dark appearance | Read `WindowHandle::color_scheme()` and subscribe with `observe_color_scheme`. Apply the app's palette and use its default while the host reports `None`. |
 | Reduced motion | Read `WindowHandle::prefers_reduced_motion()` and subscribe with `observe_reduced_motion`. Use it when deciding whether to run decorative transitions or animations. |

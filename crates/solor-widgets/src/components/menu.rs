@@ -1,15 +1,11 @@
 //! Anchored dropdown (`DropdownMenu`) and right-click context (`ContextMenu`) menus with submenus.
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Checked, Context, Fill, FocusHandle,
-    IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels,
-    ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, component, div,
+    Instant, IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement,
+    Pixels, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, component, div,
     keyboard::{Key, Modifier, NamedKey, Shortcut},
     layout::{Origin, Size},
     px, rgb,

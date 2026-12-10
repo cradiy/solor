@@ -2,11 +2,11 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use solor::{
-    Context, OverlayPlacement, Pixels, ReadContext, Rgba, SharedString, Signal,
+    Context, Instant, OverlayPlacement, Pixels, ReadContext, Rgba, SharedString, Signal,
     keyboard::{Key, Shortcut},
     px,
     style::{BorderStyle, BoxShadow, Property, Transform},

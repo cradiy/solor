@@ -1,14 +1,10 @@
 //! Anchored dropdown selection widget (`Select`) with keyboard navigation and scrolling list.
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnchorHandle, AnchorOptions, Context, Fill, FocusHandle, IntoElement, Length,
-    Overlay, OverlayPlacement, ParentElement, Pixels, Pressable, ReadContext, Render, Rgba,
+    AbsoluteLength, AnchorHandle, AnchorOptions, Context, Fill, FocusHandle, Instant, IntoElement,
+    Length, Overlay, OverlayPlacement, ParentElement, Pixels, Pressable, ReadContext, Render, Rgba,
     ScrollHandle, SemanticHandle, SharedString, Signal, Styled, Transition, TransitionProperty,
     component, div,
     keyboard::{Key, NamedKey, Shortcut},

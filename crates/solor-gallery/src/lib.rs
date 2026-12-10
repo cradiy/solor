@@ -369,6 +369,11 @@ fn set_page_title(window: &WindowHandle, index: usize) {
     }
 }
 
+fn uses_compact_shell(window: Option<&WindowHandle>) -> bool {
+    !cfg!(all(target_arch = "wasm32", target_os = "unknown"))
+        && window.is_some_and(|w| w.title_bar_controls() == TitleBarControls::None)
+}
+
 fn page_navigation(
     cx: &mut Context<'_>,
     window: Option<WindowHandle>,
@@ -399,9 +404,7 @@ fn page_navigation(
             log::warn!("Could not observe gallery navigation: {error}");
         }
     }
-    let compact = window
-        .as_ref()
-        .is_some_and(|w| w.title_bar_controls() == TitleBarControls::None);
+    let compact = uses_compact_shell(window.as_ref());
     let navigate = move |index: usize, cx: &mut Context<'_>| {
         if let Some(window) = &window {
             if let Err(error) = window.push_route(PAGES[index].0) {
@@ -508,6 +511,9 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
         }
         let theme = ThemeRuntime::default_in(cx);
         let design = design::DesignControls::new(cx, theme);
+        if let Some(handle) = &window {
+            design.bind_window(cx, handle);
+        }
         let (pages, page_buttons) = page_navigation(cx, window.clone());
         let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
         let note_clipboard = clipboard.clone();
@@ -534,7 +540,7 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
             .px(px(18.))
             .bg(rgb(0xffffff));
         let mut shell = root;
-        if controls == TitleBarControls::None {
+        if uses_compact_shell(window.as_ref()) {
             header = header.child(brand()).child(page_buttons);
         } else {
             rail = Some(page_buttons);
@@ -544,8 +550,10 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                     div().w(inset)
                 });
             }
+            if controls != TitleBarControls::None {
+                header = header.window_drag_region();
+            }
             header = header
-                .window_drag_region()
                 .child(leading.child(brand()))
                 .child(solor_widgets::provide_scope(
                     solor_widgets::ThemeScope::new()

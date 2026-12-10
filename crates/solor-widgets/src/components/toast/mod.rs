@@ -5,12 +5,12 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, AsyncContext, Context, Fill, IntoElement, Length, Overlay,
+    AbsoluteLength, AnyElement, AsyncContext, Context, Fill, Instant, IntoElement, Length, Overlay,
     OverlayPosition, ParentElement, Pixels, ReadContext, Rgba, SharedString, Signal, Styled,
     component, div,
     keyboard::{Key, NamedKey},

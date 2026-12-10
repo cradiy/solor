@@ -7,12 +7,12 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, IntoElement, Length,
+    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, Instant, IntoElement, Length,
     ListScrollHandle, Pixels, ReadContext, Render, Rgba, ScrollAlignment, SharedString, Signal,
     Styled, component, div,
     keyboard::{Key, Modifier, NamedKey, Shortcut},
