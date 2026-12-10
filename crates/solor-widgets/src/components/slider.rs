@@ -312,7 +312,7 @@ fn compute_slider_visual(
             }
         };
 
-        let thumb_w = resolved_px(&thumb.width, 20.0).get().max(10.0);
+        let thumb_w = resolved_px(&thumb.width, 20.0).get().max(2.0);
         let thumb_h = resolved_px(&thumb.height, thumb_w).get().max(10.0);
         let ring = if is_focus_visible && !disabled {
             Some(resolved_color(
@@ -814,40 +814,104 @@ impl Render for Slider {
                 let track_h = v.track_height.min(h);
                 let track_y = center_y - track_h * 0.5;
 
-                // Track background
+                let thumb_cx = pad_x + track_w * frac;
+                let thumb_x = thumb_cx - thumb_w * 0.5;
+                let thumb_y = center_y - thumb_h * 0.5;
+                let bar_handle = thumb_h > thumb_w * 1.5;
+
+                // Track background & fill (bar handles use Material 3 split track with 6dp gap)
                 if track_w > 0.0 {
-                    paint_cx.fill_rounded_rect(
-                        Origin {
-                            x: px(pad_x),
-                            y: px(track_y),
-                        },
-                        Size {
-                            width: px(track_w),
-                            height: px(track_h),
-                        },
-                        Corners::all(px(v.track_radius)),
-                        v.track_bg.clone(),
-                    )?;
-                    let fill_w = track_w * frac;
-                    if fill_w > 0.0 {
+                    if bar_handle {
+                        let gap = 6.0_f32;
+                        let outer_r = (track_h * 0.5).min(v.track_radius);
+                        let inner_r = 2.0_f32.min(outer_r);
+                        let active_end = (thumb_x - gap).clamp(pad_x, pad_x + track_w);
+                        let active_w = (active_end - pad_x).max(0.0);
+                        if active_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(pad_x),
+                                    y: px(track_y),
+                                },
+                                Size {
+                                    width: px(active_w),
+                                    height: px(track_h),
+                                },
+                                Corners {
+                                    top_left: px(outer_r),
+                                    bottom_left: px(outer_r),
+                                    top_right: px(inner_r),
+                                    bottom_right: px(inner_r),
+                                },
+                                v.fill_bg.clone(),
+                            )?;
+                        }
+                        let inactive_start =
+                            (thumb_x + thumb_w + gap).clamp(pad_x, pad_x + track_w);
+                        let inactive_w = (pad_x + track_w - inactive_start).max(0.0);
+                        if inactive_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(inactive_start),
+                                    y: px(track_y),
+                                },
+                                Size {
+                                    width: px(inactive_w),
+                                    height: px(track_h),
+                                },
+                                Corners {
+                                    top_left: px(inner_r),
+                                    bottom_left: px(inner_r),
+                                    top_right: px(outer_r),
+                                    bottom_right: px(outer_r),
+                                },
+                                v.track_bg.clone(),
+                            )?;
+                            // Material 3 end-stop dot on the inactive track.
+                            if inactive_w >= 12.0
+                                && let Fill::Solid(dot_color) = v.fill_bg
+                            {
+                                paint_cx.fill_circle(
+                                    Origin {
+                                        x: px(pad_x + track_w - outer_r.max(4.0)),
+                                        y: px(center_y),
+                                    },
+                                    px(2.0),
+                                    dot_color,
+                                )?;
+                            }
+                        }
+                    } else {
                         paint_cx.fill_rounded_rect(
                             Origin {
                                 x: px(pad_x),
                                 y: px(track_y),
                             },
                             Size {
-                                width: px(fill_w),
+                                width: px(track_w),
                                 height: px(track_h),
                             },
                             Corners::all(px(v.track_radius)),
-                            v.fill_bg.clone(),
+                            v.track_bg.clone(),
                         )?;
+                        let fill_w = track_w * frac;
+                        if fill_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(pad_x),
+                                    y: px(track_y),
+                                },
+                                Size {
+                                    width: px(fill_w),
+                                    height: px(track_h),
+                                },
+                                Corners::all(px(v.track_radius)),
+                                v.fill_bg.clone(),
+                            )?;
+                        }
                     }
                 }
 
-                let thumb_cx = pad_x + track_w * frac;
-                let thumb_x = thumb_cx - thumb_w * 0.5;
-                let thumb_y = center_y - thumb_h * 0.5;
                 let thumb_origin = Origin {
                     x: px(thumb_x),
                     y: px(thumb_y),
@@ -859,8 +923,29 @@ impl Render for Slider {
                 let thumb_radii = Corners::all(px(v.thumb_radius));
 
                 if let Some(ring_color) = v.focus_ring_color {
-                    let ring = circle_points(thumb_cx, center_y, thumb_w * 0.5 + 3.0, 24);
-                    paint_cx.stroke_polygon(ring, px(2.0), ring_color)?;
+                    if bar_handle {
+                        let expand = 3.0_f32;
+                        paint_cx.fill_rounded_rect(
+                            Origin {
+                                x: px(thumb_x - expand),
+                                y: px(thumb_y - expand),
+                            },
+                            Size {
+                                width: px(thumb_w + expand * 2.0),
+                                height: px(thumb_h + expand * 2.0),
+                            },
+                            Corners::all(px(v.thumb_radius + expand)),
+                            Fill::Solid(Rgba::new(
+                                ring_color.red,
+                                ring_color.green,
+                                ring_color.blue,
+                                (f32::from(ring_color.alpha) * 0.28).round() as u8,
+                            )),
+                        )?;
+                    } else {
+                        let ring = circle_points(thumb_cx, center_y, thumb_w * 0.5 + 3.0, 24);
+                        paint_cx.stroke_polygon(ring, px(2.0), ring_color)?;
+                    }
                 }
 
                 for shadow in v.thumb_shadows.iter().filter(|s| !s.inset) {

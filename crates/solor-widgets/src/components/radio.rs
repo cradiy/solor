@@ -13,10 +13,13 @@ use solor::{
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-    resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+use super::{
+    interaction::{FeedbackLayer, FeedbackSpec},
+    shared::{
+        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring_from,
+        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+    },
 };
 use crate::{
     style::{ControlSize, MaterialMode, Part, StylePatch, WidgetStyled},
@@ -218,6 +221,7 @@ struct RadioItemVisual {
     label_font_weight: u16,
     cursor: Cursor,
     touch_min_target: Pixels,
+    feedback: FeedbackSpec,
 }
 
 impl RadioItemVisual {
@@ -248,6 +252,7 @@ impl RadioItemVisual {
             label_font_weight: 400,
             cursor: Cursor::Default,
             touch_min_target: px(44.0),
+            feedback: FeedbackSpec::default(),
         }
     }
 }
@@ -412,10 +417,26 @@ fn compute_radio_item_visual(
         };
 
         let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring(is_focus_visible, disabled, &indicator.focus_ring_color);
+            focus_ring_from(is_focus_visible, disabled, &indicator);
 
         let ind_w = resolved_px(&indicator.width, 18.0);
         let ind_h = resolved_px(&indicator.height, 18.0);
+        let indicator_radius: AbsoluteLength =
+            resolved_px(&indicator.radius, ind_h.get() * 0.5).into();
+        let feedback = FeedbackSpec {
+            color: resolved_color(&indicator.state_layer_color, transparent),
+            state_opacity: if disabled {
+                0.0
+            } else {
+                match indicator.state_layer_opacity {
+                    crate::style::Resolved::Value(v) => v,
+                    crate::style::Resolved::Clear | crate::style::Resolved::Unset => 0.0,
+                }
+            },
+            ripple: if disabled { None } else { indicator.ripple },
+            radius: indicator_radius,
+            animations_enabled: !state.reduced_motion,
+        };
 
         Ok(RadioItemVisual {
             item_gap: resolved_px(&item.gap, 8.0).into(),
@@ -423,7 +444,7 @@ fn compute_radio_item_visual(
             item_opacity: resolved_opacity(&item.opacity, 1.0),
             indicator_width: Length::from(ind_w),
             indicator_height: Length::from(ind_h),
-            indicator_radius: resolved_px(&indicator.radius, ind_h.get() * 0.5).into(),
+            indicator_radius,
             indicator_bg,
             indicator_border_width: resolved_px(&indicator.border_width, 1.5).into(),
             indicator_border_style: indicator.border_style.unwrap_or(BorderStyle::Solid),
@@ -446,6 +467,7 @@ fn compute_radio_item_visual(
                 Cursor::Pointer
             },
             touch_min_target: state.touch_min_target,
+            feedback,
         })
     };
 
@@ -783,7 +805,12 @@ impl Render for RadioGroup {
                 .map(|v| v.touch_min_target)
                 .unwrap_or_else(|_| px(44.0));
 
-            let indicator = div()
+            let feedback_spec = cx.derived(move |r| Ok(r.read(visual)?.feedback)).ok();
+            let feedback =
+                feedback_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, pressed).ok());
+            let trigger = feedback.as_ref().map(|layer| layer.trigger);
+
+            let mut indicator = div()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -811,16 +838,22 @@ impl Render for RadioGroup {
                         TransitionProperty::OutlineColor,
                     ],
                     timing,
-                )
-                .child_when(is_selected, move || {
-                    div()
-                        .w(Property::from_signal(visual, |v| v.dot_width))
-                        .h(Property::from_signal(visual, |v| v.dot_height))
-                        .rounded(Property::from_signal(visual, |v| v.dot_radius))
-                        .bg(Property::from_signal(visual, |v| {
-                            Background::Fixed(v.dot_bg.clone())
-                        }))
-                });
+                );
+            if let Some(layer) = feedback {
+                indicator = layer.attach_layers(
+                    indicator,
+                    !initial_reduced_motion && !timing_duration.is_zero(),
+                );
+            }
+            let indicator = indicator.child_when(is_selected, move || {
+                div()
+                    .w(Property::from_signal(visual, |v| v.dot_width))
+                    .h(Property::from_signal(visual, |v| v.dot_height))
+                    .rounded(Property::from_signal(visual, |v| v.dot_radius))
+                    .bg(Property::from_signal(visual, |v| {
+                        Background::Fixed(v.dot_bg.clone())
+                    }))
+            });
 
             let press_behavior = Pressable::new({
                 let on_change = on_change.clone();
@@ -863,6 +896,14 @@ impl Render for RadioGroup {
                     height: initial_touch,
                 })
                 .pressable(press_behavior)
+                .on_pointer_down(move |event, cx| {
+                    if event.is_primary_action()
+                        && let Some(trigger) = trigger
+                    {
+                        trigger.begin(None, cx)?;
+                    }
+                    Ok(())
+                })
                 .roving_item(&roving, roving_item)
                 .on_hover(move |entered, cx| cx.set(hovered, entered))
                 .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))

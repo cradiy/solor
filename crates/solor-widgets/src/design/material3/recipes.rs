@@ -26,6 +26,10 @@ fn state_number(name: &str) -> Token<f32> {
 pub(super) fn styles() -> ComponentStyles {
     let mut styles = default_styles();
     styles.insert("button", button_recipe());
+    styles.insert("checkbox", checkbox_recipe());
+    styles.insert("radio", radio_recipe());
+    styles.insert("switch", switch_recipe());
+    styles.insert("slider", slider_recipe());
     styles
 }
 
@@ -219,5 +223,394 @@ fn button_recipe() -> Recipe {
         variants,
         materials: HashMap::new(),
         sizes,
+    }
+}
+
+fn checkbox_recipe() -> Recipe {
+    use crate::style::State;
+
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    let base = StylePatch::default()
+        .gap(px(12.0))
+        .py(px(4.0))
+        .text_size(body.size)
+        .font_weight(body.weight)
+        .text_color(role("on_surface"))
+        .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        .part(PartName("indicator".into()), |s| {
+            s.w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(2.0))
+                .bg(transparent)
+                .border(px(2.0))
+                .border_solid()
+                .border_color(role("on_surface_variant"))
+                .clear_shadow()
+                .state_layer_color(role("on_surface"))
+                .state_layer_opacity(0.0)
+                .ripple(RippleMode::Unbounded)
+                .hover(|h| {
+                    h.border_color(role("on_surface"))
+                        .state_layer_opacity(state_number("m3_state_hover"))
+                })
+                .pressed(|p| p.state_layer_opacity(state_number("m3_state_pressed")))
+                .focus_visible(|f| {
+                    f.state_layer_opacity(state_number("m3_state_focus"))
+                        .focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .selected_style(|st| {
+                    st.bg(role("primary"))
+                        .border_color(role("primary"))
+                        .state_layer_color(role("primary"))
+                })
+                .state(State::Indeterminate, |st| {
+                    st.bg(role("primary"))
+                        .border_color(role("primary"))
+                        .state_layer_color(role("primary"))
+                })
+                .disabled_style(|d| {
+                    d.bg(transparent)
+                        .border_color(disabled_ink.clone())
+                        .clear_state_layer_color()
+                        .ripple(RippleMode::None)
+                })
+                .state(State::Selected & State::Disabled, |st| {
+                    st.bg(disabled_ink.clone())
+                        .border_color(transparent)
+                        .clear_state_layer_color()
+                        .ripple(RippleMode::None)
+                })
+                .state(State::Indeterminate & State::Disabled, |st| {
+                    st.bg(disabled_ink.clone())
+                        .border_color(transparent)
+                        .clear_state_layer_color()
+                        .ripple(RippleMode::None)
+                })
+        })
+        .part(PartName("mark".into()), |s| {
+            s.w(px(12.0))
+                .h(px(12.0))
+                .text_color(role("on_primary"))
+                .disabled_style(|d| d.text_color(role("surface")))
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_color(role("on_surface"))
+                .text_size(body.size)
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        });
+
+    let invalid = StylePatch::default()
+        .part(PartName("indicator".into()), |s| {
+            s.border_color(role("error"))
+                .state_layer_color(role("error"))
+                .selected_style(|st| st.bg(role("error")).border_color(role("error")))
+                .state(State::Indeterminate, |st| {
+                    st.bg(role("error")).border_color(role("error"))
+                })
+                .focus_visible(|f| f.focus_ring_color(role("error")))
+        })
+        .part(PartName("mark".into()), |s| s.text_color(role("on_error")));
+
+    Recipe {
+        parts: BTreeSet::from(["indicator".into(), "mark".into(), "label".into()]),
+        base,
+        variants: BTreeMap::from([("invalid".into(), invalid)]),
+        materials: HashMap::new(),
+        sizes: BTreeMap::from([
+            (
+                ControlSize::Sm,
+                StylePatch::default()
+                    .part(PartName("indicator".into()), |s| s.w(px(16.0)).h(px(16.0)))
+                    .part(PartName("mark".into()), |s| s.w(px(10.0)).h(px(10.0))),
+            ),
+            (
+                ControlSize::Lg,
+                StylePatch::default()
+                    .part(PartName("indicator".into()), |s| s.w(px(22.0)).h(px(22.0)))
+                    .part(PartName("mark".into()), |s| s.w(px(14.0)).h(px(14.0))),
+            ),
+        ]),
+    }
+}
+
+fn radio_recipe() -> Recipe {
+    use crate::style::State;
+
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    let base = StylePatch::default()
+        .gap(px(12.0))
+        .text_size(body.size)
+        .font_weight(body.weight)
+        .text_color(role("on_surface"))
+        .part(PartName("item".into()), |s| {
+            s.gap(px(12.0))
+                .py(px(4.0))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.w(px(20.0))
+                .h(px(20.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .border(px(2.0))
+                .border_solid()
+                .border_color(role("on_surface_variant"))
+                .clear_shadow()
+                .state_layer_color(role("on_surface"))
+                .state_layer_opacity(0.0)
+                .ripple(RippleMode::Unbounded)
+                .hover(|h| {
+                    h.border_color(role("on_surface"))
+                        .state_layer_opacity(state_number("m3_state_hover"))
+                })
+                .pressed(|p| p.state_layer_opacity(state_number("m3_state_pressed")))
+                .focus_visible(|f| {
+                    f.state_layer_opacity(state_number("m3_state_focus"))
+                        .focus_ring_color(role("secondary"))
+                        .focus_ring_width(px(3.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .selected_style(|st| {
+                    st.bg(transparent)
+                        .border_color(role("primary"))
+                        .state_layer_color(role("primary"))
+                })
+                .disabled_style(|d| {
+                    d.bg(transparent)
+                        .border_color(disabled_ink.clone())
+                        .clear_state_layer_color()
+                        .ripple(RippleMode::None)
+                })
+                .state(State::Selected & State::Disabled, |st| {
+                    st.bg(transparent)
+                        .border_color(disabled_ink.clone())
+                        .clear_state_layer_color()
+                        .ripple(RippleMode::None)
+                })
+        })
+        .part(PartName("dot".into()), |s| {
+            s.w(px(10.0))
+                .h(px(10.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(role("primary"))
+                .disabled_style(|d| d.bg(disabled_ink.clone()))
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_color(role("on_surface"))
+                .text_size(body.size)
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        });
+
+    let invalid = StylePatch::default()
+        .part(PartName("indicator".into()), |s| {
+            s.border_color(role("error"))
+                .state_layer_color(role("error"))
+                .selected_style(|st| st.border_color(role("error")))
+                .focus_visible(|f| f.focus_ring_color(role("error")))
+        })
+        .part(PartName("dot".into()), |s| s.bg(role("error")));
+
+    Recipe {
+        parts: BTreeSet::from([
+            "item".into(),
+            "indicator".into(),
+            "dot".into(),
+            "label".into(),
+        ]),
+        base,
+        variants: BTreeMap::from([("invalid".into(), invalid)]),
+        materials: HashMap::new(),
+        sizes: BTreeMap::from([
+            (
+                ControlSize::Sm,
+                StylePatch::default()
+                    .part(PartName("indicator".into()), |s| s.w(px(18.0)).h(px(18.0)))
+                    .part(PartName("dot".into()), |s| s.w(px(8.0)).h(px(8.0))),
+            ),
+            (
+                ControlSize::Lg,
+                StylePatch::default()
+                    .part(PartName("indicator".into()), |s| s.w(px(24.0)).h(px(24.0)))
+                    .part(PartName("dot".into()), |s| s.w(px(12.0)).h(px(12.0))),
+            ),
+        ]),
+    }
+}
+
+fn switch_recipe() -> Recipe {
+    use crate::style::State;
+
+    let body = TypeRole::BodyMedium.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_track = StyleValue::from(role("surface_container_highest")).opacity(0.12);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    // M3 Switch: 52x32 track, thumb grows from 16dp (off) -> 24dp (on) -> 28dp (pressed).
+    let base = StylePatch::default()
+        .w(px(52.0))
+        .h(px(32.0))
+        .py(px(4.0))
+        .px(px(6.0))
+        .rounded(ShapeScale::Full.radius())
+        .bg(role("surface_container_highest"))
+        .border(px(2.0))
+        .border_solid()
+        .border_color(role("outline"))
+        .gap(px(12.0))
+        .text_size(body.size)
+        .font_weight(body.weight)
+        .text_color(role("on_surface"))
+        .pressed(|p| p.px(px(0.0)))
+        .selected_style(|s| {
+            s.bg(role("primary"))
+                .border(px(0.0))
+                .border_color(transparent)
+                .px(px(4.0))
+        })
+        .state(State::Selected & State::Pressed, |s| s.px(px(2.0)))
+        .focus_visible(|f| {
+            f.focus_ring_color(role("secondary"))
+                .focus_ring_width(px(3.0))
+                .focus_ring_offset(px(2.0))
+        })
+        .disabled_style(|d| {
+            d.bg(disabled_track.clone())
+                .border_color(StyleValue::from(role("on_surface")).opacity(0.12))
+                .opacity(1.0)
+        })
+        .state(State::Selected & State::Disabled, |s| {
+            s.bg(StyleValue::from(role("on_surface")).opacity(0.12))
+                .border(px(0.0))
+                .border_color(transparent)
+        })
+        .part(PartName("thumb".into()), |s| {
+            s.w(px(16.0))
+                .h(px(16.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(role("outline"))
+                .text_color(role("surface_container_highest"))
+                .clear_shadow()
+                .hover(|h| h.bg(role("on_surface_variant")))
+                .pressed(|p| p.w(px(28.0)).h(px(28.0)).bg(role("on_surface_variant")))
+                .selected_style(|st| {
+                    st.w(px(24.0))
+                        .h(px(24.0))
+                        .bg(role("on_primary"))
+                        .text_color(role("on_primary_container"))
+                })
+                .state(State::Selected & State::Hovered, |st| {
+                    st.bg(role("primary_container"))
+                })
+                .state(State::Selected & State::Pressed, |st| {
+                    st.w(px(28.0)).h(px(28.0)).bg(role("primary_container"))
+                })
+                .disabled_style(|d| d.bg(disabled_ink.clone()))
+                .state(State::Selected & State::Disabled, |st| {
+                    st.bg(role("surface"))
+                })
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_color(role("on_surface"))
+                .text_size(body.size)
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        });
+
+    let invalid = StylePatch::default()
+        .border_color(role("error"))
+        .selected_style(|s| s.bg(role("error")))
+        .focus_visible(|f| f.focus_ring_color(role("error")));
+
+    Recipe {
+        parts: BTreeSet::from(["thumb".into(), "label".into()]),
+        base,
+        variants: BTreeMap::from([("invalid".into(), invalid)]),
+        materials: HashMap::new(),
+        sizes: BTreeMap::from([
+            (
+                ControlSize::Sm,
+                StylePatch::default().w(px(44.0)).h(px(28.0)),
+            ),
+            (
+                ControlSize::Lg,
+                StylePatch::default().w(px(60.0)).h(px(36.0)),
+            ),
+        ]),
+    }
+}
+
+fn slider_recipe() -> Recipe {
+    let disabled_track = StyleValue::from(role("on_surface")).opacity(0.12);
+    let disabled_fill = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    // M3 Expressive Slider: 16dp track with 4x44dp vertical bar handle (narrows to 2dp on press).
+    let base = StylePatch::default()
+        .w(px(280.0))
+        .h(px(44.0))
+        .focus_visible(|f| {
+            f.focus_ring_color(role("secondary"))
+                .focus_ring_width(px(3.0))
+                .focus_ring_offset(px(2.0))
+        })
+        .disabled_style(|d| d.opacity(1.0))
+        .part(PartName("track".into()), |s| {
+            s.h(px(16.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(role("secondary_container"))
+                .disabled_style(|d| d.bg(disabled_track.clone()))
+        })
+        .part(PartName("fill".into()), |s| {
+            s.bg(role("primary"))
+                .disabled_style(|d| d.bg(disabled_fill.clone()))
+        })
+        .part(PartName("thumb".into()), |s| {
+            s.w(px(4.0))
+                .h(px(44.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(role("primary"))
+                .border(px(0.0))
+                .clear_shadow()
+                .pressed(|p| p.w(px(2.0)))
+                .focus_visible(|f| f.focus_ring_color(role("secondary")))
+                .disabled_style(|d| d.bg(disabled_fill.clone()))
+        });
+
+    let invalid = StylePatch::default()
+        .focus_visible(|f| f.focus_ring_color(role("error")))
+        .part(PartName("track".into()), |s| s.bg(role("error_container")))
+        .part(PartName("fill".into()), |s| s.bg(role("error")))
+        .part(PartName("thumb".into()), |s| {
+            s.bg(role("error"))
+                .focus_visible(|f| f.focus_ring_color(role("error")))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["track".into(), "fill".into(), "thumb".into()]),
+        base,
+        variants: BTreeMap::from([("invalid".into(), invalid)]),
+        materials: HashMap::new(),
+        sizes: BTreeMap::from([
+            (
+                ControlSize::Sm,
+                StylePatch::default()
+                    .h(px(36.0))
+                    .part(PartName("track".into()), |s| s.h(px(12.0)))
+                    .part(PartName("thumb".into()), |s| s.w(px(4.0)).h(px(36.0))),
+            ),
+            (
+                ControlSize::Lg,
+                StylePatch::default()
+                    .h(px(52.0))
+                    .part(PartName("track".into()), |s| s.h(px(24.0)))
+                    .part(PartName("thumb".into()), |s| s.w(px(4.0)).h(px(52.0))),
+            ),
+        ]),
     }
 }

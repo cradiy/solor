@@ -19,9 +19,9 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, ValueTransition, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-    resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+    PatchValidationCache, ValueTransition, build_resolve_context, build_state_selector,
+    focus_ring_from, read_dynamic_style, resolve_material_mode, resolve_with_layers,
+    resolved_color, resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource},
@@ -340,7 +340,7 @@ fn compute_switch_visual(
         };
 
         let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring(is_focus_visible, disabled, &root.focus_ring_color);
+            focus_ring_from(is_focus_visible, disabled, &root);
 
         let root_fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
         let root_font_size = resolved_px(&root.font_size, 14.0);
@@ -688,6 +688,11 @@ impl Render for Switch {
             .derived(move |r| Ok(r.read(visual)?.thumb_fg))
             .expect("switch thumb_fg");
 
+        let thumb_spring = if initial_reduced_motion || timing_duration.is_zero() {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::spring(1400.0, 0.85)
+        };
         let mut thumb = div()
             .flex()
             .items_center()
@@ -703,7 +708,15 @@ impl Render for Switch {
             .border(Property::from_signal(visual, |v| v.thumb_border_width))
             .border_style(Property::from_signal(visual, |v| v.thumb_border_style))
             .border_color(Property::from_signal(visual, |v| v.thumb_border_color))
-            .shadow(Property::from_signal(visual, |v| v.thumb_shadows.clone()));
+            .shadow(Property::from_signal(visual, |v| v.thumb_shadows.clone()))
+            .transition(
+                [
+                    TransitionProperty::Width,
+                    TransitionProperty::Height,
+                    TransitionProperty::BackgroundColor,
+                ],
+                thumb_spring,
+            );
 
         if let Some(checked_content) = self.checked_content {
             thumb = thumb.child_when(is_checked, move || {

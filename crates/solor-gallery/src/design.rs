@@ -227,7 +227,7 @@ fn sampler(cx: &mut Context<'_>, theme: ThemeRuntime) -> Div {
     let checked = cx.signal(true);
     let switched = cx.signal(true);
     let radio = cx.signal(Some(SharedString::from("comfortable")));
-    let volume = cx.signal(0.4_f64);
+    let volume = cx.signal(40.0_f64);
     let tab = cx.signal(SharedString::from("overview"));
     let density = cx.signal(SharedString::from("Day"));
     let buttons = div()

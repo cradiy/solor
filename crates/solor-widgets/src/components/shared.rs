@@ -187,6 +187,34 @@ pub(crate) fn focus_ring(
     }
 }
 
+pub(crate) fn focus_ring_from(
+    focus_visible: bool,
+    disabled: bool,
+    style: &crate::style::ComputedStyle,
+) -> (
+    BorderStyle,
+    solor::AbsoluteLength,
+    solor::AbsoluteLength,
+    Rgba,
+) {
+    let transparent = Rgba::new(0, 0, 0, 0);
+    if focus_visible && !disabled {
+        (
+            BorderStyle::Solid,
+            resolved_px(&style.focus_ring_width, 2.0).into(),
+            resolved_px(&style.focus_ring_offset, 2.0).into(),
+            resolved_color(&style.focus_ring_color, Rgba::new(40, 102, 199, 255)),
+        )
+    } else {
+        (
+            BorderStyle::None,
+            solor::px(0.0).into(),
+            solor::px(0.0).into(),
+            transparent,
+        )
+    }
+}
+
 pub(crate) fn read_dynamic_style<'a>(
     r: &'a ReadContext<'_>,
     dynamic_patch: Option<Signal<StylePatch>>,

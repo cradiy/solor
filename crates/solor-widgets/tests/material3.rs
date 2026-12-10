@@ -422,3 +422,174 @@ fn material3_button_ripple_supports_min_duration_multi_wave_and_reduced_motion()
     assert!(!ui.record_frame(reduced_view)?.requests_animation_frame());
     Ok(())
 }
+
+#[test]
+fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
+    use solor::px;
+    use solor_widgets::{MaterialMode, RippleMode, State, StateSelector};
+
+    let pack = DesignPack::material3(SchemeOptions::default());
+    pack.validate()?;
+    let ctx = ResolveContext::new(&pack.theme, "light", &pack.style_set)?;
+
+    // Checkbox: 18x18, 2dp corner, 2dp border, unbounded ripple, 3dp focus ring.
+    let cb = pack.styles.recipe("checkbox")?;
+    let cb_ind = cb.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::FocusVisible),
+        Some("indicator"),
+    )?;
+    assert_eq!(cb_ind.width.value().copied(), Some(px(18.0)));
+    assert_eq!(cb_ind.radius.value().copied(), Some(px(2.0)));
+    assert_eq!(cb_ind.border_width.value().copied(), Some(px(2.0)));
+    assert_eq!(cb_ind.ripple, Some(RippleMode::Unbounded));
+    assert_eq!(cb_ind.focus_ring_width.value().copied(), Some(px(3.0)));
+
+    // Radio: 20x20 outline ring, transparent selected bg, 10x10 primary inner dot.
+    let radio = pack.styles.recipe("radio")?;
+    let radio_ind = radio.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::Selected),
+        Some("indicator"),
+    )?;
+    let radio_dot = radio.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::Selected),
+        Some("dot"),
+    )?;
+    assert_eq!(radio_ind.width.value().copied(), Some(px(20.0)));
+    assert_eq!(radio_ind.background.value().map(|c| c.alpha), Some(0));
+    assert_eq!(radio_dot.width.value().copied(), Some(px(10.0)));
+    assert_eq!(radio_ind.ripple, Some(RippleMode::Unbounded));
+
+    // Switch: 52x32 track, thumb grows 16 -> 24 (selected) -> 28 (pressed).
+    let sw = pack.styles.recipe("switch")?;
+    let sw_root = sw.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        None,
+    )?;
+    assert_eq!(sw_root.width.value().copied(), Some(px(52.0)));
+    assert_eq!(sw_root.height.value().copied(), Some(px(32.0)));
+    let thumb_off = sw.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        Some("thumb"),
+    )?;
+    let thumb_on = sw.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::Selected),
+        Some("thumb"),
+    )?;
+    let thumb_pressed = sw.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &(State::Selected & State::Pressed),
+        Some("thumb"),
+    )?;
+    assert_eq!(thumb_off.width.value().copied(), Some(px(16.0)));
+    assert_eq!(thumb_on.width.value().copied(), Some(px(24.0)));
+    assert_eq!(thumb_pressed.width.value().copied(), Some(px(28.0)));
+
+    // Slider: 16dp track, 4x44dp vertical bar handle narrowing to 2dp on press.
+    let sl = pack.styles.recipe("slider")?;
+    let sl_track = sl.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        Some("track"),
+    )?;
+    let sl_thumb = sl.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::default(),
+        Some("thumb"),
+    )?;
+    let sl_pressed = sl.resolve_layers(
+        None,
+        MaterialMode::Plain,
+        &[],
+        &ctx,
+        &StateSelector::from(State::Pressed),
+        Some("thumb"),
+    )?;
+    assert_eq!(sl_track.height.value().copied(), Some(px(16.0)));
+    assert_eq!(sl_thumb.width.value().copied(), Some(px(4.0)));
+    assert_eq!(sl_thumb.height.value().copied(), Some(px(44.0)));
+    assert_eq!(sl_pressed.width.value().copied(), Some(px(2.0)));
+    Ok(())
+}
+
+#[test]
+fn material3_slider_renders_split_track_and_bar_handle() -> Result<()> {
+    use solor::{Draw, Styled, component, div, layout::Size, px};
+    use solor_widgets::{Slider, provide_theme};
+
+    let mut ui = Ui::new();
+    let runtime = ThemeRuntime::from_design(
+        &mut ui.context(),
+        DesignPack::material3(SchemeOptions::default()),
+        "light",
+    )?;
+    let view = ui.mount(component(move |_| {
+        provide_theme(runtime, div().p(px(12.0)).child(Slider::new(50.0)))
+    }))?;
+    ui.flush()?;
+    ui.layout(
+        view,
+        Size {
+            width: px(320.0),
+            height: px(80.0),
+        },
+    )?;
+    let frame = ui.record_frame(view)?;
+    // Expect active segment, inactive segment, end-stop dot, and 4x44 bar handle.
+    let bar_handle = frame.draws().iter().any(|draw| {
+        matches!(
+            draw,
+            Draw::Fill { size, .. }
+                if (size.width.get() - 4.0).abs() < 0.2 && (size.height.get() - 44.0).abs() < 0.2
+        )
+    });
+    let track_segments = frame
+        .draws()
+        .iter()
+        .filter(|draw| {
+            matches!(
+                draw,
+                Draw::Fill { size, .. }
+                    if (size.height.get() - 16.0).abs() < 0.2 && size.width.get() > 80.0
+            )
+        })
+        .count();
+    assert!(bar_handle, "expected 4x44 M3 vertical bar handle");
+    assert_eq!(
+        track_segments, 2,
+        "expected split active + inactive 16dp track segments"
+    );
+    Ok(())
+}

@@ -17,6 +17,7 @@ const MIN_VISIBLE_DURATION: Duration = Duration::from_millis(120);
 const FADE_OUT_DURATION: Duration = Duration::from_millis(150);
 const MAX_WAVES: usize = 4;
 const RIPPLE_PEAK_ALPHA: f32 = 0.12;
+const UNBOUNDED_HALO_DIAMETER: f32 = 40.0;
 
 /// Declarative feedback parameters resolved from a widget's computed style.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,21 +177,56 @@ impl FeedbackLayer {
         };
         node.relative()
             .child_when(self.has_state_surface, move || {
-                div()
-                    .absolute()
-                    .inset(px(0.0))
-                    .rounded(Property::from_signal(spec, |s| s.radius))
-                    .pointer_events(PointerEvents::None)
-                    .bg(Property::from_signal(spec, |s| {
-                        if s.has_state_layer() {
-                            Background::Fixed(s.state_fill())
-                        } else {
-                            let mut c = s.color;
-                            c.alpha = 0;
-                            Background::Fixed(Fill::Solid(c))
-                        }
-                    }))
-                    .transition(TransitionProperty::BackgroundColor, state_timing)
+                solor::component(move |cx| {
+                    let unbounded = cx
+                        .read(spec)
+                        .is_ok_and(|s| s.ripple == Some(RippleMode::Unbounded));
+                    if unbounded {
+                        div()
+                            .absolute()
+                            .inset(px(0.0))
+                            .pointer_events(PointerEvents::None)
+                            .paint(move |paint| {
+                                let current = *paint.read(spec)?;
+                                if !current.has_state_layer() {
+                                    return Ok(());
+                                }
+                                let Fill::Solid(color) = current.state_fill() else {
+                                    return Ok(());
+                                };
+                                let diameter = paint
+                                    .size
+                                    .width
+                                    .get()
+                                    .max(paint.size.height.get())
+                                    .max(UNBOUNDED_HALO_DIAMETER);
+                                paint.fill_circle(
+                                    Origin {
+                                        x: paint.size.width * 0.5,
+                                        y: paint.size.height * 0.5,
+                                    },
+                                    px(diameter * 0.5),
+                                    color,
+                                )
+                            })
+                    } else {
+                        div()
+                            .absolute()
+                            .inset(px(0.0))
+                            .rounded(Property::from_signal(spec, |s| s.radius))
+                            .pointer_events(PointerEvents::None)
+                            .bg(Property::from_signal(spec, |s| {
+                                if s.has_state_layer() {
+                                    Background::Fixed(s.state_fill())
+                                } else {
+                                    let mut c = s.color;
+                                    c.alpha = 0;
+                                    Background::Fixed(Fill::Solid(c))
+                                }
+                            }))
+                            .transition(TransitionProperty::BackgroundColor, state_timing)
+                    }
+                })
             })
             .child_when(self.has_waves, move || {
                 solor::component(move |cx| {
@@ -232,7 +268,12 @@ impl FeedbackLayer {
                                 RippleMode::Unbounded => {
                                     let x = size.width.get() * 0.5;
                                     let y = size.height.get() * 0.5;
-                                    let r = size.width.get().max(size.height.get()) * 0.5;
+                                    let r = size
+                                        .width
+                                        .get()
+                                        .max(size.height.get())
+                                        .max(UNBOUNDED_HALO_DIAMETER)
+                                        * 0.5;
                                     (x, y, r)
                                 }
                                 RippleMode::None => continue,
