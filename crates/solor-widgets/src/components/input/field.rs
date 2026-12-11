@@ -1,82 +1,45 @@
-//! Core editing logic and styled components for [`TextInput`] and [`TextArea`].
+//! Core editing logic and customizable components for [`TextInput`] and [`TextArea`].
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
     rc::Rc,
     time::Duration,
 };
 
-use crate::{Interactive, Pressable, scrollbar};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
-    ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, Transition,
-    TransitionProperty, div,
+    AbsoluteLength, AnyElement, Context, Div, Fill, FocusHandle, IntoElement, Length, Pixels,
+    ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, StyleRefinement, Styled,
+    Transition, TransitionProperty, div,
     keyboard::{Key, KeyDownContext, KeyEvent, NamedKey},
     layout::{Origin, Size},
-    percent, px, rgb,
+    percent, px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, PointerEvents, Property, WhiteSpace},
+    style::{Background, Cursor, PointerEvents, Property, WhiteSpace},
     text,
     text::{CaretMove, TextInputAction, TextInputPurpose, TextInputState, TextSelection},
 };
 
 use super::super::shared::key_context;
-use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{
-        BorderMotion, ControlSize, FieldChrome, LabelPlacement, Part, Resolved, ResolvedGradient,
-        State, StateSelector, StylePatch, WidgetStyled,
-    },
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
-};
-
 use super::{
     adornment::InputAdornment,
     resize::{ResizeLimits, ResizeTracker, ResizedSize, TextAreaResize},
 };
-use crate::components::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
+use crate::{
+    Interactive, Pressable,
+    appearance::{
+        DEFAULT_TRANSITION_DURATION, InputSpec, InputState, InputStyle, WidgetThemeRuntime,
+        resolve_widget_theme,
+    },
+    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    scrollbar,
+    style::{ControlSize, FieldChrome, LabelPlacement},
 };
 
 type ChangeCallback = Rc<dyn Fn(&str, &mut Context<'_>) -> Result<()>>;
 type SubmitCallback = Rc<dyn Fn(&str, &mut Context<'_>) -> Result<()>>;
 type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
-
-/// Sub-part selectors exposed by [`TextInput`] and [`TextArea`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum InputPart {
-    /// Floating label rendered inside the field at rest and above it when focused or non-empty.
-    Label,
-    /// Placeholder text rendered when the field is empty and not composing IME input.
-    Placeholder,
-    /// Focused insertion caret (`text_color` controls caret color, `w` controls caret width).
-    Caret,
-    /// Selection highlight fill (`bg` controls selection background color).
-    Selection,
-    /// Trailing clear or password visibility toggle button.
-    ActionButton,
-    /// Bottom-right drag handle rendered by [`TextArea`] when resizing is enabled.
-    ResizeHandle,
-    /// Vertical scrollbar rendered inside [`TextArea`].
-    Scrollbar,
-}
-
-impl Part for InputPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Label => "label",
-            Self::Placeholder => "placeholder",
-            Self::Caret => "caret",
-            Self::Selection => "selection",
-            Self::ActionButton => "action_button",
-            Self::ResizeHandle => "resize_handle",
-            Self::Scrollbar => "scrollbar",
-        }
-    }
-}
+type StyleCustomizer = Rc<dyn Fn(&mut InputStyle, InputState, &ReadContext<'_>) -> Result<()>>;
+type InputDecorator = Box<dyn FnOnce(Div, Signal<InputState>, &mut Context<'_>) -> Div>;
 
 /// Operating mode for [`TextInput`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,7 +54,7 @@ pub enum TextInputMode {
 /// Optional validation helper passed cleanly when composing forms.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputValidation {
-    /// Whether the field is currently in an invalid state (activates `"invalid"` recipe variant).
+    /// Whether the field is currently in an invalid state.
     pub invalid: bool,
     /// Optional descriptive error message paired with the invalid state.
     pub message: Option<SharedString>,
@@ -110,515 +73,6 @@ impl InputValidation {
             message: Some(message.into()),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct InputVisual {
-    width: Length,
-    height: Length,
-    min_width: Length,
-    min_height: Length,
-    padding_top: Pixels,
-    padding_right: Pixels,
-    padding_bottom: Pixels,
-    padding_left: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    bottom_radius: AbsoluteLength,
-    indicator_height: Pixels,
-    indicator_bg: Rgba,
-    label_fg: Rgba,
-    label_notch_bg: Rgba,
-    label_font_size: Pixels,
-    label_font_weight: u16,
-    label_placement: LabelPlacement,
-    is_outlined: bool,
-    box_height: Pixels,
-    bg: Fill,
-    fg: Rgba,
-    font_size: Pixels,
-    line_height: Pixels,
-    font_weight: u16,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    border_flow: Option<(ResolvedGradient, f32)>,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    placeholder_fg: Rgba,
-    caret_fg: Rgba,
-    caret_width: Pixels,
-    selection_bg: Rgba,
-    action_fg: Rgba,
-    action_hover_bg: Rgba,
-    action_hover_fg: Rgba,
-    action_radius: Pixels,
-    resize_fg: Rgba,
-    resize_active_fg: Rgba,
-    scrollbar_thumb: Rgba,
-    scrollbar_thumb_hover: Rgba,
-    scrollbar_thumb_drag: Rgba,
-    scrollbar_track_hover: Rgba,
-    touch_min_target: Pixels,
-    animations_enabled: bool,
-    default_outer_width: Pixels,
-    error: Option<StyleError>,
-}
-
-fn default_line_height(size: Pixels) -> Pixels {
-    size * std::f32::consts::GOLDEN_RATIO
-}
-
-impl InputVisual {
-    fn error_fallback(error: StyleError, multiline: bool) -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: px(if multiline { 320.0 } else { 240.0 }).into(),
-            height: if multiline {
-                Length::Auto
-            } else {
-                px(34.0).into()
-            },
-            min_width: px(120.0).into(),
-            min_height: Length::Auto,
-            padding_top: px(if multiline { 8.0 } else { 0.0 }),
-            padding_right: px(12.0),
-            padding_bottom: px(if multiline { 8.0 } else { 0.0 }),
-            padding_left: px(12.0),
-            gap: px(8.0),
-            radius: px(8.0).into(),
-            bottom_radius: px(8.0).into(),
-            indicator_height: px(0.0),
-            indicator_bg: Rgba::new(0, 0, 0, 0),
-            label_fg: rgb(0x626c7b),
-            label_notch_bg: rgb(0xffffff),
-            label_font_size: px(12.5),
-            label_font_weight: 500,
-            label_placement: LabelPlacement::Outside,
-            is_outlined: true,
-            box_height: px(34.0),
-            bg: Fill::Solid(rgb(0xffffff)),
-            fg: rgb(0x202126),
-            font_size: px(14.0),
-            line_height: default_line_height(px(14.0)),
-            font_weight: 400,
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            border_flow: None,
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            placeholder_fg: rgb(0x626c7b),
-            caret_fg: err,
-            caret_width: px(1.5),
-            selection_bg: Rgba::new(185, 28, 28, 48),
-            action_fg: rgb(0x626c7b),
-            action_hover_bg: rgb(0xe9ecf1),
-            action_hover_fg: rgb(0x202126),
-            action_radius: px(6.0),
-            resize_fg: rgb(0x626c7b),
-            resize_active_fg: err,
-            scrollbar_thumb: Rgba::new(120, 128, 140, 115),
-            scrollbar_thumb_hover: Rgba::new(120, 128, 140, 185),
-            scrollbar_thumb_drag: err,
-            scrollbar_track_hover: Rgba::new(120, 128, 140, 38),
-            touch_min_target: px(44.0),
-            animations_enabled: false,
-            default_outer_width: px(if multiline { 320.0 } else { 240.0 }),
-            error: Some(error),
-        }
-    }
-}
-
-fn resolved_color(value: &Resolved<Rgba>, fallback: Rgba) -> Rgba {
-    match value {
-        Resolved::Value(c) => *c,
-        Resolved::Clear => Rgba::new(0, 0, 0, 0),
-        Resolved::Unset => fallback,
-    }
-}
-
-fn resolved_px(value: &Resolved<Pixels>, fallback: f32) -> Pixels {
-    match value {
-        Resolved::Value(v) => *v,
-        Resolved::Clear => px(0.0),
-        Resolved::Unset => px(fallback),
-    }
-}
-
-fn resolved_length(value: &Resolved<Pixels>) -> Length {
-    match value {
-        Resolved::Value(v) => Length::from(*v),
-        Resolved::Clear | Resolved::Unset => Length::Auto,
-    }
-}
-
-#[derive(Clone)]
-struct VisualSpec {
-    recipe_name: &'static str,
-    multiline: bool,
-    rows: usize,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    disabled_prop: Property<bool>,
-    invalid_prop: Property<bool>,
-    hovered: Signal<bool>,
-    focused: Signal<bool>,
-    focus_visible: Signal<bool>,
-    full_width: bool,
-    transition_duration: Duration,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_input_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    spec: &VisualSpec,
-) -> Result<InputVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let disabled = r.read_prop(&spec.disabled_prop)?;
-    let is_invalid = r.read_prop(&spec.invalid_prop)?;
-    let is_hovered = !disabled && *r.read(spec.hovered)?;
-    let is_focused = !disabled && *r.read(spec.focused)?;
-    let is_focus_visible = !disabled && (*r.read(spec.focus_visible)? || is_focused);
-
-    let explicit_invalid_variant = spec.variant.as_deref() == Some("invalid");
-    let effective_variant = if explicit_invalid_variant {
-        None
-    } else {
-        spec.variant.as_deref()
-    };
-    let is_invalid = is_invalid || explicit_invalid_variant;
-
-    let dynamic_style = read_dynamic_style(r, spec.dynamic_patch)?;
-
-    let build = || -> Result<InputVisual, StyleError> {
-        let recipe = state.styles.recipe(spec.recipe_name)?;
-        let size_layer = recipe.size(spec.size);
-        let expected_parts: &[&str] = if spec.multiline {
-            &[
-                "label",
-                "placeholder",
-                "caret",
-                "selection",
-                "action_button",
-                "resize_handle",
-                "scrollbar",
-                "indicator",
-            ]
-        } else {
-            &[
-                "label",
-                "placeholder",
-                "caret",
-                "selection",
-                "action_button",
-                "indicator",
-            ]
-        };
-        let allowed: BTreeSet<&str> = expected_parts.iter().copied().collect();
-        if recipe.parts.iter().any(|p| !allowed.contains(p.as_str())) {
-            return Err(StyleError::new(
-                format!("{}.parts", spec.recipe_name),
-                "unsupported input part",
-            ));
-        }
-
-        let context = build_resolve_context(state, &spec.ancestor_scopes, &spec.instance_scopes)?;
-        spec.validation_cache.validate(
-            state.revision,
-            &spec.instance_patch,
-            &context,
-            expected_parts,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, expected_parts)?;
-        }
-
-        let mut states = StateSelector::default();
-        if disabled {
-            states.0.insert(State::Disabled);
-        } else {
-            if is_hovered {
-                states.0.insert(State::Hovered);
-            }
-            if is_focus_visible {
-                states.0.insert(State::FocusVisible);
-            }
-            if is_invalid {
-                states.0.insert(State::Invalid);
-            }
-        }
-
-        let resolve_part = |part: Option<&str>, sel: &StateSelector| {
-            resolve_with_layers(
-                recipe,
-                effective_variant,
-                size_layer,
-                &spec.instance_patch,
-                dynamic_style,
-                &context,
-                sel,
-                part,
-            )
-        };
-
-        let root = resolve_part(None, &states)?;
-        let placeholder = resolve_part(Some("placeholder"), &states)?;
-        let caret = resolve_part(Some("caret"), &states)?;
-        let selection = resolve_part(Some("selection"), &states)?;
-        let action_resting = resolve_part(Some("action_button"), &StateSelector::default())?;
-        let mut hover_states = StateSelector::default();
-        hover_states.0.insert(State::Hovered);
-        let action_hovered = resolve_part(Some("action_button"), &hover_states)?;
-
-        let (
-            resize_fg,
-            resize_active_fg,
-            scrollbar_thumb,
-            scrollbar_thumb_hover,
-            scrollbar_thumb_drag,
-            scrollbar_track_hover,
-        ) = if spec.multiline {
-            let resize_rest = resolve_part(Some("resize_handle"), &StateSelector::default())?;
-            let resize_hover = resolve_part(Some("resize_handle"), &hover_states)?;
-            let mut pressed_states = StateSelector::default();
-            pressed_states.0.insert(State::Pressed);
-            let sb_rest = resolve_part(Some("scrollbar"), &StateSelector::default())?;
-            let sb_hover = resolve_part(Some("scrollbar"), &hover_states)?;
-            let sb_pressed = resolve_part(Some("scrollbar"), &pressed_states)?;
-            let rest_fg = resolved_color(&resize_rest.foreground, rgb(0x626c7b));
-            let sb_thumb = resolved_color(&sb_rest.foreground, Rgba::new(120, 128, 140, 115));
-            let sb_thumb_hover = resolved_color(&sb_hover.foreground, sb_thumb);
-            (
-                rest_fg,
-                resolved_color(&resize_hover.foreground, rest_fg),
-                sb_thumb,
-                sb_thumb_hover,
-                resolved_color(&sb_pressed.foreground, sb_thumb_hover),
-                resolved_color(&sb_hover.background, Rgba::new(120, 128, 140, 38)),
-            )
-        } else {
-            let muted = rgb(0x626c7b);
-            (
-                muted,
-                muted,
-                Rgba::new(120, 128, 140, 115),
-                Rgba::new(120, 128, 140, 185),
-                rgb(0x1677ff),
-                Rgba::new(120, 128, 140, 38),
-            )
-        };
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let animations_enabled =
-            !state.reduced_motion && !spec.transition_duration.is_zero() && !disabled;
-        let bg = if let Some(gradient) = &root.background_gradient {
-            Fill::Gradient(gradient.to_solor(0.0))
-        } else {
-            Fill::Solid(resolved_color(&root.background, rgb(0xffffff)))
-        };
-        let mut border_flow = None;
-        let border_fill = if let Some(gradient) = &root.border_gradient {
-            if let Some(BorderMotion::Flow { seconds_per_cycle }) = root.border_motion
-                && animations_enabled
-                && resolved_px(&root.border_width, 0.0) > px(0.0)
-            {
-                border_flow = Some((gradient.clone(), seconds_per_cycle));
-            }
-            Fill::Gradient(gradient.to_solor(0.0))
-        } else {
-            Fill::Solid(resolved_color(&root.border_color, rgb(0xd9d9d9)))
-        };
-
-        let fg = resolved_color(&root.foreground, rgb(0x202126));
-        let font_size = resolved_px(&root.font_size, 14.0);
-        let line_height = default_line_height(font_size);
-        let font_weight = root.font_weight.unwrap_or(400);
-        let border_width = resolved_px(&root.border_width, 1.0);
-        let padding_top = resolved_px(&root.padding_top, if spec.multiline { 8.0 } else { 0.0 });
-        let padding_right = resolved_px(&root.padding_right, 12.0);
-        let padding_bottom =
-            resolved_px(&root.padding_bottom, if spec.multiline { 8.0 } else { 0.0 });
-        let padding_left = resolved_px(&root.padding_left, 12.0);
-
-        let height = if spec.multiline {
-            match root.height {
-                Resolved::Value(h) => Length::from(h),
-                Resolved::Clear | Resolved::Unset => {
-                    let rows = spec.rows.max(1) as f32;
-                    let total =
-                        line_height * rows + padding_top + padding_bottom + border_width * 2.0;
-                    Length::from(total)
-                }
-            }
-        } else {
-            resolved_length(&root.height)
-        };
-
-        let (indicator_height, indicator_bg) = if recipe.parts.contains("indicator") {
-            let ind = resolve_part(Some("indicator"), &states)?;
-            (
-                resolved_px(&ind.height, 0.0),
-                resolved_color(&ind.background, transparent),
-            )
-        } else {
-            (px(0.0), transparent)
-        };
-        let chrome = root
-            .field_chrome
-            .unwrap_or(if indicator_height.get() > 0.0 {
-                FieldChrome::Filled
-            } else {
-                FieldChrome::Outlined
-            });
-        let is_outlined = chrome == FieldChrome::Outlined;
-        let label_placement = root.label_placement.unwrap_or(LabelPlacement::Outside);
-        let placeholder_fg = resolved_color(&placeholder.foreground, rgb(0x626c7b));
-        let (label_fg, label_notch_bg, label_font_size, label_font_weight) =
-            if recipe.parts.contains("label") {
-                let lbl = resolve_part(Some("label"), &states)?;
-                (
-                    resolved_color(&lbl.foreground, placeholder_fg),
-                    resolved_color(&lbl.background, transparent),
-                    resolved_px(&lbl.font_size, 12.5),
-                    lbl.font_weight.unwrap_or(500),
-                )
-            } else {
-                (
-                    placeholder_fg,
-                    match &bg {
-                        Fill::Solid(c) if c.alpha > 0 => *c,
-                        _ => rgb(0xffffff),
-                    },
-                    px(12.5),
-                    500,
-                )
-            };
-
-        let (outline_style, outline_width, outline_offset, outline_color) =
-            if is_focus_visible && !disabled {
-                let ring_width = resolved_px(&root.focus_ring_width, 2.0);
-                if ring_width.get() > 0.0 {
-                    let ring_color =
-                        resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255));
-                    let ring_offset = resolved_px(&root.focus_ring_offset, 1.0);
-                    (
-                        BorderStyle::Solid,
-                        ring_width.into(),
-                        ring_offset.into(),
-                        ring_color,
-                    )
-                } else {
-                    (
-                        BorderStyle::None,
-                        px(0.0).into(),
-                        px(0.0).into(),
-                        transparent,
-                    )
-                }
-            } else {
-                (
-                    BorderStyle::None,
-                    px(0.0).into(),
-                    px(0.0).into(),
-                    transparent,
-                )
-            };
-
-        let opacity = match root.opacity {
-            Resolved::Value(v) => v,
-            Resolved::Clear | Resolved::Unset => 1.0,
-        };
-
-        let width = if spec.full_width {
-            percent(100.0)
-        } else {
-            resolved_length(&root.width)
-        };
-
-        let action_fg = resolved_color(&action_resting.foreground, rgb(0x626c7b));
-        let default_outer_width =
-            resolved_px(&root.width, if spec.multiline { 320.0 } else { 240.0 });
-
-        Ok(InputVisual {
-            width,
-            height,
-            min_width: resolved_length(&root.min_width),
-            min_height: resolved_length(&root.min_height),
-            padding_top,
-            padding_right,
-            padding_bottom,
-            padding_left,
-            gap: resolved_px(&root.gap, 8.0),
-            radius: resolved_px(&root.radius, 8.0).into(),
-            bottom_radius: if chrome == FieldChrome::Filled {
-                px(0.0).into()
-            } else {
-                resolved_px(&root.radius, 8.0).into()
-            },
-            indicator_height,
-            indicator_bg,
-            label_fg,
-            label_notch_bg,
-            label_font_size,
-            label_font_weight,
-            label_placement,
-            is_outlined,
-            box_height: resolved_px(&root.height, 34.0),
-            bg,
-            fg,
-            font_size,
-            line_height,
-            font_weight,
-            border_width,
-            border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-            border_fill,
-            border_flow,
-            opacity,
-            outline_style,
-            outline_width,
-            outline_offset,
-            outline_color,
-            placeholder_fg,
-            caret_fg: resolved_color(&caret.foreground, rgb(0x1677ff)),
-            caret_width: resolved_px(&caret.width, 1.5).max(px(0.5)),
-            selection_bg: resolved_color(&selection.background, Rgba::new(22, 119, 255, 56)),
-            action_fg,
-            action_hover_bg: resolved_color(&action_hovered.background, rgb(0xe9ecf1)),
-            action_hover_fg: resolved_color(&action_hovered.foreground, fg),
-            action_radius: resolved_px(&action_resting.radius, 6.0),
-            resize_fg,
-            resize_active_fg,
-            scrollbar_thumb,
-            scrollbar_thumb_hover,
-            scrollbar_thumb_drag,
-            scrollbar_track_hover,
-            touch_min_target: state.touch_min_target,
-            animations_enabled,
-            default_outer_width,
-            error: None,
-        })
-    };
-
-    Ok(match build() {
-        Ok(v) => v,
-        Err(error) => {
-            log::warn!("Input style error ({}): {error}", spec.recipe_name);
-            InputVisual::error_fallback(error, spec.multiline)
-        }
-    })
 }
 
 #[derive(Clone)]
@@ -1057,10 +511,12 @@ fn clear_input_state(
     cx.focus(focus_handle)
 }
 
-/// Customizable single-line text or password input widget (`"input"` recipe).
+/// Customizable single-line text or password input widget supporting zero-theme unstyled
+/// rendering, direct [`solor::Styled`] overrides, [`.style_with`](Self::style_with) /
+/// [`.style_with_cx`](Self::style_with_cx), [`.decorate`](Self::decorate), and pluggable
+/// [`crate::WidgetTheme`] packs.
 pub struct TextInput {
     state: Signal<TextInputState>,
-    recipe: &'static str,
     mode: TextInputMode,
     floating_label: Option<Property<SharedString>>,
     placeholder: Property<SharedString>,
@@ -1085,16 +541,19 @@ pub struct TextInput {
     leading: Vec<InputAdornment>,
     trailing: Vec<InputAdornment>,
     full_width: bool,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    variant: Option<SharedString>,
+    size: ControlSize,
+    theme: Option<WidgetThemeRuntime>,
     transition_duration: Duration,
+    user_style: Option<Box<StyleRefinement>>,
+    style_customizer: Option<StyleCustomizer>,
+    decorator: Option<InputDecorator>,
 }
 
-/// Customizable multiline text editor with optional drag-resize handle (`"textarea"` recipe).
+/// Customizable multiline text editor with optional drag-resize handle supporting zero-theme
+/// unstyled rendering, direct [`solor::Styled`] overrides, [`.style_with`](Self::style_with) /
+/// [`.style_with_cx`](Self::style_with_cx), [`.decorate`](Self::decorate), and pluggable
+/// [`crate::WidgetTheme`] packs.
 pub struct TextArea {
     state: Signal<TextInputState>,
     rows: usize,
@@ -1120,13 +579,13 @@ pub struct TextArea {
     trailing: Vec<InputAdornment>,
     scrollbar_auto_hide: bool,
     full_width: bool,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    variant: Option<SharedString>,
+    size: ControlSize,
+    theme: Option<WidgetThemeRuntime>,
     transition_duration: Duration,
+    user_style: Option<Box<StyleRefinement>>,
+    style_customizer: Option<StyleCustomizer>,
+    decorator: Option<InputDecorator>,
 }
 
 macro_rules! impl_common_input_methods {
@@ -1156,7 +615,7 @@ macro_rules! impl_common_input_methods {
                 self
             }
 
-            /// Toggles the `"invalid"` recipe variant reactively.
+            /// Toggles validation error styling reactively.
             pub fn invalid(mut self, invalid: impl Into<Property<bool>>) -> Self {
                 self.invalid = invalid.into();
                 self
@@ -1318,15 +777,16 @@ macro_rules! impl_common_input_methods {
                 self
             }
 
-            /// Selects a named recipe variant (for example `"invalid"`).
-            pub fn variant(mut self, variant: impl Into<String>) -> Self {
+            /// Selects a named variant interpreted by the active [`crate::WidgetTheme`]
+            /// (for example `"outlined"`, `"filled"`, `"subtle"`, `"invalid"`, `"search_bar"`).
+            pub fn variant(mut self, variant: impl Into<SharedString>) -> Self {
                 self.variant = Some(variant.into());
                 self
             }
 
-            /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
+            /// Applies a [`ControlSize`] density preset (`Sm`, `Md`, or `Lg`).
             pub fn size(mut self, size: ControlSize) -> Self {
-                self.size = Some(size);
+                self.size = size;
                 self
             }
 
@@ -1336,30 +796,49 @@ macro_rules! impl_common_input_methods {
                 self
             }
 
-            /// Pushes an instance-level [`ThemeScope`] override (repeatable; later scopes take precedence).
-            pub fn scope(mut self, scope: ThemeScope) -> Self {
-                self.scopes.push(scope);
-                self
-            }
-
-            /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-            pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+            /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+            /// [`crate::provide_widget_theme`].
+            pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
                 self.theme = Some(runtime);
                 self
             }
 
-            /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-            pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-                self.dynamic_style = Some(patch);
+            /// Customizes the resolved [`InputStyle`] (frame, typography, placeholder, caret,
+            /// selection, label, indicator, scrollbar, resize grip) per state in pure Rust.
+            pub fn style_with(
+                mut self,
+                customize: impl Fn(&mut InputStyle, InputState) + 'static,
+            ) -> Self {
+                self.style_customizer = Some(Rc::new(move |style, state, _| {
+                    customize(style, state);
+                    Ok(())
+                }));
+                self
+            }
+
+            /// Reactive variant of [`Self::style_with`] with access to [`ReadContext`].
+            pub fn style_with_cx(
+                mut self,
+                customize: impl Fn(&mut InputStyle, InputState, &ReadContext<'_>) -> Result<()>
+                + 'static,
+            ) -> Self {
+                self.style_customizer = Some(Rc::new(customize));
+                self
+            }
+
+            /// Attaches a structural or custom-paint decorator to the rendered input frame.
+            pub fn decorate(
+                mut self,
+                decorate: impl FnOnce(Div, Signal<InputState>, &mut Context<'_>) -> Div + 'static,
+            ) -> Self {
+                self.decorator = Some(Box::new(decorate));
                 self
             }
         }
 
-        impl WidgetStyled for $ty {
-            type Part = InputPart;
-
-            fn style_mut(&mut self) -> &mut StylePatch {
-                &mut self.style
+        impl Styled for $ty {
+            fn style(&mut self) -> &mut StyleRefinement {
+                self.user_style.get_or_insert_with(Default::default)
             }
         }
     };
@@ -1373,7 +852,6 @@ impl TextInput {
     pub fn new(state: Signal<TextInputState>) -> Self {
         Self {
             state,
-            recipe: "input",
             mode: TextInputMode::Text,
             floating_label: None,
             placeholder: Property::from(SharedString::from_static("")),
@@ -1399,16 +877,16 @@ impl TextInput {
             trailing: Vec::new(),
             full_width: false,
             variant: None,
-            size: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
+            size: ControlSize::Md,
             theme: None,
-            transition_duration: Duration::from_millis(140),
+            transition_duration: DEFAULT_TRANSITION_DURATION,
+            user_style: None,
+            style_customizer: None,
+            decorator: None,
         }
     }
 
-    /// Sets an optional floating label that rests inside the field and floats upward on focus or input.
+    /// Sets an optional floating or outside label (placement follows the active theme).
     pub fn label(mut self, text: impl Into<Property<SharedString>>) -> Self {
         self.floating_label = Some(text.into());
         self
@@ -1485,46 +963,6 @@ impl TextInput {
             .push(InputAdornment::SearchIcon { size: Some(size) });
         self
     }
-
-    /// Resolves visuals from `recipe` instead of `"input"`.
-    ///
-    /// The recipe must only declare parts supported by single-line inputs.
-    pub(crate) fn recipe(mut self, recipe: &'static str) -> Self {
-        self.recipe = recipe;
-        self
-    }
-
-    /// Validates this input's scopes, instance style patch, and optional variant against `context`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        let mut scoped = context.clone();
-        for scope in &self.scopes {
-            scoped = scoped.scoped(scope)?;
-        }
-        self.style.validate(
-            &scoped,
-            &[
-                "placeholder",
-                "caret",
-                "selection",
-                "action_button",
-                "indicator",
-            ],
-        )?;
-        if let Some(variant) = self.variant.as_deref() {
-            let recipe = styles.recipe(self.recipe)?;
-            if !recipe.variants.contains_key(variant) {
-                return Err(StyleError::new(
-                    format!("variants.{variant}"),
-                    "unknown variant",
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 impl TextArea {
@@ -1556,12 +994,12 @@ impl TextArea {
             scrollbar_auto_hide: false,
             full_width: false,
             variant: None,
-            size: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
+            size: ControlSize::Md,
             theme: None,
-            transition_duration: Duration::from_millis(140),
+            transition_duration: DEFAULT_TRANSITION_DURATION,
+            user_style: None,
+            style_customizer: None,
+            decorator: None,
         }
     }
 
@@ -1603,45 +1041,70 @@ impl TextArea {
         self.scrollbar_auto_hide = auto_hide;
         self
     }
+}
 
-    /// Validates this text area's scopes, instance style patch, and optional variant against `context`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        let mut scoped = context.clone();
-        for scope in &self.scopes {
-            scoped = scoped.scoped(scope)?;
-        }
-        self.style.validate(
-            &scoped,
-            &[
-                "placeholder",
-                "caret",
-                "selection",
-                "action_button",
-                "resize_handle",
-                "scrollbar",
-                "indicator",
-            ],
-        )?;
-        if let Some(variant) = self.variant.as_deref() {
-            let recipe = styles.recipe("textarea")?;
-            if !recipe.variants.contains_key(variant) {
-                return Err(StyleError::new(
-                    format!("variants.{variant}"),
-                    "unknown variant",
-                ));
+#[allow(clippy::too_many_arguments)]
+fn build_input_signals(
+    cx: &mut Context<'_>,
+    theme_runtime: Option<WidgetThemeRuntime>,
+    variant: Option<SharedString>,
+    size: ControlSize,
+    multiline: bool,
+    full_width: bool,
+    disabled_prop: Property<bool>,
+    read_only_prop: Property<bool>,
+    invalid_prop: Property<bool>,
+    style_customizer: Option<StyleCustomizer>,
+) -> (Signal<InputState>, Signal<InputState>, Signal<InputStyle>) {
+    let interaction = cx.signal(InputState::default());
+    let explicit_invalid = variant.as_deref() == Some("invalid");
+    let effective_variant = if explicit_invalid { None } else { variant };
+
+    let live_state = cx
+        .derived(move |r| {
+            let raw = *r.read(interaction)?;
+            let disabled = r.read_prop(&disabled_prop)?;
+            let read_only = r.read_prop(&read_only_prop)?;
+            let invalid = explicit_invalid || r.read_prop(&invalid_prop)?;
+            Ok(InputState {
+                hovered: !disabled && raw.hovered,
+                focused: !disabled && raw.focused,
+                focus_visible: !disabled && (raw.focus_visible || raw.focused),
+                invalid: !disabled && invalid,
+                disabled,
+                read_only,
+            })
+        })
+        .expect("input live state");
+
+    let visual = cx
+        .derived(move |r| {
+            let state = *r.read(live_state)?;
+            let spec = InputSpec {
+                variant: effective_variant.as_deref(),
+                size,
+                multiline,
+                full_width,
+            };
+            let mut style = if let Some(rt) = theme_runtime {
+                let theme_state = r.read(rt.state_signal())?;
+                theme_state.theme.input_style(spec, state)
+            } else {
+                InputStyle::unstyled(spec, state)
+            };
+            if let Some(custom) = &style_customizer {
+                custom(&mut style, state, r)?;
             }
-        }
-        Ok(())
-    }
+            Ok(style)
+        })
+        .expect("input visual signal");
+
+    (interaction, live_state, visual)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn action_button_element(
-    visual: Signal<InputVisual>,
+    visual: Signal<InputStyle>,
     label: Property<SharedString>,
     disabled_prop: Property<bool>,
     on_press: PressCallback,
@@ -1649,28 +1112,28 @@ fn action_button_element(
     render_icon: impl FnOnce(&IconContext, &mut Context<'_>) -> AnyElement,
 ) -> AnyElement {
     let hovered = cx.signal(false);
-    let btn_bg = cx
+    let btn_paint = cx
         .derived(move |r| {
             let v = r.read(visual)?;
             let is_hovered = *r.read(hovered)?;
-            Ok(if is_hovered {
-                v.action_hover_bg
-            } else {
-                Rgba::new(0, 0, 0, 0)
-            })
+            Ok((
+                v.action_radius,
+                if is_hovered {
+                    v.action_hover_bg
+                } else {
+                    Rgba::new(0, 0, 0, 0)
+                },
+                if is_hovered {
+                    v.action_hover_fg
+                } else {
+                    v.action_fg
+                },
+            ))
         })
-        .expect("action bg");
+        .expect("action button paint");
     let btn_fg = cx
-        .derived(move |r| {
-            let v = r.read(visual)?;
-            let is_hovered = *r.read(hovered)?;
-            Ok(if is_hovered {
-                v.action_hover_fg
-            } else {
-                v.action_fg
-            })
-        })
-        .expect("action fg");
+        .derived(move |r| Ok(r.read(btn_paint)?.2))
+        .expect("action button fg");
     let icon_cx = IconContext {
         size: Property::from(Length::from(px(13.0))),
         color: btn_fg,
@@ -1684,12 +1147,9 @@ fn action_button_element(
         .justify_center()
         .w(px(22.0))
         .h(px(22.0))
-        .rounded(Property::from_signal(visual, |v| {
-            AbsoluteLength::from(v.action_radius)
-        }))
-        .bg(Property::from_signal(btn_bg, |c| {
-            Background::Fixed(Fill::Solid(*c))
-        }))
+        .bind_base_style(btn_paint, false, |&(radius, bg, _), s| {
+            s.rounded(radius).bg(Background::Fixed(Fill::Solid(bg)))
+        })
         .cursor_pointer()
         .role(Role::Button)
         .label(label)
@@ -1703,7 +1163,7 @@ fn action_button_element(
 
 fn render_input_adornment(
     adornment: InputAdornment,
-    visual: Signal<InputVisual>,
+    visual: Signal<InputStyle>,
     adornment_fg: Signal<Rgba>,
     disabled_prop: &Property<bool>,
     resolved_icons: &WidgetIcons,
@@ -1744,11 +1204,14 @@ fn render_input_adornment(
 
 impl Render for TextInput {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let hovered = cx.signal(false);
-        let focused = cx.signal(false);
-        let focus_visible = cx.signal(false);
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
+        let (initial_theme, reduced_motion) = if let Some(rt) = theme_runtime {
+            let ts = cx.read(rt.state_signal()).expect("widget theme state");
+            (Some(Rc::clone(&ts.theme)), ts.reduced_motion)
+        } else {
+            (None, false)
+        };
+
         let revealed = cx.signal(false);
         let preferred_x = Rc::new(Cell::new(None));
         let focus_handle = self.focus_handle.unwrap_or_default();
@@ -1763,44 +1226,39 @@ impl Render for TextInput {
             s.set_masked(is_password);
         });
 
-        let spec = VisualSpec {
-            recipe_name: self.recipe,
-            multiline: false,
-            rows: 1,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-            disabled_prop: self.disabled.clone(),
-            invalid_prop: self.invalid.clone(),
-            hovered,
-            focused,
-            focus_visible,
-            full_width: self.full_width,
-            transition_duration: self.transition_duration,
-        };
-
-        let visual = cx
-            .derived(move |r| compute_input_visual(r, runtime, &spec))
-            .expect("input visual signal");
+        let variant_for_decorate = self.variant.clone();
+        let size = self.size;
+        let full_width = self.full_width;
+        let (interaction, live_state, visual) = build_input_signals(
+            cx,
+            theme_runtime,
+            self.variant,
+            size,
+            false,
+            full_width,
+            self.disabled.clone(),
+            self.read_only.clone(),
+            self.invalid.clone(),
+            self.style_customizer,
+        );
 
         let state_sig = self.state;
         let has_label = self.floating_label.is_some();
-        let label_floated = cx
-            .derived(move |r| {
+        let label_floated = has_label.then(|| {
+            cx.derived(move |r| {
                 let s = r.read(state_sig)?;
-                Ok(*r.read(focused)? || !s.text().is_empty() || s.preedit().is_some())
+                Ok(r.read(live_state)?.focused || !s.text().is_empty() || s.preedit().is_some())
             })
-            .expect("floating label state signal");
+            .expect("floating label state signal")
+        });
         let show_placeholder = cx
             .derived(move |r| {
                 let s = r.read(state_sig)?;
                 let empty = s.text().is_empty() && s.preedit().is_none();
-                if has_label && r.read(visual)?.label_placement == LabelPlacement::Floating {
-                    Ok(empty && *r.read(label_floated)?)
+                if let Some(floated) = label_floated
+                    && r.read(visual)?.label_placement == LabelPlacement::Floating
+                {
+                    Ok(empty && *r.read(floated)?)
                 } else {
                     Ok(empty)
                 }
@@ -1809,14 +1267,15 @@ impl Render for TextInput {
 
         let disabled_for_clear = self.disabled.clone();
         let read_only_for_clear = self.read_only.clone();
-        let show_clear = cx
-            .derived(move |r| {
+        let show_clear = self.clearable.then(|| {
+            cx.derived(move |r| {
                 let s = r.read(state_sig)?;
                 let disabled = r.read_prop(&disabled_for_clear)?;
                 let read_only = r.read_prop(&read_only_for_clear)?;
-                Ok(self.clearable && !disabled && !read_only && !s.text().is_empty())
+                Ok(!disabled && !read_only && !s.text().is_empty())
             })
-            .expect("clear button visibility signal");
+            .expect("clear button visibility signal")
+        });
 
         let edit_blocked = cx
             .derived({
@@ -1838,9 +1297,13 @@ impl Render for TextInput {
             on_submit: self.on_submit.clone(),
         };
 
-        let initial_visual = cx.read(visual).expect("input visual").clone();
-        let timing = if initial_visual.animations_enabled {
-            Transition::new(self.transition_duration).ease_out()
+        let timing_duration = if reduced_motion {
+            Duration::ZERO
+        } else {
+            self.transition_duration
+        };
+        let timing = if !timing_duration.is_zero() {
+            Transition::new(timing_duration).ease_out()
         } else {
             Transition::new(Duration::ZERO)
         };
@@ -1877,25 +1340,14 @@ impl Render for TextInput {
             .tab_stop(self.disabled.clone().map(|d| !d))
             .track_focus(focus_handle);
         if has_label {
-            editable_base = editable_base
-                .pt(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(
-                        if v.label_placement == LabelPlacement::Floating && !v.is_outlined {
-                            px(14.0)
-                        } else {
-                            px(0.0)
-                        },
-                    )
-                }))
-                .pb(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(
-                        if v.label_placement == LabelPlacement::Floating && !v.is_outlined {
-                            px(2.0)
-                        } else {
-                            px(0.0)
-                        },
-                    )
-                }));
+            editable_base = editable_base.bind_base_style(visual, true, |v, s| {
+                if v.label_placement == LabelPlacement::Floating && v.chrome == FieldChrome::Filled
+                {
+                    s.pt(px(14.0)).pb(px(2.0))
+                } else {
+                    s.pt(px(0.0)).pb(px(0.0))
+                }
+            });
         }
 
         let mut editable_bound = if is_password {
@@ -1907,43 +1359,46 @@ impl Render for TextInput {
             editable_bound = editable_bound.auto_focus();
         }
 
+        let user_style = self.user_style;
+        let mut editable_text = text(state_sig)
+            .w_full()
+            .white_space(WhiteSpace::Pre)
+            .bind_base_style(visual, false, |v, s| v.apply_editable_text(s, false));
+        if let Some(ref user_style) = user_style {
+            editable_text.style().refine_text(user_style);
+        }
+
         let on_focus_cb = self.on_focus;
         let on_blur_cb = self.on_blur;
         let mut editable = editable_bound
             .key_context(key_context::TEXT_INPUT)
             .text_input_ime(ime_enabled)
             .on_focus(move |cx| {
-                cx.set(focused, true)?;
+                let mut next = *cx.read(interaction)?;
+                next.focused = true;
+                cx.set(interaction, next)?;
                 if let Some(cb) = &on_focus_cb {
                     cb(cx)?;
                 }
                 Ok(())
             })
-            .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
+            .on_focus_visible(move |visible, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.focus_visible = visible;
+                cx.set(interaction, next)
+            })
             .on_blur(move |cx| {
-                let _ = cx.set(focused, false);
-                cx.set(focus_visible, false)?;
+                let mut next = *cx.read(interaction)?;
+                next.focused = false;
+                next.focus_visible = false;
+                cx.set(interaction, next)?;
                 if let Some(cb) = &on_blur_cb {
                     cb(cx)?;
                 }
                 Ok(())
             })
             .on_key_down(move |event, cx| handle_key_down(event, cx, &key_cfg))
-            .child(
-                text(state_sig)
-                    .w_full()
-                    .white_space(WhiteSpace::Pre)
-                    .text_color(Property::from_signal(visual, |v| v.fg))
-                    .text_size(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.font_size)
-                    }))
-                    .font_weight(Property::from_signal(visual, |v| v.font_weight))
-                    .selection_color(Property::from_signal(visual, |v| v.selection_bg))
-                    .caret_color(Property::from_signal(visual, |v| v.caret_fg))
-                    .caret_width(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.caret_width)
-                    })),
-            )
+            .child(editable_text)
             .child_when(show_placeholder, {
                 let placeholder = self.placeholder;
                 move || {
@@ -1956,38 +1411,19 @@ impl Render for TextInput {
                         .overflow_hidden()
                         .pointer_events(PointerEvents::None);
                     if has_label {
-                        ph = ph
-                            .pt(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(
-                                    if v.label_placement == LabelPlacement::Floating
-                                        && !v.is_outlined
-                                    {
-                                        px(14.0)
-                                    } else {
-                                        px(0.0)
-                                    },
-                                )
-                            }))
-                            .pb(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(
-                                    if v.label_placement == LabelPlacement::Floating
-                                        && !v.is_outlined
-                                    {
-                                        px(2.0)
-                                    } else {
-                                        px(0.0)
-                                    },
-                                )
-                            }));
+                        ph = ph.bind_base_style(visual, true, |v, s| {
+                            if v.label_placement == LabelPlacement::Floating
+                                && v.chrome == FieldChrome::Filled
+                            {
+                                s.pt(px(14.0)).pb(px(2.0))
+                            } else {
+                                s.pt(px(0.0)).pb(px(0.0))
+                            }
+                        });
                     }
                     ph.child(
                         text(placeholder.clone())
-                            .whitespace_nowrap()
-                            .text_color(Property::from_signal(visual, |v| v.placeholder_fg))
-                            .text_size(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(v.font_size)
-                            }))
-                            .font_weight(Property::from_signal(visual, |v| v.font_weight)),
+                            .bind_base_style(visual, false, |v, s| v.apply_placeholder(s, false)),
                     )
                 }
             });
@@ -2008,59 +1444,21 @@ impl Render for TextInput {
             });
         }
 
+        let user_set_width = user_style.as_ref().is_some_and(|u| u.width.is_some());
         let mut frame = div()
-            .relative()
-            .flex()
-            .flex_row()
-            .items_center()
-            .when(!self.full_width, |d| d.flex_shrink(0.0))
-            .w(Property::from_signal(visual, |v| v.width))
-            .h(Property::from_signal(visual, |v| v.height))
-            .min_w(Property::from_signal(visual, |v| v.min_width))
-            .min_h(Property::from_signal(visual, |v| v.min_height))
-            .pt(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_top)
-            }))
-            .pr(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_right)
-            }))
-            .pb(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_bottom)
-            }))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.gap)
-            }))
-            .rounded_tl(Property::from_signal(visual, |v| v.radius))
-            .rounded_tr(Property::from_signal(visual, |v| v.radius))
-            .rounded_bl(Property::from_signal(visual, |v| v.bottom_radius))
-            .rounded_br(Property::from_signal(visual, |v| v.bottom_radius))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
-            .transition(
-                [
-                    TransitionProperty::BackgroundColor,
-                    TransitionProperty::BorderColor,
-                    TransitionProperty::BorderWidth,
-                    TransitionProperty::Opacity,
-                    TransitionProperty::OutlineColor,
-                ],
-                timing,
-            )
-            .on_hover(move |entered, cx| cx.set(hovered, entered))
+            .bind_base_style(visual, true, move |v, s| {
+                let s = v.apply_single_line_frame(s, full_width || has_label);
+                if has_label && !user_set_width {
+                    s.w_full().min_w(Length::Auto)
+                } else {
+                    s
+                }
+            })
+            .on_hover(move |entered, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.hovered = entered;
+                cx.set(interaction, next)
+            })
             .on_pointer_down({
                 let disabled_prop = self.disabled.clone();
                 let preferred_x = Rc::clone(&preferred_x);
@@ -2072,6 +1470,23 @@ impl Render for TextInput {
                     Ok(())
                 }
             });
+
+        if !timing_duration.is_zero() {
+            frame = frame.transition(
+                [
+                    TransitionProperty::BackgroundColor,
+                    TransitionProperty::BorderColor,
+                    TransitionProperty::BorderWidth,
+                    TransitionProperty::Opacity,
+                    TransitionProperty::OutlineColor,
+                ],
+                timing,
+            );
+        }
+
+        if let Some(user_style) = user_style {
+            frame.style().refine(&user_style);
+        }
 
         let resolved_icons = resolve_icons(cx, &self.icons);
         let adornment_fg = (!self.leading.is_empty() || !self.trailing.is_empty()).then(|| {
@@ -2093,35 +1508,37 @@ impl Render for TextInput {
         }
         frame = frame.child(editable);
 
-        let clear_icon = resolved_icons.resolve(BuiltinIcon::Clear);
-        let clear_btn: Rc<dyn Fn(&mut Context<'_>) -> AnyElement> = {
-            let disabled_prop = self.disabled.clone();
-            let preferred_x = Rc::clone(&preferred_x);
-            let on_change = self.on_change.clone();
-            Rc::new(move |cx: &mut Context<'_>| {
+        if let Some(show_clear) = show_clear {
+            let clear_icon = resolved_icons.resolve(BuiltinIcon::Clear);
+            let clear_btn: Rc<dyn Fn(&mut Context<'_>) -> AnyElement> = {
+                let disabled_prop = self.disabled.clone();
                 let preferred_x = Rc::clone(&preferred_x);
-                let on_change = on_change.clone();
-                let clear_icon = clear_icon.clone();
-                action_button_element(
-                    visual,
-                    Property::from(SharedString::from_static("Clear input")),
-                    disabled_prop.clone(),
-                    Rc::new(move |cx| {
-                        clear_input_state(cx, state_sig, &preferred_x, &on_change, focus_handle)
-                    }),
-                    cx,
-                    move |icon_cx, cx| clear_icon.render(icon_cx, cx),
-                )
-            })
-        };
+                let on_change = self.on_change.clone();
+                Rc::new(move |cx: &mut Context<'_>| {
+                    let preferred_x = Rc::clone(&preferred_x);
+                    let on_change = on_change.clone();
+                    let clear_icon = clear_icon.clone();
+                    action_button_element(
+                        visual,
+                        Property::from(SharedString::from_static("Clear input")),
+                        disabled_prop.clone(),
+                        Rc::new(move |cx| {
+                            clear_input_state(cx, state_sig, &preferred_x, &on_change, focus_handle)
+                        }),
+                        cx,
+                        move |icon_cx, cx| clear_icon.render(icon_cx, cx),
+                    )
+                })
+            };
 
-        frame = frame.child_when(show_clear, move || {
-            let clear_btn = Rc::clone(&clear_btn);
-            div()
-                .flex()
-                .items_center()
-                .child(solor::component(move |cx| clear_btn(cx)))
-        });
+            frame = frame.child_when(show_clear, move || {
+                let clear_btn = Rc::clone(&clear_btn);
+                div()
+                    .flex()
+                    .items_center()
+                    .child(solor::component(move |cx| clear_btn(cx)))
+            });
+        }
 
         if is_password && self.password_toggle {
             let label_prop = Property::from_signal(revealed, |rev| {
@@ -2194,29 +1611,44 @@ impl Render for TextInput {
             cx.derived(move |r| Ok(r.read(visual)?.indicator_height.get() > 0.0))
         {
             frame = frame.child_when(has_indicator, move || {
-                div()
+                let mut bar = div()
                     .absolute()
                     .left(px(0.0))
                     .right(px(0.0))
                     .bottom(px(0.0))
-                    .h(Property::from_signal(visual, |v| {
-                        Length::from(v.indicator_height)
-                    }))
-                    .bg(Property::from_signal(visual, |v| {
-                        Background::Fixed(Fill::Solid(v.indicator_bg))
-                    }))
-                    .pointer_events(PointerEvents::None)
-                    .transition(
+                    .bind_base_style(visual, true, |v, s| {
+                        s.h(Length::from(v.indicator_height))
+                            .bg(Background::Fixed(Fill::Solid(v.indicator_color)))
+                    })
+                    .pointer_events(PointerEvents::None);
+                if !timing_duration.is_zero() {
+                    bar = bar.transition(
                         [
                             TransitionProperty::BackgroundColor,
                             TransitionProperty::Height,
                         ],
                         timing,
-                    )
+                    );
+                }
+                bar
             });
         }
 
+        if let Some(theme) = initial_theme {
+            let spec = InputSpec {
+                variant: variant_for_decorate.as_deref(),
+                size,
+                multiline: false,
+                full_width,
+            };
+            frame = theme.decorate_input(frame, spec, live_state, visual, cx);
+        }
+        if let Some(decorate) = self.decorator {
+            frame = decorate(frame, live_state, cx);
+        }
+
         if let Some(field_label) = self.floating_label {
+            let label_floated = label_floated.expect("floating label state signal");
             let show_floating = cx
                 .derived(move |r| Ok(r.read(visual)?.label_placement == LabelPlacement::Floating))
                 .expect("show floating label");
@@ -2227,30 +1659,34 @@ impl Render for TextInput {
                 .derived(move |r| {
                     let v = r.read(visual)?;
                     let floated = *r.read(label_floated)?;
-                    let box_h = v.box_height.get();
+                    let is_outlined = v.chrome == FieldChrome::Outlined;
+                    let box_h = match v.height {
+                        Length::Absolute(AbsoluteLength::Pixels(h)) => h.get(),
+                        _ => 34.0,
+                    };
                     let top_margin = if !floated {
                         ((box_h - v.line_height.get()) * 0.5).max(2.0)
-                    } else if v.is_outlined {
+                    } else if is_outlined {
                         -8.0
                     } else {
                         6.0
                     };
-                    let left_offset = if floated && v.is_outlined {
-                        (v.padding_left.get() - 4.0).max(4.0)
+                    let left_offset = if floated && is_outlined {
+                        (v.padding.left.get() - 4.0).max(4.0)
                     } else {
-                        v.padding_left.get()
+                        v.padding.left.get()
                     };
-                    let pad_x = if floated && v.is_outlined { 4.0 } else { 0.0 };
-                    let notch_bg = if floated && v.is_outlined {
-                        v.label_notch_bg
+                    let pad_x = if floated && is_outlined { 4.0 } else { 0.0 };
+                    let notch_bg = if floated && is_outlined {
+                        v.label_bg
                     } else {
                         Rgba::new(0, 0, 0, 0)
                     };
                     let font_size = if floated { px(12.0) } else { v.font_size };
                     let fg = if floated {
-                        v.label_fg
+                        v.label_color
                     } else {
-                        v.placeholder_fg
+                        v.placeholder_color
                     };
                     Ok((
                         px(left_offset),
@@ -2264,58 +1700,59 @@ impl Render for TextInput {
                 .expect("floating label layout signal");
 
             let floating_text = field_label.clone();
-            frame = frame.w_full().child_when(show_floating, move || {
+            frame = frame.child_when(show_floating, move || {
                 let floating_text = floating_text.clone();
-                div()
+                let mut container = div()
                     .absolute()
                     .top(px(0.0))
-                    .left(Property::from_signal(label_layout, |l| Length::from(l.0)))
-                    .mt(Property::from_signal(label_layout, |l| {
-                        AbsoluteLength::from(l.1)
-                    }))
-                    .px(Property::from_signal(label_layout, |l| {
-                        AbsoluteLength::from(l.2)
-                    }))
-                    .bg(Property::from_signal(label_layout, |l| {
-                        Background::Fixed(Fill::Solid(l.3))
-                    }))
                     .rounded(px(2.0))
                     .pointer_events(PointerEvents::None)
-                    .transition(
+                    .bind_base_style(label_layout, true, |&(left, mt, px_val, bg, _, _), s| {
+                        s.left(Length::from(left))
+                            .mt(AbsoluteLength::from(mt))
+                            .px(AbsoluteLength::from(px_val))
+                            .bg(Background::Fixed(Fill::Solid(bg)))
+                    });
+                let mut label_el = text(floating_text).whitespace_nowrap().bind_base_style(
+                    label_layout,
+                    false,
+                    |&(_, _, _, _, font_size, fg), s| {
+                        s.text_size(AbsoluteLength::from(font_size)).text_color(fg)
+                    },
+                );
+                if !timing_duration.is_zero() {
+                    container = container.transition(
                         [
                             TransitionProperty::Margin,
                             TransitionProperty::Padding,
                             TransitionProperty::BackgroundColor,
                         ],
                         timing,
-                    )
-                    .child(
-                        text(floating_text)
-                            .whitespace_nowrap()
-                            .text_size(Property::from_signal(label_layout, |l| {
-                                AbsoluteLength::from(l.4)
-                            }))
-                            .text_color(Property::from_signal(label_layout, |l| l.5))
-                            .transition([TransitionProperty::TextColor], timing),
-                    )
+                    );
+                    label_el = label_el.transition([TransitionProperty::TextColor], timing);
+                }
+                container.child(label_el)
             });
 
-            return div()
+            let mut wrapper = div()
                 .flex()
                 .flex_col()
                 .items_stretch()
                 .gap(px(5.0))
-                .when(!self.full_width, |d| d.flex_shrink(0.0))
-                .w(Property::from_signal(visual, |v| v.width))
-                .min_w(Property::from_signal(visual, |v| v.min_width))
+                .when(!full_width, |d| d.flex_shrink(0.0));
+            if !user_set_width {
+                wrapper =
+                    wrapper.bind_base_style(visual, true, |v, s| s.w(v.width).min_w(v.min_width));
+            }
+            return wrapper
                 .child_when(show_outside, move || {
                     text(field_label.clone())
                         .whitespace_nowrap()
-                        .text_size(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(v.label_font_size)
-                        }))
-                        .font_weight(Property::from_signal(visual, |v| v.label_font_weight))
-                        .text_color(Property::from_signal(visual, |v| v.label_fg))
+                        .bind_base_style(visual, false, |v, s| {
+                            s.text_size(AbsoluteLength::from(v.label_size))
+                                .font_weight(v.label_weight)
+                                .text_color(v.label_color)
+                        })
                 })
                 .child(frame);
         }
@@ -2326,11 +1763,14 @@ impl Render for TextInput {
 
 impl Render for TextArea {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let hovered = cx.signal(false);
-        let focused = cx.signal(false);
-        let focus_visible = cx.signal(false);
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
+        let (initial_theme, reduced_motion) = if let Some(rt) = theme_runtime {
+            let ts = cx.read(rt.state_signal()).expect("widget theme state");
+            (Some(Rc::clone(&ts.theme)), ts.reduced_motion)
+        } else {
+            (None, false)
+        };
+
         let resize_hovered = cx.signal(false);
         let resize_dragging = cx.signal(false);
         let preferred_x = Rc::new(Cell::new(None));
@@ -2341,38 +1781,40 @@ impl Render for TextArea {
             s.set_masked(false);
         });
 
-        let spec = VisualSpec {
-            recipe_name: "textarea",
-            multiline: true,
-            rows: self.rows,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-            disabled_prop: self.disabled.clone(),
-            invalid_prop: self.invalid.clone(),
-            hovered,
-            focused,
-            focus_visible,
-            full_width: self.full_width,
-            transition_duration: self.transition_duration,
+        let variant_for_decorate = self.variant.clone();
+        let size = self.size;
+        let full_width = self.full_width;
+        let rows = self.rows;
+        let (interaction, live_state, visual) = build_input_signals(
+            cx,
+            theme_runtime,
+            self.variant,
+            size,
+            true,
+            full_width,
+            self.disabled.clone(),
+            self.read_only.clone(),
+            self.invalid.clone(),
+            self.style_customizer,
+        );
+
+        let initial_style = cx.read(visual).expect("textarea style").clone();
+        let default_outer_width = match initial_style.width {
+            Length::Absolute(AbsoluteLength::Pixels(w)) => w,
+            _ => px(320.0),
         };
-
-        let visual = cx
-            .derived(move |r| compute_input_visual(r, runtime, &spec))
-            .expect("textarea visual signal");
-
-        let initial_visual = cx.read(visual).expect("textarea visual").clone();
-        let initial_height = match initial_visual.height {
+        let initial_height = match initial_style.height {
             Length::Absolute(AbsoluteLength::Pixels(h)) => h,
-            _ => px(self.rows.max(1) as f32 * 22.0 + 18.0),
+            _ => {
+                initial_style.line_height * rows.max(1) as f32
+                    + initial_style.padding.top
+                    + initial_style.padding.bottom
+                    + initial_style.border_width * 2.0
+            }
         };
         let mut initial_tracker = ResizeTracker::new(self.resize, self.resize_limits);
         initial_tracker.measured = Size {
-            width: initial_visual.default_outer_width,
+            width: default_outer_width,
             height: initial_height,
         };
         let tracker = Rc::new(RefCell::new(initial_tracker));
@@ -2388,45 +1830,22 @@ impl Render for TextArea {
 
         let disabled_for_clear = self.disabled.clone();
         let read_only_for_clear = self.read_only.clone();
-        let show_clear = cx
-            .derived(move |r| {
+        let show_clear = self.clearable.then(|| {
+            cx.derived(move |r| {
                 let s = r.read(state_sig)?;
                 let disabled = r.read_prop(&disabled_for_clear)?;
                 let read_only = r.read_prop(&read_only_for_clear)?;
-                Ok(self.clearable && !disabled && !read_only && !s.text().is_empty())
+                Ok(!disabled && !read_only && !s.text().is_empty())
             })
-            .expect("textarea clear visibility");
+            .expect("textarea clear visibility")
+        });
 
         let resize_axes = self.resize;
         let disabled_for_resize = self.disabled.clone();
-        let show_resize_handle = cx
-            .derived(move |r| {
-                let disabled = r.read_prop(&disabled_for_resize)?;
-                Ok(resize_axes.is_enabled() && !disabled)
-            })
-            .expect("resize handle visibility");
-
-        let effective_width = cx
-            .derived(move |r| {
-                let dims = *r.read(resized_dims)?;
-                if let Some(w) = dims.width {
-                    Ok(Length::from(w))
-                } else {
-                    Ok(r.read(visual)?.width)
-                }
-            })
-            .expect("textarea width");
-
-        let effective_height = cx
-            .derived(move |r| {
-                let dims = *r.read(resized_dims)?;
-                if let Some(h) = dims.height {
-                    Ok(Length::from(h))
-                } else {
-                    Ok(r.read(visual)?.height)
-                }
-            })
-            .expect("textarea height");
+        let show_resize_handle = resize_axes.is_enabled().then(|| {
+            cx.derived(move |r| Ok(!r.read_prop(&disabled_for_resize)?))
+                .expect("resize handle visibility")
+        });
 
         let edit_blocked = cx
             .derived({
@@ -2448,8 +1867,13 @@ impl Render for TextArea {
             on_submit: self.on_submit.clone(),
         };
 
-        let timing = if initial_visual.animations_enabled {
-            Transition::new(self.transition_duration).ease_out()
+        let timing_duration = if reduced_motion {
+            Duration::ZERO
+        } else {
+            self.transition_duration
+        };
+        let timing = if !timing_duration.is_zero() {
+            Transition::new(timing_duration).ease_out()
         } else {
             Transition::new(Duration::ZERO)
         };
@@ -2470,6 +1894,13 @@ impl Render for TextArea {
         if self.auto_focus {
             editable = editable.auto_focus();
         }
+        let user_style = self.user_style;
+        let mut editable_text = text(state_sig)
+            .w_full()
+            .bind_base_style(visual, false, |v, s| v.apply_editable_text(s, true));
+        if let Some(ref user_style) = user_style {
+            editable_text.style().refine_text(user_style);
+        }
         let on_focus_cb = self.on_focus;
         let on_blur_cb = self.on_blur;
         let mut editable = editable
@@ -2477,39 +1908,31 @@ impl Render for TextArea {
             .multiline_text_input(state_sig)
             .text_input_ime(Property::from_signal(edit_blocked, |blocked| !*blocked))
             .on_focus(move |cx| {
-                cx.set(focused, true)?;
+                let mut next = *cx.read(interaction)?;
+                next.focused = true;
+                cx.set(interaction, next)?;
                 if let Some(cb) = &on_focus_cb {
                     cb(cx)?;
                 }
                 Ok(())
             })
-            .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
+            .on_focus_visible(move |visible, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.focus_visible = visible;
+                cx.set(interaction, next)
+            })
             .on_blur(move |cx| {
-                let _ = cx.set(focused, false);
-                cx.set(focus_visible, false)?;
+                let mut next = *cx.read(interaction)?;
+                next.focused = false;
+                next.focus_visible = false;
+                cx.set(interaction, next)?;
                 if let Some(cb) = &on_blur_cb {
                     cb(cx)?;
                 }
                 Ok(())
             })
             .on_key_down(move |event, cx| handle_key_down(event, cx, &key_cfg))
-            .child(
-                text(state_sig)
-                    .w_full()
-                    .text_color(Property::from_signal(visual, |v| v.fg))
-                    .text_size(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.font_size)
-                    }))
-                    .line_height(Property::from_signal(visual, |v| {
-                        Length::from(v.line_height)
-                    }))
-                    .font_weight(Property::from_signal(visual, |v| v.font_weight))
-                    .selection_color(Property::from_signal(visual, |v| v.selection_bg))
-                    .caret_color(Property::from_signal(visual, |v| v.caret_fg))
-                    .caret_width(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.caret_width)
-                    })),
-            );
+            .child(editable_text);
 
         if let Some(a11y) = self.accessible_label {
             editable = editable.label(a11y);
@@ -2550,25 +1973,18 @@ impl Render for TextArea {
                         .right(px(0.0))
                         .pointer_events(PointerEvents::None)
                         .child(
-                            text(placeholder.clone())
-                                .w_full()
-                                .text_color(Property::from_signal(visual, |v| v.placeholder_fg))
-                                .text_size(Property::from_signal(visual, |v| {
-                                    AbsoluteLength::from(v.font_size)
-                                }))
-                                .line_height(Property::from_signal(visual, |v| {
-                                    Length::from(v.line_height)
-                                }))
-                                .font_weight(Property::from_signal(visual, |v| v.font_weight)),
+                            text(placeholder.clone()).bind_base_style(visual, false, |v, s| {
+                                v.apply_placeholder(s, true)
+                            }),
                         )
                 }
             });
 
         let has_resize = self.resize != TextAreaResize::Disabled;
-        let fallback_sb_thumb = initial_visual.scrollbar_thumb;
-        let fallback_sb_hover = initial_visual.scrollbar_thumb_hover;
-        let fallback_sb_drag = initial_visual.scrollbar_thumb_drag;
-        let fallback_sb_track = initial_visual.scrollbar_track_hover;
+        let fallback_sb_thumb = initial_style.scrollbar_thumb;
+        let fallback_sb_hover = initial_style.scrollbar_thumb_hover;
+        let fallback_sb_drag = initial_style.scrollbar_thumb_drag;
+        let fallback_sb_track = initial_style.scrollbar_track_hover;
         let scrollbar_el = scrollbar(&scroll_handle)
             .w(px(10.0))
             .auto_hide(self.scrollbar_auto_hide)
@@ -2626,20 +2042,14 @@ impl Render for TextArea {
             .items_stretch()
             .flex_1()
             .min_w(px(0.0))
-            .pt(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_top)
-            }))
-            .pr(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_right)
-            }))
-            .pb(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_bottom)
-            }))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
             .min_h(px(0.0))
-            .gap(px(4.0));
+            .gap(px(4.0))
+            .bind_base_style(visual, true, |v, s| {
+                s.pt(v.padding.top)
+                    .pr(v.padding.right)
+                    .pb(v.padding.bottom)
+                    .pl(v.padding.left)
+            });
         if let Some(fg) = adornment_fg
             && !self.leading.is_empty()
         {
@@ -2686,56 +2096,11 @@ impl Render for TextArea {
             body_row = body_row.child(row);
         }
 
-        let handle_color = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                let active = *r.read(resize_hovered)? || *r.read(resize_dragging)?;
-                Ok(if active {
-                    v.resize_active_fg
-                } else {
-                    v.resize_fg
-                })
-            })
-            .expect("resize handle color");
-
         let tracker_for_paint = Rc::clone(&tracker);
         let mut frame = div()
-            .relative()
-            .flex()
-            .flex_row()
-            .items_stretch()
-            .when(!self.full_width, |d| d.flex_shrink(0.0))
-            .w(Property::from_signal(effective_width, Clone::clone))
-            .h(Property::from_signal(effective_height, Clone::clone))
-            .min_w(Property::from_signal(visual, |v| v.min_width))
-            .min_h(Property::from_signal(visual, |v| v.min_height))
-            .rounded_tl(Property::from_signal(visual, |v| v.radius))
-            .rounded_tr(Property::from_signal(visual, |v| v.radius))
-            .rounded_bl(Property::from_signal(visual, |v| v.bottom_radius))
-            .rounded_br(Property::from_signal(visual, |v| v.bottom_radius))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
-            .transition(
-                [
-                    TransitionProperty::BackgroundColor,
-                    TransitionProperty::BorderColor,
-                    TransitionProperty::BorderWidth,
-                    TransitionProperty::Opacity,
-                    TransitionProperty::OutlineColor,
-                ],
-                timing,
-            )
+            .bind_base_style(visual, true, move |v, s| {
+                v.apply_multiline_frame(s, full_width, rows)
+            })
             .paint(move |paint_cx| {
                 if let Ok(v) = paint_cx.read(visual) {
                     tracker_for_paint.borrow_mut().measured = Size {
@@ -2745,7 +2110,11 @@ impl Render for TextArea {
                 }
                 Ok(())
             })
-            .on_hover(move |entered, cx| cx.set(hovered, entered))
+            .on_hover(move |entered, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.hovered = entered;
+                cx.set(interaction, next)
+            })
             .on_pointer_down({
                 let disabled_prop = self.disabled.clone();
                 let preferred_x = Rc::clone(&preferred_x);
@@ -2770,115 +2139,174 @@ impl Render for TextArea {
                     .child(scrollbar_el.flex_1()),
             );
 
-        let clear_icon = resolved_icons.resolve(BuiltinIcon::Clear);
-        let clear_btn: Rc<dyn Fn(&mut Context<'_>) -> AnyElement> = {
-            let disabled_prop = self.disabled.clone();
-            let preferred_x = Rc::clone(&preferred_x);
-            let on_change = self.on_change.clone();
-            Rc::new(move |cx: &mut Context<'_>| {
+        if !timing_duration.is_zero() {
+            frame = frame.transition(
+                [
+                    TransitionProperty::BackgroundColor,
+                    TransitionProperty::BorderColor,
+                    TransitionProperty::BorderWidth,
+                    TransitionProperty::Opacity,
+                    TransitionProperty::OutlineColor,
+                ],
+                timing,
+            );
+        }
+
+        if let Some(user_style) = user_style {
+            frame.style().refine(&user_style);
+        }
+
+        if has_resize {
+            frame = frame.bind_style(resized_dims, true, |dims, mut s| {
+                if let Some(w) = dims.width {
+                    s = s.w(Length::from(w));
+                }
+                if let Some(h) = dims.height {
+                    s = s.h(Length::from(h));
+                }
+                s
+            });
+        }
+
+        if let Some(show_clear) = show_clear {
+            let clear_icon = resolved_icons.resolve(BuiltinIcon::Clear);
+            let clear_btn: Rc<dyn Fn(&mut Context<'_>) -> AnyElement> = {
+                let disabled_prop = self.disabled.clone();
                 let preferred_x = Rc::clone(&preferred_x);
-                let on_change = on_change.clone();
-                let clear_icon = clear_icon.clone();
-                action_button_element(
-                    visual,
-                    Property::from(SharedString::from_static("Clear text area")),
-                    disabled_prop.clone(),
-                    Rc::new(move |cx| {
-                        clear_input_state(cx, state_sig, &preferred_x, &on_change, focus_handle)
-                    }),
-                    cx,
-                    move |icon_cx, cx| clear_icon.render(icon_cx, cx),
-                )
-            })
-        };
+                let on_change = self.on_change.clone();
+                Rc::new(move |cx: &mut Context<'_>| {
+                    let preferred_x = Rc::clone(&preferred_x);
+                    let on_change = on_change.clone();
+                    let clear_icon = clear_icon.clone();
+                    action_button_element(
+                        visual,
+                        Property::from(SharedString::from_static("Clear text area")),
+                        disabled_prop.clone(),
+                        Rc::new(move |cx| {
+                            clear_input_state(cx, state_sig, &preferred_x, &on_change, focus_handle)
+                        }),
+                        cx,
+                        move |icon_cx, cx| clear_icon.render(icon_cx, cx),
+                    )
+                })
+            };
 
-        frame = frame.child_when(show_clear, move || {
-            let clear_btn = Rc::clone(&clear_btn);
-            div()
-                .absolute()
-                .top(px(6.0))
-                .right(px(16.0))
-                .child(solor::component(move |cx| clear_btn(cx)))
-        });
+            frame = frame.child_when(show_clear, move || {
+                let clear_btn = Rc::clone(&clear_btn);
+                div()
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(16.0))
+                    .child(solor::component(move |cx| clear_btn(cx)))
+            });
+        }
 
-        let grip_icon = resolved_icons.resolve(BuiltinIcon::ResizeGrip);
-        let grip_cx = IconContext {
-            size: Property::from(Length::from(px(16.0))),
-            color: handle_color,
-        };
-        frame = frame.child_when(show_resize_handle, move || {
-            let tracker_down = Rc::clone(&tracker);
-            let tracker_move = Rc::clone(&tracker);
-            let tracker_up = Rc::clone(&tracker);
-            let tracker_cancel = Rc::clone(&tracker);
-            let grip_icon = grip_icon.clone();
-            let grip_cx = grip_cx.clone();
-            div()
-                .absolute()
-                .right(px(2.0))
-                .bottom(px(2.0))
-                .w(px(16.0))
-                .h(px(16.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor(resize_axes.cursor())
-                .on_hover(move |entered, cx| cx.set(resize_hovered, entered))
-                .on_pointer_down(move |event, cx| {
-                    if !event.is_primary_action() {
-                        return Ok(());
-                    }
-                    cx.capture_pointer();
-                    tracker_down.borrow_mut().begin(event.sample.position);
-                    cx.set(resize_dragging, true)
+        if let Some(show_resize_handle) = show_resize_handle {
+            let handle_color = cx
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    let active = *r.read(resize_hovered)? || *r.read(resize_dragging)?;
+                    Ok(if active {
+                        v.resize_active_fg
+                    } else {
+                        v.resize_fg
+                    })
                 })
-                .on_pointer_move(move |event, cx| {
-                    let current = *cx.read(resized_dims)?;
-                    if let Some(next) = tracker_move.borrow().update(event.sample.position, current)
-                    {
-                        cx.set(resized_dims, next)?;
-                    }
-                    Ok(())
-                })
-                .on_pointer_up(move |_, cx| {
-                    tracker_up.borrow_mut().end();
-                    cx.set(resize_dragging, false)
-                })
-                .on_pointer_cancel(move |_, cx| {
-                    tracker_cancel.borrow_mut().end();
-                    cx.set(resize_dragging, false)
-                })
-                .child(
-                    div()
-                        .pointer_events(PointerEvents::None)
-                        .child(solor::component(move |cx| grip_icon.render(&grip_cx, cx))),
-                )
-        });
+                .expect("resize handle color");
+            let grip_icon = resolved_icons.resolve(BuiltinIcon::ResizeGrip);
+            let grip_cx = IconContext {
+                size: Property::from(Length::from(px(16.0))),
+                color: handle_color,
+            };
+            frame = frame.child_when(show_resize_handle, move || {
+                let tracker_down = Rc::clone(&tracker);
+                let tracker_move = Rc::clone(&tracker);
+                let tracker_up = Rc::clone(&tracker);
+                let tracker_cancel = Rc::clone(&tracker);
+                let grip_icon = grip_icon.clone();
+                let grip_cx = grip_cx.clone();
+                div()
+                    .absolute()
+                    .right(px(2.0))
+                    .bottom(px(2.0))
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(resize_axes.cursor())
+                    .on_hover(move |entered, cx| cx.set(resize_hovered, entered))
+                    .on_pointer_down(move |event, cx| {
+                        if !event.is_primary_action() {
+                            return Ok(());
+                        }
+                        cx.capture_pointer();
+                        tracker_down.borrow_mut().begin(event.sample.position);
+                        cx.set(resize_dragging, true)
+                    })
+                    .on_pointer_move(move |event, cx| {
+                        let current = *cx.read(resized_dims)?;
+                        if let Some(next) =
+                            tracker_move.borrow().update(event.sample.position, current)
+                        {
+                            cx.set(resized_dims, next)?;
+                        }
+                        Ok(())
+                    })
+                    .on_pointer_up(move |_, cx| {
+                        tracker_up.borrow_mut().end();
+                        cx.set(resize_dragging, false)
+                    })
+                    .on_pointer_cancel(move |_, cx| {
+                        tracker_cancel.borrow_mut().end();
+                        cx.set(resize_dragging, false)
+                    })
+                    .child(
+                        div()
+                            .pointer_events(PointerEvents::None)
+                            .child(solor::component(move |cx| grip_icon.render(&grip_cx, cx))),
+                    )
+            });
+        }
 
         if let Ok(has_indicator) =
             cx.derived(move |r| Ok(r.read(visual)?.indicator_height.get() > 0.0))
         {
             frame = frame.child_when(has_indicator, move || {
-                div()
+                let mut bar = div()
                     .absolute()
                     .left(px(0.0))
                     .right(px(0.0))
                     .bottom(px(0.0))
-                    .h(Property::from_signal(visual, |v| {
-                        Length::from(v.indicator_height)
-                    }))
-                    .bg(Property::from_signal(visual, |v| {
-                        Background::Fixed(Fill::Solid(v.indicator_bg))
-                    }))
-                    .pointer_events(PointerEvents::None)
-                    .transition(
+                    .bind_base_style(visual, true, |v, s| {
+                        s.h(Length::from(v.indicator_height))
+                            .bg(Background::Fixed(Fill::Solid(v.indicator_color)))
+                    })
+                    .pointer_events(PointerEvents::None);
+                if !timing_duration.is_zero() {
+                    bar = bar.transition(
                         [
                             TransitionProperty::BackgroundColor,
                             TransitionProperty::Height,
                         ],
                         timing,
-                    )
+                    );
+                }
+                bar
             });
+        }
+
+        if let Some(theme) = initial_theme {
+            let spec = InputSpec {
+                variant: variant_for_decorate.as_deref(),
+                size,
+                multiline: true,
+                full_width,
+            };
+            frame = theme.decorate_input(frame, spec, live_state, visual, cx);
+        }
+        if let Some(decorate) = self.decorator {
+            frame = decorate(frame, live_state, cx);
         }
 
         frame

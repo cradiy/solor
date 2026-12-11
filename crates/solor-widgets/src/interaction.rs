@@ -14,6 +14,7 @@ use solor::{
 };
 
 type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
+type PressedChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type RovingChangeCallback = Rc<dyn Fn(usize, &mut Context<'_>) -> Result<()>>;
 type AdjustChangeCallback = Rc<dyn Fn(f64, &mut Context<'_>) -> Result<()>>;
 
@@ -22,6 +23,7 @@ type AdjustChangeCallback = Rc<dyn Fn(f64, &mut Context<'_>) -> Result<()>>;
 pub struct Pressable {
     on_press: PressCallback,
     pressed: Option<Signal<bool>>,
+    on_pressed_change: Option<PressedChangeCallback>,
     activate_on_enter: bool,
     activate_on_space: bool,
     focusable: bool,
@@ -33,6 +35,7 @@ impl Pressable {
         Self {
             on_press: Rc::new(on_press),
             pressed: None,
+            on_pressed_change: None,
             activate_on_enter: true,
             activate_on_space: true,
             focusable: true,
@@ -42,6 +45,15 @@ impl Pressable {
     /// Binds a signal updated whenever pointer or keyboard press state changes.
     pub fn pressed_signal(mut self, pressed: Signal<bool>) -> Self {
         self.pressed = Some(pressed);
+        self
+    }
+
+    /// Registers a callback invoked whenever pointer or keyboard press state changes.
+    pub fn on_pressed_change(
+        mut self,
+        handler: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.on_pressed_change = Some(Rc::new(handler));
         self
     }
 
@@ -270,17 +282,27 @@ impl<E: Element> Interactive for Node<E> {
         let pointer_pressed = Rc::new(Cell::new(false));
         let space_pressed = Rc::new(Cell::new(false));
         let pressed_signal = pressable.pressed;
+        let on_pressed_change = pressable.on_pressed_change;
 
-        let sync = move |p_down: bool, s_down: bool, cx: &mut Context<'_>| -> Result<()> {
-            if let Some(signal) = pressed_signal {
-                cx.set(signal, p_down || s_down)?;
-            }
-            Ok(())
-        };
+        type PressSyncFn = Rc<dyn Fn(bool, bool, &mut Context<'_>) -> Result<()>>;
+
+        let sync: PressSyncFn = Rc::new(
+            move |p_down: bool, s_down: bool, cx: &mut Context<'_>| -> Result<()> {
+                let active = p_down || s_down;
+                if let Some(signal) = pressed_signal {
+                    cx.set(signal, active)?;
+                }
+                if let Some(cb) = &on_pressed_change {
+                    cb(active, cx)?;
+                }
+                Ok(())
+            },
+        );
 
         {
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
+            let sync = Rc::clone(&sync);
             self = self.on_pointer_down(move |event, cx| {
                 if event.button == Some(PointerButton::Primary) {
                     pointer_pressed.set(true);
@@ -292,6 +314,7 @@ impl<E: Element> Interactive for Node<E> {
         {
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
+            let sync = Rc::clone(&sync);
             self = self.on_pointer_up(move |event, cx| {
                 if event.button == Some(PointerButton::Primary) {
                     pointer_pressed.set(false);
@@ -303,6 +326,7 @@ impl<E: Element> Interactive for Node<E> {
         {
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
+            let sync = Rc::clone(&sync);
             self = self.on_pointer_cancel(move |_, cx| {
                 if pointer_pressed.replace(false) {
                     sync(false, space_pressed.get(), cx)?;
@@ -318,6 +342,7 @@ impl<E: Element> Interactive for Node<E> {
             let on_press = Rc::clone(&pressable.on_press);
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
+            let sync = Rc::clone(&sync);
             let activate_on_enter = pressable.activate_on_enter;
             let activate_on_space = pressable.activate_on_space;
             self = self.on_key_down(move |event, cx| {
@@ -346,6 +371,7 @@ impl<E: Element> Interactive for Node<E> {
             let on_press = Rc::clone(&pressable.on_press);
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
+            let sync = Rc::clone(&sync);
             let activate_on_space = pressable.activate_on_space;
             self = self.on_key_up(move |event, cx| {
                 if activate_on_space

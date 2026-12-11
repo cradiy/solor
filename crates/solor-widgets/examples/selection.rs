@@ -1,15 +1,15 @@
 //! Interactive Form Selection Studio showcasing Checkbox, Switch, and RadioGroup.
 use anyhow::Result;
 use solor::{
-    Rgba, SharedString, Styled, component, div, px, rgb,
+    Fill, Rgba, SharedString, Styled, component, div, px, rgb,
     style::{Background, Property},
     text,
 };
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     BuiltinIcon, Button, Checkbox, Checked, ControlSize, IconSource, RadioGroup, RadioOption,
-    ResolveContext, StylePatch, Switch, ThemeRuntime, ThemeScope, ThemeStore, Token, WidgetIcons,
-    WidgetStyled, default_theme, provide_icons, provide_theme,
+    ResolveContext, Switch, ThemeRuntime, ThemeStore, Token, WidgetIcons, default_theme,
+    provide_icons, provide_theme,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,16 +130,6 @@ fn main() -> Result<()> {
             })
             .expect("plan readout");
 
-        let size_dynamic = cx
-            .derived(move |r| {
-                Ok(match r.read(studio)?.size {
-                    ControlSize::Sm => StylePatch::default().text_size(px(12.5)),
-                    ControlSize::Md => StylePatch::default(),
-                    ControlSize::Lg => StylePatch::default().text_size(px(15.5)),
-                })
-            })
-            .expect("size dynamic");
-
         let header = div()
             .w_full()
             .flex()
@@ -224,7 +214,14 @@ fn main() -> Result<()> {
             Checkbox::new(select_all_state)
                 .label("Select all notification channels")
                 .disabled(is_disabled.clone())
-                .dynamic_style(size_dynamic)
+                .style_with_cx(move |s, _, r| {
+                    match r.read(studio)?.size {
+                        ControlSize::Sm => s.label_size = px(12.5),
+                        ControlSize::Md => {}
+                        ControlSize::Lg => s.label_size = px(15.5),
+                    }
+                    Ok(())
+                })
                 .on_change(move |next, cx| {
                     cx.set(notify_email, next)?;
                     cx.set(notify_push, next)?;
@@ -290,8 +287,13 @@ fn main() -> Result<()> {
                             .bg(Property::from_signal(color_sig, |&c| Background::from(c)))
                     })),
                     Checkbox::new(custom_check)
-                        .label("Scoped custom dot glyph")
-                        .scope(ThemeScope::new().color("primary", rgb(0x0f766e)))
+                        .label("Custom teal dot glyph")
+                        .style_with(|s, st| {
+                            if !matches!(st.checked, Checked::Unchecked) {
+                                s.indicator_bg = Fill::Solid(rgb(0x0f766e));
+                                s.indicator_border_color = rgb(0x0f766e);
+                            }
+                        })
                         .disabled(is_disabled.clone())
                         .on_change(move |next, cx| cx.set(custom_check, next)),
                 ))

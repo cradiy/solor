@@ -1,15 +1,16 @@
 //! Interactive Button Studio demonstrating variants, parts, scopes, fills, borders, and sizes.
 use anyhow::Result;
 use solor::{
-    IntoElement, Rgba, SharedString, Styled, SvgAsset, component, div, px, rgb,
-    style::{Background, Property},
+    Fill, IntoElement, Length, Rgba, SharedString, Styled, SvgAsset, color_stop, component, div,
+    linear_gradient, px, rgb,
+    style::{Background, BorderStyle, Corners, Property},
     text,
 };
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BorderMotion, Button, ButtonPart, ControlSize, ModeValues, ResolveContext, StyleGradient,
-    StylePatch, StyleSet, Theme, ThemeRuntime, ThemeScope, ThemeStore, Token, TokenDefinition,
-    WidgetStyled, default_theme, provide_scope, provide_theme,
+    Button, ButtonState, ButtonStyle, ControlSize, ModeValues, ResolveContext, StyleSet, Theme,
+    ThemeRuntime, ThemeScope, ThemeStore, Token, TokenDefinition, color_with_alpha, default_theme,
+    provide_scope, provide_theme,
 };
 
 const SPARKLE_SVG: &[u8] = br#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z"/></svg>"#;
@@ -91,18 +92,26 @@ fn studio_theme() -> Theme {
     theme
 }
 
-fn palette_tokens(palette: PaletteChoice) -> (&'static str, &'static str) {
-    match palette {
-        PaletteChoice::Azure => ("azure_start", "azure_end"),
-        PaletteChoice::Jade => ("jade_start", "jade_end"),
-        PaletteChoice::Violet => ("violet_start", "violet_end"),
+fn palette_colors(palette: PaletteChoice, dark: bool) -> (Rgba, Rgba) {
+    match (palette, dark) {
+        (PaletteChoice::Azure, false) => (rgb(0x1677ff), rgb(0x06b6d4)),
+        (PaletteChoice::Azure, true) => (rgb(0x3b82f6), rgb(0x22d3ee)),
+        (PaletteChoice::Jade, false) => (rgb(0x059669), rgb(0x14b8a6)),
+        (PaletteChoice::Jade, true) => (rgb(0x10b981), rgb(0x2dd4bf)),
+        (PaletteChoice::Violet, false) => (rgb(0x7c3aed), rgb(0xec4899)),
+        (PaletteChoice::Violet, true) => (rgb(0x8b5cf6), rgb(0xf472b6)),
     }
 }
 
-fn build_studio_patch(config: StudioConfig, primary: bool) -> StylePatch {
-    let (start_name, end_name) = palette_tokens(config.palette);
-    let start = Token::<Rgba>::new(start_name);
-    let end = Token::<Rgba>::new(end_name);
+fn apply_studio_style(
+    style: &mut ButtonStyle,
+    state: ButtonState,
+    config: StudioConfig,
+    dark: bool,
+    primary: bool,
+) {
+    let (start, end) = palette_colors(config.palette, dark);
+    let on_primary = rgb(0xffffff);
     let radius = if config.pill {
         px(999.0)
     } else {
@@ -118,100 +127,73 @@ fn build_studio_patch(config: StudioConfig, primary: bool) -> StylePatch {
         ControlSize::Lg => (px(44.0), px(24.0), px(15.5)),
     };
 
-    let mut patch = StylePatch::default()
-        .h(height)
-        .px(pad_x)
-        .text_size(text_size)
-        .rounded(radius);
+    style.height = Length::from(height);
+    style.padding.left = pad_x;
+    style.padding.right = pad_x;
+    style.label_size = text_size;
+    style.radius = Corners::all(radius);
 
     match config.fill {
         FillChoice::Theme if primary => {
-            patch = patch
-                .bg(start.clone())
-                .text_color(Token::<Rgba>::new("on_primary"))
-                .border_color(Rgba::new(0, 0, 0, 0))
-                .hover(move |s| s.bg(Token::<Rgba>::new(start_name).opacity(0.88)));
+            style.bg = Fill::Solid(if state.hovered {
+                color_with_alpha(start, 0.88)
+            } else {
+                start
+            });
+            style.label_color = on_primary;
+            style.icon_color = on_primary;
+            style.border_fill = Fill::Solid(Rgba::new(0, 0, 0, 0));
         }
-        FillChoice::Theme => {
-            patch = patch
-                .bg(Token::<Rgba>::new("surface"))
-                .text_color(Token::<Rgba>::new("foreground"));
-        }
+        FillChoice::Theme => {}
         FillChoice::Solid => {
-            patch = patch
-                .bg(start.clone())
-                .border_color(Rgba::new(0, 0, 0, 0))
-                .text_color(Token::<Rgba>::new("on_primary"));
+            style.bg = Fill::Solid(start);
+            style.border_fill = Fill::Solid(Rgba::new(0, 0, 0, 0));
+            style.label_color = on_primary;
+            style.icon_color = on_primary;
         }
         FillChoice::Gradient => {
-            let grad = StyleGradient::linear(
-                125.0,
-                [(0.0, start.clone().into()), (1.0, end.clone().into())],
-            );
-            patch = patch
-                .bg_gradient(grad)
-                .border_color(Rgba::new(0, 0, 0, 0))
-                .text_color(Token::<Rgba>::new("on_primary"));
+            if let Ok(grad) = linear_gradient(125.0, [color_stop(start, 0.0), color_stop(end, 1.0)])
+            {
+                style.bg = Fill::Gradient(grad);
+            }
+            style.border_fill = Fill::Solid(Rgba::new(0, 0, 0, 0));
+            style.label_color = on_primary;
+            style.icon_color = on_primary;
         }
     }
 
     match config.border {
         BorderChoice::Theme => {}
         BorderChoice::Solid => {
-            patch = patch
-                .border(px(1.5))
-                .border_solid()
-                .border_color(start.clone());
+            style.border_width = px(1.5);
+            style.border_style = BorderStyle::Solid;
+            style.border_fill = Fill::Solid(start);
         }
         BorderChoice::Dashed => {
-            patch = patch
-                .border(px(1.5))
-                .border_dashed()
-                .border_color(start.clone());
+            style.border_width = px(1.5);
+            style.border_style = BorderStyle::Dashed;
+            style.border_fill = Fill::Solid(start);
         }
         BorderChoice::Dotted => {
-            patch = patch
-                .border(px(1.5))
-                .border_dotted()
-                .border_color(start.clone());
+            style.border_width = px(1.5);
+            style.border_style = BorderStyle::Dotted;
+            style.border_fill = Fill::Solid(start);
         }
-        BorderChoice::Gradient => {
-            let border_grad = StyleGradient::angular(
-                0.0,
+        BorderChoice::Gradient | BorderChoice::Flow => {
+            style.border_width = px(2.0);
+            style.border_style = BorderStyle::Solid;
+            if let Ok(grad) = linear_gradient(
+                45.0,
                 [
-                    (0.0, start.clone().into()),
-                    (0.5, end.clone().into()),
-                    (1.0, start.clone().into()),
+                    color_stop(start, 0.0),
+                    color_stop(end, 0.5),
+                    color_stop(start, 1.0),
                 ],
-            );
-            patch = patch
-                .border(px(2.0))
-                .border_solid()
-                .border_gradient(border_grad);
-        }
-        BorderChoice::Flow => {
-            let highlight = Token::<Rgba>::new("on_primary");
-            let flow_grad = StyleGradient::angular(
-                0.0,
-                [
-                    (0.0, start.clone().opacity(0.15)),
-                    (0.65, start.clone().opacity(0.25)),
-                    (0.85, highlight.into()),
-                    (0.95, end.opacity(0.9)),
-                    (1.0, start.opacity(0.15)),
-                ],
-            );
-            patch = patch
-                .border(px(2.0))
-                .border_solid()
-                .border_gradient(flow_grad)
-                .border_motion(BorderMotion::Flow {
-                    seconds_per_cycle: 1.8,
-                });
+            ) {
+                style.border_fill = Fill::Gradient(grad);
+            }
         }
     }
-
-    patch
 }
 
 fn token_color_signal(
@@ -268,13 +250,6 @@ fn main() -> Result<()> {
         let dark_mode = cx.signal(false);
         let compact_set = cx.signal(false);
         let activations = cx.signal(0_usize);
-
-        let primary_patch = cx
-            .derived(move |r| Ok(build_studio_patch(*r.read(config)?, true)))
-            .expect("primary studio patch");
-        let secondary_patch = cx
-            .derived(move |r| Ok(build_studio_patch(*r.read(config)?, false)))
-            .expect("secondary studio patch");
 
         let canvas_bg = token_color_signal(cx, runtime, "canvas");
         let card_bg = token_color_signal(cx, runtime, "surface_sunken");
@@ -459,14 +434,20 @@ fn main() -> Result<()> {
                     .variant("primary")
                     .icon(sparkle.clone())
                     .disabled(disabled)
-                    .dynamic_style(primary_patch)
+                    .style_with_cx(move |s, st, r| {
+                        apply_studio_style(s, st, *r.read(config)?, *r.read(dark_mode)?, true);
+                        Ok(())
+                    })
                     .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
             )
             .child(
                 Button::new("Secondary Action")
                     .icon(arrow.clone())
                     .disabled(disabled)
-                    .dynamic_style(secondary_patch)
+                    .style_with_cx(move |s, st, r| {
+                        apply_studio_style(s, st, *r.read(config)?, *r.read(dark_mode)?, false);
+                        Ok(())
+                    })
                     .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
             );
 
@@ -557,15 +538,15 @@ fn main() -> Result<()> {
                             .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
                     )
                     .child(
-                        Button::new("Part Styling")
+                        Button::new("Custom Style")
                             .variant("primary")
                             .icon(sparkle)
                             .rounded(px(999.0))
-                            .part(ButtonPart::Label, |s| {
-                                s.font_weight(700).text_size(px(15.0))
-                            })
-                            .part(ButtonPart::Icon, |s| {
-                                s.w(px(18.0)).text_color(rgb(0xfef08a))
+                            .style_with(|s, _| {
+                                s.label_weight = 700;
+                                s.label_size = px(15.0);
+                                s.icon_size = px(18.0);
+                                s.icon_color = rgb(0xfef08a);
                             })
                             .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
                     )

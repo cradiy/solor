@@ -8,9 +8,8 @@ use solor::{
 };
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, IconSource, InputPart, ResolveContext, StylePatch, TextArea,
-    TextAreaResize, TextInput, ThemeRuntime, ThemeScope, ThemeStore, Token, WidgetStyled,
-    default_theme, provide_theme,
+    BuiltinIcon, Button, ControlSize, FocusRingStyle, IconSource, ResolveContext, TextArea,
+    TextAreaResize, TextInput, ThemeRuntime, ThemeStore, Token, default_theme, provide_theme,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,16 +152,6 @@ fn main() -> Result<()> {
             })
             .expect("email hint");
 
-        let size_dynamic = cx
-            .derived(move |r| {
-                Ok(match r.read(studio)?.size {
-                    ControlSize::Sm => StylePatch::default().text_size(px(13.0)),
-                    ControlSize::Md => StylePatch::default(),
-                    ControlSize::Lg => StylePatch::default().text_size(px(16.0)),
-                })
-            })
-            .expect("size dynamic");
-
         let header = div()
             .w_full()
             .flex()
@@ -277,7 +266,14 @@ fn main() -> Result<()> {
                         .placeholder("Enter full name...")
                         .disabled(is_disabled.clone())
                         .read_only(is_read_only.clone())
-                        .dynamic_style(size_dynamic)
+                        .style_with_cx(move |s, _, r| {
+                            match r.read(studio)?.size {
+                                ControlSize::Sm => s.font_size = px(13.0),
+                                ControlSize::Md => {}
+                                ControlSize::Lg => s.font_size = px(16.0),
+                            }
+                            Ok(())
+                        })
                         .on_submit(move |val, cx| {
                             cx.set(
                                 last_event,
@@ -398,14 +394,17 @@ fn main() -> Result<()> {
                     muted_col,
                     TextInput::new(themed_state)
                         .full_width(true)
-                        .scope(
-                            ThemeScope::new()
-                                .color("primary", rgb(0xd97706))
-                                .color("focus", rgba(0xd9770644)),
-                        )
-                        .part(InputPart::Caret, |s| s.text_color(rgb(0xd97706)).w(px(3.0)))
-                        .part(InputPart::Selection, |s| s.bg(rgba(0xf59e0b44)))
-                        .part(InputPart::Placeholder, |s| s.text_color(rgb(0xb45309)))
+                        .style_with(|s, st| {
+                            if st.focused || st.focus_visible {
+                                s.focus_ring =
+                                    FocusRingStyle::solid(rgba(0xd9770644), px(2.0), px(1.0));
+                                s.border_fill = solor::Fill::Solid(rgb(0xd97706));
+                            }
+                            s.caret_color = rgb(0xd97706);
+                            s.caret_width = px(3.0);
+                            s.selection_bg = rgba(0xf59e0b44);
+                            s.placeholder_color = rgb(0xb45309);
+                        })
                         .placeholder("Type here...")
                         .disabled(is_disabled.clone())
                         .read_only(is_read_only.clone()),
@@ -470,7 +469,7 @@ fn main() -> Result<()> {
                                     height: px(260.0),
                                 },
                             )
-                            .part(InputPart::ResizeHandle, |s| s.text_color(rgb(0x2563eb)))
+                            .style_with(|s, _| s.resize_fg = rgb(0x2563eb))
                             .disabled(is_disabled.clone())
                             .read_only(is_read_only.clone()),
                     )

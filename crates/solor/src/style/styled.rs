@@ -10,6 +10,7 @@ macro_rules! declare {
             keys: &[stringify!($group.$($field).+)],
             inherited: inheritable!($group),
             layout: affects_layout!($group.$($field).+),
+            batch: binding::BatchKind::None,
             specified: |s| group_ref!(s, $group).is_some_and(|g| g.$($field).+.is_some()),
         };
         $value.declare($style, field, |s, v| s.$group().$($field).+ = Some(v),
@@ -20,6 +21,7 @@ macro_rules! declare {
             keys: &[stringify!($($field).+)],
             inherited: inheritable!($($field).+),
             layout: affects_layout!($($field).+),
+            batch: binding::BatchKind::None,
             specified: |s| s.$($field).+.is_some(),
         };
         $value.declare($style, field, |s, v| s.$($field).+ = Some(v), |s| s.$($field).+ = None);
@@ -31,6 +33,7 @@ macro_rules! declare_edges {
             keys: &[$(stringify!($group.$field.$edge)),+],
             inherited: inheritable!($group),
             layout: affects_layout!($group.$field.top),
+            batch: binding::BatchKind::None,
             specified: |s| group_ref!(s, $group).is_some_and(|g| $(g.$field.$edge.is_some())&&+),
         };
         $value.declare(
@@ -53,6 +56,7 @@ macro_rules! declare_edges {
             keys: &[$(stringify!($field.$edge)),+],
             inherited: false,
             layout: affects_layout!($field.top_left),
+            batch: binding::BatchKind::None,
             specified: |s| $(s.$field.$edge.is_some())&&+,
         };
         $value.declare(
@@ -289,7 +293,24 @@ pub trait Styled: Sized {
         affects_layout: bool,
         apply: impl Fn(&S, StyleRefinement) -> StyleRefinement + 'static,
     ) -> Self {
-        self.style().bind_signal(signal, affects_layout, apply);
+        self.style()
+            .bind_signal(signal, affects_layout, binding::BatchKind::Overlay, apply);
+        self
+    }
+
+    /// Refines base style properties from a single signal in one subscription before fixed
+    /// declarations, property bindings, and [`Self::bind_style`] overlays on the same element.
+    ///
+    /// Intended for widget defaults and theme styles so direct `Styled` overrides layered
+    /// afterward (fixed or signal-bound) take precedence automatically.
+    fn bind_base_style<S: 'static>(
+        mut self,
+        signal: Signal<S>,
+        affects_layout: bool,
+        apply: impl Fn(&S, StyleRefinement) -> StyleRefinement + 'static,
+    ) -> Self {
+        self.style()
+            .bind_signal(signal, affects_layout, binding::BatchKind::Base, apply);
         self
     }
 
@@ -370,6 +391,7 @@ pub trait Styled: Sized {
             ],
             inherited: true,
             layout: false,
+            batch: binding::BatchKind::None,
             specified: |s| {
                 s.text
                     .attributes
@@ -551,6 +573,7 @@ pub trait Styled: Sized {
             keys: &["width", "height"],
             inherited: false,
             layout: true,
+            batch: binding::BatchKind::None,
             specified: |s| s.width.is_some() && s.height.is_some(),
         };
         side.into().declare(
@@ -581,6 +604,7 @@ pub trait Styled: Sized {
             keys: &["row_gap", "column_gap"],
             inherited: false,
             layout: true,
+            batch: binding::BatchKind::None,
             specified: |s| s.row_gap.is_some() && s.column_gap.is_some(),
         };
         gap.into().declare(

@@ -17,9 +17,9 @@ use solor::{
     semantics::{Checked, Orientation, Role, SemanticAction},
 };
 use solor_widgets::{
-    BuiltinIcon, Checkbox, CheckboxPart, ControlSize, IconSource, RadioGroup, RadioOption,
-    RadioPart, ResolveContext, Switch, SwitchPart, ThemeRuntime, ThemeScope, ThemeStore, Token,
-    WidgetIcons, WidgetStyled, default_styles, default_theme, provide_icons, provide_theme,
+    BuiltinIcon, Checkbox, ControlSize, IconSource, RadioGroup, RadioOption, RadioPart,
+    ResolveContext, Switch, ThemeRuntime, ThemeStore, WidgetIcons, WidgetStyled, default_styles,
+    default_theme, provide_icons, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -435,27 +435,16 @@ fn selection_recipes_validate_sizes_variants_and_theme_modes() -> Result<()> {
 
     let light_ctx = ResolveContext::new(&theme, "light", "neutral")?;
 
-    let cb = Checkbox::new(true)
-        .variant("invalid")
-        .part(CheckboxPart::Indicator, |s| s.rounded(px(4.0)))
-        .part(CheckboxPart::Mark, |s| s.text_color(rgb(0xffffff)))
-        .part(CheckboxPart::Label, |s| s.font_weight(500));
-    cb.validate(&light_ctx, &styles)?;
+    let _cb = Checkbox::new(true).invalid(true).style_with(|s, _| {
+        s.indicator_radius = px(4.0);
+        s.mark_color = rgb(0xffffff);
+        s.label_weight = 500;
+    });
 
-    let bad_cb = Checkbox::new(false).variant("nonexistent");
-    assert!(bad_cb.validate(&light_ctx, &styles).is_err());
-
-    let sw = Switch::new(true)
-        .variant("invalid")
-        .part(SwitchPart::Thumb, |s| s.bg(rgb(0xffffff)))
-        .part(SwitchPart::Label, |s| s.text_size(px(14.0)));
-    sw.validate(&light_ctx, &styles)?;
-
-    let bad_sw = Switch::new(false).bg(Token::<solor::Rgba>::new("missing"));
-    assert!(bad_sw.validate(&light_ctx, &styles).is_err());
-
-    let bad_scope_sw = Switch::new(false).scope(ThemeScope::with_style_set("missing"));
-    assert!(bad_scope_sw.validate(&light_ctx, &styles).is_err());
+    let _sw = Switch::new(true).invalid(true).style_with(|s, _| {
+        s.thumb_bg = solor::Fill::Solid(rgb(0xffffff));
+        s.label_size = px(14.0);
+    });
 
     let rg = RadioGroup::new([RadioOption::new("a", "A")], "a")
         .variant("invalid")

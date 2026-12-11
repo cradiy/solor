@@ -28,6 +28,7 @@ use super::{
     },
 };
 use crate::{
+    appearance::FocusRingStyle,
     icon::{IconContext, IconSource, WidgetIcons, resolve_icons},
     style::{ComputedStyle, Part, Resolved, ResolvedGradient, StylePatch, WidgetStyled},
     theme::{
@@ -1191,7 +1192,6 @@ fn build_palette_surface(
         })
     };
 
-    let initial_pv = cx.read(palette_visual).expect("palette visual").clone();
     let transparent = Rgba::new(0, 0, 0, 0);
     let is_modal = spec.open.is_some();
     let on_query_change = spec.on_query_change.clone();
@@ -1204,17 +1204,20 @@ fn build_palette_surface(
         .placeholder(spec.placeholder.clone())
         .accessible_label(spec.placeholder.clone())
         .icons((*spec.resolved_icons).clone())
-        .theme(spec.cfg.runtime)
-        .bg(transparent)
-        .border(px(0.0))
-        .border_color(transparent)
-        .clear_shadow()
-        .h(initial_pv.search_height)
-        .px(initial_pv.search_padding_x)
-        .text_size(initial_pv.search_font_size)
-        .text_color(initial_pv.search_fg)
-        .hover(move |s| s.bg(transparent).border_color(transparent))
-        .focus_visible(move |s| s.border_color(transparent).focus_ring_color(transparent))
+        .style_with_cx(move |s, _, r| {
+            let pv = r.read(palette_visual)?;
+            s.bg = Fill::Solid(transparent);
+            s.border_width = px(0.0);
+            s.border_fill = Fill::Solid(transparent);
+            s.shadows = Rc::from([]);
+            s.focus_ring = FocusRingStyle::NONE;
+            s.height = Length::from(pv.search_height);
+            s.padding.left = pv.search_padding_x;
+            s.padding.right = pv.search_padding_x;
+            s.font_size = pv.search_font_size;
+            s.text_color = pv.search_fg;
+            Ok(())
+        })
         .on_change({
             let list_scroll = list_scroll.clone();
             move |value, cx| {

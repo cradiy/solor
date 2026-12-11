@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use solor::{Pixels, Rgba, px, rgb, style::BoxShadow};
 use solor_widgets::{
-    Button, ButtonPart, ModeValues, Part, Recipe, ResolveContext, State, StateSelector,
-    StyleGradient, StylePatch, StyleSet, StyleShadow, StyleValue, Theme, ThemeScope, ThemeStore,
-    Token, TokenDefinition, WidgetStyled, default_styles, default_theme,
+    ModeValues, Part, Recipe, ResolveContext, State, StateSelector, StyleGradient, StylePatch,
+    StyleSet, StyleShadow, StyleValue, Theme, ThemeScope, ThemeStore, Token, TokenDefinition,
+    WidgetStyled, default_styles, default_theme,
     style::{Resolved, resolve_style},
 };
 
@@ -376,17 +376,8 @@ fn default_theme_and_default_button_recipe_validate_across_all_modes_and_variant
         );
     }
 
-    // Verify Button::validate catches unknown variants and unknown parts on Button instances.
-    let context = ResolveContext::new(&theme, "light", "neutral").unwrap();
-    let valid_btn = Button::new("OK")
-        .variant("primary")
-        .part(ButtonPart::Label, |s| s.font_weight(700));
-    valid_btn.validate(&context, &styles).unwrap();
-
-    let bad_variant_btn = Button::new("Bad").variant("nonexistent");
-    assert!(bad_variant_btn.validate(&context, &styles).is_err());
-
     // Verify `ComputedStyle::changes_from` separates paint-only from layout changes.
+    let context = ResolveContext::new(&theme, "light", "neutral").unwrap();
     let prev = styles
         .recipe("button")
         .unwrap()

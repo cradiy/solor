@@ -401,3 +401,71 @@ fn large_subtree_unmount_releases_subscriptions_and_preserves_remaining_reactivi
     ));
     Ok(())
 }
+
+#[test]
+fn bind_base_style_yields_to_fixed_property_and_overlay_overrides() -> Result<()> {
+    let mut ui = Ui::new();
+    let base_radius = ui.context().signal(px(12.0));
+    let user_width = ui.context().signal(px(70.0));
+    let overlay_bg = ui.context().signal(rgb(0x11aa44));
+
+    let view = ui.mount(component(move |_| {
+        div().items_start().child(
+            div()
+                .h(px(30.0))
+                .bind_base_style(base_radius, true, |&r, style| {
+                    style.w(px(40.0)).bg(rgb(0x222222)).rounded(r)
+                })
+                .w(user_width)
+                .rounded_tl(px(0.0))
+                .bind_style(overlay_bg, false, |&bg, style| style.bg(bg)),
+        )
+    }))?;
+
+    let draws = accept(&mut ui, view, 200.0, 100.0)?;
+    let root = ui.root(view)?;
+    let box_node = ui.children(view, root)?.next().unwrap();
+    assert_eq!(
+        ui.geometry(view, box_node)
+            .expect("box geometry")
+            .metrics
+            .size
+            .width,
+        px(70.0)
+    );
+    assert!(draws.iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill, corner_radii, .. }
+            if *fill == Fill::from(rgb(0x11aa44))
+                && *corner_radii == Corners {
+                    top_left: px(0.0),
+                    top_right: px(12.0),
+                    bottom_right: px(12.0),
+                    bottom_left: px(12.0),
+                }
+    )));
+
+    // Updating base_radius still updates the 3 non-overridden corners while keeping fixed tl=0 and user_width=90.
+    ui.context().set(base_radius, px(6.0))?;
+    ui.context().set(user_width, px(90.0))?;
+    let draws = accept(&mut ui, view, 200.0, 100.0)?;
+    assert_eq!(
+        ui.geometry(view, box_node)
+            .expect("box geometry")
+            .metrics
+            .size
+            .width,
+        px(90.0)
+    );
+    assert!(draws.iter().any(|d| matches!(
+        d,
+        Draw::Fill { corner_radii, .. }
+            if *corner_radii == Corners {
+                top_left: px(0.0),
+                top_right: px(6.0),
+                bottom_right: px(6.0),
+                bottom_left: px(6.0),
+            }
+    )));
+    Ok(())
+}

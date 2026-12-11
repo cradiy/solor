@@ -1,0 +1,914 @@
+//! Neutral, conventional theme pack implementing [`solor_widgets::WidgetTheme`].
+//!
+//! Provides light and dark modes with zero heap-allocated token/recipe tables and direct
+//! palette customization via [`NeutralTheme::with_palette`].
+use std::rc::Rc;
+
+use solor::{
+    Checked, Edges, Fill, Length, Pixels, Rgba, percent, px, rgb, rgba,
+    style::{BorderStyle, BoxShadow, Corners, Cursor, Transform},
+};
+use solor_widgets::{
+    ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState, CardStyle, CheckboxSpec,
+    CheckboxState, CheckboxStyle, ControlSize, FieldChrome, FocusRingStyle, InputSpec, InputState,
+    InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle, SwitchSpec,
+    SwitchState, SwitchStyle, ThemeMode, ThemePalette, WidgetTheme, color_mix, color_with_alpha,
+};
+
+const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
+
+/// Complete color palette backing [`NeutralTheme`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NeutralPalette {
+    /// Root canvas background.
+    pub canvas: Rgba,
+    /// Primary content surface.
+    pub surface: Rgba,
+    /// Raised card/popover surface.
+    pub surface_raised: Rgba,
+    /// Muted tonal container surface.
+    pub muted_surface: Rgba,
+    /// Disabled surface fill.
+    pub surface_disabled: Rgba,
+    /// Sunken surface fill.
+    pub surface_sunken: Rgba,
+    /// High-contrast knob/handle surface.
+    pub surface_contrast: Rgba,
+    /// Hover surface fill.
+    pub fill_hover: Rgba,
+    /// Pressed surface fill.
+    pub fill_pressed: Rgba,
+    /// Disabled active fill.
+    pub fill_disabled: Rgba,
+    /// Primary text ink.
+    pub foreground: Rgba,
+    /// Secondary text ink.
+    pub foreground_secondary: Rgba,
+    /// Muted / placeholder text ink.
+    pub foreground_muted: Rgba,
+    /// Disabled text ink.
+    pub foreground_disabled: Rgba,
+    /// Standard border color.
+    pub edge: Rgba,
+    /// Subtle hairline border / divider color.
+    pub edge_subtle: Rgba,
+    /// Emphasized border color (hover / control outlines).
+    pub edge_strong: Rgba,
+    /// Primary action fill.
+    pub primary: Rgba,
+    /// Primary action hover fill.
+    pub primary_hover: Rgba,
+    /// Primary action pressed fill.
+    pub primary_pressed: Rgba,
+    /// Tonal primary surface fill.
+    pub primary_subtle: Rgba,
+    /// Primary foreground ink on tonal surfaces and links.
+    pub primary_foreground: Rgba,
+    /// Primary accent border.
+    pub primary_edge: Rgba,
+    /// Ink over `primary`.
+    pub on_primary: Rgba,
+    /// Secondary accent color.
+    pub accent: Rgba,
+    /// Ink over `accent`.
+    pub on_accent: Rgba,
+    /// Success semantic color.
+    pub success: Rgba,
+    /// Warning semantic color.
+    pub warning: Rgba,
+    /// Error / destructive action fill.
+    pub error: Rgba,
+    /// Error hover fill.
+    pub error_hover: Rgba,
+    /// Error pressed fill.
+    pub error_pressed: Rgba,
+    /// Ink over `error`.
+    pub on_error: Rgba,
+    /// Keyboard focus ring color.
+    pub focus: Rgba,
+    /// Modal scrim color.
+    pub scrim: Rgba,
+    /// Ambient shadow tint.
+    pub shadow: Rgba,
+}
+
+impl NeutralPalette {
+    /// Conventional light Neutral palette.
+    pub const fn light() -> Self {
+        Self {
+            canvas: rgb(0xf5f6f8),
+            surface: rgb(0xffffff),
+            surface_raised: rgb(0xffffff),
+            muted_surface: rgb(0xf0f0f0),
+            surface_disabled: rgb(0xf0f0f0),
+            surface_sunken: rgb(0xe9ecf1),
+            surface_contrast: rgb(0xf8f9fb),
+            fill_hover: rgb(0xe9ecf1),
+            fill_pressed: rgb(0xdce1e8),
+            fill_disabled: rgb(0xaeb5bf),
+            foreground: rgb(0x202126),
+            foreground_secondary: rgb(0x505866),
+            foreground_muted: rgb(0x626c7b),
+            foreground_disabled: rgb(0x929292),
+            edge: rgb(0xd9d9d9),
+            edge_subtle: rgb(0xe7e9ee),
+            edge_strong: rgb(0x8893a3),
+            primary: rgb(0x1677ff),
+            primary_hover: rgb(0x4096ff),
+            primary_pressed: rgb(0x0958d9),
+            primary_subtle: rgb(0xeaf3ff),
+            primary_foreground: rgb(0x0958d9),
+            primary_edge: rgb(0x91caff),
+            on_primary: rgb(0xffffff),
+            accent: rgb(0x6d28d9),
+            on_accent: rgb(0xffffff),
+            success: rgb(0x237a40),
+            warning: rgb(0xfbbf24),
+            error: rgb(0xb91c1c),
+            error_hover: rgb(0x991b1b),
+            error_pressed: rgb(0x7f1d1d),
+            on_error: rgb(0xffffff),
+            focus: rgb(0x2866c7),
+            scrim: rgba(0x10182866),
+            shadow: rgba(0x10182824),
+        }
+    }
+
+    /// Conventional dark Neutral palette.
+    pub const fn dark() -> Self {
+        Self {
+            canvas: rgb(0x16181c),
+            surface: rgb(0x25272b),
+            surface_raised: rgb(0x2e3137),
+            muted_surface: rgb(0x303030),
+            surface_disabled: rgb(0x303030),
+            surface_sunken: rgb(0x101216),
+            surface_contrast: rgb(0xdfe3e9),
+            fill_hover: rgb(0x343840),
+            fill_pressed: rgb(0x414650),
+            fill_disabled: rgb(0x737e8d),
+            foreground: rgb(0xf1f2f4),
+            foreground_secondary: rgb(0xb8c0cc),
+            foreground_muted: rgb(0x99a3b3),
+            foreground_disabled: rgb(0x777777),
+            edge: rgb(0x494f5c),
+            edge_subtle: rgb(0x3d424d),
+            edge_strong: rgb(0x8290a4),
+            primary: rgb(0x1668dc),
+            primary_hover: rgb(0x3c89e8),
+            primary_pressed: rgb(0x1554ad),
+            primary_subtle: rgb(0x162e4c),
+            primary_foreground: rgb(0x91caff),
+            primary_edge: rgb(0x285994),
+            on_primary: rgb(0xffffff),
+            accent: rgb(0x7c3aed),
+            on_accent: rgb(0xffffff),
+            success: rgb(0x4ade80),
+            warning: rgb(0xfbbf24),
+            error: rgb(0xf87171),
+            error_hover: rgb(0xfca5a5),
+            error_pressed: rgb(0xef4444),
+            on_error: rgb(0x450a0a),
+            focus: rgb(0x8cb7ff),
+            scrim: rgba(0x00000099),
+            shadow: rgba(0x00000073),
+        }
+    }
+
+    /// Returns the Neutral palette matching `mode`.
+    pub const fn for_mode(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Light => Self::light(),
+            ThemeMode::Dark => Self::dark(),
+        }
+    }
+
+    /// Converts this palette into [`ThemePalette`].
+    pub const fn to_theme_palette(&self) -> ThemePalette {
+        ThemePalette {
+            canvas: self.canvas,
+            surface: self.surface,
+            surface_raised: self.surface_raised,
+            surface_sunken: self.surface_sunken,
+            foreground: self.foreground,
+            foreground_secondary: self.foreground_secondary,
+            foreground_muted: self.foreground_muted,
+            foreground_disabled: self.foreground_disabled,
+            border: self.edge,
+            border_strong: self.edge_strong,
+            divider: self.edge_subtle,
+            primary: self.primary,
+            on_primary: self.on_primary,
+            primary_subtle: self.primary_subtle,
+            accent: self.accent,
+            on_accent: self.on_accent,
+            success: self.success,
+            warning: self.warning,
+            error: self.error,
+            on_error: self.on_error,
+            focus_ring: self.focus,
+            selection: self.primary_subtle,
+            on_selection: self.primary_foreground,
+            scrim: self.scrim,
+            shadow: self.shadow,
+        }
+    }
+}
+
+/// Clean, conventional Neutral theme implementing [`WidgetTheme`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct NeutralTheme {
+    mode: ThemeMode,
+    palette: NeutralPalette,
+    control_shadow: Rc<[BoxShadow]>,
+    handle_shadow: Rc<[BoxShadow]>,
+    card_shadow: Rc<[BoxShadow]>,
+    pressed_scale: Rc<[Transform]>,
+    empty_shadows: Rc<[BoxShadow]>,
+    empty_transforms: Rc<[Transform]>,
+}
+
+impl Default for NeutralTheme {
+    fn default() -> Self {
+        Self::light()
+    }
+}
+
+impl NeutralTheme {
+    /// Creates a light Neutral theme.
+    pub fn light() -> Self {
+        Self::new(ThemeMode::Light)
+    }
+
+    /// Creates a dark Neutral theme.
+    pub fn dark() -> Self {
+        Self::new(ThemeMode::Dark)
+    }
+
+    /// Creates a Neutral theme for the given `mode`.
+    pub fn new(mode: ThemeMode) -> Self {
+        Self::from_palette(mode, NeutralPalette::for_mode(mode))
+    }
+
+    /// Creates a Neutral theme with a custom [`NeutralPalette`].
+    pub fn from_palette(mode: ThemeMode, palette: NeutralPalette) -> Self {
+        let control_shadow =
+            Rc::from([
+                BoxShadow::new(px(0.0), px(1.0), color_with_alpha(palette.shadow, 0.55))
+                    .blur(px(2.0)),
+            ]);
+        let handle_shadow =
+            Rc::from([
+                BoxShadow::new(px(0.0), px(1.0), color_with_alpha(palette.shadow, 0.85))
+                    .blur(px(3.0)),
+            ]);
+        let card_shadow =
+            Rc::from([
+                BoxShadow::new(px(0.0), px(4.0), color_with_alpha(palette.shadow, 0.9))
+                    .blur(px(12.0))
+                    .spread(px(-2.0)),
+            ]);
+        Self {
+            mode,
+            palette,
+            control_shadow,
+            handle_shadow,
+            card_shadow,
+            pressed_scale: Rc::from([Transform::Scale(0.985, 0.985)]),
+            empty_shadows: Rc::from([]),
+            empty_transforms: Rc::from([]),
+        }
+    }
+
+    /// Customizes the palette in place and rebuilds cached shadow layers.
+    pub fn with_palette(self, edit: impl FnOnce(&mut NeutralPalette)) -> Self {
+        let mut palette = self.palette;
+        edit(&mut palette);
+        Self::from_palette(self.mode, palette)
+    }
+
+    /// Returns the underlying [`NeutralPalette`].
+    pub const fn neutral_palette(&self) -> &NeutralPalette {
+        &self.palette
+    }
+}
+
+fn control_size_metrics(size: ControlSize) -> (Pixels, Pixels, Pixels, Pixels, Pixels) {
+    match size {
+        ControlSize::Sm => (px(28.0), px(11.0), px(6.0), px(12.5), px(6.0)),
+        ControlSize::Md => (px(34.0), px(16.0), px(8.0), px(14.0), px(8.0)),
+        ControlSize::Lg => (px(44.0), px(20.0), px(10.0), px(15.5), px(10.0)),
+    }
+}
+
+impl WidgetTheme for NeutralTheme {
+    fn name(&self) -> &str {
+        "neutral"
+    }
+
+    fn mode(&self) -> ThemeMode {
+        self.mode
+    }
+
+    fn palette(&self) -> ThemePalette {
+        self.palette.to_theme_palette()
+    }
+
+    fn button_style(&self, spec: ButtonSpec<'_>, state: ButtonState) -> ButtonStyle {
+        let p = &self.palette;
+        let (height, pad_x, gap, font_size, radius) = control_size_metrics(spec.size);
+        let variant = spec.variant.unwrap_or("secondary");
+
+        let mut border_style = BorderStyle::Solid;
+        let mut border_width = px(1.0);
+        let mut shadows = Rc::clone(&self.control_shadow);
+
+        let (bg, fg, border_color) = match variant {
+            "primary" | "filled" => {
+                let bg = if state.disabled {
+                    p.primary
+                } else if state.pressed || state.selected {
+                    p.primary_pressed
+                } else if state.hovered {
+                    p.primary_hover
+                } else {
+                    p.primary
+                };
+                (bg, p.on_primary, TRANSPARENT)
+            }
+            "destructive" => {
+                let bg = if state.disabled {
+                    p.error
+                } else if state.pressed {
+                    p.error_pressed
+                } else if state.hovered {
+                    p.error_hover
+                } else {
+                    p.error
+                };
+                (bg, p.on_error, TRANSPARENT)
+            }
+            "dashed" => {
+                border_style = BorderStyle::Dashed;
+                if state.disabled {
+                    (p.surface, p.foreground, p.edge)
+                } else if state.selected {
+                    (p.primary_subtle, p.primary_foreground, p.primary_edge)
+                } else if state.pressed {
+                    (p.fill_pressed, p.primary_pressed, p.primary_pressed)
+                } else if state.hovered {
+                    (p.fill_hover, p.primary_hover, p.primary_hover)
+                } else {
+                    (p.surface, p.foreground, p.edge)
+                }
+            }
+            "text" => {
+                shadows = Rc::clone(&self.empty_shadows);
+                border_width = px(0.0);
+                if state.disabled {
+                    (TRANSPARENT, p.foreground, TRANSPARENT)
+                } else if state.selected {
+                    (p.primary_subtle, p.primary_foreground, TRANSPARENT)
+                } else if state.pressed {
+                    (
+                        color_with_alpha(p.foreground, 0.11),
+                        p.foreground,
+                        TRANSPARENT,
+                    )
+                } else if state.hovered {
+                    (
+                        color_with_alpha(p.foreground, 0.06),
+                        p.foreground,
+                        TRANSPARENT,
+                    )
+                } else {
+                    (TRANSPARENT, p.foreground, TRANSPARENT)
+                }
+            }
+            "link" => {
+                shadows = Rc::clone(&self.empty_shadows);
+                border_width = px(0.0);
+                let link_fg = if state.disabled {
+                    p.primary_foreground
+                } else if state.pressed {
+                    color_mix(p.primary_foreground, p.foreground, 0.24)
+                } else if state.hovered {
+                    color_mix(p.primary_foreground, p.foreground, 0.12)
+                } else {
+                    p.primary_foreground
+                };
+                (TRANSPARENT, link_fg, TRANSPARENT)
+            }
+            "tonal" => {
+                shadows = Rc::clone(&self.empty_shadows);
+                border_width = px(0.0);
+                let bg = if state.disabled {
+                    p.primary_subtle
+                } else if state.pressed {
+                    color_mix(p.primary_subtle, p.primary_foreground, 0.12)
+                } else if state.hovered {
+                    color_mix(p.primary_subtle, p.primary_foreground, 0.06)
+                } else {
+                    p.primary_subtle
+                };
+                (bg, p.primary_foreground, TRANSPARENT)
+            }
+            _ => {
+                // "secondary", "outlined", "elevated", etc.
+                if state.disabled {
+                    (p.surface, p.foreground, p.edge)
+                } else if state.selected {
+                    (p.primary_subtle, p.primary_foreground, p.primary_edge)
+                } else if state.pressed {
+                    (p.fill_pressed, p.foreground, p.edge_strong)
+                } else if state.hovered {
+                    (p.fill_hover, p.foreground, p.edge_strong)
+                } else {
+                    (p.surface, p.foreground, p.edge)
+                }
+            }
+        };
+
+        if state.disabled {
+            shadows = Rc::clone(&self.empty_shadows);
+        }
+
+        ButtonStyle {
+            width: if spec.full_width {
+                percent(100.0)
+            } else {
+                Length::Auto
+            },
+            height: height.into(),
+            min_width: Length::Auto,
+            min_height: Length::Auto,
+            padding: Edges {
+                top: px(0.0),
+                right: pad_x,
+                bottom: px(0.0),
+                left: pad_x,
+            },
+            gap,
+            radius: Corners::all(radius),
+            bg: Fill::Solid(bg),
+            border_width,
+            border_style,
+            border_fill: Fill::Solid(border_color),
+            shadows,
+            opacity: if state.disabled { 0.45 } else { 1.0 },
+            transform: if state.pressed && !state.disabled {
+                Rc::clone(&self.pressed_scale)
+            } else {
+                Rc::clone(&self.empty_transforms)
+            },
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(p.focus, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            label_color: fg,
+            label_size: font_size,
+            label_weight: 500,
+            icon_color: fg,
+            icon_size: px(16.0),
+            feedback: Default::default(),
+            shape_transition: None,
+        }
+    }
+
+    fn card_style(&self, spec: CardSpec<'_>, state: CardState) -> CardStyle {
+        let p = &self.palette;
+        let variant = spec.variant.unwrap_or("outlined");
+        let (mut bg, border_width, mut border_color, shadows) = match variant {
+            "elevated" => (
+                p.surface_raised,
+                px(1.0),
+                p.edge_subtle,
+                Rc::clone(&self.card_shadow),
+            ),
+            "filled" => (
+                p.muted_surface,
+                px(0.0),
+                TRANSPARENT,
+                Rc::clone(&self.empty_shadows),
+            ),
+            _ => (p.surface, px(1.0), p.edge, Rc::clone(&self.empty_shadows)),
+        };
+        if state.interactive && !state.disabled {
+            if state.pressed {
+                bg = p.fill_pressed;
+            } else if state.hovered && border_width > px(0.0) {
+                border_color = p.edge_strong;
+            }
+        }
+        CardStyle {
+            padding: Edges::all(px(16.0)),
+            gap: px(10.0),
+            radius: Corners::all(px(12.0)),
+            bg: Fill::Solid(bg),
+            fg: p.foreground,
+            border_width,
+            border_style: BorderStyle::Solid,
+            border_fill: Fill::Solid(border_color),
+            shadows,
+            opacity: if state.disabled { 0.5 } else { 1.0 },
+            focus_ring: if state.interactive && state.focused && !state.disabled {
+                FocusRingStyle::solid(p.focus, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            cursor: if !state.interactive {
+                Cursor::Default
+            } else if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            title_color: p.foreground,
+            title_size: px(15.0),
+            title_weight: 600,
+            subtitle_color: p.foreground_secondary,
+            subtitle_size: px(14.0),
+            subtitle_weight: 400,
+            feedback: Default::default(),
+        }
+    }
+
+    fn list_item_style(&self, _spec: ListItemSpec<'_>, state: ListItemState) -> ListItemStyle {
+        let p = &self.palette;
+        let bg = if state.disabled {
+            TRANSPARENT
+        } else if state.selected {
+            p.primary_subtle
+        } else if state.interactive && state.pressed {
+            p.fill_pressed
+        } else if state.interactive && state.hovered {
+            p.fill_hover
+        } else {
+            TRANSPARENT
+        };
+        let fg = if state.selected {
+            p.primary_foreground
+        } else {
+            p.foreground
+        };
+        ListItemStyle {
+            min_height: px(44.0),
+            padding: Edges {
+                top: px(8.0),
+                right: px(12.0),
+                bottom: px(8.0),
+                left: px(12.0),
+            },
+            gap: px(12.0),
+            radius: Corners::all(px(8.0)),
+            bg: Fill::Solid(bg),
+            fg,
+            opacity: if state.disabled { 0.45 } else { 1.0 },
+            focus_ring: if state.interactive && state.focused && !state.disabled {
+                FocusRingStyle::solid(p.focus, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            cursor: if !state.interactive {
+                Cursor::Default
+            } else if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            overline_color: p.foreground_muted,
+            overline_size: px(11.0),
+            overline_weight: 500,
+            headline_color: fg,
+            headline_size: px(14.0),
+            headline_weight: 500,
+            supporting_color: p.foreground_secondary,
+            supporting_size: px(12.0),
+            supporting_weight: 400,
+            feedback: Default::default(),
+        }
+    }
+
+    fn checkbox_style(&self, spec: CheckboxSpec<'_>, state: CheckboxState) -> CheckboxStyle {
+        let p = &self.palette;
+        let (box_size, mark_size, gap, font_size, radius) = match spec.size {
+            ControlSize::Sm => (px(16.0), px(10.0), px(6.0), px(12.5), px(4.5)),
+            ControlSize::Md => (px(18.0), px(12.0), px(8.0), px(14.0), px(5.0)),
+            ControlSize::Lg => (px(22.0), px(14.0), px(10.0), px(15.5), px(6.0)),
+        };
+        let active = !matches!(state.checked, Checked::Unchecked);
+        let invalid = state.invalid || spec.variant == Some("invalid");
+
+        let (bg, border) = if state.disabled {
+            if active {
+                (p.fill_disabled, p.fill_disabled)
+            } else {
+                (p.surface_disabled, p.edge)
+            }
+        } else if active {
+            let color = if state.pressed {
+                p.primary_pressed
+            } else if state.hovered {
+                p.primary_hover
+            } else {
+                p.primary
+            };
+            (color, if invalid { p.error } else { color })
+        } else {
+            let border = if invalid {
+                if state.hovered {
+                    p.error_hover
+                } else {
+                    p.error
+                }
+            } else if state.pressed {
+                p.primary_pressed
+            } else if state.hovered {
+                p.primary_hover
+            } else {
+                p.edge_strong
+            };
+            (p.surface, border)
+        };
+
+        let focus_color = if invalid {
+            color_with_alpha(p.error, 0.35)
+        } else {
+            p.focus
+        };
+
+        CheckboxStyle {
+            gap,
+            padding_y: px(2.0),
+            opacity: if state.disabled { 0.6 } else { 1.0 },
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            indicator_width: box_size,
+            indicator_height: box_size,
+            indicator_radius: radius,
+            indicator_bg: Fill::Solid(bg),
+            indicator_border_width: px(1.5),
+            indicator_border_style: BorderStyle::Solid,
+            indicator_border_color: border,
+            indicator_shadows: Rc::clone(&self.empty_shadows),
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(focus_color, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            mark_size,
+            mark_color: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.on_primary
+            },
+            label_color: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground
+            },
+            label_size: font_size,
+            label_weight: 400,
+            feedback: Default::default(),
+        }
+    }
+
+    fn switch_style(&self, spec: SwitchSpec<'_>, state: SwitchState) -> SwitchStyle {
+        let p = &self.palette;
+        let (track_w, track_h, gap, font_size, thumb_font) = match spec.size {
+            ControlSize::Sm => (px(36.0), px(20.0), px(6.0), px(12.5), px(9.5)),
+            ControlSize::Md => (px(44.0), px(24.0), px(8.0), px(14.0), px(11.0)),
+            ControlSize::Lg => (px(52.0), px(28.0), px(10.0), px(15.5), px(12.5)),
+        };
+        let invalid = state.invalid || spec.variant == Some("invalid");
+        let track_bg = if state.checked {
+            if state.disabled {
+                p.primary
+            } else if state.pressed {
+                p.primary_pressed
+            } else if state.hovered {
+                p.primary_hover
+            } else {
+                p.primary
+            }
+        } else if !state.disabled && state.hovered {
+            p.edge_strong
+        } else {
+            p.edge
+        };
+        let focus_color = if invalid {
+            color_with_alpha(p.error, 0.35)
+        } else {
+            p.focus
+        };
+
+        SwitchStyle {
+            gap,
+            opacity: if state.disabled { 0.45 } else { 1.0 },
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            track_width: track_w,
+            track_height: track_h,
+            track_padding_x: px(2.0),
+            track_padding_y: px(2.0),
+            track_radius: px(999.0),
+            track_bg: Fill::Solid(track_bg),
+            track_border_width: px(1.0),
+            track_border_style: BorderStyle::Solid,
+            track_border_color: if invalid { p.error } else { TRANSPARENT },
+            track_shadows: Rc::clone(&self.empty_shadows),
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(focus_color, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            thumb_width: None,
+            thumb_height: None,
+            thumb_bg: Fill::Solid(p.surface_contrast),
+            thumb_border_width: px(0.0),
+            thumb_border_style: BorderStyle::None,
+            thumb_border_color: TRANSPARENT,
+            thumb_shadows: if state.disabled {
+                Rc::clone(&self.empty_shadows)
+            } else {
+                Rc::clone(&self.handle_shadow)
+            },
+            thumb_fg: if state.disabled {
+                p.foreground_disabled
+            } else if state.checked {
+                p.primary
+            } else {
+                p.foreground_secondary
+            },
+            thumb_font_size: thumb_font,
+            thumb_font_weight: 600,
+            label_color: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground
+            },
+            label_size: font_size,
+            label_weight: 400,
+            thumb_transition: None,
+        }
+    }
+
+    fn input_style(&self, spec: InputSpec<'_>, state: InputState) -> InputStyle {
+        let p = &self.palette;
+        let (height, pad_x, gap, font_size, radius) = control_size_metrics(spec.size);
+        let variant = spec.variant.unwrap_or("outlined");
+        let is_search = variant == "search_bar";
+        let is_filled = variant == "filled";
+        let is_subtle = variant == "subtle";
+        let invalid = state.invalid || variant == "invalid";
+        let active_focus = !state.disabled && (state.focused || state.focus_visible);
+
+        let bg = if state.disabled {
+            p.surface_disabled
+        } else if is_subtle {
+            if state.hovered {
+                p.fill_hover
+            } else {
+                TRANSPARENT
+            }
+        } else if is_filled {
+            if state.hovered {
+                p.fill_hover
+            } else {
+                p.muted_surface
+            }
+        } else {
+            p.surface
+        };
+
+        let border_color = if state.disabled {
+            p.edge_subtle
+        } else if invalid {
+            if state.hovered && !active_focus {
+                p.error_hover
+            } else {
+                p.error
+            }
+        } else if active_focus {
+            p.primary
+        } else if is_subtle {
+            TRANSPARENT
+        } else if state.hovered {
+            p.edge_strong
+        } else if is_filled {
+            p.edge_subtle
+        } else {
+            p.edge
+        };
+
+        let focus_color = if invalid {
+            color_with_alpha(p.error, 0.35)
+        } else {
+            p.focus
+        };
+        let line_height = px((font_size.get() * 1.45).round());
+
+        let width = if spec.full_width {
+            percent(100.0)
+        } else if spec.multiline {
+            px(320.0).into()
+        } else {
+            px(240.0).into()
+        };
+        let frame_h = if spec.multiline {
+            Length::Auto
+        } else if is_search {
+            px(40.0).into()
+        } else {
+            height.into()
+        };
+        let pad_x_eff = if spec.multiline || spec.size == ControlSize::Md {
+            px(12.0)
+        } else {
+            pad_x
+        };
+        let pad_y = if spec.multiline { px(8.0) } else { px(0.0) };
+
+        InputStyle {
+            width,
+            height: frame_h,
+            min_width: px(120.0).into(),
+            min_height: Length::Auto,
+            padding: Edges {
+                top: pad_y,
+                right: pad_x_eff,
+                bottom: pad_y,
+                left: pad_x_eff,
+            },
+            gap,
+            radius: Corners::all(radius),
+            bg: Fill::Solid(bg),
+            border_width: px(1.0),
+            border_style: BorderStyle::Solid,
+            border_fill: Fill::Solid(border_color),
+            shadows: Rc::clone(&self.empty_shadows),
+            opacity: if state.disabled {
+                if is_search { 0.55 } else { 0.65 }
+            } else {
+                1.0
+            },
+            focus_ring: if active_focus {
+                FocusRingStyle::solid(focus_color, px(2.0), px(1.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            text_color: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground
+            },
+            font_size,
+            line_height,
+            font_weight: 400,
+            placeholder_color: p.foreground_muted,
+            selection_bg: p.primary_subtle,
+            caret_color: p.primary,
+            caret_width: px(1.5),
+            action_fg: if is_search {
+                p.foreground_secondary
+            } else {
+                p.foreground_muted
+            },
+            action_hover_fg: p.foreground,
+            action_hover_bg: p.fill_hover,
+            action_radius: if is_search { px(999.0) } else { px(4.0) },
+            resize_fg: color_with_alpha(p.foreground_muted, 0.75),
+            resize_active_fg: p.primary,
+            scrollbar_thumb: color_with_alpha(p.foreground_muted, 0.45),
+            scrollbar_thumb_hover: color_with_alpha(p.foreground_muted, 0.75),
+            scrollbar_thumb_drag: color_with_alpha(p.primary, 0.85),
+            scrollbar_track_hover: color_with_alpha(p.fill_hover, 0.5),
+            chrome: FieldChrome::Outlined,
+            label_placement: LabelPlacement::Outside,
+            label_color: if state.disabled {
+                p.foreground_disabled
+            } else if invalid {
+                p.error
+            } else {
+                p.foreground_secondary
+            },
+            label_size: px(12.5),
+            label_weight: 500,
+            label_bg: p.surface,
+            indicator_height: px(0.0),
+            indicator_color: TRANSPARENT,
+        }
+    }
+}

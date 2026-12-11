@@ -507,4 +507,23 @@ impl StyleRefinement {
         higher.clear_fixed(self);
         self.overlay_fixed(later);
     }
+
+    /// Overlays only inheritable typography, caret, and selection declarations (both fixed and
+    /// signal-bound) from `later`.
+    pub fn refine_text(&mut self, later: &Self) {
+        let text_only = Self {
+            bindings: later.bindings.inherited(),
+            text: later.text.clone(),
+            ..Self::default()
+        };
+        if text_only.bindings.is_empty()
+            && text_only.text.attributes.is_none()
+            && text_only.text.size.is_none()
+            && text_only.text.line_height.is_none()
+            && text_only.text.color.is_none()
+        {
+            return;
+        }
+        self.refine(&text_only);
+    }
 }

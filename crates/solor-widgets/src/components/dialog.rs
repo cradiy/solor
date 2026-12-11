@@ -1444,12 +1444,10 @@ impl Render for AlertDialog {
         dialog.style = self.style;
         dialog.dynamic_style = self.dynamic_style;
 
-        let button_scopes = scopes;
         dialog = dialog.footer(move || {
             let mut cancel_btn = Button::new(cancel_label.clone())
                 .variant("secondary")
                 .auto_focus(destructive)
-                .theme(runtime)
                 .transition_duration(transition_duration)
                 .on_press({
                     let cancel_action = Rc::clone(&cancel_action);
@@ -1463,7 +1461,6 @@ impl Render for AlertDialog {
                 })
                 .default_action(!destructive)
                 .auto_focus(!destructive)
-                .theme(runtime)
                 .transition_duration(transition_duration)
                 .on_press({
                     let confirm_action = Rc::clone(&confirm_action);
@@ -1472,10 +1469,6 @@ impl Render for AlertDialog {
             if let Some(size) = size {
                 cancel_btn = cancel_btn.size(size);
                 confirm_btn = confirm_btn.size(size);
-            }
-            for scope in &button_scopes {
-                cancel_btn = cancel_btn.scope(scope.clone());
-                confirm_btn = confirm_btn.scope(scope.clone());
             }
             div()
                 .flex()

@@ -941,7 +941,6 @@ impl Render for Popover {
                     .disabled(disabled_prop.clone())
                     .selected(Property::from_signal(effective_open, |&open| open))
                     .expanded(Property::from_signal(effective_open, |&open| open))
-                    .theme(runtime)
                     .transition_duration(self.transition_duration)
                     .on_key_down({
                         let disabled_prop = disabled_prop.clone();
@@ -982,9 +981,6 @@ impl Render for Popover {
                 }
                 if let Some(icon) = icon {
                     button = button.icon(icon);
-                }
-                for scope in &self.scopes {
-                    button = button.scope(scope.clone());
                 }
                 button.into_element()
             }

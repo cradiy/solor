@@ -1,0 +1,442 @@
+//! Typed, zero-table widget appearance & theming architecture (Route C).
+//!
+//! `solor-widgets` ships no built-in theme tables: without a [`provide_widget_theme`] ancestor,
+//! widgets render with minimal unstyled defaults and zero theme allocations. Applications can
+//! customize any widget directly via `solor::Styled`, `.style_with(...)`, `.style_with_cx(...)`,
+//! and `.decorate(...)`, or plug in a peer theme crate (such as `solor-neutral` or
+//! `solor-material3`) implementing [`WidgetTheme`].
+mod widgets;
+
+use std::rc::Rc;
+
+use anyhow::Result;
+use solor::{
+    Context, Div, IntoElement, Pixels, ProvideContext, Rgba, Signal, provide_context, px, rgb, rgba,
+};
+
+pub use widgets::{
+    ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState, CardStyle, CheckboxSpec,
+    CheckboxState, CheckboxStyle, DEFAULT_TRANSITION_DURATION, FocusRingStyle, InputSpec,
+    InputState, InputStyle, ListItemSpec, ListItemState, ListItemStyle, SwitchSpec, SwitchState,
+    SwitchStyle,
+};
+
+/// Color mode advertised by a [`WidgetTheme`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThemeMode {
+    /// Light background surfaces with dark ink.
+    #[default]
+    Light,
+    /// Dark background surfaces with light ink.
+    Dark,
+}
+
+impl ThemeMode {
+    /// Returns `true` when this mode is [`Self::Dark`].
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::Dark)
+    }
+
+    /// Returns the opposite mode (`Light <-> Dark`).
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Light,
+        }
+    }
+}
+
+/// Blends `layer` over `base` linearly in RGBA space using `weight` clamped to `0.0..=1.0`.
+pub fn color_mix(base: Rgba, layer: Rgba, weight: f32) -> Rgba {
+    let w = weight.clamp(0.0, 1.0);
+    let inv = 1.0 - w;
+    Rgba::new(
+        (f32::from(base.red) * inv + f32::from(layer.red) * w).round() as u8,
+        (f32::from(base.green) * inv + f32::from(layer.green) * w).round() as u8,
+        (f32::from(base.blue) * inv + f32::from(layer.blue) * w).round() as u8,
+        (f32::from(base.alpha) * inv + f32::from(layer.alpha) * w).round() as u8,
+    )
+}
+
+/// Multiplies `color`'s alpha channel by `opacity` clamped to `0.0..=1.0`.
+pub fn color_with_alpha(mut color: Rgba, opacity: f32) -> Rgba {
+    color.alpha = (f32::from(color.alpha) * opacity.clamp(0.0, 1.0)).round() as u8;
+    color
+}
+
+/// Semantic color palette exposed by a [`WidgetTheme`] for application layouts and custom controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemePalette {
+    /// Root application canvas background.
+    pub canvas: Rgba,
+    /// Primary content surface.
+    pub surface: Rgba,
+    /// Elevated / raised card or popover surface.
+    pub surface_raised: Rgba,
+    /// Sunken / recessed container surface.
+    pub surface_sunken: Rgba,
+    /// Primary ink color.
+    pub foreground: Rgba,
+    /// Secondary ink color for subtitles and metadata.
+    pub foreground_secondary: Rgba,
+    /// Muted ink color for placeholders and hints.
+    pub foreground_muted: Rgba,
+    /// Disabled ink color.
+    pub foreground_disabled: Rgba,
+    /// Standard divider / container border.
+    pub border: Rgba,
+    /// Emphasized border (hover / strong outline).
+    pub border_strong: Rgba,
+    /// Hairline separator color.
+    pub divider: Rgba,
+    /// Primary brand/action accent color.
+    pub primary: Rgba,
+    /// Foreground ink on top of `primary`.
+    pub on_primary: Rgba,
+    /// Tonal/subtle primary container fill.
+    pub primary_subtle: Rgba,
+    /// Secondary/accent color.
+    pub accent: Rgba,
+    /// Foreground ink on top of `accent`.
+    pub on_accent: Rgba,
+    /// Positive / success semantic color.
+    pub success: Rgba,
+    /// Warning semantic color.
+    pub warning: Rgba,
+    /// Error / destructive semantic color.
+    pub error: Rgba,
+    /// Foreground ink on top of `error`.
+    pub on_error: Rgba,
+    /// Keyboard focus-visible ring color.
+    pub focus_ring: Rgba,
+    /// Selection highlight fill.
+    pub selection: Rgba,
+    /// Foreground ink on top of `selection`.
+    pub on_selection: Rgba,
+    /// Modal backdrop scrim color.
+    pub scrim: Rgba,
+    /// Ambient shadow color.
+    pub shadow: Rgba,
+}
+
+impl Default for ThemePalette {
+    fn default() -> Self {
+        Self {
+            canvas: rgb(0xfafafa),
+            surface: rgb(0xffffff),
+            surface_raised: rgb(0xffffff),
+            surface_sunken: rgb(0xf0f1f3),
+            foreground: rgb(0x1f2328),
+            foreground_secondary: rgb(0x57606a),
+            foreground_muted: rgb(0x6e7781),
+            foreground_disabled: rgb(0x8c959f),
+            border: rgb(0xd0d7de),
+            border_strong: rgb(0x8c959f),
+            divider: rgb(0xe5e7eb),
+            primary: rgb(0x2563eb),
+            on_primary: rgb(0xffffff),
+            primary_subtle: rgb(0xeff6ff),
+            accent: rgb(0x7c3aed),
+            on_accent: rgb(0xffffff),
+            success: rgb(0x16a34a),
+            warning: rgb(0xd97706),
+            error: rgb(0xdc2626),
+            on_error: rgb(0xffffff),
+            focus_ring: rgb(0x2563eb),
+            selection: rgb(0xdbeafe),
+            on_selection: rgb(0x1d4ed8),
+            scrim: rgba(0x00000055),
+            shadow: rgba(0x00000024),
+        }
+    }
+}
+
+/// Typed, pure-Rust theme provider for widgets.
+///
+/// Every method has a minimal unstyled default so custom themes only need to implement the
+/// palette and controls they wish to customize. Themes can also compose or wrap another theme
+/// directly in Rust.
+pub trait WidgetTheme: 'static {
+    /// Human-readable identifier of this theme (for example `"neutral"` or `"material3"`).
+    fn name(&self) -> &str {
+        "unstyled"
+    }
+
+    /// Light or dark polarity of this theme.
+    fn mode(&self) -> ThemeMode {
+        ThemeMode::Light
+    }
+
+    /// Semantic palette exposed to application surfaces and custom widgets.
+    fn palette(&self) -> ThemePalette {
+        ThemePalette::default()
+    }
+
+    /// Resolves typed styles for a [`crate::Button`].
+    fn button_style(&self, spec: ButtonSpec<'_>, state: ButtonState) -> ButtonStyle {
+        ButtonStyle::unstyled(spec, state)
+    }
+
+    /// Optional structural or paint decorator applied to a [`crate::Button`]'s root `Div`.
+    fn decorate_button(
+        &self,
+        node: Div,
+        _spec: ButtonSpec<'_>,
+        _state: Signal<ButtonState>,
+        _style: Signal<ButtonStyle>,
+        _cx: &mut Context<'_>,
+    ) -> Div {
+        node
+    }
+
+    /// Resolves typed styles for a [`crate::Card`].
+    fn card_style(&self, spec: CardSpec<'_>, state: CardState) -> CardStyle {
+        CardStyle::unstyled(spec, state)
+    }
+
+    /// Optional structural or paint decorator applied to a [`crate::Card`]'s root `Div`.
+    fn decorate_card(
+        &self,
+        node: Div,
+        _spec: CardSpec<'_>,
+        _state: Signal<CardState>,
+        _style: Signal<CardStyle>,
+        _cx: &mut Context<'_>,
+    ) -> Div {
+        node
+    }
+
+    /// Resolves typed styles for a [`crate::ListItem`].
+    fn list_item_style(&self, spec: ListItemSpec<'_>, state: ListItemState) -> ListItemStyle {
+        ListItemStyle::unstyled(spec, state)
+    }
+
+    /// Optional structural or paint decorator applied to a [`crate::ListItem`]'s root `Div`.
+    fn decorate_list_item(
+        &self,
+        node: Div,
+        _spec: ListItemSpec<'_>,
+        _state: Signal<ListItemState>,
+        _style: Signal<ListItemStyle>,
+        _cx: &mut Context<'_>,
+    ) -> Div {
+        node
+    }
+
+    /// Resolves typed styles for a [`crate::Checkbox`].
+    fn checkbox_style(&self, spec: CheckboxSpec<'_>, state: CheckboxState) -> CheckboxStyle {
+        CheckboxStyle::unstyled(spec, state)
+    }
+
+    /// Optional decorator applied to a [`crate::Checkbox`]'s `(row, indicator)` nodes.
+    fn decorate_checkbox(
+        &self,
+        row: Div,
+        indicator: Div,
+        _spec: CheckboxSpec<'_>,
+        _state: Signal<CheckboxState>,
+        _style: Signal<CheckboxStyle>,
+        _cx: &mut Context<'_>,
+    ) -> (Div, Div) {
+        (row, indicator)
+    }
+
+    /// Resolves typed styles for a [`crate::Switch`].
+    fn switch_style(&self, spec: SwitchSpec<'_>, state: SwitchState) -> SwitchStyle {
+        SwitchStyle::unstyled(spec, state)
+    }
+
+    /// Optional decorator applied to a [`crate::Switch`]'s `(row, track, thumb)` nodes.
+    #[allow(clippy::too_many_arguments)]
+    fn decorate_switch(
+        &self,
+        row: Div,
+        track: Div,
+        thumb: Div,
+        _spec: SwitchSpec<'_>,
+        _state: Signal<SwitchState>,
+        _style: Signal<SwitchStyle>,
+        _cx: &mut Context<'_>,
+    ) -> (Div, Div, Div) {
+        (row, track, thumb)
+    }
+
+    /// Resolves typed styles for a [`crate::TextInput`] or [`crate::TextArea`].
+    fn input_style(&self, spec: InputSpec<'_>, state: InputState) -> InputStyle {
+        InputStyle::unstyled(spec, state)
+    }
+
+    /// Optional decorator applied to a [`crate::TextInput`] or [`crate::TextArea`]'s frame node.
+    fn decorate_input(
+        &self,
+        frame: Div,
+        _spec: InputSpec<'_>,
+        _state: Signal<InputState>,
+        _style: Signal<InputStyle>,
+        _cx: &mut Context<'_>,
+    ) -> Div {
+        frame
+    }
+}
+
+/// Zero-allocation minimal unstyled theme used when no [`provide_widget_theme`] is present.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnstyledTheme;
+
+impl WidgetTheme for UnstyledTheme {}
+
+/// Reactive snapshot stored inside [`WidgetThemeRuntime`].
+#[derive(Clone)]
+pub struct WidgetThemeState {
+    /// Active theme implementation.
+    pub theme: Rc<dyn WidgetTheme>,
+    /// Monotonic revision incremented on every theme replacement.
+    pub revision: u64,
+    /// Whether motion and transitions should be reduced.
+    pub reduced_motion: bool,
+    /// Minimum touch hit-target extent applied to touch pointers.
+    pub touch_min_target: Pixels,
+}
+
+impl std::fmt::Debug for WidgetThemeState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WidgetThemeState")
+            .field("theme", &self.theme.name())
+            .field("mode", &self.theme.mode())
+            .field("revision", &self.revision)
+            .field("reduced_motion", &self.reduced_motion)
+            .field("touch_min_target", &self.touch_min_target)
+            .finish()
+    }
+}
+
+impl PartialEq for WidgetThemeState {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self.reduced_motion == other.reduced_motion
+            && self.touch_min_target == other.touch_min_target
+    }
+}
+
+/// Reactive theme runtime handle injected via [`provide_widget_theme`] or passed explicitly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WidgetThemeRuntime {
+    state: Signal<WidgetThemeState>,
+}
+
+impl WidgetThemeRuntime {
+    /// Creates a new reactive widget theme runtime initialized with `theme`.
+    pub fn new(cx: &mut Context<'_>, theme: impl WidgetTheme) -> Self {
+        Self::from_rc(cx, Rc::new(theme))
+    }
+
+    /// Creates a new reactive widget theme runtime from a shared [`WidgetTheme`] object.
+    pub fn from_rc(cx: &mut Context<'_>, theme: Rc<dyn WidgetTheme>) -> Self {
+        let state = cx.signal(WidgetThemeState {
+            theme,
+            revision: 0,
+            reduced_motion: false,
+            touch_min_target: px(44.0),
+        });
+        Self { state }
+    }
+
+    /// Replaces the active theme and notifies subscribed widgets.
+    pub fn set(self, cx: &mut Context<'_>, theme: impl WidgetTheme) -> Result<()> {
+        self.set_rc(cx, Rc::new(theme))
+    }
+
+    /// Replaces the active theme with a shared [`WidgetTheme`] and notifies subscribed widgets.
+    pub fn set_rc(self, cx: &mut Context<'_>, theme: Rc<dyn WidgetTheme>) -> Result<()> {
+        let current = cx.read(self.state)?.clone();
+        cx.set(
+            self.state,
+            WidgetThemeState {
+                theme,
+                revision: current.revision.wrapping_add(1),
+                reduced_motion: current.reduced_motion,
+                touch_min_target: current.touch_min_target,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Updates the reduced-motion preference.
+    pub fn set_reduced_motion(self, cx: &mut Context<'_>, reduced_motion: bool) -> Result<()> {
+        let current = cx.read(self.state)?.clone();
+        if current.reduced_motion == reduced_motion {
+            return Ok(());
+        }
+        cx.set(
+            self.state,
+            WidgetThemeState {
+                reduced_motion,
+                ..current
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Updates the minimum touch target extent.
+    pub fn set_touch_min_target(
+        self,
+        cx: &mut Context<'_>,
+        touch_min_target: Pixels,
+    ) -> Result<()> {
+        let current = cx.read(self.state)?.clone();
+        if current.touch_min_target == touch_min_target {
+            return Ok(());
+        }
+        cx.set(
+            self.state,
+            WidgetThemeState {
+                touch_min_target,
+                ..current
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Returns the underlying reactive [`WidgetThemeState`] signal.
+    pub fn state_signal(self) -> Signal<WidgetThemeState> {
+        self.state
+    }
+
+    /// Returns the monotonically increasing revision counter bumped on theme replacement.
+    pub fn revision(self, cx: &Context<'_>) -> Result<u64> {
+        Ok(cx.read(self.state)?.revision)
+    }
+
+    /// Reads the current semantic palette.
+    pub fn palette(self, cx: &Context<'_>) -> Result<ThemePalette> {
+        Ok(cx.read(self.state)?.theme.palette())
+    }
+
+    /// Reads the current light/dark polarity.
+    pub fn mode(self, cx: &Context<'_>) -> Result<ThemeMode> {
+        Ok(cx.read(self.state)?.theme.mode())
+    }
+
+    /// Reads the current theme identifier.
+    pub fn name(self, cx: &Context<'_>) -> Result<String> {
+        Ok(cx.read(self.state)?.theme.name().to_owned())
+    }
+}
+
+/// Provides a [`WidgetThemeRuntime`] to `child` and its descendants.
+/// Nested providers shadow outer themes within their subtree.
+pub fn provide_widget_theme(
+    runtime: WidgetThemeRuntime,
+    child: impl IntoElement,
+) -> ProvideContext {
+    provide_context(runtime, child)
+}
+
+/// Resolves an explicit [`WidgetThemeRuntime`] or the nearest ancestor [`provide_widget_theme`],
+/// returning `None` (zero allocation) when no theme has been provided.
+pub fn resolve_widget_theme(
+    cx: &Context<'_>,
+    explicit: Option<WidgetThemeRuntime>,
+) -> Option<WidgetThemeRuntime> {
+    explicit.or_else(|| cx.use_context::<WidgetThemeRuntime>().copied())
+}

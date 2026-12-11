@@ -3479,6 +3479,7 @@ dependencies = [
  "solor-material3",
  "solor-media",
  "solor-media-backend",
+ "solor-neutral",
  "solor-platform",
  "solor-render-cpu",
  "solor-widgets",
@@ -3640,6 +3641,15 @@ dependencies = [
  "symphonia",
  "url",
  "web-sys",
+]
+
+[[package]]
+name = "solor-neutral"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "solor",
+ "solor-widgets",
 ]
 
 [[package]]

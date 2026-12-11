@@ -1,15 +1,19 @@
-//! Integration tests for [`SearchBar`]: shared single-line editing behavior and recipe-driven
-//! container geometry across design packs.
+//! Integration tests for [`SearchBar`]: shared single-line editing behavior and theme-driven
+//! container geometry across custom [`WidgetTheme`]s.
 use anyhow::Result;
 use solor::{
-    NodeId, Styled, Ui, ViewId, component, div,
+    IntoElement, Length, NodeId, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Size,
     px,
     semantics::{Role, SemanticAction},
+    style::Corners,
     text::{Preedit, TextInputEvent, TextInputState},
 };
-use solor_widgets::{DesignPack, SearchBar, ThemeRuntime, WidgetStyled, provide_theme};
+use solor_widgets::{
+    InputSpec, InputState, InputStyle, SearchBar, ThemeMode, ThemePalette, WidgetTheme,
+    WidgetThemeRuntime, provide_widget_theme,
+};
 
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
 
@@ -51,6 +55,34 @@ fn find_node(ui: &Ui, view: ViewId, role: Role, label: Option<&str>) -> Result<N
     anyhow::bail!("missing {role:?} node {label:?}")
 }
 
+struct PillSearchTheme {
+    height: f32,
+}
+
+impl WidgetTheme for PillSearchTheme {
+    fn name(&self) -> &'static str {
+        "pill-search"
+    }
+
+    fn mode(&self) -> ThemeMode {
+        ThemeMode::Light
+    }
+
+    fn palette(&self) -> ThemePalette {
+        ThemePalette::default()
+    }
+
+    fn input_style(&self, spec: InputSpec<'_>, state: InputState) -> InputStyle {
+        let mut style = InputStyle::unstyled(spec, state);
+        if spec.variant == Some("search_bar") {
+            style.height = Length::from(px(self.height));
+            style.radius = Corners::all(px(9999.0));
+            style.border_width = px(0.0);
+        }
+        style
+    }
+}
+
 /// Mounted search bar fixture: UI, view, query state, and the `on_change` log.
 type Mounted = (
     Ui,
@@ -59,22 +91,25 @@ type Mounted = (
     solor::Signal<Vec<String>>,
 );
 
-fn mount(pack: DesignPack) -> Result<Mounted> {
+fn mount(custom_height: Option<f32>) -> Result<Mounted> {
     let mut ui = Ui::with_font(FONT.to_vec())?;
-    let runtime = ThemeRuntime::from_design(&mut ui.context(), pack, "light")?;
+    let runtime = custom_height
+        .map(|h| WidgetThemeRuntime::new(&mut ui.context(), PillSearchTheme { height: h }));
     let state = ui.context().signal(TextInputState::new(""));
     let changes = ui.context().signal(Vec::<String>::new());
     let view = ui.mount(component(move |_| {
-        provide_theme(
-            runtime,
-            div().p(px(12.0)).w(px(396.0)).child(
-                SearchBar::new(state)
-                    .placeholder("Search")
-                    .on_change(move |value, cx| {
-                        cx.update_in_place(changes, |log| log.push(value.to_owned()))
-                    }),
-            ),
-        )
+        let content = div().p(px(12.0)).w(px(396.0)).child(
+            SearchBar::new(state)
+                .placeholder("Search")
+                .on_change(move |value, cx| {
+                    cx.update_in_place(changes, |log| log.push(value.to_owned()))
+                }),
+        );
+        if let Some(rt) = runtime {
+            provide_widget_theme(rt, content).into_element()
+        } else {
+            content.into_element()
+        }
     }))?;
     accept(&mut ui, view)?;
     Ok((ui, view, state, changes))
@@ -82,7 +117,7 @@ fn mount(pack: DesignPack) -> Result<Mounted> {
 
 #[test]
 fn search_bar_shares_text_input_editing_ime_undo_and_clear() -> Result<()> {
-    let (mut ui, view, state, changes) = mount(DesignPack::neutral())?;
+    let (mut ui, view, state, changes) = mount(None)?;
     let field = find_node(&ui, view, Role::TextInput, None)?;
     ui.focus(view, field)?;
     accept(&mut ui, view)?;
@@ -136,18 +171,9 @@ fn search_bar_shares_text_input_editing_ime_undo_and_clear() -> Result<()> {
 }
 
 #[test]
-fn search_bar_recipe_drives_shape_in_both_packs() -> Result<()> {
-    let mut tall_pill = DesignPack::neutral();
-    tall_pill.name = "tall_pill".into();
-    let recipe = tall_pill.styles.recipe_mut("search_bar")?;
-    recipe.base = std::mem::take(&mut recipe.base)
-        .h(px(56.0))
-        .rounded(px(9999.0))
-        .border(px(0.0));
-
-    for (pack, expected_height) in [(tall_pill, 56.0), (DesignPack::neutral(), 40.0)] {
-        pack.validate()?;
-        let (ui, view, _, _) = mount(pack)?;
+fn search_bar_theme_drives_shape_and_unstyled_fallback() -> Result<()> {
+    for (custom_height, expected_height) in [(Some(56.0), 56.0), (None, 40.0)] {
+        let (ui, view, _, _) = mount(custom_height)?;
         let field = find_node(&ui, view, Role::TextInput, None)?;
         let bounds = ui
             .semantic_tree(view)?

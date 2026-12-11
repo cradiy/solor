@@ -274,16 +274,14 @@ fn material3_button_ripple_supports_min_duration_multi_wave_and_reduced_motion()
         pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
         px,
     };
-    use solor_widgets::{Button, provide_theme};
+    use solor_widgets::Button;
 
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::from_design(
-        &mut ui.context(),
-        DesignPack::material3(SchemeOptions::default()),
-        "light",
-    )?;
+    let m3_theme = material3::Material3Theme::light();
+    let on_primary = m3_theme.roles().on_primary;
+    let runtime = solor_widgets::WidgetThemeRuntime::new(&mut ui.context(), m3_theme);
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        solor_widgets::provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -301,7 +299,6 @@ fn material3_button_ripple_supports_min_duration_multi_wave_and_reduced_motion()
         ui.accept_pointer_frame(pointer)?;
         ui.record_frame(view)
     };
-    let on_primary = runtime.resolve_color(&ui.context(), "m3_on_primary")?;
     let count_ripple_circles = |frame: &solor::ViewFrame| -> usize {
         frame
             .draws()
@@ -384,7 +381,7 @@ fn material3_button_ripple_supports_min_duration_multi_wave_and_reduced_motion()
 
     // When mounted under reduced motion, pressing requests no animation frames at all.
     let reduced_view = ui.mount(component(move |_| {
-        provide_theme(
+        solor_widgets::provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -546,7 +543,7 @@ fn material3_slider_renders_split_track_and_bar_handle() -> Result<()> {
 #[test]
 fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
     use solor::{Draw, Styled, component, div, layout::Size, px, text::TextInputState};
-    use solor_widgets::{State, StateSelector, TextInput, provide_theme};
+    use solor_widgets::{State, StateSelector, TextInput};
 
     let pack = DesignPack::material3(SchemeOptions::default());
     pack.validate()?;
@@ -601,10 +598,13 @@ fn material3_input_filled_and_outlined_recipes_and_corners() -> Result<()> {
 
     // Mounted Filled TextInput renders top-only 4dp corners and a 1dp bottom indicator bar.
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::from_design(&mut ui.context(), pack, "light")?;
+    let runtime = solor_widgets::WidgetThemeRuntime::new(
+        &mut ui.context(),
+        material3::Material3Theme::light(),
+    );
     let state = ui.context().signal(TextInputState::new(""));
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        solor_widgets::provide_widget_theme(
             runtime,
             div()
                 .p(px(12.0))
@@ -945,18 +945,17 @@ fn material3_input_floating_label_floats_on_focus_and_masks_outlined_border() ->
         px,
         text::TextInputState,
     };
-    use solor_widgets::{TextInput, provide_theme};
+    use solor_widgets::TextInput;
 
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::from_design(
+    let runtime = solor_widgets::WidgetThemeRuntime::new(
         &mut ui.context(),
-        DesignPack::material3(SchemeOptions::default()),
-        "light",
-    )?;
+        material3::Material3Theme::light(),
+    );
     runtime.set_reduced_motion(&mut ui.context(), true)?;
     let input_state = ui.context().signal(TextInputState::new(""));
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        solor_widgets::provide_widget_theme(
             runtime,
             div().p(px(20.0)).child(
                 TextInput::new(input_state)
@@ -1964,5 +1963,95 @@ fn calendar_date_picker_and_year_calendar_recipes_adapt_for_material3() -> Resul
         )),
         "expected DatePicker popup to switch reactively to Neutral surface_raised"
     );
+    Ok(())
+}
+
+#[test]
+fn material3_widget_theme_renders_all_flagship_widgets_and_switches_live() -> Result<()> {
+    use solor::{Draw, Fill, Styled, component, div, layout::Size, px, rgb, text::TextInputState};
+    use solor_widgets::{
+        Button, Card, Checkbox, ListItem, SearchBar, Switch, TextInput, ThemeMode, WidgetTheme,
+        WidgetThemeRuntime, provide_widget_theme,
+    };
+
+    let light = material3::Material3Theme::light();
+    let dark_teal = material3::Material3Theme::new(
+        SchemeOptions {
+            seed: rgb(0x006a6a),
+            ..SchemeOptions::default()
+        },
+        ThemeMode::Dark,
+    );
+    assert_eq!(light.name(), "material3");
+    assert_eq!(light.mode(), ThemeMode::Light);
+    assert_eq!(dark_teal.mode(), ThemeMode::Dark);
+    assert_ne!(light.roles().primary, dark_teal.roles().primary);
+
+    let light_primary = light.roles().primary;
+    let dark_primary = dark_teal.roles().primary;
+    let light_search_bg = light.roles().surface_container_high;
+    let dark_search_bg = dark_teal.roles().surface_container_high;
+
+    let mut ui = Ui::new();
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    let checked = ui.context().signal(true);
+    let switched = ui.context().signal(true);
+    let query = ui.context().signal(TextInputState::new(""));
+    let field = ui.context().signal(TextInputState::new("hello"));
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(400.0))
+                .p(px(12.0))
+                .flex_col()
+                .gap(px(8.0))
+                .child(Button::new("Save").variant("filled"))
+                .child(
+                    Card::new()
+                        .variant("elevated")
+                        .title("Project")
+                        .subtitle("Active"),
+                )
+                .child(ListItem::new("Workspace").selected(true))
+                .child(Checkbox::new(checked).label("Notify"))
+                .child(Switch::new(switched).label("Sync"))
+                .child(TextInput::new(field).variant("outlined").label("Name"))
+                .child(SearchBar::new(query).placeholder("Search")),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(420.0),
+        height: px(540.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        ui.record_frame(view)
+    };
+
+    let light_frame = present(&mut ui)?;
+    assert!(light_frame.draws().iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill: Fill::Solid(c), .. } if *c == light_primary
+    )));
+    assert!(light_frame.draws().iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill: Fill::Solid(c), .. } if *c == light_search_bg
+    )));
+
+    // Switch live to dark teal theme: mounted widgets re-paint with new roles without remounting.
+    runtime.set(&mut ui.context(), dark_teal)?;
+    let dark_frame = present(&mut ui)?;
+    assert!(dark_frame.draws().iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill: Fill::Solid(c), .. } if *c == dark_primary
+    )));
+    assert!(dark_frame.draws().iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill: Fill::Solid(c), .. } if *c == dark_search_bg
+    )));
     Ok(())
 }

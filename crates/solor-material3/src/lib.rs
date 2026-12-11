@@ -6,6 +6,7 @@ pub mod fab_menu;
 pub mod loading_indicator;
 mod recipes;
 mod surfaces;
+pub mod theme;
 mod tokens;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,10 +17,11 @@ use solor_widgets::{
     TokenDefinition,
 };
 
-pub use color::{ColorSpec, SchemeOptions, SchemeVariant};
+pub use color::{ColorSpec, M3ColorRoles, SchemeOptions, SchemeVariant, resolve_color_roles};
 pub use ext::{M3ButtonExt, M3CardExt, M3InputExt, M3TagExt, Material3DesignPackExt};
 pub use fab_menu::{FabMenu, FabMenuItem};
 pub use loading_indicator::LoadingIndicator;
+pub use theme::Material3Theme;
 pub use tokens::{
     DurationToken, EasingToken, Elevation, MotionScheme, ShapeScale, SpringToken, TypeRole,
     TypeStyle,

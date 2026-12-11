@@ -69,7 +69,7 @@ pub use breadcrumb::{
     Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbPart, BreadcrumbSeparator,
     IntoBreadcrumbItems,
 };
-pub use button::{Button, ButtonPart};
+pub use button::Button;
 pub use button_group::{ButtonGroup, ButtonGroupItem, SplitButton};
 pub use calendar::{
     Calendar, CalendarDate, CalendarDayLabel, CalendarLocale, CalendarPanelView, CalendarPart,
@@ -77,7 +77,7 @@ pub use calendar::{
     Weekday, YearCalendar, YearCalendarPart, YearMonth,
 };
 pub use card::Card;
-pub use checkbox::{Checkbox, CheckboxPart, CheckedBinding, IntoCheckedProperty};
+pub use checkbox::{Checkbox, CheckedBinding, IntoCheckedProperty};
 pub use color_picker::{
     AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerPart, ColorPickerState,
     ColorPickerTrigger, Hsva, format_hex_color, format_hsl_color, format_hsv_color,
@@ -95,8 +95,7 @@ pub use drawer::{Drawer, DrawerPart, DrawerSide};
 pub use empty_state::{EmptyState, EmptyStatePart};
 pub use floating_toolbar::{FloatingToolbar, ToolbarItem};
 pub use input::{
-    InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
-    TextInputMode,
+    InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput, TextInputMode,
 };
 pub use interaction::{FeedbackLayer, FeedbackSpec, RippleTrigger};
 pub use list_item::ListItem;
@@ -124,7 +123,7 @@ pub use shared::{
 pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonPart, SkeletonShape};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use split_pane::{SplitAxis, SplitPane, SplitPanePart, SplitSizing};
-pub use switch::{Switch, SwitchContent, SwitchPart};
+pub use switch::{Switch, SwitchContent};
 pub use tab_strip::{
     TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,
     TabStripHandle, TabStripPart, TabStripRenderState,

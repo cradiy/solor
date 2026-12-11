@@ -1,456 +1,41 @@
-//! Highly customizable, theme-aware [`Button`] widget.
-use std::{cell::Cell, rc::Rc, time::Duration};
+//! Highly customizable [`Button`] widget built on Solor primitives and [`WidgetTheme`].
+use std::{rc::Rc, time::Duration};
 
-use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
-    ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
-    layout::Size,
-    percent, px, rgb,
-    semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Property, Transform},
-    text,
+    AnyElement, Context, Div, FocusHandle, IntoElement, ReadContext, Render, SharedString, Signal,
+    StyleRefinement, Styled, Transition, TransitionProperty, div, layout::Size, px,
+    semantics::Role, style::Property, text,
 };
 
-use super::{
-    interaction::{FeedbackLayer, FeedbackSpec},
-    shared::{
-        PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
-    },
-};
+use super::interaction::LazyFeedback;
 use crate::{
+    Interactive, Pressable,
+    appearance::{
+        ButtonSpec, ButtonState, ButtonStyle, DEFAULT_TRANSITION_DURATION, WidgetThemeRuntime,
+        resolve_widget_theme,
+    },
     icon::{IconContext, IconSource},
-    style::{
-        BorderMotion, ComputedStyle, ControlSize, Part, Resolved, ResolvedGradient, State,
-        StateSelector, StylePatch, WidgetStyled,
-    },
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    style::ControlSize,
 };
 
 type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type KeyDownCallback =
     Rc<dyn Fn(&solor::keyboard::KeyEvent, &mut solor::keyboard::KeyDownContext<'_>) -> Result<()>>;
+type StyleCustomizer = Rc<dyn Fn(&mut ButtonStyle, ButtonState, &ReadContext<'_>) -> Result<()>>;
+type ButtonDecorator = Box<dyn FnOnce(Div, Signal<ButtonState>, &mut Context<'_>) -> Div>;
 
-/// Sub-part selectors exposed by [`Button`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ButtonPart {
-    /// Text label slot inside the button.
-    Label,
-    /// Optional monochrome icon slot inside the button.
-    Icon,
-}
-
-impl Part for ButtonPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Label => "label",
-            Self::Icon => "icon",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ButtonVisual {
-    width: Length,
-    height: Length,
-    min_width: Length,
-    min_height: Length,
-    padding_top: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    padding_bottom: AbsoluteLength,
-    padding_left: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    border_flow: Option<(ResolvedGradient, f32)>,
-    shadows: Rc<[BoxShadow]>,
-    opacity: f32,
-    transform: Rc<[Transform]>,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    label_fg: Rgba,
-    label_font_size: AbsoluteLength,
-    label_font_weight: u16,
-    icon_size: Length,
-    icon_fg: Rgba,
-    cursor: Cursor,
-    touch_min_target: Pixels,
-    animations_enabled: bool,
-    feedback: FeedbackSpec,
-    error: Option<StyleError>,
-}
-
-impl ButtonVisual {
-    fn error_fallback(error: StyleError) -> Self {
-        let fallback_bg = rgb(0xb91c1c);
-        let fallback_fg = rgb(0xffffff);
-        Self {
-            width: Length::Auto,
-            height: px(34.0).into(),
-            min_width: Length::Auto,
-            min_height: Length::Auto,
-            padding_top: px(0.0).into(),
-            padding_right: px(14.0).into(),
-            padding_bottom: px(0.0).into(),
-            padding_left: px(14.0).into(),
-            gap: px(8.0).into(),
-            radius: px(8.0).into(),
-            bg: Fill::Solid(fallback_bg),
-            fg: fallback_fg,
-            font_size: px(14.0).into(),
-            font_weight: 500,
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Dashed,
-            border_fill: Fill::Solid(rgb(0xfecaca)),
-            border_flow: None,
-            shadows: Rc::from([]),
-            opacity: 1.0,
-            transform: Rc::from([]),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            label_fg: fallback_fg,
-            label_font_size: px(14.0).into(),
-            label_font_weight: 500,
-            icon_size: px(16.0).into(),
-            icon_fg: fallback_fg,
-            cursor: Cursor::Default,
-            touch_min_target: px(44.0),
-            animations_enabled: false,
-            feedback: FeedbackSpec::default(),
-            error: Some(error),
-        }
-    }
-}
-
-fn resolved_px(prop: &Resolved<Pixels>, default: f32) -> Pixels {
-    match prop {
-        Resolved::Value(v) => *v,
-        Resolved::Clear => px(0.0),
-        Resolved::Unset => px(default),
-    }
-}
-
-fn resolved_length(prop: &Resolved<Pixels>) -> Length {
-    match prop {
-        Resolved::Value(v) => Length::from(*v),
-        Resolved::Unset | Resolved::Clear => Length::Auto,
-    }
-}
-
-fn resolved_color(prop: &Resolved<Rgba>, default: Rgba) -> Rgba {
-    match prop {
-        Resolved::Value(c) => *c,
-        Resolved::Clear => Rgba::new(0, 0, 0, 0),
-        Resolved::Unset => default,
-    }
-}
-
-fn has_flow_border(patch: &StylePatch) -> bool {
-    if matches!(
-        patch.properties().and_then(|p| p.border_motion()),
-        Some(BorderMotion::Flow { .. })
-    ) {
-        return true;
-    }
-    patch
-        .states()
-        .iter()
-        .any(|rule| has_flow_border(&rule.style))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_button_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    ancestor_scopes: &[ThemeScope],
-    instance_scopes: &[ThemeScope],
-    variant: Option<&str>,
-    size: Option<ControlSize>,
-    instance_patch: &StylePatch,
-    validation_cache: &PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    disabled_prop: &Property<bool>,
-    selected_prop: &Property<bool>,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-    full_width: bool,
-    transition_duration: Duration,
-) -> anyhow::Result<ButtonVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let disabled = r.read_prop(disabled_prop)?;
-    let selected = r.read_prop(selected_prop)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_pressed = !disabled && *r.read(pressed)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-
-    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
-
-    let build_visual = || -> Result<ButtonVisual, StyleError> {
-        let recipe = state.styles.recipe("button")?;
-        let size_layer = recipe.size(size);
-        if recipe
-            .parts
-            .iter()
-            .any(|part| part != "label" && part != "icon")
-        {
-            return Err(StyleError::new("button.parts", "unsupported button part"));
-        }
-
-        let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        let part_names = ["label", "icon"];
-        validation_cache.validate(state.revision, instance_patch, &context, &part_names)?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, &part_names)?;
-        }
-
-        let mut states = StateSelector::default();
-        if disabled {
-            states.0.insert(State::Disabled);
-        } else {
-            if is_hovered {
-                states.0.insert(State::Hovered);
-            }
-            if is_pressed {
-                states.0.insert(State::Pressed);
-            }
-            if is_focus_visible {
-                states.0.insert(State::FocusVisible);
-            }
-        }
-        if selected {
-            states.0.insert(State::Selected);
-        }
-
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let label = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("label"),
-        )?;
-        let icon = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("icon"),
-        )?;
-        Ok(materialize_visual(
-            &root,
-            &label,
-            &icon,
-            disabled,
-            is_focus_visible,
-            full_width,
-            state.reduced_motion,
-            state.touch_min_target,
-            transition_duration,
-        ))
-    };
-
-    Ok(match build_visual() {
-        Ok(visual) => visual,
-        Err(error) => {
-            log::warn!("Button style error: {error}");
-            ButtonVisual::error_fallback(error)
-        }
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn materialize_visual(
-    root: &ComputedStyle,
-    label: &ComputedStyle,
-    icon: &ComputedStyle,
-    disabled: bool,
-    focus_visible: bool,
-    full_width: bool,
-    reduced_motion: bool,
-    touch_min_target: Pixels,
-    transition_duration: Duration,
-) -> ButtonVisual {
-    let transparent = Rgba::new(0, 0, 0, 0);
-    let animations_enabled = !reduced_motion && !transition_duration.is_zero() && !disabled;
-
-    let bg = if let Some(gradient) = &root.background_gradient {
-        Fill::Gradient(gradient.to_solor(0.0))
-    } else {
-        Fill::Solid(resolved_color(&root.background, transparent))
-    };
-
-    let mut border_flow = None;
-    let border_fill = if let Some(gradient) = &root.border_gradient {
-        if let Some(BorderMotion::Flow { seconds_per_cycle }) = root.border_motion
-            && animations_enabled
-            && resolved_px(&root.border_width, 0.0) > px(0.0)
-        {
-            border_flow = Some((gradient.clone(), seconds_per_cycle));
-        }
-        Fill::Gradient(gradient.to_solor(0.0))
-    } else {
-        Fill::Solid(resolved_color(&root.border_color, transparent))
-    };
-
-    let shadows = match &root.shadows {
-        Resolved::Value(shadows) => shadows.clone(),
-        Resolved::Clear | Resolved::Unset => Rc::from([]),
-    };
-
-    let fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
-    let font_size = resolved_px(&root.font_size, 14.0);
-    let font_weight = root.font_weight.unwrap_or(500);
-
-    let label_fg = resolved_color(&label.foreground, fg);
-    let label_font_size = resolved_px(&label.font_size, font_size.get());
-    let label_font_weight = label.font_weight.unwrap_or(font_weight);
-
-    let icon_fg = resolved_color(&icon.foreground, fg);
-    let icon_size = match icon.width {
-        Resolved::Value(w) => Length::from(w),
-        _ => match icon.font_size {
-            Resolved::Value(sz) => Length::from(sz),
-            _ => Length::from(px((font_size.get() * 1.12).round().max(12.0))),
-        },
-    };
-
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        if focus_visible && !disabled {
-            let ring_color = resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255));
-            let ring_width = resolved_px(&root.focus_ring_width, 2.0);
-            let ring_offset = resolved_px(&root.focus_ring_offset, 2.0);
-            (
-                BorderStyle::Solid,
-                ring_width.into(),
-                ring_offset.into(),
-                ring_color,
-            )
-        } else {
-            (
-                BorderStyle::None,
-                px(0.0).into(),
-                px(0.0).into(),
-                transparent,
-            )
-        };
-
-    let opacity = match root.opacity {
-        Resolved::Value(v) => v,
-        Resolved::Clear | Resolved::Unset => 1.0,
-    };
-
-    let transform: Rc<[Transform]> = match root.scale {
-        Resolved::Value(scale) if (scale - 1.0).abs() > 1e-4 && animations_enabled => {
-            Rc::from([Transform::Scale(scale, scale)])
-        }
-        _ => Rc::from([]),
-    };
-
-    let width = if full_width {
-        percent(100.0)
-    } else {
-        resolved_length(&root.width)
-    };
-
-    let radius: AbsoluteLength = resolved_px(&root.radius, 8.0).into();
-    let state_layer_color = resolved_color(&root.state_layer_color, transparent);
-    let state_layer_opacity = if disabled {
-        0.0
-    } else {
-        match root.state_layer_opacity {
-            Resolved::Value(v) => v,
-            Resolved::Clear | Resolved::Unset => 0.0,
-        }
-    };
-    let feedback = FeedbackSpec {
-        color: state_layer_color,
-        state_opacity: state_layer_opacity,
-        ripple: if disabled { None } else { root.ripple },
-        radius,
-        animations_enabled,
-    };
-
-    ButtonVisual {
-        width,
-        height: resolved_length(&root.height),
-        min_width: resolved_length(&root.min_width),
-        min_height: resolved_length(&root.min_height),
-        padding_top: resolved_px(&root.padding_top, 0.0).into(),
-        padding_right: resolved_px(&root.padding_right, 0.0).into(),
-        padding_bottom: resolved_px(&root.padding_bottom, 0.0).into(),
-        padding_left: resolved_px(&root.padding_left, 0.0).into(),
-        gap: resolved_px(&root.gap, 8.0).into(),
-        radius,
-        bg,
-        fg,
-        font_size: font_size.into(),
-        font_weight,
-        border_width: resolved_px(&root.border_width, 0.0).into(),
-        border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-        border_fill,
-        border_flow,
-        shadows,
-        opacity,
-        transform,
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-        label_fg,
-        label_font_size: label_font_size.into(),
-        label_font_weight,
-        icon_size,
-        icon_fg,
-        cursor: if disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        },
-        touch_min_target,
-        animations_enabled,
-        feedback,
-        error: None,
-    }
-}
-
-/// Interactive, theme-aware button supporting variants, slots, sub-parts, and live style patches.
+/// Interactive button widget supporting zero-theme unstyled rendering, direct [`solor::Styled`]
+/// overrides, state-aware [`.style_with`](Self::style_with) / [`.style_with_cx`](Self::style_with_cx)
+/// customization, [`.decorate`](Self::decorate) chrome hooks, and pluggable [`crate::WidgetTheme`] packs.
 pub struct Button {
     label: Property<SharedString>,
     accessible_label: Option<Property<SharedString>>,
     on_press: Option<PressCallback>,
     on_key_down: Option<KeyDownCallback>,
     expanded: Option<Property<bool>>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
+    variant: Option<SharedString>,
+    size: ControlSize,
     disabled: Property<bool>,
     selected: Property<bool>,
     full_width: bool,
@@ -458,10 +43,10 @@ pub struct Button {
     default_action: bool,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: Option<Box<StyleRefinement>>,
+    style_customizer: Option<StyleCustomizer>,
+    decorator: Option<ButtonDecorator>,
     icon: Option<IconSource>,
     suffix_icon: Option<IconSource>,
     leading: Option<AnyElement>,
@@ -478,18 +63,18 @@ impl Button {
             on_key_down: None,
             expanded: None,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             disabled: false.into(),
             selected: false.into(),
             full_width: false,
             auto_focus: false,
             default_action: false,
             focus_handle: None,
-            transition_duration: Duration::from_millis(140),
-            scopes: Vec::new(),
+            transition_duration: DEFAULT_TRANSITION_DURATION,
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: None,
+            style_customizer: None,
+            decorator: None,
             icon: None,
             suffix_icon: None,
             leading: None,
@@ -503,19 +88,41 @@ impl Button {
         self
     }
 
-    /// Selects a named recipe variant (such as `"primary"`, `"secondary"`, `"dashed"`, `"text"`, `"link"`, or `"destructive"`).
-    pub fn variant(mut self, variant: impl Into<String>) -> Self {
+    /// Selects a named variant interpreted by the active [`crate::WidgetTheme`]
+    /// (for example `"primary"`, `"secondary"`, `"dashed"`, `"text"`, `"link"`, `"destructive"`,
+    /// or Material 3 variants like `"filled"`, `"tonal"`, `"elevated"`, `"outlined"`, `"fab"`, `"icon"`).
+    pub fn variant(mut self, variant: impl Into<SharedString>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
-    /// Selects a preset control size layered between the variant recipe and instance overrides.
+    /// Convenience shorthand for `.variant("primary")`.
+    pub fn primary(self) -> Self {
+        self.variant("primary")
+    }
+
+    /// Convenience shorthand for `.variant("secondary")`.
+    pub fn secondary(self) -> Self {
+        self.variant("secondary")
+    }
+
+    /// Convenience shorthand for `.variant("destructive")`.
+    pub fn destructive(self) -> Self {
+        self.variant("destructive")
+    }
+
+    /// Convenience shorthand for `.variant("text")`.
+    pub fn ghost(self) -> Self {
+        self.variant("text")
+    }
+
+    /// Selects a preset control size (`Sm`, `Md`, `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Binds an explicit accessible label (recommended when rendering icon-only buttons).
+    /// Binds an explicit accessible label (recommended for icon-only buttons).
     pub fn accessible_label(mut self, label: impl Into<Property<SharedString>>) -> Self {
         self.accessible_label = Some(label.into());
         self
@@ -527,7 +134,7 @@ impl Button {
         self
     }
 
-    /// Drives [`State::Selected`] for toggleable, segmented, or filter-choice buttons.
+    /// Drives the selected/toggled state for toggleable or segmented buttons.
     pub fn selected(mut self, selected: impl Into<Property<bool>>) -> Self {
         self.selected = selected.into();
         self
@@ -551,54 +158,55 @@ impl Button {
         self
     }
 
-    /// Sets the property transition duration (`Duration::ZERO` disables transitions and border flow).
+    /// Sets the property transition duration (`Duration::ZERO` disables transitions).
     pub fn transition_duration(mut self, duration: Duration) -> Self {
         self.transition_duration = duration;
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override (repeatable; later scopes take precedence).
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ButtonStyle`] per interaction state in pure Rust.
+    ///
+    /// Runs after the active theme resolves its defaults (or unstyled defaults when no theme is
+    /// provided), allowing arbitrary per-state and per-part (`label_*`, `icon_*`, `feedback`,
+    /// `radius`, `bg`, `border_*`, `shadows`, etc.) edits.
+    pub fn style_with(
+        mut self,
+        customize: impl Fn(&mut ButtonStyle, ButtonState) + 'static,
+    ) -> Self {
+        self.style_customizer = Some(Rc::new(move |style, state, _| {
+            customize(style, state);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates this button's scopes, instance style patch, and optional variant against `context`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        let mut scoped = context.clone();
-        for scope in &self.scopes {
-            scoped = scoped.scoped(scope)?;
-        }
-        self.style.validate(&scoped, &["label", "icon"])?;
-        if let Some(variant) = self.variant.as_deref() {
-            let recipe = styles.recipe("button")?;
-            if !recipe.variants.contains_key(variant) {
-                return Err(StyleError::new(
-                    format!("variants.{variant}"),
-                    "unknown variant",
-                ));
-            }
-        }
-        Ok(())
+    /// Reactive variant of [`Self::style_with`] that can also read external [`Signal`]s via [`ReadContext`].
+    pub fn style_with_cx(
+        mut self,
+        customize: impl Fn(&mut ButtonStyle, ButtonState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_customizer = Some(Rc::new(customize));
+        self
     }
 
-    /// Places a configurable icon before the label, styled by [`ButtonPart::Icon`].
+    /// Attaches a structural or custom-paint decorator to the button's root `Div`.
+    ///
+    /// Useful for custom shaders, backdrop glass effects, bespoke overlays, or canvas painting.
+    pub fn decorate(
+        mut self,
+        decorate: impl FnOnce(Div, Signal<ButtonState>, &mut Context<'_>) -> Div + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(decorate));
+        self
+    }
+
+    /// Places a configurable icon before the label.
     pub fn icon(mut self, icon: impl Into<IconSource>) -> Self {
         self.icon = Some(icon.into());
         self
@@ -609,7 +217,7 @@ impl Button {
         self.icon(icon)
     }
 
-    /// Places a configurable suffix icon after the label, styled by [`ButtonPart::Icon`].
+    /// Places a configurable suffix icon after the label.
     pub fn suffix_icon(mut self, icon: impl Into<IconSource>) -> Self {
         self.suffix_icon = Some(icon.into());
         self
@@ -651,11 +259,9 @@ impl Button {
     }
 }
 
-impl WidgetStyled for Button {
-    type Part = ButtonPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.user_style.get_or_insert_with(Default::default)
     }
 }
 
@@ -675,184 +281,112 @@ impl Render for Button {
             };
             registry.register(priority, self.disabled.clone(), Rc::clone(on_press));
         }
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let hovered = cx.signal(false);
-        let pressed = cx.signal(false);
-        let focus_visible = cx.signal(false);
-        let flow_phase = cx.signal(0.0_f32);
+
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
+        let initial_disabled = self.disabled.read_in(cx).unwrap_or(false);
+        let initial_selected = self.selected.read_in(cx).unwrap_or(false);
+        let has_label = !self
+            .label
+            .read_in(cx)
+            .map(|s| s.is_empty())
+            .unwrap_or(false);
+        let has_icon = self.icon.is_some() || self.suffix_icon.is_some();
+
+        let interaction = cx.signal(ButtonState {
+            disabled: initial_disabled,
+            selected: initial_selected,
+            ..ButtonState::default()
+        });
 
         let variant = self.variant;
         let size = self.size;
-        let instance_scopes = self.scopes;
-        let instance_patch = self.style;
-        let dynamic_patch = self.dynamic_style;
-        let has_dynamic = dynamic_patch.is_some();
-        let has_static_flow = has_flow_border(&instance_patch);
+        let full_width = self.full_width;
+        let default_action = self.default_action;
         let disabled_prop = self.disabled;
         let selected_prop = self.selected;
-        let full_width = self.full_width;
-        let transition_duration = self.transition_duration;
-        let validation_cache = PatchValidationCache::default();
+        let style_customizer = self.style_customizer;
 
         let visual = cx
             .derived({
+                let variant = variant.clone();
                 let disabled_prop = disabled_prop.clone();
                 let selected_prop = selected_prop.clone();
+                let style_customizer = style_customizer.clone();
                 move |r| {
-                    compute_button_visual(
-                        r,
-                        runtime,
-                        &ancestor_scopes,
-                        &instance_scopes,
-                        variant.as_deref(),
+                    let disabled = r.read_prop(&disabled_prop)?;
+                    let selected = r.read_prop(&selected_prop)?;
+                    let raw = *r.read(interaction)?;
+                    let state = ButtonState {
+                        hovered: !disabled && raw.hovered,
+                        pressed: !disabled && raw.pressed,
+                        focused: !disabled && raw.focused,
+                        selected,
+                        disabled,
+                    };
+                    let spec = ButtonSpec {
+                        variant: variant.as_deref(),
                         size,
-                        &instance_patch,
-                        &validation_cache,
-                        dynamic_patch,
-                        &disabled_prop,
-                        &selected_prop,
-                        hovered,
-                        pressed,
-                        focus_visible,
                         full_width,
-                        transition_duration,
+                        default_action,
+                        has_label,
+                        has_icon,
+                    };
+                    let mut style = if let Some(rt) = theme_runtime {
+                        let theme_state = r.read(rt.state_signal())?;
+                        let mut s = theme_state.theme.button_style(spec, state);
+                        if theme_state.reduced_motion || disabled {
+                            s.feedback.animations_enabled = false;
+                        }
+                        s
+                    } else {
+                        ButtonStyle::unstyled(spec, state)
+                    };
+                    if let Some(custom) = &style_customizer {
+                        custom(&mut style, state, r)?;
+                    }
+                    Ok(style)
+                }
+            })
+            .expect("button visual signal");
+
+        let (initial_reduced_motion, initial_touch, initial_theme) = match theme_runtime {
+            Some(rt) => cx
+                .read(rt.state_signal())
+                .map(|s| {
+                    (
+                        s.reduced_motion,
+                        s.touch_min_target,
+                        Some(Rc::clone(&s.theme)),
                     )
-                }
-            })
-            .expect("button derived visual signal");
-
-        let flow_active = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(v.border_flow.is_some() && v.animations_enabled)
-            })
-            .expect("button flow active signal");
-
-        let border_fill = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                if let Some((gradient, _)) = &v.border_flow
-                    && v.animations_enabled
-                {
-                    let phase = *r.read(flow_phase)?;
-                    return Ok(Fill::Gradient(gradient.to_solor(phase)));
-                }
-                Ok(v.border_fill.clone())
-            })
-            .expect("button border fill signal");
-
-        let initial_touch = cx
-            .read(visual)
-            .map(|v| v.touch_min_target)
-            .unwrap_or_else(|_| px(44.0));
-        let initial_reduced_motion = cx
-            .read(runtime.state_signal())
-            .map(|s| s.reduced_motion)
-            .unwrap_or(false);
+                })
+                .unwrap_or((false, px(44.0), None)),
+            None => (false, px(44.0), None),
+        };
+        let initial_style = cx.read(visual).expect("button initial style").clone();
         let timing_duration = if initial_reduced_motion {
             Duration::ZERO
         } else {
-            transition_duration
+            self.transition_duration
         };
-        let timing = Transition::new(timing_duration).ease_out();
-        let shape_timing = if initial_reduced_motion || timing_duration.is_zero() {
-            Transition::new(Duration::ZERO)
-        } else {
-            Transition::spring(800.0, 0.7)
-        };
-        let feedback_spec = cx.derived(move |r| Ok(r.read(visual)?.feedback)).ok();
-        let feedback = feedback_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, pressed).ok());
+
+        let needs_feedback = theme_runtime.is_some()
+            || style_customizer.is_some()
+            || initial_style.feedback.ripple.is_some()
+            || initial_style.feedback.has_state_layer();
+        let feedback = needs_feedback.then(|| LazyFeedback::new(cx));
 
         let on_press = self.on_press.unwrap_or_else(|| Rc::new(|_| Ok(())));
-        let press_behavior = Pressable::new(move |cx| on_press(cx)).pressed_signal(pressed);
+        let press_behavior =
+            Pressable::new(move |cx| on_press(cx)).on_pressed_change(move |is_pressed, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.pressed = is_pressed;
+                cx.set(interaction, next)
+            });
 
         let a11y_label = self.accessible_label.unwrap_or_else(|| self.label.clone());
 
-        let icon_cx = (self.icon.is_some() || self.suffix_icon.is_some()).then(|| {
-            let icon_fg = cx
-                .derived(move |r| Ok(r.read(visual)?.icon_fg))
-                .expect("button icon_fg");
-            IconContext {
-                size: Property::from_signal(visual, |v| v.icon_size),
-                color: icon_fg,
-            }
-        });
-
-        let mut content = div()
-            .flex()
-            .flex_row()
-            .flex_shrink(0.0)
-            .items_center()
-            .justify_center()
-            .gap(Property::from_signal(visual, |v| v.gap));
-
-        if let Some(leading) = self.leading {
-            content = content.child(leading);
-        }
-
-        if let (Some(icon), Some(icon_cx)) = (self.icon, icon_cx.as_ref()) {
-            content = content.child(icon.render(icon_cx, cx));
-        }
-
-        let label_text = text(self.label)
-            .whitespace_nowrap()
-            .text_color(Property::from_signal(visual, |v| v.label_fg))
-            .text_size(Property::from_signal(visual, |v| v.label_font_size))
-            .font_weight(Property::from_signal(visual, |v| v.label_font_weight));
-        content = content.child(label_text);
-
-        if let (Some(suffix), Some(icon_cx)) = (self.suffix_icon, icon_cx.as_ref()) {
-            content = content.child(suffix.render(icon_cx, cx));
-        }
-
-        if let Some(trailing) = self.trailing {
-            content = content.child(trailing);
-        }
-
         let mut node = div()
-            .flex()
-            .flex_row()
-            .when(!full_width, |d| d.flex_shrink(0.0))
-            .items_center()
-            .justify_center()
-            .w(Property::from_signal(visual, |v| v.width))
-            .h(Property::from_signal(visual, |v| v.height))
-            .min_w(Property::from_signal(visual, |v| v.min_width))
-            .min_h(Property::from_signal(visual, |v| v.min_height))
-            .pt(Property::from_signal(visual, |v| v.padding_top))
-            .pr(Property::from_signal(visual, |v| v.padding_right))
-            .pb(Property::from_signal(visual, |v| v.padding_bottom))
-            .pl(Property::from_signal(visual, |v| v.padding_left))
-            .rounded(Property::from_signal(visual, |v| v.radius))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .text_color(Property::from_signal(visual, |v| v.fg))
-            .text_size(Property::from_signal(visual, |v| v.font_size))
-            .font_weight(Property::from_signal(visual, |v| v.font_weight))
-            .border(Property::from_signal(visual, |v| v.border_width))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(border_fill, Clone::clone))
-            .shadow(Property::from_signal(visual, |v| v.shadows.clone()))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .transform(Property::from_signal(visual, |v| v.transform.clone()))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
-            .cursor(Property::from_signal(visual, |v| v.cursor))
-            .transition(
-                [
-                    TransitionProperty::BackgroundColor,
-                    TransitionProperty::BorderColor,
-                    TransitionProperty::BoxShadow,
-                    TransitionProperty::Opacity,
-                    TransitionProperty::OutlineColor,
-                ],
-                timing,
-            )
-            .transition(TransitionProperty::BorderRadius, shape_timing)
+            .bind_base_style(visual, true, move |v, s| v.apply_root(s, full_width))
             .role(Role::Button)
             .label(a11y_label)
             .touch_min_size(Size {
@@ -861,21 +395,59 @@ impl Render for Button {
             })
             .disabled(disabled_prop.clone())
             .tab_stop(disabled_prop.map(|d| !d));
+
+        let user_style = self.user_style;
+        if let Some(ref user_style) = user_style {
+            node.style().refine(user_style);
+        }
+
+        if !timing_duration.is_zero() {
+            let timing = Transition::new(timing_duration).ease_out();
+            let shape_timing = initial_style.shape_transition.unwrap_or(timing);
+            node = node
+                .transition(
+                    [
+                        TransitionProperty::BackgroundColor,
+                        TransitionProperty::BorderColor,
+                        TransitionProperty::BoxShadow,
+                        TransitionProperty::Opacity,
+                        TransitionProperty::OutlineColor,
+                    ],
+                    timing,
+                )
+                .transition(TransitionProperty::BorderRadius, shape_timing);
+        }
+
         if let Some(expanded) = self.expanded {
             node = node.expanded(expanded);
         }
-        let trigger = feedback.as_ref().map(|layer| layer.trigger);
-        if let Some(layer) = feedback {
-            node = layer.attach_pointer(node);
-            node = layer.attach_layers(node, !initial_reduced_motion && !timing_duration.is_zero());
+
+        if let Some(fb) = &feedback {
+            let fb_down = fb.clone();
+            node = node.on_pointer_down(move |event, cx| {
+                if event.is_primary_action() {
+                    let spec = cx.read(visual)?.feedback;
+                    fb_down.begin(spec, Some(event.local_position()), cx)?;
+                }
+                Ok(())
+            });
+            node = fb.attach(
+                node,
+                visual,
+                |s| s.feedback,
+                move |cx| Ok(cx.read(interaction)?.pressed),
+                cx,
+            );
         }
-        if self.on_key_down.is_some() || trigger.is_some() {
+
+        if self.on_key_down.is_some() || feedback.is_some() {
             let on_key_down = self.on_key_down;
+            let fb_key = feedback.clone();
             node = node.on_key_down(move |event, cx| {
                 if let Some(handler) = &on_key_down {
                     handler(event, cx)?;
                 }
-                if let Some(trigger) = trigger
+                if let Some(fb) = &fb_key
                     && !event.repeat
                     && !event.modifiers.alt
                     && !event.modifiers.control
@@ -885,17 +457,67 @@ impl Render for Button {
                         solor::keyboard::Key::Space | solor::keyboard::Key::Enter
                     )
                 {
-                    trigger.begin(None, cx)?;
+                    let spec = cx.read(visual)?.feedback;
+                    fb.begin(spec, None, cx)?;
                 }
                 Ok(())
             });
         }
-        let mut node = node
+
+        node = node
             .pressable(press_behavior)
-            .on_hover(move |entered, cx| cx.set(hovered, entered))
-            .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
-            .on_blur(move |cx| cx.set(focus_visible, false))
-            .child(content);
+            .on_hover(move |entered, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.hovered = entered;
+                cx.set(interaction, next)
+            })
+            .on_focus_visible(move |visible, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.focused = visible;
+                cx.set(interaction, next)
+            })
+            .on_blur(move |cx| {
+                let mut next = *cx.read(interaction)?;
+                next.focused = false;
+                cx.set(interaction, next)
+            });
+
+        if let Some(leading) = self.leading {
+            node = node.child(leading);
+        }
+
+        let icon_cx = has_icon.then(|| {
+            let icon_fg = cx
+                .derived(move |r| Ok(r.read(visual)?.icon_color))
+                .expect("button icon color");
+            IconContext {
+                size: Property::from_signal(visual, |v| v.icon_size.into()),
+                color: icon_fg,
+            }
+        });
+
+        if let (Some(icon), Some(icon_cx)) = (self.icon, icon_cx.as_ref()) {
+            node = node.child(icon.render(icon_cx, cx));
+        }
+
+        if has_label || self.label.read_in(cx).is_err() || !has_icon {
+            let mut label_node =
+                text(self.label)
+                    .whitespace_nowrap()
+                    .bind_base_style(visual, false, |v, s| v.apply_label(s));
+            if let Some(ref user_style) = user_style {
+                label_node.style().refine_text(user_style);
+            }
+            node = node.child(label_node);
+        }
+
+        if let (Some(suffix), Some(icon_cx)) = (self.suffix_icon, icon_cx.as_ref()) {
+            node = node.child(suffix.render(icon_cx, cx));
+        }
+
+        if let Some(trailing) = self.trailing {
+            node = node.child(trailing);
+        }
 
         if let Some(handle) = self.focus_handle {
             node = node.track_focus(handle);
@@ -904,28 +526,19 @@ impl Render for Button {
             node = node.auto_focus();
         }
 
-        if has_static_flow || has_dynamic {
-            let flow_start = Rc::new(Cell::new(None::<Duration>));
-            let visual_for_frame = visual;
-            node = node.on_frame_when(flow_active, move |now, cx| {
-                let Some((_, period)) = cx.read(visual_for_frame)?.border_flow else {
-                    flow_start.set(None);
-                    return Ok(());
-                };
-                if !period.is_finite() || period <= 0.0 {
-                    return Ok(());
-                }
-                let origin = match flow_start.get() {
-                    Some(t) => t,
-                    None => {
-                        flow_start.set(Some(now));
-                        now
-                    }
-                };
-                let elapsed = now.saturating_sub(origin).as_secs_f32();
-                let degrees = (elapsed / period * 360.0).rem_euclid(360.0);
-                cx.set(flow_phase, degrees)
-            });
+        if let Some(theme) = initial_theme {
+            let spec = ButtonSpec {
+                variant: variant.as_deref(),
+                size,
+                full_width,
+                default_action,
+                has_label,
+                has_icon,
+            };
+            node = theme.decorate_button(node, spec, interaction, visual, cx);
+        }
+        if let Some(decorate) = self.decorator {
+            node = decorate(node, interaction, cx);
         }
 
         node

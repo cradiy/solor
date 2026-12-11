@@ -286,11 +286,19 @@ impl<T: 'static> Property<T> {
 
 type Apply = Rc<dyn Fn(&Runtime<()>, &mut StyleRefinement) -> Result<()>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BatchKind {
+    None,
+    Base,
+    Overlay,
+}
+
 #[derive(Clone)]
 pub(super) struct Field {
     pub keys: &'static [&'static str],
     pub inherited: bool,
     pub layout: bool,
+    pub batch: BatchKind,
     pub specified: fn(&StyleRefinement) -> bool,
 }
 
@@ -308,7 +316,7 @@ struct Binding {
 
 impl Binding {
     fn is_batch(&self) -> bool {
-        self.field.keys.is_empty()
+        self.field.batch != BatchKind::None
     }
 }
 
@@ -335,6 +343,12 @@ impl Bindings {
 
     pub(crate) fn has_property_bindings(&self) -> bool {
         self.entries().iter().any(|b| !b.is_batch())
+    }
+
+    pub(crate) fn has_base_or_property_bindings(&self) -> bool {
+        self.entries()
+            .iter()
+            .any(|b| b.field.batch != BatchKind::Overlay)
     }
 
     pub(crate) fn without_fixed_overrides(&self, style: &StyleRefinement) -> Self {
@@ -400,13 +414,26 @@ impl Bindings {
         }
     }
 
+    pub(crate) fn resolve_base_batches(
+        &self,
+        state: &Runtime<()>,
+        style: &mut StyleRefinement,
+    ) -> Result<()> {
+        for b in self.entries() {
+            if b.field.batch == BatchKind::Base {
+                (b.apply)(state, style)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn resolve_properties(
         &self,
         state: &Runtime<()>,
         style: &mut StyleRefinement,
     ) -> Result<()> {
         for b in self.entries() {
-            if !b.is_batch() {
+            if b.field.batch == BatchKind::None {
                 (b.apply)(state, style)?;
             }
         }
@@ -419,19 +446,26 @@ impl Bindings {
         style: &mut StyleRefinement,
     ) -> Result<()> {
         for b in self.entries() {
-            if b.is_batch() {
+            if b.field.batch == BatchKind::Overlay {
                 (b.apply)(state, style)?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn push_batch(&mut self, source: SignalId, layout: bool, apply: Apply) {
+    pub(super) fn push_batch(
+        &mut self,
+        source: SignalId,
+        layout: bool,
+        batch: BatchKind,
+        apply: Apply,
+    ) {
         let entry = Binding {
             field: Field {
                 keys: &[],
                 inherited: false,
                 layout,
+                batch,
                 specified: |_| false,
             },
             source,
@@ -483,12 +517,14 @@ impl StyleRefinement {
         &mut self,
         signal: Signal<S>,
         affects_layout: bool,
+        batch: BatchKind,
         apply: impl Fn(&S, StyleRefinement) -> StyleRefinement + 'static,
     ) {
         let source = signal.id();
         self.bindings.push_batch(
             source,
             affects_layout,
+            batch,
             Rc::new(move |state, style| {
                 let value = state
                     .signal_value(source)?
@@ -529,6 +565,7 @@ impl StyleRefinement {
                 keys: &["background"],
                 inherited: false,
                 layout: false,
+                batch: BatchKind::None,
                 specified: |s| s.background.is_some(),
             },
             |s, fill| s.background = Some(Some(fill)),

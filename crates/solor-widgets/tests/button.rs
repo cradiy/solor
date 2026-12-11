@@ -1,11 +1,13 @@
-//! Integration tests for [`Button`], [`ThemeRuntime`], scopes, and semantics.
+//! Integration tests for [`Button`], [`WidgetThemeRuntime`], 4-layer customization, and semantics.
 use std::time::Duration;
 
 use anyhow::Result;
 use solor::{
-    Draw, Fill, FocusHandle, IntoElement, NodeId, Styled, Ui, ViewId, component, div,
+    Draw, Fill, FocusHandle, IntoElement, Length, NodeId, Rgba, Styled, Ui, ViewId, color_stop,
+    component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Size,
+    linear_gradient,
     pointer::{
         PointerButton::Primary,
         PointerId,
@@ -16,9 +18,8 @@ use solor::{
     semantics::{Role, SemanticAction},
 };
 use solor_widgets::{
-    BorderMotion, BuiltinIcon, Button, ButtonPart, ControlSize, IconSource, ModeValues,
-    StyleGradient, StylePatch, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope, ThemeStore,
-    WidgetStyled, default_styles, default_theme, provide_scope, provide_theme,
+    BuiltinIcon, Button, ButtonSpec, ButtonState, ButtonStyle, ControlSize, IconSource, ThemeMode,
+    ThemePalette, WidgetTheme, WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -92,17 +93,51 @@ fn border_widths(ui: &mut Ui, view: ViewId, node: NodeId) -> Result<Vec<solor::P
         .collect())
 }
 
-fn sized_theme(base_width: f32, compact_width: f32) -> Theme {
-    let mut theme = default_theme();
-    let compact = StyleSet::new()
-        .extends("neutral")
-        .length("measure", ModeValues::constant(px(compact_width)));
-    theme.style_sets.get_mut("neutral").unwrap().tokens.insert(
-        "measure".into(),
-        solor_widgets::TokenDefinition::Length(ModeValues::constant(px(base_width))),
-    );
-    theme.style_sets.insert("compact".into(), compact);
-    theme
+fn fill_radii(
+    ui: &mut Ui,
+    view: ViewId,
+    node: NodeId,
+) -> Result<Vec<solor::style::Corners<solor::Pixels>>> {
+    let mut draws = Vec::new();
+    ui.paint(view, node, &mut draws)?;
+    Ok(draws
+        .into_iter()
+        .filter_map(|draw| match draw {
+            Draw::Fill { corner_radii, .. } => Some(corner_radii),
+            _ => None,
+        })
+        .collect())
+}
+
+struct SizedTestTheme {
+    width: f32,
+    primary_bg: Rgba,
+}
+
+impl WidgetTheme for SizedTestTheme {
+    fn name(&self) -> &'static str {
+        "sized-test"
+    }
+
+    fn mode(&self) -> ThemeMode {
+        ThemeMode::Light
+    }
+
+    fn palette(&self) -> ThemePalette {
+        ThemePalette {
+            primary: self.primary_bg,
+            ..ThemePalette::default()
+        }
+    }
+
+    fn button_style(&self, spec: ButtonSpec<'_>, state: ButtonState) -> ButtonStyle {
+        let mut s = ButtonStyle::unstyled(spec, state);
+        s.width = Length::from(px(self.width));
+        if spec.variant == Some("primary") {
+            s.bg = Fill::Solid(self.primary_bg);
+        }
+        s
+    }
 }
 
 #[test]
@@ -164,34 +199,44 @@ fn button_handles_pointer_keyboard_semantic_click_and_disabled_suppression() -> 
 }
 
 #[test]
-fn injected_theme_updates_controls_preserves_explicit_scopes_and_rejects_invalid_atomically()
--> Result<()> {
+fn widget_theme_runtime_updates_controls_live_and_honors_explicit_theme_override() -> Result<()> {
     let mut ui = Ui::new();
-    let runtime_holder = ui.context().signal(None::<ThemeRuntime>);
+    let shared_runtime = ui.context().signal(None::<WidgetThemeRuntime>);
+    let pinned_runtime = ui.context().signal(None::<WidgetThemeRuntime>);
 
     let view = ui.mount(component(move |cx| {
-        let mut styles = default_styles();
-        styles.recipe_mut("button").unwrap().base =
-            std::mem::take(&mut styles.recipe_mut("button").unwrap().base)
-                .w(solor_widgets::Token::<solor::Pixels>::new("measure"));
-        let store = ThemeStore::new(sized_theme(126.0, 184.0), "light").unwrap();
-        let runtime = ThemeRuntime::with_styles(cx, store, "neutral", styles).unwrap();
-        let _ = cx.set(runtime_holder, Some(runtime));
+        let shared = WidgetThemeRuntime::new(
+            cx,
+            SizedTestTheme {
+                width: 126.0,
+                primary_bg: rgb(0x0f766e),
+            },
+        );
+        let pinned = WidgetThemeRuntime::new(
+            cx,
+            SizedTestTheme {
+                width: 126.0,
+                primary_bg: rgb(0x2563eb),
+            },
+        );
+        let _ = cx.set(shared_runtime, Some(shared));
+        let _ = cx.set(pinned_runtime, Some(pinned));
 
-        provide_theme(
-            runtime,
+        provide_widget_theme(
+            shared,
             div()
                 .w(px(500.0))
                 .h(px(200.0))
                 .flex_col()
                 .gap(px(12.0))
-                .child(Button::new("Pinned Neutral").scope(ThemeScope::with_style_set("neutral")))
-                .child(Button::new("Follows Set")),
+                .child(Button::new("Pinned Theme").theme(pinned))
+                .child(Button::new("Follows Context")),
         )
     }))?;
 
     accept(&mut ui, view, 500.0, 200.0)?;
-    let runtime = ui.context().read(runtime_holder)?.unwrap();
+    let shared = ui.context().read(shared_runtime)?.unwrap();
+    let pinned = ui.context().read(pinned_runtime)?.unwrap();
     let buttons = find_button_nodes(&ui, view)?;
     assert_eq!(buttons.len(), 2);
     assert_eq!(
@@ -203,10 +248,16 @@ fn injected_theme_updates_controls_preserves_explicit_scopes_and_rejects_invalid
         px(126.0)
     );
 
-    // Switch style set to "compact": explicit-scoped button preserves "neutral" (126), follower switches to 184.
+    // Swapping the shared context theme updates the follower without remounting or touching the pinned button.
     {
         let mut cx = ui.context();
-        runtime.set_style_set(&mut cx, "compact")?;
+        shared.set(
+            &mut cx,
+            SizedTestTheme {
+                width: 184.0,
+                primary_bg: rgb(0x7c3aed),
+            },
+        )?;
     }
     accept(&mut ui, view, 500.0, 200.0)?;
     assert_eq!(
@@ -218,12 +269,15 @@ fn injected_theme_updates_controls_preserves_explicit_scopes_and_rejects_invalid
         px(184.0)
     );
 
-    // Atomically apply a new ThemeConfig: pinned button updates to new neutral width (152), follower to 238.
+    // Updating the pinned theme updates buttons[0] directly.
     {
         let mut cx = ui.context();
-        runtime.apply_config(
+        pinned.set(
             &mut cx,
-            ThemeConfig::new(sized_theme(152.0, 238.0), "dark", "compact")?,
+            SizedTestTheme {
+                width: 152.0,
+                primary_bg: rgb(0x059669),
+            },
         )?;
     }
     accept(&mut ui, view, 500.0, 200.0)?;
@@ -233,143 +287,140 @@ fn injected_theme_updates_controls_preserves_explicit_scopes_and_rejects_invalid
     );
     assert_eq!(
         ui.geometry(view, buttons[1]).unwrap().metrics.size.width,
-        px(238.0)
-    );
-
-    // Invalid updates must fail without altering revision, mode, style_set, or rendered bounds.
-    let rev_before = runtime.revision(&ui.context())?;
-    {
-        let mut cx = ui.context();
-        assert!(runtime.set_style_set(&mut cx, "absent").is_err());
-        assert!(runtime.set_mode(&mut cx, "absent").is_err());
-        let bad_config = ThemeConfig {
-            theme: default_theme(),
-            mode: "light".into(),
-            style_set: "neutral".into(),
-        };
-        // Current custom button recipe references `"measure"` token which `default_theme()` lacks!
-        assert!(runtime.apply_config(&mut cx, bad_config).is_err());
-    }
-    assert_eq!(runtime.revision(&ui.context())?, rev_before);
-    assert_eq!(runtime.style_set(&ui.context())?, "compact");
-    assert_eq!(runtime.mode(&ui.context())?, "dark");
-    assert_eq!(
-        ui.geometry(view, buttons[0]).unwrap().metrics.size.width,
-        px(152.0)
-    );
-    assert_eq!(
-        ui.geometry(view, buttons[1]).unwrap().metrics.size.width,
-        px(238.0)
+        px(184.0)
     );
 
     Ok(())
 }
 
 #[test]
-fn button_supports_nested_provide_scope_dynamic_style_and_focus_visible_outline() -> Result<()> {
+fn button_supports_four_layer_customization_and_focus_visible_outline() -> Result<()> {
     let mut ui = Ui::new();
-    let dynamic_patch = ui.context().signal(StylePatch::default());
-    let custom_bg = rgb(0x7c2d12);
-    let scoped_color = rgb(0x0f766e);
+    let accent_sig = ui.context().signal(rgb(0x0f766e));
+    let height_sig = ui.context().signal(px(38.0));
+    let decorator_sentinel = rgb(0xf59e0b);
+    let live_bg = rgb(0x7c2d12);
 
     let view = ui.mount(component(move |cx| {
-        let runtime = ThemeRuntime::default_in(cx);
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(
+            cx,
+            SizedTestTheme {
+                width: 140.0,
+                primary_bg: rgb(0x0f766e),
+            },
+        );
+        provide_widget_theme(
             runtime,
-            provide_scope(
-                ThemeScope::new().color("primary", scoped_color),
-                div()
-                    .w(px(400.0))
-                    .h(px(200.0))
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(Button::new("Scoped Primary").variant("primary"))
-                    .child(
-                        Button::new("Live Custom")
-                            .transition_duration(Duration::ZERO)
-                            .part(ButtonPart::Label, |s| s.font_weight(700))
-                            .dynamic_style(dynamic_patch),
-                    ),
-            ),
+            div()
+                .w(px(400.0))
+                .h(px(260.0))
+                .flex_col()
+                .gap(px(12.0))
+                // Layer 1 + Theme + Layer 2 direct Styled partial-edge override (rounded_tl = 0, others stay 6px)
+                .child(
+                    Button::new("Themed + Direct Styled")
+                        .primary()
+                        .rounded_tl(px(0.0))
+                        .transition_duration(Duration::ZERO),
+                )
+                // Layer 3 reactive style_with_cx + Layer 4 decorate custom paint
+                .child(
+                    Button::new("Reactive + Decorated")
+                        .transition_duration(Duration::ZERO)
+                        .style_with_cx(move |s, _state, r| {
+                            s.height = Length::from(*r.read(height_sig)?);
+                            s.bg = Fill::Solid(*r.read(accent_sig)?);
+                            s.label_weight = 700;
+                            Ok(())
+                        })
+                        .decorate(move |node, _state, _cx| {
+                            node.paint(move |paint_cx| {
+                                paint_cx.fill_rect(
+                                    solor::layout::Origin::default(),
+                                    Size {
+                                        width: px(4.0),
+                                        height: px(4.0),
+                                    },
+                                    decorator_sentinel,
+                                )
+                            })
+                        }),
+                ),
         )
     }))?;
 
-    accept(&mut ui, view, 400.0, 200.0)?;
+    accept(&mut ui, view, 400.0, 260.0)?;
     let buttons = find_button_nodes(&ui, view)?;
     assert_eq!(buttons.len(), 2);
 
-    let scoped_fills = fill_colors(&mut ui, view, buttons[0])?;
-    assert!(scoped_fills.contains(&Fill::Solid(scoped_color)));
+    // Direct Styled partial-edge override overrides only top-left corner while preserving theme's 6px others.
+    let radii = fill_radii(&mut ui, view, buttons[0])?;
+    assert!(radii.iter().any(|r| {
+        r.top_left == px(0.0)
+            && r.top_right == px(6.0)
+            && r.bottom_right == px(6.0)
+            && r.bottom_left == px(6.0)
+    }));
 
-    // Initially blurred: only the 1px button border draws (no 2px focus-visible outline).
+    // Initially blurred: no 2px focus-visible outline.
     let idle_borders = border_widths(&mut ui, view, buttons[0])?;
     assert!(!idle_borders.contains(&px(2.0)));
 
     // Tab navigation focuses buttons[0] via keyboard, activating its 2px focus-visible outline.
     ui.dispatch_key(view, &key_event(NamedKey::Tab.into(), KeyState::Down))?;
-    accept(&mut ui, view, 400.0, 200.0)?;
+    accept(&mut ui, view, 400.0, 260.0)?;
     assert_eq!(ui.focused(view)?, Some(buttons[0]));
     let focused_borders = border_widths(&mut ui, view, buttons[0])?;
     assert!(focused_borders.contains(&px(2.0)));
 
     // Blurring removes the focus-visible outline cleanly.
     ui.blur(view)?;
-    accept(&mut ui, view, 400.0, 200.0)?;
+    accept(&mut ui, view, 400.0, 260.0)?;
     let blurred_borders = border_widths(&mut ui, view, buttons[0])?;
     assert!(!blurred_borders.contains(&px(2.0)));
 
-    // Mutate live StylePatch with solid background and flowing angular border gradient.
-    let updated = StylePatch::default()
-        .h(px(46.0))
-        .bg(custom_bg)
-        .border(px(2.0))
-        .border_gradient(StyleGradient::angular(
-            0.0,
-            [(0.0, rgb(0xffffff).into()), (1.0, custom_bg.into())],
-        ))
-        .border_motion(BorderMotion::Flow {
-            seconds_per_cycle: 2.0,
-        });
-    ui.context().set(dynamic_patch, updated)?;
-    accept(&mut ui, view, 400.0, 200.0)?;
+    // Mutate signals read by `.style_with_cx(...)`: height & background update reactively, decorator paints.
+    ui.context().set(height_sig, px(46.0))?;
+    ui.context().set(accent_sig, live_bg)?;
+    accept(&mut ui, view, 400.0, 260.0)?;
 
     assert_eq!(
         ui.geometry(view, buttons[1]).unwrap().metrics.size.height,
         px(46.0)
     );
     let custom_fills = fill_colors(&mut ui, view, buttons[1])?;
-    assert!(custom_fills.contains(&Fill::Solid(custom_bg)));
+    assert!(custom_fills.contains(&Fill::Solid(live_bg)));
+    assert!(custom_fills.contains(&Fill::Solid(decorator_sentinel)));
 
     Ok(())
 }
 
 #[test]
-fn button_paints_dense_gradient_with_a_scoped_end_color() -> Result<()> {
+fn button_paints_dense_gradient_via_direct_styled_bg() -> Result<()> {
     use solor::raster::{DeviceSize, RasterScale};
     use solor_render_cpu::pixels::Surface;
-    use solor_widgets::Token;
 
     let mut ui = Ui::new();
     let size = DeviceSize {
         width: 256,
         height: 40,
     };
-    let view = ui.mount(component(|cx| {
-        let stops = (0..=128).map(|i| {
-            let color = if i < 96 {
-                solor::Rgba::new((i * 2) as u8, 0, 0, 255).into()
-            } else {
-                Token::new("accent").into()
-            };
-            (i as f32 / 128.0, color)
-        });
-        provide_theme(
-            ThemeRuntime::default_in(cx),
-            provide_scope(
-                ThemeScope::new().color("accent", rgb(0x2876ba)),
-                Button::new("").bg_gradient(StyleGradient::linear(90.0, stops)),
-            ),
-        )
+    let view = ui.mount(component(|_| {
+        let stops: Vec<_> = (0..=128)
+            .map(|i| {
+                let color = if i < 96 {
+                    Rgba::new((i * 2) as u8, 0, 0, 255)
+                } else {
+                    rgb(0x2876ba)
+                };
+                color_stop(color, i as f32 / 128.0)
+            })
+            .collect();
+        Button::new("")
+            .w(px(256.0))
+            .h(px(40.0))
+            .rounded(px(0.0))
+            .bg(linear_gradient(90.0, stops).expect("valid gradient"))
     }))?;
     ui.layout(view, size.at_unit_scale())?;
     let frame = ui.record_frame(view)?;
@@ -469,21 +520,17 @@ fn button_supports_builtin_custom_and_suffix_icons() -> Result<()> {
             .into_element()
     });
 
-    let view = ui.mount(component(move |cx| {
-        let runtime = ThemeRuntime::default_in(cx);
-        provide_theme(
-            runtime,
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .child(Button::new("Built-in").icon(BuiltinIcon::Search))
-                .child(
-                    Button::new("Prefix + Suffix")
-                        .prefix_icon(TEST_BUTTON_SVG)
-                        .suffix_icon(custom_suffix.clone()),
-                ),
-        )
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(8.0))
+            .child(Button::new("Built-in").icon(BuiltinIcon::Search))
+            .child(
+                Button::new("Prefix + Suffix")
+                    .prefix_icon(TEST_BUTTON_SVG)
+                    .suffix_icon(custom_suffix.clone()),
+            )
     }))?;
 
     accept(&mut ui, view, 400.0, 120.0)?;
@@ -495,5 +542,49 @@ fn button_supports_builtin_custom_and_suffix_icons() -> Result<()> {
         .any(|d| matches!(d, Draw::Fill { fill, .. } if *fill == Fill::Solid(suffix_color)));
     assert!(has_svg);
     assert!(has_suffix_sentinel);
+    Ok(())
+}
+
+#[test]
+fn button_applies_theme_label_color_and_honors_direct_styled_text_override() -> Result<()> {
+    let mut ui = Ui::new();
+    let custom_ink = rgb(0xfacc15);
+    let view = ui.mount(component(move |cx| {
+        let runtime = WidgetThemeRuntime::new(
+            cx,
+            SizedTestTheme {
+                width: 120.0,
+                primary_bg: rgb(0x1d4ed8),
+            },
+        );
+        provide_widget_theme(
+            runtime,
+            div()
+                .flex_row()
+                .gap(px(8.0))
+                .child(Button::new("Themed").primary())
+                .child(Button::new("Custom Ink").primary().text_color(custom_ink)),
+        )
+    }))?;
+
+    accept(&mut ui, view, 400.0, 120.0)?;
+    let buttons = find_button_nodes(&ui, view)?;
+    assert_eq!(buttons.len(), 2);
+
+    let mut themed_draws = Vec::new();
+    let themed_label = ui.children(view, buttons[0])?.next().unwrap();
+    ui.paint(view, themed_label, &mut themed_draws)?;
+    assert!(themed_draws.iter().any(|d| matches!(
+        d,
+        Draw::Text { color: solor::Ink::Solid(c), .. } if *c == rgb(0xffffff)
+    )));
+
+    let mut custom_draws = Vec::new();
+    let custom_label = ui.children(view, buttons[1])?.next().unwrap();
+    ui.paint(view, custom_label, &mut custom_draws)?;
+    assert!(custom_draws.iter().any(|d| matches!(
+        d,
+        Draw::Text { color: solor::Ink::Solid(c), .. } if *c == custom_ink
+    )));
     Ok(())
 }

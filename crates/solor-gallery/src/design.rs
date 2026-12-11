@@ -12,9 +12,10 @@ use solor::{
 };
 use solor_material3::{
     ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3InputExt,
-    Material3DesignPackExt, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
-    TypeRole,
+    Material3DesignPackExt, Material3Theme, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale,
+    SpringToken, TypeRole,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     Alert, AlertKind, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button, ButtonGroup,
     ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
@@ -22,7 +23,8 @@ use solor_widgets::{
     IconSource, ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem,
     Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, SearchBar, Segment,
     Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag,
-    TextInput, ThemeRuntime, ThemeStore, Token, ToolbarItem, YearMonth,
+    TextInput, ThemeMode, ThemeRuntime, ThemeStore, Token, ToolbarItem, WidgetTheme,
+    WidgetThemeRuntime, YearMonth,
 };
 
 use crate::{LINE, label};
@@ -49,6 +51,7 @@ fn variant_name(variant: SchemeVariant) -> &'static str {
 #[derive(Clone)]
 pub(super) struct DesignControls {
     theme: ThemeRuntime,
+    widget_theme: WidgetThemeRuntime,
     window: Option<WindowHandle>,
     design: Signal<SharedString>,
     mode: Signal<SharedString>,
@@ -64,6 +67,7 @@ impl DesignControls {
     pub(super) fn new(
         cx: &mut Context<'_>,
         theme: ThemeRuntime,
+        widget_theme: WidgetThemeRuntime,
         window: Option<WindowHandle>,
     ) -> Self {
         let initial_dark = window
@@ -82,6 +86,7 @@ impl DesignControls {
             .expect("material design flag");
         let controls = Self {
             theme,
+            widget_theme,
             window,
             design,
             mode,
@@ -94,6 +99,7 @@ impl DesignControls {
         };
         if initial_dark {
             let _ = theme.set_mode(cx, "dark");
+            let _ = widget_theme.set(cx, NeutralTheme::dark());
         }
         controls.sync_system_bars(initial_dark);
         controls
@@ -131,6 +137,7 @@ impl DesignControls {
         let initial_scheme = window.color_scheme();
         let initial_accent = window.accent_color();
         let _ = self.theme.set_reduced_motion(cx, initial_motion);
+        let _ = self.widget_theme.set_reduced_motion(cx, initial_motion);
         let sync = Rc::new(RefCell::new(HostSync {
             reduced: initial_motion,
             scheme: initial_scheme,
@@ -185,6 +192,7 @@ impl DesignControls {
 
         let controls = self.clone();
         let state_sig = self.theme.state_signal();
+        let widget_state_sig = self.widget_theme.state_signal();
         cx.spawn(move |async_cx| async move {
             let mut current_motion = initial_motion;
             loop {
@@ -210,6 +218,9 @@ impl DesignControls {
                 {
                     current_motion = next_motion;
                     async_cx.update_in_place(state_sig, |s| s.reduced_motion = current_motion)?;
+                    async_cx.update_in_place(widget_state_sig, |s| {
+                        s.reduced_motion = current_motion;
+                    })?;
                 }
                 if let Some(Some(scheme)) = scheme_update {
                     let mode_str = match scheme {
@@ -234,11 +245,8 @@ impl DesignControls {
         });
     }
 
-    fn build_pack(design: &str, variant: &str, contrast: &str, seed: Rgba) -> DesignPack {
-        if design != "material3" {
-            return DesignPack::neutral();
-        }
-        DesignPack::material3(SchemeOptions {
+    fn build_scheme_options(variant: &str, contrast: &str, seed: Rgba) -> SchemeOptions {
+        SchemeOptions {
             seed,
             variant: SchemeVariant::ALL
                 .into_iter()
@@ -249,28 +257,57 @@ impl DesignControls {
                 .find(|(name, _)| *name == contrast)
                 .map_or(0.0, |(_, level)| *level),
             spec: ColorSpec::Spec2025,
-        })
+        }
     }
 
-    fn pack(&self, cx: &Context<'_>) -> Result<DesignPack> {
+    fn build_pack(design: &str, variant: &str, contrast: &str, seed: Rgba) -> DesignPack {
+        if design != "material3" {
+            return DesignPack::neutral();
+        }
+        DesignPack::material3(Self::build_scheme_options(variant, contrast, seed))
+    }
+
+    fn build_widget_theme(
+        design: &str,
+        variant: &str,
+        contrast: &str,
+        seed: Rgba,
+        mode: ThemeMode,
+    ) -> Rc<dyn WidgetTheme> {
+        if design == "material3" {
+            Rc::new(Material3Theme::new(
+                Self::build_scheme_options(variant, contrast, seed),
+                mode,
+            ))
+        } else {
+            Rc::new(NeutralTheme::new(mode))
+        }
+    }
+
+    fn apply(&self, cx: &mut Context<'_>) -> Result<()> {
         let design = cx.read(self.design)?.clone();
         let variant = cx.read(self.variant)?.clone();
         let contrast = cx.read(self.contrast)?.clone();
         let seed = *cx.read(self.seed)?;
-        Ok(Self::build_pack(
+        let mode = cx.read(self.mode)?.to_string();
+        let is_dark = mode == "dark";
+        let theme_mode = if is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+
+        let pack = Self::build_pack(design.as_str(), variant.as_str(), contrast.as_str(), seed);
+        self.theme.apply_design(cx, pack)?;
+        self.theme.set_mode(cx, mode)?;
+        let next_widget_theme = Self::build_widget_theme(
             design.as_str(),
             variant.as_str(),
             contrast.as_str(),
             seed,
-        ))
-    }
-
-    fn apply(&self, cx: &mut Context<'_>) -> Result<()> {
-        let pack = self.pack(cx)?;
-        self.theme.apply_design(cx, pack)?;
-        let mode = cx.read(self.mode)?.to_string();
-        let is_dark = mode == "dark";
-        self.theme.set_mode(cx, mode)?;
+            theme_mode,
+        );
+        self.widget_theme.set_rc(cx, next_widget_theme)?;
         self.sync_system_bars(is_dark);
         Ok(())
     }
@@ -281,6 +318,13 @@ impl DesignControls {
         let contrast = async_cx.read(self.contrast, |v| v.clone())?;
         let seed = async_cx.read(self.seed, |v| *v)?;
         let mode = async_cx.read(self.mode, |v| v.clone())?;
+        let is_dark = mode.as_str() == "dark";
+        let theme_mode = if is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+
         let pack = Self::build_pack(design.as_str(), variant.as_str(), contrast.as_str(), seed);
         pack.validate()?;
         let store = ThemeStore::new(pack.theme, mode.as_str())?;
@@ -291,7 +335,19 @@ impl DesignControls {
             s.style_set = pack.style_set;
             s.revision = s.revision.wrapping_add(1);
         })?;
-        self.sync_system_bars(mode.as_str() == "dark");
+        let next_widget_theme = Self::build_widget_theme(
+            design.as_str(),
+            variant.as_str(),
+            contrast.as_str(),
+            seed,
+            theme_mode,
+        );
+        let widget_state_sig = self.widget_theme.state_signal();
+        async_cx.update_in_place(widget_state_sig, |s| {
+            s.theme = next_widget_theme;
+            s.revision = s.revision.wrapping_add(1);
+        })?;
+        self.sync_system_bars(is_dark);
         Ok(())
     }
 

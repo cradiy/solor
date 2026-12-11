@@ -2,8 +2,10 @@
 use anyhow::Result;
 use solor::{Draw, NodeId, SharedString, Styled, Ui, ViewId, component, div, layout::Size, px};
 use solor_widgets::{
-    Button, ButtonGroup, ButtonGroupItem, ControlSize, DesignPack, SplitButton, StylePatch,
-    TextInput, ThemeRuntime, Token, WidgetStyled, provide_theme,
+    Button, ButtonGroup, ButtonGroupItem, ButtonSpec, ButtonState, ButtonStyle, ControlSize,
+    DesignPack, SplitButton, StylePatch, TextInput, ThemeMode, ThemePalette, ThemeRuntime, Token,
+    UnstyledTheme, WidgetStyled, WidgetTheme, WidgetThemeRuntime, provide_theme,
+    provide_widget_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId) -> Result<()> {
@@ -45,7 +47,7 @@ fn buttons(ui: &Ui, view: ViewId) -> Result<Vec<NodeId>> {
     Ok(out)
 }
 
-/// A pack whose button geometry differs from the neutral pack in base and size presets.
+/// A legacy pack whose button geometry differs from the neutral pack in base and size presets.
 fn compact_pack() -> DesignPack {
     let mut pack = DesignPack::neutral();
     pack.name = "compact".into();
@@ -58,9 +60,37 @@ fn compact_pack() -> DesignPack {
     pack
 }
 
-fn mount(ui: &mut Ui, runtime: ThemeRuntime) -> Result<ViewId> {
+/// A [`WidgetTheme`] whose button geometry differs from [`UnstyledTheme`] in base and size presets.
+struct CompactButtonTheme {
+    mode: ThemeMode,
+}
+
+impl WidgetTheme for CompactButtonTheme {
+    fn name(&self) -> &'static str {
+        "compact"
+    }
+
+    fn mode(&self) -> ThemeMode {
+        self.mode
+    }
+
+    fn palette(&self) -> ThemePalette {
+        ThemePalette::default()
+    }
+
+    fn button_style(&self, spec: ButtonSpec<'_>, state: ButtonState) -> ButtonStyle {
+        let mut style = ButtonStyle::unstyled(spec, state);
+        style.height = match spec.size {
+            ControlSize::Lg => px(30.0).into(),
+            ControlSize::Sm | ControlSize::Md => px(24.0).into(),
+        };
+        style
+    }
+}
+
+fn mount(ui: &mut Ui, runtime: WidgetThemeRuntime) -> Result<ViewId> {
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .child(Button::new("Base"))
@@ -80,32 +110,35 @@ fn heights(ui: &Ui, view: ViewId) -> Result<Vec<f32>> {
 }
 
 #[test]
-fn neutral_pack_supplies_the_size_presets() -> Result<()> {
+fn unstyled_theme_supplies_the_size_presets() -> Result<()> {
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::default_in(&mut ui.context());
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), UnstyledTheme);
     let view = mount(&mut ui, runtime)?;
-    assert_eq!(heights(&ui, view)?, [34.0, 28.0, 44.0]);
+    assert_eq!(heights(&ui, view)?, [34.0, 28.0, 42.0]);
     Ok(())
 }
 
 #[test]
-fn applying_a_pack_replaces_geometry_and_keeps_mode() -> Result<()> {
+fn applying_a_widget_theme_replaces_geometry_and_bumps_revision() -> Result<()> {
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::default_in(&mut ui.context());
-    runtime.set_mode(&mut ui.context(), "dark")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), UnstyledTheme);
     let view = mount(&mut ui, runtime)?;
     let revision = runtime.revision(&ui.context())?;
 
-    runtime.apply_design(&mut ui.context(), compact_pack())?;
+    runtime.set(
+        &mut ui.context(),
+        CompactButtonTheme {
+            mode: ThemeMode::Dark,
+        },
+    )?;
     accept(&mut ui, view)?;
-    // Sm is absent from the compact pack, so that button keeps the pack's base geometry.
     assert_eq!(heights(&ui, view)?, [24.0, 24.0, 30.0]);
-    assert_eq!(runtime.mode(&ui.context())?, "dark");
+    assert_eq!(runtime.mode(&ui.context())?, ThemeMode::Dark);
     assert_eq!(runtime.revision(&ui.context())?, revision + 1);
 
-    runtime.apply_design(&mut ui.context(), DesignPack::neutral())?;
+    runtime.set(&mut ui.context(), UnstyledTheme)?;
     accept(&mut ui, view)?;
-    assert_eq!(heights(&ui, view)?, [34.0, 28.0, 44.0]);
+    assert_eq!(heights(&ui, view)?, [34.0, 28.0, 42.0]);
     Ok(())
 }
 

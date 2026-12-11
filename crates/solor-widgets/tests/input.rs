@@ -14,8 +14,8 @@ use solor::{
     text::{Preedit, TextInputEvent, TextInputMode, TextInputState, TextSelection},
 };
 use solor_widgets::{
-    ControlSize, IconSource, InputPart, TextArea, TextAreaResize, TextInput, ThemeRuntime,
-    ThemeScope, ThemeStore, WidgetIcons, WidgetStyled, default_theme, provide_icons, provide_theme,
+    ControlSize, IconSource, TextArea, TextAreaResize, TextInput, ThemeRuntime, ThemeStore,
+    WidgetIcons, default_theme, provide_icons, provide_theme,
 };
 
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
@@ -651,9 +651,12 @@ fn input_variants_parts_size_and_theme_scope_resolve_colors_and_metrics() -> Res
                 )
                 .child(
                     TextInput::new(scoped_state)
-                        .scope(ThemeScope::new().color("edge", scope_border))
-                        .part(InputPart::Caret, |s| s.text_color(custom_caret).w(px(3.0)))
-                        .part(InputPart::Selection, |s| s.bg(rgba(0xf59e0b44)))
+                        .style_with(move |s, _| {
+                            s.border_fill = Fill::Solid(scope_border);
+                            s.caret_color = custom_caret;
+                            s.caret_width = px(3.0);
+                            s.selection_bg = rgba(0xf59e0b44);
+                        })
                         .transition_duration(Duration::ZERO),
                 ),
         )
@@ -665,7 +668,7 @@ fn input_variants_parts_size_and_theme_scope_resolve_colors_and_metrics() -> Res
 
     let frame = ui.record_frame(view)?;
     let has_error_border = frame.draws().iter().any(|d| match d {
-        Draw::Border { paint, .. } => paint.fills.top == Some(Fill::Solid(rgb(0xb91c1c))),
+        Draw::Border { paint, .. } => paint.fills.top == Some(Fill::Solid(rgb(0xdc2626))),
         _ => false,
     });
     assert!(has_error_border, "invalid input should render error border");
@@ -678,7 +681,7 @@ fn input_variants_parts_size_and_theme_scope_resolve_colors_and_metrics() -> Res
     });
     assert!(
         has_scoped_caret,
-        "focused input should honor InputPart::Caret color and width"
+        "focused input should honor custom caret color and width"
     );
     Ok(())
 }
@@ -962,8 +965,11 @@ fn textarea_visible_scrollbar_and_auto_scroll_on_enter() -> Result<()> {
                 TextArea::new(state)
                     .rows(3)
                     .w(px(260.0))
-                    .part(InputPart::Scrollbar, |s| s.text_color(sb_color))
-                    .part(InputPart::Caret, |s| s.text_color(caret_color).w(px(3.0)))
+                    .style_with(move |s, _| {
+                        s.scrollbar_thumb = sb_color;
+                        s.caret_color = caret_color;
+                        s.caret_width = px(3.0);
+                    })
                     .transition_duration(Duration::ZERO),
             ),
         )

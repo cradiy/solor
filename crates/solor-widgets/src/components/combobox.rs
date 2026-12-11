@@ -1349,7 +1349,6 @@ impl Render for Combobox {
             .focus_handle(input_focus)
             .full_width(true)
             .icons((*resolved_icons).clone())
-            .theme(cfg.runtime)
             .trailing({
                 let disabled_prop = disabled_prop.clone();
                 let set_open = Rc::clone(&set_open);

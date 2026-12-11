@@ -14,7 +14,7 @@ use solor::{
     pointer::PointerId,
     px, rgb,
     semantics::{Role, SemanticAction, SemanticActionKind},
-    style::{Background, BorderStyle, Cursor, PointerEvents, Property, Visibility},
+    style::{Background, BorderStyle, Corners, Cursor, PointerEvents, Property, Visibility},
     text,
     text::{CaretMove, TextInputPurpose, TextInputState},
 };
@@ -29,8 +29,9 @@ use super::{
     },
 };
 use crate::{
+    appearance::FocusRingStyle,
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, StylePatch, WidgetStyled},
     theme::{
         ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
@@ -874,36 +875,6 @@ impl Render for NumberInput {
             .expect("number_input visual");
 
         let transparent = Rgba::new(0, 0, 0, 0);
-        let embedded_input_style = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(StylePatch::default()
-                    .h(v.inner_height)
-                    .min_w(px(0.0))
-                    .px(v.input_px)
-                    .rounded(px(0.0))
-                    .border(px(0.0))
-                    .border_color(transparent)
-                    .bg(transparent)
-                    .text_color(v.input_fg)
-                    .text_size(v.input_font_size)
-                    .font_weight(v.input_font_weight)
-                    .focus_visible(|s| s.border_color(transparent).focus_ring_color(transparent))
-                    .disabled_style(|s| {
-                        s.bg(transparent)
-                            .border_color(transparent)
-                            .text_color(v.input_fg)
-                            .opacity(1.0)
-                    })
-                    .part(PartName("placeholder".into()), |s| {
-                        s.text_color(v.placeholder_fg)
-                    })
-                    .part(PartName("caret".into()), |s| {
-                        s.text_color(v.caret_fg).w(v.caret_width)
-                    })
-                    .part(PartName("selection".into()), |s| s.bg(v.selection_bg)))
-            })
-            .expect("number_input embedded input style");
 
         let prefix_prop = self.prefix;
         let suffix_prop = self.suffix;
@@ -1023,7 +994,7 @@ impl Render for NumberInput {
 
         let on_focus_cb = self.on_focus;
         let on_blur_cb = self.on_blur;
-        let mut text_input = TextInput::new(input_state)
+        let text_input = TextInput::new(input_state)
             .placeholder(self.placeholder)
             .accessible_label(accessible_label.clone())
             .disabled(disabled_prop.clone())
@@ -1035,8 +1006,30 @@ impl Render for NumberInput {
             .focus_handle(focus_handle)
             .full_width(true)
             .auto_focus(self.auto_focus)
-            .theme(runtime)
-            .dynamic_style(embedded_input_style)
+            .style_with_cx(move |s, _, r| {
+                let v = r.read(visual)?;
+                s.height = Length::from(v.inner_height);
+                s.min_width = px(0.0).into();
+                s.padding.top = px(0.0);
+                s.padding.bottom = px(0.0);
+                s.padding.left = v.input_px;
+                s.padding.right = v.input_px;
+                s.radius = Corners::all(px(0.0));
+                s.border_width = px(0.0);
+                s.border_fill = Fill::Solid(transparent);
+                s.bg = Fill::Solid(transparent);
+                s.shadows = Rc::from([]);
+                s.opacity = 1.0;
+                s.focus_ring = FocusRingStyle::NONE;
+                s.text_color = v.input_fg;
+                s.font_size = v.input_font_size;
+                s.font_weight = v.input_font_weight;
+                s.placeholder_color = v.placeholder_fg;
+                s.caret_color = v.caret_fg;
+                s.caret_width = v.caret_width;
+                s.selection_bg = v.selection_bg;
+                Ok(())
+            })
             .on_change(move |_, cx| cx.set(is_editing, true))
             .on_focus({
                 let read_current_value = Rc::clone(&read_current_value);
@@ -1066,11 +1059,6 @@ impl Render for NumberInput {
                     Ok(())
                 }
             });
-
-        text_input
-            .style_mut()
-            .properties_mut()
-            .set_padding_top(crate::style::StyleProperty::Set(px(0.0).into()));
 
         let input_area = div()
             .relative()

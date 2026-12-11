@@ -1791,7 +1791,6 @@ impl Render for DropdownMenu {
                     .disabled(disabled_prop.clone())
                     .selected(Property::from_signal(effective_open, |&open| open))
                     .expanded(Property::from_signal(effective_open, |&open| open))
-                    .theme(runtime)
                     .transition_duration(self.config.transition_duration)
                     .on_key_down({
                         let disabled_prop = disabled_prop.clone();
@@ -1832,9 +1831,6 @@ impl Render for DropdownMenu {
                 }
                 if let Some(icon) = icon {
                     button = button.icon(icon);
-                }
-                for scope in &self.config.scopes {
-                    button = button.scope(scope.clone());
                 }
                 button.into_element()
             }

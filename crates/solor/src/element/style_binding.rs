@@ -352,8 +352,11 @@ impl StyleRecipe {
         } else {
             self.inherited.fixed.clone()
         };
-        let mut local = if self.local.bindings.has_property_bindings() {
+        let mut local = if self.local.bindings.has_base_or_property_bindings() {
             let mut resolved = StyleRefinement::default();
+            self.local
+                .bindings
+                .resolve_base_batches(state, &mut resolved)?;
             self.local
                 .bindings
                 .resolve_properties(state, &mut resolved)?;
