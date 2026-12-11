@@ -56,8 +56,13 @@ Use `[package.metadata.solor.android.gradle]` when the application owns the Grad
 
 | Need | Shared API and platform behavior |
 | --- | --- |
+| Monotonic timestamps | Use `solor::Instant` instead of `std::time::Instant` so timing code runs on Web (`wasm32-unknown-unknown`) as well as desktop and Android. |
 | App foreground or background state | Read `app_lifecycle()` and subscribe with `observe_app_lifecycle` on Android or Web. It follows Activity or page visibility. Desktop hosts without lifecycle support return an unsupported error. |
 | Light or dark appearance | Read `WindowHandle::color_scheme()` and subscribe with `observe_color_scheme`. Apply the app's palette and use its default while the host reports `None`. |
+| System accent color | Read `WindowHandle::accent_color()` and subscribe with `observe_accent_color`. Supported on Android 12+ (Material You dynamic color), Linux (XDG Desktop Portal `org.freedesktop.appearance` `accent-color`) and macOS (`NSColor.controlAccentColor` / `NSSystemColorsDidChangeNotification`); other hosts report `None`. |
+| Safe-area and IME insets | Read `WindowHandle::insets()` and subscribe with `observe_insets`, then expose the live `Signal<WindowInsets>` to a widget subtree with `solor_widgets::provide_window_insets`. |
+| Android system bar contrast | Call `WindowHandle::set_system_bar_appearance(SystemBarAppearance)` on edge-to-edge Android windows so status and navigation bar icons match light or dark app surfaces. |
+| Android Back and overlays | `solor-android` checks `Ui::has_dismissible_overlay` and calls `Ui::dismiss_top_overlay` (LIFO) before finishing the Activity, syncing Android 13+ `OnBackInvokedCallback` registration automatically. |
 | Reduced motion | Read `WindowHandle::prefers_reduced_motion()` and subscribe with `observe_reduced_motion`. Use it when deciding whether to run decorative transitions or animations. |
 | Open an external link | Await `solor_platform::open_url` with an absolute HTTP or HTTPS URL. On Web, start the operation during user activation. |
 | Linux desktop panels and menus | Use the re-exported `layer_shell` and `popup` APIs. Anchor native menus to their parent window and pass the initiating input event when a grab is needed. |

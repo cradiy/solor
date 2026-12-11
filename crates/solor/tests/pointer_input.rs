@@ -1869,3 +1869,349 @@ fn context_menu_routes_secondary_press_across_clickable_children_and_nested_hand
 
     Ok(())
 }
+
+#[test]
+fn touch_drag_scrolls_cancels_uncaptured_press_and_respects_capture_pointer() -> Result<()> {
+    let mut ui = Ui::new();
+    let clicks = ui.context().signal(0usize);
+    let cancels = ui.context().signal(0usize);
+    let captured_moves = ui.context().signal(0usize);
+    let handle = solor::ScrollHandle::new();
+
+    let view = ui.mount(component({
+        let handle = handle.clone();
+        move |_| {
+            div()
+                .w(px(120.0))
+                .h(px(120.0))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(40.0))
+                        .flex_shrink(0.0)
+                        .on_click(move |cx| cx.update(clicks, |n| *n += 1))
+                        .on_pointer_cancel(move |_, cx| cx.update(cancels, |n| *n += 1)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(40.0))
+                        .flex_shrink(0.0)
+                        .on_pointer_down(|_, cx| {
+                            cx.capture_pointer();
+                            Ok(())
+                        })
+                        .on_pointer_move(move |_, cx| cx.update(captured_moves, |n| *n += 1)),
+                )
+                .child(div().w_full().h(px(600.0)).flex_shrink(0.0))
+        }
+    }))?;
+
+    let touch = |id, x, y| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    };
+
+    let accept_box = |ui: &mut Ui| -> Result<()> {
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(120.0),
+                height: px(120.0),
+            },
+        )?;
+        let frame = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(frame)
+    };
+
+    accept_box(&mut ui)?;
+
+    // Short touch tap (< 8px slop) activates click without scrolling.
+    ui.dispatch_pointer(view, Down(touch(1, 50.0, 20.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(1, 50.0, 17.0)))?;
+    ui.dispatch_pointer(view, Up(touch(1, 50.0, 17.0), Primary))?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    assert_eq!(*ui.context().read(cancels)?, 0);
+    assert_eq!(handle.metrics().expect("metrics").offset.y, px(0.0));
+
+    // Touch drag starting on the clickable button cancels the press and keeps scrolling even past the top edge.
+    ui.dispatch_pointer(view, Down(touch(2, 50.0, 20.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(2, 50.0, 10.0)))?;
+    ui.dispatch_pointer(view, Move(touch(2, 50.0, -30.0)))?;
+    ui.dispatch_pointer(view, Up(touch(2, 50.0, -30.0), Primary))?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    assert_eq!(*ui.context().read(cancels)?, 1);
+    accept_box(&mut ui)?;
+    let scrolled_y = handle.metrics().expect("metrics").offset.y.get();
+    assert!(
+        scrolled_y >= 40.0,
+        "expected touch drag to scroll >= 40px, got {scrolled_y}"
+    );
+
+    // Reset to top and verify a widget calling capture_pointer() keeps touch drags without scrolling.
+    handle.scroll_to_offset(Origin::default())?;
+    accept_box(&mut ui)?;
+    assert_eq!(handle.metrics().expect("metrics").offset.y, px(0.0));
+
+    ui.dispatch_pointer(view, Down(touch(3, 50.0, 60.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(3, 50.0, 20.0)))?;
+    ui.dispatch_pointer(view, Up(touch(3, 50.0, 20.0), Primary))?;
+    accept_box(&mut ui)?;
+    assert_eq!(*ui.context().read(captured_moves)?, 1);
+    assert_eq!(handle.metrics().expect("metrics").offset.y, px(0.0));
+
+    Ok(())
+}
+
+#[test]
+fn touch_fling_glides_across_frames_and_stops_on_down() -> Result<()> {
+    let mut ui = Ui::new();
+    let handle = solor::ScrollHandle::new();
+    let view = ui.mount(component({
+        let handle = handle.clone();
+        move |_| {
+            div()
+                .w(px(120.0))
+                .h(px(120.0))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .child(div().w_full().h(px(800.0)).flex_shrink(0.0))
+        }
+    }))?;
+    let touch = |id, x, y| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    };
+
+    let viewport = Size {
+        width: px(120.0),
+        height: px(120.0),
+    };
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let initial = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(initial)?;
+    ui.dispatch_pointer(view, Down(touch(1, 60.0, 100.0), Primary))?;
+    std::thread::sleep(std::time::Duration::from_millis(12));
+    ui.dispatch_pointer(view, Move(touch(1, 60.0, 80.0)))?;
+    std::thread::sleep(std::time::Duration::from_millis(12));
+    ui.dispatch_pointer(view, Move(touch(1, 60.0, 40.0)))?;
+    ui.dispatch_pointer(view, Up(touch(1, 60.0, 40.0), Primary))?;
+
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let frame_after_up = ui.record_frame(view)?;
+    assert!(
+        frame_after_up.requests_animation_frame(),
+        "fast touch release should start momentum fling"
+    );
+    ui.accept_pointer_frame(frame_after_up.into_pointer_frame())?;
+    let y_before_fling = handle.metrics().expect("metrics").offset.y.get();
+
+    // Advance two 16ms animation frames and confirm momentum carries scrolling further.
+    for ms in [16_u64, 32] {
+        ui.dispatch_frame(view, std::time::Duration::from_millis(ms))?;
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let frame = ui.record_frame(view)?;
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+    }
+    let y_during_fling = handle.metrics().expect("metrics").offset.y.get();
+    assert!(
+        y_during_fling > y_before_fling + 10.0,
+        "fling should glide beyond release offset ({y_before_fling} -> {y_during_fling})"
+    );
+
+    // A new touch contact stops the active fling immediately.
+    ui.dispatch_pointer(view, Down(touch(2, 60.0, 60.0), Primary))?;
+    ui.dispatch_pointer(view, Up(touch(2, 60.0, 60.0), Primary))?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let stopped = ui.record_frame(view)?;
+    assert!(
+        !stopped.requests_animation_frame(),
+        "new touch contact must halt active fling"
+    );
+    Ok(())
+}
+
+#[test]
+fn touch_up_applies_coalesced_final_delta_and_starts_fling() -> Result<()> {
+    let mut ui = Ui::new();
+    let handle = solor::ScrollHandle::new();
+    let view = ui.mount(component({
+        let handle = handle.clone();
+        move |_| {
+            div()
+                .w(px(120.0))
+                .h(px(120.0))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .child(div().w_full().h(px(800.0)).flex_shrink(0.0))
+        }
+    }))?;
+    let touch = |id, x, y| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    };
+    let viewport = Size {
+        width: px(120.0),
+        height: px(120.0),
+    };
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let initial = ui.prepare_pointer_frame(view)?;
+    ui.accept_pointer_frame(initial)?;
+
+    // Simulate a fast flick where intermediate moves are coalesced and Up carries the remaining travel.
+    ui.dispatch_pointer(view, Down(touch(1, 60.0, 110.0), Primary))?;
+    std::thread::sleep(std::time::Duration::from_millis(12));
+    ui.dispatch_pointer(view, Move(touch(1, 60.0, 95.0)))?;
+    std::thread::sleep(std::time::Duration::from_millis(18));
+    ui.dispatch_pointer(view, Up(touch(1, 60.0, 20.0), Primary))?;
+
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let frame = ui.record_frame(view)?;
+    let offset = handle.metrics().expect("metrics").offset.y.get();
+    assert!(
+        (offset - 90.0).abs() <= 1.0,
+        "Up should settle the full 90px travel from Down(110) to Up(20), got {offset}"
+    );
+    assert!(
+        frame.requests_animation_frame(),
+        "coalesced fast flick should still trigger momentum fling"
+    );
+    Ok(())
+}
+
+#[test]
+fn touch_pan_claims_vertical_preserves_taps_honors_exclusions_and_second_contact() -> Result<()> {
+    use solor::pointer::{TouchPanPhase, TouchPanResponse};
+
+    let mut ui = Ui::new();
+    let clicks = ui.context().signal(0usize);
+    let captured_moves = ui.context().signal(0usize);
+    let pan_claimed_dy = ui.context().signal(0.0_f32);
+    let pan_cancels = ui.context().signal(0usize);
+    let scroll_handle = solor::ScrollHandle::new();
+
+    let view = ui.mount(component({
+        let scroll_handle = scroll_handle.clone();
+        move |_| {
+            div()
+                .w(px(120.0))
+                .h(px(160.0))
+                .on_touch_pan(move |event, cx| match event.phase {
+                    TouchPanPhase::Start => Ok(TouchPanResponse::Pending),
+                    TouchPanPhase::Move => {
+                        let dx = (event.sample.position.x - event.start.x).get().abs();
+                        let dy = (event.sample.position.y - event.start.y).get().abs();
+                        if dx > 8.0 && dx >= dy {
+                            return Ok(TouchPanResponse::Ignore);
+                        }
+                        if dy >= 8.0 {
+                            cx.update(pan_claimed_dy, |v| *v += event.delta.y.get())?;
+                            return Ok(TouchPanResponse::Claim);
+                        }
+                        Ok(TouchPanResponse::Pending)
+                    }
+                    TouchPanPhase::End => Ok(TouchPanResponse::Ignore),
+                    TouchPanPhase::Cancel => {
+                        cx.update(pan_cancels, |n| *n += 1)?;
+                        Ok(TouchPanResponse::Ignore)
+                    }
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(40.0))
+                        .on_click(move |cx| cx.update(clicks, |n| *n += 1)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(40.0))
+                        .on_pointer_down(|_, cx| {
+                            cx.capture_pointer();
+                            Ok(())
+                        })
+                        .on_pointer_move(move |_, cx| cx.update(captured_moves, |n| *n += 1)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(80.0))
+                        .touch_pan_exclude(true)
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll_handle)
+                        .child(div().w_full().h(px(300.0)).flex_shrink(0.0)),
+                )
+        }
+    }))?;
+
+    let touch = |id, x, y| PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Default::default(),
+    };
+    let accept_box = |ui: &mut Ui| -> Result<()> {
+        ui.flush()?;
+        ui.layout(
+            view,
+            Size {
+                width: px(120.0),
+                height: px(160.0),
+            },
+        )?;
+        let frame = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(frame)
+    };
+    accept_box(&mut ui)?;
+
+    // 1. Short tap on button (< 8px slop) still delivers click.
+    ui.dispatch_pointer(view, Down(touch(1, 50.0, 20.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(1, 50.0, 22.0)))?;
+    ui.dispatch_pointer(view, Up(touch(1, 50.0, 22.0), Primary))?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+
+    // 2. Vertical drag over button claims gesture and cancels button click.
+    ui.dispatch_pointer(view, Down(touch(2, 50.0, 20.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(2, 50.0, 50.0)))?;
+    ui.dispatch_pointer(view, Up(touch(2, 50.0, 50.0), Primary))?;
+    assert_eq!(*ui.context().read(clicks)?, 1);
+    assert!((*ui.context().read(pan_claimed_dy)? - 30.0).abs() <= 0.1);
+
+    // 3. Captured child (like Slider) bypasses ancestor touch_pan.
+    ui.dispatch_pointer(view, Down(touch(3, 50.0, 60.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(3, 50.0, 100.0)))?;
+    ui.dispatch_pointer(view, Up(touch(3, 50.0, 100.0), Primary))?;
+    assert_eq!(*ui.context().read(captured_moves)?, 1);
+    assert!((*ui.context().read(pan_claimed_dy)? - 30.0).abs() <= 0.1);
+
+    // 4. touch_pan_exclude(true) subtree bypasses ancestor touch_pan and uses built-in TouchScroll.
+    ui.dispatch_pointer(view, Down(touch(4, 50.0, 140.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(4, 50.0, 90.0)))?;
+    ui.dispatch_pointer(view, Up(touch(4, 50.0, 90.0), Primary))?;
+    accept_box(&mut ui)?;
+    assert!(scroll_handle.metrics().expect("metrics").offset.y >= px(40.0));
+    assert!((*ui.context().read(pan_claimed_dy)? - 30.0).abs() <= 0.1);
+
+    // 5. A second touch contact cancels the active touch_pan cleanly.
+    ui.dispatch_pointer(view, Down(touch(5, 50.0, 20.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch(5, 50.0, 35.0)))?;
+    ui.dispatch_pointer(view, Down(touch(6, 70.0, 20.0), Primary))?;
+    assert_eq!(*ui.context().read(pan_cancels)?, 1);
+
+    Ok(())
+}

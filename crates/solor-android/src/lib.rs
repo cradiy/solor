@@ -110,6 +110,7 @@ struct Session {
     pointer_icon: cursor::PointerIcon,
     file_drop: file_drop::FileDrop,
     accessibility: accessibility::Accessibility,
+    back_overlay_active: bool,
 }
 
 impl Session {
@@ -210,6 +211,15 @@ impl PlatformWindow for WindowLife {
         listener: Box<dyn FnMut(Option<solor::platform::ColorScheme>)>,
     ) -> WindowSubscription {
         self.state.observe_color_scheme(listener)
+    }
+    fn accent_color(&self) -> Option<solor::Rgba> {
+        self.state.accent_color()
+    }
+    fn observe_accent_color(
+        &self,
+        listener: Box<dyn FnMut(Option<solor::Rgba>)>,
+    ) -> WindowSubscription {
+        self.state.observe_accent_color(listener)
     }
     fn set_title(&self, title: &str) -> std::io::Result<()> {
         *self.pending_a11y_title.borrow_mut() = Some(title.to_owned());

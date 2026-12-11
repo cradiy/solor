@@ -13,15 +13,14 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_material_mode, resolve_with_layers, resolved_background, resolved_border_fill,
-    resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    resolve_with_layers, resolved_background, resolved_border_fill, resolved_color,
+    resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -128,28 +127,6 @@ pub(crate) fn compute_group_counts(total: usize, max_visible: usize) -> (usize, 
     (shown, overflow)
 }
 
-fn avatar_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .w(px(26.0))
-                .h(px(26.0))
-                .part(PartName("fallback".into()), |s| s.text_size(px(10.5)))
-                .part(PartName("status".into()), |s| s.w(px(8.0)).h(px(8.0)))
-                .part(PartName("overflow".into()), |s| s.text_size(px(10.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .w(px(44.0))
-                .h(px(44.0))
-                .part(PartName("fallback".into()), |s| s.text_size(px(16.0)))
-                .part(PartName("status".into()), |s| s.w(px(12.0)).h(px(12.0)))
-                .part(PartName("overflow".into()), |s| s.text_size(px(13.5))),
-        ),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct AvatarVisual {
     size: Pixels,
@@ -210,11 +187,10 @@ struct AvatarConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl AvatarConfig {
@@ -225,7 +201,6 @@ impl AvatarConfig {
         status: Option<AvatarStatus>,
     ) -> Result<AvatarVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<AvatarVisual, StyleError> {
@@ -249,13 +224,13 @@ impl AvatarConfig {
                 dynamic.validate(&context, AVATAR_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(false, false, false, false, false, false);
             let resolve = |part: Option<&str>| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -337,7 +312,6 @@ pub struct Avatar {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Avatar {
@@ -358,7 +332,6 @@ impl Avatar {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -428,18 +401,6 @@ impl Avatar {
         self
     }
 
-    /// Sets how this widget resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
-        self
-    }
-
     /// Appends a theme scope layer applied when resolving this component's recipe.
     pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
         self.scopes.push(scope.into());
@@ -501,11 +462,10 @@ impl Render for Avatar {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(avatar_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let shape = self.shape;
@@ -665,7 +625,6 @@ pub struct AvatarGroup {
     shape: AvatarShape,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl AvatarGroup {
@@ -679,7 +638,6 @@ impl AvatarGroup {
             shape: AvatarShape::Circle,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -718,18 +676,6 @@ impl AvatarGroup {
         self.theme = Some(runtime);
         self
     }
-
-    /// Sets how this group resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
-        self
-    }
 }
 
 impl Render for AvatarGroup {
@@ -742,11 +688,10 @@ impl Render for AvatarGroup {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: None,
-            size_layer: avatar_size_patch(self.size),
+            size: Some(self.size),
             instance_patch: StylePatch::default(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: None,
-            material_pref: self.material,
         };
 
         let shape = self.shape;
@@ -774,11 +719,6 @@ impl Render for AvatarGroup {
                 .part(AvatarPart::Fallback, |s| s);
             for scope in &self.scopes {
                 avatar = avatar.scope(scope.clone());
-            }
-            match self.material {
-                MaterialPreference::Follow => {}
-                MaterialPreference::Fixed(mode) => avatar = avatar.material_mode(mode),
-                MaterialPreference::Dynamic(sig) => avatar = avatar.material_mode_signal(sig),
             }
 
             let wrapped = div()

@@ -419,6 +419,17 @@ pub trait PlatformWindow: std::any::Any {
     ) -> WindowSubscription {
         WindowSubscription::default()
     }
+    /// Reads the host's system accent or dynamic wallpaper seed color, when reported.
+    fn accent_color(&self) -> Option<crate::Rgba> {
+        None
+    }
+    /// Observes changes to the host's system accent color on the UI thread.
+    fn observe_accent_color(
+        &self,
+        _listener: Box<dyn FnMut(Option<crate::Rgba>)>,
+    ) -> WindowSubscription {
+        WindowSubscription::default()
+    }
     /// Sets or clears this top-level window's exported application menu.
     fn set_app_menu(&self, _menu: Option<AppMenu>) -> std::io::Result<()> {
         Ok(())
@@ -670,6 +681,26 @@ impl WindowHandle {
             .upgrade()
             .filter(|window| window.is_open())
             .map(|window| window.observe_color_scheme(Box::new(listener)))
+            .unwrap_or_default()
+    }
+
+    /// Returns the host's system accent or dynamic wallpaper seed color, when available.
+    pub fn accent_color(&self) -> Option<crate::Rgba> {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())?
+            .accent_color()
+    }
+
+    /// Receives subsequent system accent color changes on the UI thread.
+    pub fn observe_accent_color(
+        &self,
+        listener: impl FnMut(Option<crate::Rgba>) + 'static,
+    ) -> WindowSubscription {
+        self.0
+            .upgrade()
+            .filter(|window| window.is_open())
+            .map(|window| window.observe_accent_color(Box::new(listener)))
             .unwrap_or_default()
     }
 
@@ -1129,6 +1160,16 @@ pub trait WindowHandler<T: Presentation> {
         _target: crate::NodeId,
         _paths: &[std::path::PathBuf],
     ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Reports whether this window currently displays an overlay dismissible by Escape or system back.
+    fn has_dismissible_overlay(&self) -> bool {
+        false
+    }
+
+    /// Dismisses the topmost dismissible overlay, returning `Ok(true)` if one handled the request.
+    fn dismiss_top_overlay(&mut self) -> Result<bool> {
         Ok(false)
     }
 

@@ -647,3 +647,118 @@ fn select_custom_key_bindings_and_key_context_scoping() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn select_popup_adapts_to_long_options_and_clamps_to_viewport() -> Result<()> {
+    let mut ui = Ui::new();
+    let long_open = ui.context().signal(true);
+    let view = ui.mount(component(move |_| {
+        div().w(px(360.0)).h(px(300.0)).p(px(16.0)).child(
+            div().w(px(130.0)).child(
+                Select::new(
+                    Some("design"),
+                    vec![
+                        SelectOption::new("home", "Home"),
+                        SelectOption::new("design", "Design systems and tokens"),
+                    ],
+                )
+                .full_width()
+                .open(long_open),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 360.0, 300.0)?;
+    let trigger = find_nodes_by_role(&ui, view, Role::ComboBox)?[0];
+    let trigger_rect = view_rect(&ui, view, trigger)?;
+    let popup_rect = ui
+        .semantic_tree(view)?
+        .nodes
+        .values()
+        .find(|n| n.role == Role::ListBox)
+        .and_then(|n| n.bounds)
+        .expect("adaptive listbox bounds");
+    assert!(
+        popup_rect.size.width > trigger_rect.size.width + px(20.0),
+        "adaptive popup should expand beyond narrow trigger ({:?}) to fit longer options: popup={popup_rect:?}",
+        trigger_rect.size.width
+    );
+    assert!(
+        popup_rect.origin.x + popup_rect.size.width <= px(360.0),
+        "adaptive popup should clamp within viewport width: popup={popup_rect:?}"
+    );
+
+    // Short options still keep the popup at least as wide as the trigger.
+    let mut ui_short = Ui::new();
+    let short_open = ui_short.context().signal(true);
+    let short_view = ui_short.mount(component(move |_| {
+        div().w(px(360.0)).h(px(300.0)).p(px(16.0)).child(
+            div().w(px(190.0)).child(
+                Select::new(
+                    Some("a"),
+                    vec![SelectOption::new("a", "A"), SelectOption::new("b", "B")],
+                )
+                .full_width()
+                .open(short_open),
+            ),
+        )
+    }))?;
+    accept(&mut ui_short, short_view, 360.0, 300.0)?;
+    let short_trigger = find_nodes_by_role(&ui_short, short_view, Role::ComboBox)?[0];
+    let short_trigger_rect = view_rect(&ui_short, short_view, short_trigger)?;
+    let short_tree = ui_short.semantic_tree(short_view)?;
+    let short_popup_rect = short_tree
+        .nodes
+        .values()
+        .find(|n| n.role == Role::ListBox)
+        .and_then(|n| n.bounds)
+        .expect("short adaptive listbox bounds");
+    let short_option_rect = short_tree
+        .nodes
+        .values()
+        .find(|n| n.role == Role::ListBoxOption && n.label.as_deref() == Some("A"))
+        .and_then(|n| n.bounds)
+        .expect("short adaptive option bounds");
+    // ListBox sits inside the 1px popup border on each side.
+    assert!(
+        short_popup_rect.size.width + px(4.0) >= short_trigger_rect.size.width,
+        "adaptive popup should be at least as wide as trigger: trigger={short_trigger_rect:?}, popup={short_popup_rect:?}"
+    );
+    assert!(
+        short_option_rect.size.width + px(16.0) >= short_popup_rect.size.width,
+        "option row should stretch across the popup width: popup={short_popup_rect:?}, option={short_option_rect:?}"
+    );
+
+    // Explicit match_trigger_width(true) locks popup width to the trigger.
+    let mut ui_fixed = Ui::new();
+    let fixed_open = ui_fixed.context().signal(true);
+    let fixed_view = ui_fixed.mount(component(move |_| {
+        div().w(px(360.0)).h(px(300.0)).p(px(16.0)).child(
+            div().w(px(130.0)).child(
+                Select::new(
+                    Some("design"),
+                    vec![SelectOption::new("design", "Design systems and tokens")],
+                )
+                .full_width()
+                .match_trigger_width(true)
+                .open(fixed_open),
+            ),
+        )
+    }))?;
+    accept(&mut ui_fixed, fixed_view, 360.0, 300.0)?;
+    let fixed_trigger = find_nodes_by_role(&ui_fixed, fixed_view, Role::ComboBox)?[0];
+    let fixed_trigger_rect = view_rect(&ui_fixed, fixed_view, fixed_trigger)?;
+    let fixed_popup_rect = ui_fixed
+        .semantic_tree(fixed_view)?
+        .nodes
+        .values()
+        .find(|n| n.role == Role::ListBox)
+        .and_then(|n| n.bounds)
+        .expect("fixed listbox bounds");
+    assert!(
+        fixed_popup_rect.size.width <= fixed_trigger_rect.size.width + px(1.0),
+        "match_trigger_width(true) should lock popup width to trigger: trigger={fixed_trigger_rect:?}, popup={fixed_popup_rect:?}"
+    );
+
+    Ok(())
+}

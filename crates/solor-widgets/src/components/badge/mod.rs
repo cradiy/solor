@@ -6,13 +6,13 @@ mod paint;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pixels, ReadContext, Rgba,
-    SharedString, Signal, Styled, component, div,
+    AbsoluteLength, AnyElement, Context, Fill, Instant, IntoElement, Length, Pixels, ReadContext,
+    Rgba, SharedString, Signal, Styled, component, div,
     pointer::PointerId,
     px, rgb,
     semantics::Role,
@@ -23,14 +23,13 @@ use solor::{
 use motion::{DragState, Vec2};
 
 use super::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_material_mode,
-    resolve_with_layers, resolved_color, resolved_px, validate_component_style,
+    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
+    resolved_color, resolved_px, validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, PartName, StateSelector, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StateSelector, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -352,23 +351,6 @@ impl BadgeVisual {
     }
 }
 
-fn badge_size_layer(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    let (height, pad_x, font_size) = match size {
-        ControlSize::Sm => (px(16.0), px(5.0), px(10.0)),
-        ControlSize::Md => (px(20.0), px(6.0), px(11.0)),
-        ControlSize::Lg => (px(24.0), px(8.0), px(12.0)),
-    };
-    Some(
-        StylePatch::default()
-            .min_w(height)
-            .h(height)
-            .px(pad_x)
-            .text_size(font_size)
-            .part(PartName("label".into()), move |s| s.text_size(font_size)),
-    )
-}
-
 fn dot_extent_for_size(size: Option<ControlSize>) -> Pixels {
     match size {
         Some(ControlSize::Sm) => px(6.0),
@@ -387,12 +369,10 @@ struct BadgeStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 fn compute_badge_visual(r: &ReadContext<'_>, style_cx: &BadgeStyleContext) -> Result<BadgeVisual> {
     let state = r.read(style_cx.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, style_cx.runtime, style_cx.material_pref)?;
     let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
 
     let build = || -> Result<BadgeVisual, StyleError> {
@@ -409,14 +389,13 @@ fn compute_badge_visual(r: &ReadContext<'_>, style_cx: &BadgeStyleContext) -> Re
             dynamic.validate(&context, BADGE_PARTS)?;
         }
 
-        let size_layer = badge_size_layer(style_cx.size);
+        let size_layer = recipe.size(style_cx.size);
         let variant = style_cx.variant.as_deref();
         let states = StateSelector::default();
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
-            size_layer.as_ref(),
+            size_layer,
             &style_cx.instance_patch,
             dynamic_style,
             &context,
@@ -426,8 +405,7 @@ fn compute_badge_visual(r: &ReadContext<'_>, style_cx: &BadgeStyleContext) -> Re
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
-            size_layer.as_ref(),
+            size_layer,
             &style_cx.instance_patch,
             dynamic_style,
             &context,
@@ -488,7 +466,6 @@ pub struct Badge {
     accessible_label: Option<Property<SharedString>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
 }
@@ -510,7 +487,6 @@ impl Badge {
             accessible_label: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
         }
@@ -620,18 +596,6 @@ impl Badge {
         self
     }
 
-    /// Pins this badge to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Binds a reactive [`StylePatch`] signal merged on top of instance overrides.
     pub fn dynamic_style(mut self, style: Signal<StylePatch>) -> Self {
         self.dynamic_style = Some(style);
@@ -678,7 +642,6 @@ impl IntoElement for Badge {
                 instance_patch: self.style,
                 validation_cache: PatchValidationCache::default(),
                 dynamic_patch: self.dynamic_style,
-                material_pref: self.material,
             });
             let visual = cx
                 .derived({

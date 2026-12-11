@@ -1,4 +1,4 @@
-//! Accessible, draggable, theme- and material-aware [`Switch`] toggle widget.
+//! Accessible, draggable, theme-aware [`Switch`] toggle widget.
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -19,16 +19,15 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, ValueTransition, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+    IntoValueBinding, PatchValidationCache, ValueBinding, ValueTransition, build_resolve_context,
+    build_state_selector, focus_ring_from, read_dynamic_style, resolve_with_layers, resolved_color,
     resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -196,30 +195,6 @@ impl SwitchVisual {
     }
 }
 
-fn switch_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .w(px(36.0))
-                .h(px(20.0))
-                .gap(px(6.0))
-                .text_size(px(12.5))
-                .part(PartName("thumb".into()), |s| s.text_size(px(9.5)))
-                .part(PartName("label".into()), |s| s.text_size(px(12.5))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .w(px(52.0))
-                .h(px(28.0))
-                .gap(px(10.0))
-                .text_size(px(15.5))
-                .part(PartName("thumb".into()), |s| s.text_size(px(12.5)))
-                .part(PartName("label".into()), |s| s.text_size(px(15.5))),
-        ),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compute_switch_visual(
     r: &ReadContext<'_>,
@@ -227,11 +202,10 @@ fn compute_switch_visual(
     ancestor_scopes: &[ThemeScope],
     instance_scopes: &[ThemeScope],
     variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_sig: Signal<bool>,
     is_checked_sig: Signal<bool>,
     drag_pos_sig: Signal<Option<f32>>,
@@ -249,7 +223,6 @@ fn compute_switch_visual(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let material_mode = resolve_material_mode(r, runtime, material_pref)?;
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> Result<SwitchVisual, StyleError> {
@@ -282,10 +255,10 @@ fn compute_switch_visual(
             false,
         );
 
+        let size_layer = recipe.size(size);
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -296,7 +269,6 @@ fn compute_switch_visual(
         let thumb = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -307,7 +279,6 @@ fn compute_switch_visual(
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -363,7 +334,7 @@ fn compute_switch_visual(
         };
 
         let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring(is_focus_visible, disabled, &root.focus_ring_color);
+            focus_ring_from(is_focus_visible, disabled, &root);
 
         let root_fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
         let root_font_size = resolved_px(&root.font_size, 14.0);
@@ -422,9 +393,9 @@ fn compute_switch_visual(
     })
 }
 
-/// Interactive, draggable, theme- and material-aware toggle switch widget.
+/// Interactive, draggable, theme-aware toggle switch widget.
 pub struct Switch {
-    checked: Property<bool>,
+    checked: ValueBinding<bool>,
     label: Option<Property<SharedString>>,
     label_visible: bool,
     accessible_label: Option<Property<SharedString>>,
@@ -436,7 +407,6 @@ pub struct Switch {
     size: Option<ControlSize>,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -444,10 +414,10 @@ pub struct Switch {
 }
 
 impl Switch {
-    /// Creates a switch bound to `checked`.
-    pub fn new(checked: impl Into<Property<bool>>) -> Self {
+    /// Creates a switch bound to `checked` (`Signal<bool>` binds two-way automatically).
+    pub fn new(checked: impl IntoValueBinding<bool>) -> Self {
         Self {
-            checked: checked.into(),
+            checked: checked.into_value_binding(),
             label: None,
             label_visible: true,
             accessible_label: None,
@@ -459,7 +429,6 @@ impl Switch {
             size: None,
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -533,18 +502,6 @@ impl Switch {
     /// Sets the thumb slide and track transition duration (`Duration::ZERO` snaps immediately).
     pub fn transition_duration(mut self, duration: Duration) -> Self {
         self.transition_duration = duration;
-        self
-    }
-
-    /// Pins this switch to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -623,7 +580,7 @@ impl Render for Switch {
         let focus_visible = cx.signal(false);
         let drag_pos = cx.signal(None::<f32>);
 
-        let checked_prop = self.checked;
+        let (checked_prop, checked_writer) = self.checked.into_parts();
         let is_checked = cx
             .derived({
                 let checked_prop = checked_prop.clone();
@@ -648,11 +605,10 @@ impl Render for Switch {
         let anim_pos = cx.signal(initial_pos);
 
         let variant = self.variant;
-        let size_layer = self.size.and_then(switch_size_patch);
+        let size = self.size;
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
-        let material_pref = self.material;
         let transition_duration = self.transition_duration;
         let validation_cache = PatchValidationCache::default();
 
@@ -664,11 +620,10 @@ impl Render for Switch {
                     &ancestor_scopes,
                     &instance_scopes,
                     variant.as_deref(),
-                    size_layer.as_ref(),
+                    size,
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,
-                    material_pref,
                     is_disabled,
                     is_checked,
                     drag_pos,
@@ -711,6 +666,11 @@ impl Render for Switch {
             .derived(move |r| Ok(r.read(visual)?.thumb_fg))
             .expect("switch thumb_fg");
 
+        let thumb_spring = if initial_reduced_motion || timing_duration.is_zero() {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::spring(1400.0, 0.85)
+        };
         let mut thumb = div()
             .flex()
             .items_center()
@@ -726,7 +686,15 @@ impl Render for Switch {
             .border(Property::from_signal(visual, |v| v.thumb_border_width))
             .border_style(Property::from_signal(visual, |v| v.thumb_border_style))
             .border_color(Property::from_signal(visual, |v| v.thumb_border_color))
-            .shadow(Property::from_signal(visual, |v| v.thumb_shadows.clone()));
+            .shadow(Property::from_signal(visual, |v| v.thumb_shadows.clone()))
+            .transition(
+                [
+                    TransitionProperty::Width,
+                    TransitionProperty::Height,
+                    TransitionProperty::BackgroundColor,
+                ],
+                thumb_spring,
+            );
 
         if let Some(checked_content) = self.checked_content {
             thumb = thumb.child_when(is_checked, move || {
@@ -890,18 +858,25 @@ impl Render for Switch {
                         cx.set(drag_pos, None)?;
                         if !*cx.read(is_disabled)? {
                             let target = pos >= 0.5;
-                            if target != current
-                                && let Some(cb) = &on_change
-                            {
-                                cb(target, cx)?;
+                            if target != current {
+                                if let Some(sig) = checked_writer {
+                                    let _ = cx.set(sig, target);
+                                }
+                                if let Some(cb) = &on_change {
+                                    cb(target, cx)?;
+                                }
                             }
                         }
                     } else {
                         cx.set(drag_pos, None)?;
-                        if !*cx.read(is_disabled)?
-                            && let Some(cb) = &on_change
-                        {
-                            cb(!current, cx)?;
+                        if !*cx.read(is_disabled)? {
+                            let next = !current;
+                            if let Some(sig) = checked_writer {
+                                let _ = cx.set(sig, next);
+                            }
+                            if let Some(cb) = &on_change {
+                                cb(next, cx)?;
+                            }
                         }
                     }
                     Ok(())
@@ -941,11 +916,14 @@ impl Render for Switch {
                     }
                     if event.key == Key::Enter {
                         cx.prevent_default();
-                        if !event.repeat
-                            && let Some(cb) = &on_change
-                        {
+                        if !event.repeat {
                             let next = !*cx.read(is_checked)?;
-                            cb(next, cx)?;
+                            if let Some(sig) = checked_writer {
+                                let _ = cx.set(sig, next);
+                            }
+                            if let Some(cb) = &on_change {
+                                cb(next, cx)?;
+                            }
                         }
                     } else if event.key == Key::Space {
                         cx.prevent_default();
@@ -965,11 +943,14 @@ impl Render for Switch {
                         && space_pressed.replace(false)
                     {
                         cx.set(pressed, false)?;
-                        if !*cx.read(is_disabled)?
-                            && let Some(cb) = &on_change
-                        {
+                        if !*cx.read(is_disabled)? {
                             let next = !*cx.read(is_checked)?;
-                            cb(next, cx)?;
+                            if let Some(sig) = checked_writer {
+                                let _ = cx.set(sig, next);
+                            }
+                            if let Some(cb) = &on_change {
+                                cb(next, cx)?;
+                            }
                         }
                     }
                     Ok(())
@@ -990,8 +971,11 @@ impl Render for Switch {
                 let on_change = on_change;
                 move |action, cx| {
                     if matches!(action, SemanticAction::Click) && !*cx.read(is_disabled)? {
+                        let next = !*cx.read(is_checked)?;
+                        if let Some(sig) = checked_writer {
+                            let _ = cx.set(sig, next);
+                        }
                         if let Some(cb) = &on_change {
-                            let next = !*cx.read(is_checked)?;
                             cb(next, cx)?;
                         }
                         return Ok(true);

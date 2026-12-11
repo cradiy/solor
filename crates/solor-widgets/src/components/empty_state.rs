@@ -13,15 +13,14 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_material_mode, resolve_with_layers, resolved_background, resolved_border_fill,
-    resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    resolve_with_layers, resolved_background, resolved_border_fill, resolved_color,
+    resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -48,34 +47,6 @@ impl Part for EmptyStatePart {
             Self::Description => "description",
             Self::Actions => "actions",
         }
-    }
-}
-
-fn empty_state_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .px(px(18.0))
-                .py(px(20.0))
-                .gap(px(10.0))
-                .part(PartName("icon".into()), |s| {
-                    s.w(px(36.0)).h(px(36.0)).rounded(px(18.0))
-                })
-                .part(PartName("title".into()), |s| s.text_size(px(14.0)))
-                .part(PartName("description".into()), |s| s.text_size(px(12.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .px(px(36.0))
-                .py(px(42.0))
-                .gap(px(16.0))
-                .part(PartName("icon".into()), |s| {
-                    s.w(px(58.0)).h(px(58.0)).rounded(px(29.0))
-                })
-                .part(PartName("title".into()), |s| s.text_size(px(16.5)))
-                .part(PartName("description".into()), |s| s.text_size(px(13.5))),
-        ),
     }
 }
 
@@ -151,17 +122,15 @@ struct EmptyStateConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl EmptyStateConfig {
     fn compute_visual(&self, r: &ReadContext<'_>) -> Result<EmptyStateVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<EmptyStateVisual, StyleError> {
@@ -188,13 +157,13 @@ impl EmptyStateConfig {
                 dynamic.validate(&context, EMPTY_STATE_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(false, false, false, false, false, false);
             let resolve = |part: Option<&str>| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -266,7 +235,6 @@ pub struct EmptyState {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl EmptyState {
@@ -285,7 +253,6 @@ impl EmptyState {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -328,18 +295,6 @@ impl EmptyState {
     /// Overrides widget icons.
     pub fn icons(mut self, icons: WidgetIcons) -> Self {
         self.icons = icons;
-        self
-    }
-
-    /// Sets how this widget resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
         self
     }
 
@@ -398,11 +353,10 @@ impl Render for EmptyState {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(empty_state_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let visual = cx

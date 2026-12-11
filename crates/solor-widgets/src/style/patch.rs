@@ -1,12 +1,13 @@
 //! Layered style patches, state rules, typed sub-parts, and recipe cascade resolution.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use solor::{Pixels, Rgba, style::BorderStyle};
 
 use crate::{
     style::{
-        BorderMotion, ComputedStyle, Declarations, IntoStyleShadows, Material, MaterialMode,
-        ShadowOverride, State, StateSelector, StyleGradient, StyleProperty, StyleValue,
+        BorderMotion, ComputedStyle, ControlSize, Declarations, FieldChrome, IntoStyleShadows,
+        LabelPlacement, RippleMode, ShadowOverride, State, StateSelector, StyleGradient,
+        StyleProperty, StyleValue,
     },
     theme::{ResolveContext, StyleError},
 };
@@ -85,8 +86,24 @@ pub trait WidgetStyled: Sized {
         border => border_width: Pixels,
         text_color => foreground: Rgba,
         focus_ring_color => focus_ring_color: Rgba,
+        focus_ring_width => focus_ring_width: Pixels,
+        focus_ring_offset => focus_ring_offset: Pixels,
+        state_layer_color => state_layer_color: Rgba,
+        state_layer_opacity => state_layer_opacity: f32,
         opacity => opacity: f32,
         scale => scale: f32,
+    }
+
+    /// Sets the ink ripple feedback mode for this style layer.
+    fn ripple(mut self, mode: RippleMode) -> Self {
+        self.style_mut().properties.ripple = Some(mode);
+        self
+    }
+
+    /// Clears any state layer color inherited from lower layers.
+    fn clear_state_layer_color(mut self) -> Self {
+        self.style_mut().properties.state_layer_color = StyleProperty::Clear;
+        self
     }
 
     /// Sets a uniform padding on all four sides.
@@ -197,6 +214,18 @@ pub trait WidgetStyled: Sized {
         self
     }
 
+    /// Sets the structural [`FieldChrome`] (`Outlined` or `Filled`) for text input controls.
+    fn field_chrome(mut self, chrome: FieldChrome) -> Self {
+        self.style_mut().properties.field_chrome = Some(chrome);
+        self
+    }
+
+    /// Sets how a text field places its `.label(...)` caption (`Outside` above box or `Floating` inside).
+    fn label_placement(mut self, placement: LabelPlacement) -> Self {
+        self.style_mut().properties.label_placement = Some(placement);
+        self
+    }
+
     /// Sets concrete or theme-aware symbolic box shadows for this layer.
     fn shadow(mut self, shadows: impl IntoStyleShadows) -> Self {
         self.style_mut().properties.shadows = shadows.into_shadow_override();
@@ -206,12 +235,6 @@ pub trait WidgetStyled: Sized {
     /// Clears any box shadows inherited from lower layers.
     fn clear_shadow(mut self) -> Self {
         self.style_mut().properties.shadows = ShadowOverride::Clear;
-        self
-    }
-
-    /// Sets or removes the surface [`Material`] on this layer.
-    fn material(mut self, material: Material) -> Self {
-        self.style_mut().properties.material = Some(material);
         self
     }
 
@@ -256,6 +279,11 @@ pub trait WidgetStyled: Sized {
     /// Adds a [`State::Indeterminate`] conditional override.
     fn indeterminate_style(self, build: impl FnOnce(StylePatch) -> StylePatch) -> Self {
         self.state(State::Indeterminate, build)
+    }
+
+    /// Adds a [`State::Invalid`] conditional override.
+    fn invalid_style(self, build: impl FnOnce(StylePatch) -> StylePatch) -> Self {
+        self.state(State::Invalid, build)
     }
 
     /// Refines a named sub-part without leaking properties to the root box.
@@ -382,7 +410,7 @@ pub fn resolve_style(
     Ok(computed)
 }
 
-/// Complete component styling blueprint: `base`, named `variants`, material adaptations, and `parts`.
+/// Complete component styling blueprint: `base`, named `variants`, size presets, and `parts`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipe {
     /// Valid sub-part names supported by this component.
@@ -391,19 +419,24 @@ pub struct Recipe {
     pub base: StylePatch,
     /// Named emphasis or behavioral variants (for example `"primary"`, `"dashed"`, `"text"`).
     pub variants: BTreeMap<String, StylePatch>,
-    /// Material-specific adaptations keyed by [`MaterialMode`] (for example `Glass`).
-    pub materials: HashMap<MaterialMode, StylePatch>,
+    /// Geometry for each [`ControlSize`] preset, applied above the variant layer.
+    pub sizes: BTreeMap<ControlSize, StylePatch>,
 }
 
 impl Recipe {
-    /// Validates `base`, all `materials` patches, and all `variants` against `context`.
+    /// Returns the patch for `size`, or `None` when the preset keeps the base geometry.
+    pub fn size(&self, size: Option<ControlSize>) -> Option<&StylePatch> {
+        self.sizes.get(&size?)
+    }
+
+    /// Validates `base`, all `sizes` patches, and all `variants` against `context`.
     pub fn validate(&self, context: &ResolveContext<'_>) -> Result<(), StyleError> {
         let parts: Vec<_> = self.parts.iter().map(String::as_str).collect();
         self.base.validate(context, &parts)?;
-        for (mode, patch) in &self.materials {
+        for (size, patch) in &self.sizes {
             patch
                 .validate(context, &parts)
-                .map_err(|e| StyleError::new(format!("materials.{mode:?}"), e.to_string()))?;
+                .map_err(|e| StyleError::new(format!("sizes.{size:?}"), e.to_string()))?;
         }
         for (name, variant) in &self.variants {
             variant
@@ -413,11 +446,10 @@ impl Recipe {
         Ok(())
     }
 
-    /// Resolves `base` -> `variant` -> `material` -> `extra_layers` for root or `part` without heap allocations.
+    /// Resolves `base` -> `variant` -> `extra_layers` for root or `part` without heap allocations.
     pub fn resolve_layers(
         &self,
         variant: Option<&str>,
-        material: MaterialMode,
         extra_layers: &[&StylePatch],
         context: &ResolveContext<'_>,
         states: &StateSelector,
@@ -432,7 +464,7 @@ impl Recipe {
             ));
         }
         const STACK_LAYERS: usize = 8;
-        let max_needed = 3 + extra_layers.len();
+        let max_needed = 2 + extra_layers.len();
         let variant_patch =
             match variant {
                 Some(name) => Some(self.variants.get(name).ok_or_else(|| {
@@ -440,11 +472,6 @@ impl Recipe {
                 })?),
                 None => None,
             };
-        let material_patch = if material != MaterialMode::Plain {
-            self.materials.get(&material)
-        } else {
-            None
-        };
 
         if max_needed <= STACK_LAYERS {
             let mut stack: [&StylePatch; STACK_LAYERS] = [&self.base; STACK_LAYERS];
@@ -454,12 +481,6 @@ impl Recipe {
                 len += 1;
             }
             if let Some(patch) = variant_patch
-                && !patch.is_empty()
-            {
-                stack[len] = patch;
-                len += 1;
-            }
-            if let Some(patch) = material_patch
                 && !patch.is_empty()
             {
                 stack[len] = patch;
@@ -482,11 +503,6 @@ impl Recipe {
             {
                 layers.push(patch);
             }
-            if let Some(patch) = material_patch
-                && !patch.is_empty()
-            {
-                layers.push(patch);
-            }
             for &layer in extra_layers {
                 if !layer.is_empty() {
                     layers.push(layer);
@@ -496,12 +512,10 @@ impl Recipe {
         }
     }
 
-    /// Resolves `base` -> `variant` -> `material` -> `extra_layers` -> `instance` for root or `part`.
-    #[allow(clippy::too_many_arguments)]
+    /// Resolves `base` -> `variant` -> `extra_layers` -> `instance` for root or `part`.
     pub fn resolve(
         &self,
         variant: Option<&str>,
-        material: MaterialMode,
         extra_layers: &[&StylePatch],
         instance: &StylePatch,
         context: &ResolveContext<'_>,
@@ -517,7 +531,6 @@ impl Recipe {
             combined[extra_layers.len()] = instance;
             self.resolve_layers(
                 variant,
-                material,
                 &combined[..extra_layers.len() + 1],
                 context,
                 states,
@@ -527,7 +540,7 @@ impl Recipe {
             let mut combined = Vec::with_capacity(extra_layers.len() + 1);
             combined.extend_from_slice(extra_layers);
             combined.push(instance);
-            self.resolve_layers(variant, material, &combined, context, states, part)
+            self.resolve_layers(variant, &combined, context, states, part)
         }
     }
 }

@@ -16,14 +16,13 @@ use solor::{
 
 use super::shared::{
     EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context, read_dynamic_style,
-    resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-    resolved_shadows, validate_component_style,
+    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
+    validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, StateSelector, StylePatch, WidgetStyled},
+    style::{Part, StateSelector, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -313,7 +312,6 @@ struct TooltipStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 fn compute_tooltip_visual(
@@ -321,7 +319,6 @@ fn compute_tooltip_visual(
     style_cx: &TooltipStyleContext,
 ) -> Result<TooltipVisual> {
     let state = r.read(style_cx.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, style_cx.runtime, style_cx.material_pref)?;
     let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
 
     let build = || -> std::result::Result<TooltipVisual, StyleError> {
@@ -343,7 +340,6 @@ fn compute_tooltip_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             None,
             &style_cx.instance_patch,
             dynamic_style,
@@ -354,7 +350,6 @@ fn compute_tooltip_visual(
         let shortcut = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             None,
             &style_cx.instance_patch,
             dynamic_style,
@@ -414,7 +409,6 @@ pub struct Tooltip {
     disabled: Property<bool>,
     handle: Option<TooltipHandle>,
     variant: Option<String>,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -437,7 +431,6 @@ impl Tooltip {
             disabled: false.into(),
             handle: None,
             variant: None,
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -505,18 +498,6 @@ impl Tooltip {
         self
     }
 
-    /// Fixes the material mode for the tooltip bubble.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Attaches a theme scope override layer.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -574,7 +555,6 @@ impl IntoElement for Tooltip {
                 instance_patch: self.style,
                 validation_cache: PatchValidationCache::default(),
                 dynamic_patch: self.dynamic_style,
-                material_pref: self.material,
             });
 
             let handle = self.handle.unwrap_or_else(|| TooltipHandle::new(cx));

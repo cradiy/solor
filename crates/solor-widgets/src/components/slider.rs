@@ -1,5 +1,11 @@
 //! Accessible, theme- and range-aware [`Slider`] numeric input widget.
-use std::{cell::RefCell, fmt, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    f32::consts::TAU,
+    fmt,
+    rc::Rc,
+    time::Duration,
+};
 
 use anyhow::Result;
 use solor::{
@@ -13,15 +19,14 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, ValueTransition, build_resolve_context, build_state_selector,
-    circle_points, read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
+    IntoValueBinding, PatchValidationCache, ValueBinding, ValueTransition, build_resolve_context,
+    build_state_selector, circle_points, read_dynamic_style, resolve_with_layers, resolved_color,
     resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -205,24 +210,6 @@ impl SliderVisual {
     }
 }
 
-fn slider_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .h(px(28.0))
-                .part(PartName("track".into()), |s| s.h(px(4.0)))
-                .part(PartName("thumb".into()), |s| s.w(px(16.0)).h(px(16.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .h(px(44.0))
-                .part(PartName("track".into()), |s| s.h(px(8.0)))
-                .part(PartName("thumb".into()), |s| s.w(px(24.0)).h(px(24.0))),
-        ),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compute_slider_visual(
     r: &ReadContext<'_>,
@@ -230,11 +217,10 @@ fn compute_slider_visual(
     ancestor_scopes: &[ThemeScope],
     instance_scopes: &[ThemeScope],
     variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_sig: Signal<bool>,
     hovered: Signal<bool>,
     pressed: Signal<bool>,
@@ -246,7 +232,6 @@ fn compute_slider_visual(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let material_mode = resolve_material_mode(r, runtime, material_pref)?;
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> std::result::Result<SliderVisual, StyleError> {
@@ -275,10 +260,10 @@ fn compute_slider_visual(
             false,
         );
 
+        let size_layer = recipe.size(size);
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -289,7 +274,6 @@ fn compute_slider_visual(
         let track = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -300,7 +284,6 @@ fn compute_slider_visual(
         let fill = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -311,7 +294,6 @@ fn compute_slider_visual(
         let thumb = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -329,7 +311,7 @@ fn compute_slider_visual(
             }
         };
 
-        let thumb_w = resolved_px(&thumb.width, 20.0).get().max(10.0);
+        let thumb_w = resolved_px(&thumb.width, 20.0).get().max(2.0);
         let thumb_h = resolved_px(&thumb.height, thumb_w).get().max(10.0);
         let ring = if is_focus_visible && !disabled {
             Some(resolved_color(
@@ -389,7 +371,7 @@ fn compute_slider_visual(
 
 /// Interactive, keyboard-adjustable, theme-aware horizontal numeric slider widget.
 pub struct Slider {
-    value: Property<f64>,
+    value: ValueBinding<f64>,
     range: SliderRange,
     large_step: Option<f64>,
     accessible_label: Option<Property<SharedString>>,
@@ -397,9 +379,10 @@ pub struct Slider {
     disabled: Property<bool>,
     variant: Option<String>,
     size: Option<ControlSize>,
+    wavy: bool,
+    wavy_animated: Property<bool>,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -407,10 +390,10 @@ pub struct Slider {
 }
 
 impl Slider {
-    /// Creates a horizontal slider bound to `value` with default range `0.0..=100.0` (step `1.0`).
-    pub fn new(value: impl Into<Property<f64>>) -> Self {
+    /// Creates a horizontal slider bound to `value` (`Signal<f64>` binds two-way automatically).
+    pub fn new(value: impl IntoValueBinding<f64>) -> Self {
         Self {
-            value: value.into(),
+            value: value.into_value_binding(),
             range: SliderRange::default(),
             large_step: None,
             accessible_label: None,
@@ -418,9 +401,10 @@ impl Slider {
             disabled: false.into(),
             variant: None,
             size: None,
+            wavy: false,
+            wavy_animated: true.into(),
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -473,6 +457,21 @@ impl Slider {
         self
     }
 
+    /// Enables an animated sine-wave active track while keeping full drag support.
+    pub fn wavy(mut self, wavy: bool) -> Self {
+        self.wavy = wavy;
+        self
+    }
+
+    /// Controls whether the wavy active track animates (`true` by default when [`Self::wavy`] is enabled).
+    ///
+    /// When `false` (for example while media playback is paused), the active track flattens into
+    /// a straight bar and stops requesting animation frames.
+    pub fn wavy_animated(mut self, animated: impl Into<Property<bool>>) -> Self {
+        self.wavy_animated = animated.into();
+        self
+    }
+
     /// Reuses an application-managed [`FocusHandle`].
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
@@ -482,18 +481,6 @@ impl Slider {
     /// Sets the thumb ease-out duration (`Duration::ZERO` snaps immediately).
     pub fn transition_duration(mut self, duration: Duration) -> Self {
         self.transition_duration = duration;
-        self
-    }
-
-    /// Pins this slider to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -551,7 +538,7 @@ impl Render for Slider {
         let drag_frac = cx.signal(None::<f32>);
 
         let range = self.range;
-        let value_prop = self.value;
+        let (value_prop, value_writer) = self.value.into_parts();
         let snapped_value = cx
             .derived({
                 let value_prop = value_prop.clone();
@@ -574,11 +561,10 @@ impl Render for Slider {
         let anim_frac = cx.signal(initial_frac);
 
         let variant = self.variant;
-        let size_layer = self.size.and_then(slider_size_patch);
+        let size = self.size;
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
-        let material_pref = self.material;
         let transition_duration = self.transition_duration;
         let validation_cache = PatchValidationCache::default();
 
@@ -590,11 +576,10 @@ impl Render for Slider {
                     &ancestor_scopes,
                     &instance_scopes,
                     variant.as_deref(),
-                    size_layer.as_ref(),
+                    size,
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,
-                    material_pref,
                     is_disabled,
                     hovered,
                     pressed,
@@ -604,10 +589,28 @@ impl Render for Slider {
             })
             .expect("slider derived visual signal");
 
+        let wavy = self.wavy;
+        let wavy_animated = self.wavy_animated;
+        let wavy_flowing = cx
+            .derived(move |r| Ok(wavy && r.read_prop(&wavy_animated)?))
+            .expect("slider wavy flowing signal");
+        let wave_phase = cx.signal(0.0_f32);
+        let wave_start = Rc::new(Cell::new(None::<Duration>));
         let anim_needs_tick = cx
             .derived(move |r| {
                 let v = r.read(visual)?;
-                if !v.animations_enabled || r.read(drag_frac)?.is_some() {
+                if !v.animations_enabled {
+                    return Ok(false);
+                }
+                let dragging = r.read(drag_frac)?;
+                if *r.read(wavy_flowing)? {
+                    let frac = dragging
+                        .unwrap_or_else(|| range.fraction(*r.read(snapped_value).unwrap_or(&0.0)));
+                    if frac > 0.0 {
+                        return Ok(true);
+                    }
+                }
+                if dragging.is_some() {
                     return Ok(false);
                 }
                 let target = range.fraction(*r.read(snapped_value)?);
@@ -642,10 +645,13 @@ impl Render for Slider {
                 }
                 let snapped = range.snap(next);
                 let current = *cx.read(snapped_value)?;
-                if (snapped - current).abs() > 0.0
-                    && let Some(cb) = &on_change
-                {
-                    cb(snapped, cx)?;
+                if (snapped - current).abs() > 0.0 {
+                    if let Some(sig) = value_writer {
+                        let _ = cx.set(sig, snapped);
+                    }
+                    if let Some(cb) = &on_change {
+                        cb(snapped, cx)?;
+                    }
                 }
                 Ok(())
             }
@@ -702,10 +708,13 @@ impl Render for Slider {
                             cx.set(drag_frac, Some(frac))?;
                             cx.set(anim_frac, frac)?;
                             let next = range.value_at(frac);
-                            if (next - current_val).abs() > 0.0
-                                && let Some(cb) = &on_change
-                            {
-                                cb(next, cx)?;
+                            if (next - current_val).abs() > 0.0 {
+                                if let Some(sig) = value_writer {
+                                    let _ = cx.set(sig, next);
+                                }
+                                if let Some(cb) = &on_change {
+                                    cb(next, cx)?;
+                                }
                             }
                         }
                         0.0
@@ -741,10 +750,13 @@ impl Render for Slider {
                     cx.set(anim_frac, frac)?;
                     let current_val = *cx.read(snapped_value)?;
                     let next = range.value_at(frac);
-                    if (next - current_val).abs() > 0.0
-                        && let Some(cb) = &on_change
-                    {
-                        cb(next, cx)?;
+                    if (next - current_val).abs() > 0.0 {
+                        if let Some(sig) = value_writer {
+                            let _ = cx.set(sig, next);
+                        }
+                        if let Some(cb) = &on_change {
+                            cb(next, cx)?;
+                        }
                     }
                     Ok(())
                 }
@@ -803,12 +815,29 @@ impl Render for Slider {
                 }
             })
             .on_frame_when(anim_needs_tick, move |now, cx| {
-                let target = range.fraction(*cx.read(snapped_value)?);
-                let current = *cx.read(anim_frac)?;
-                let next = slide_state
-                    .borrow_mut()
-                    .step(now, current, target, timing_duration);
-                cx.set(anim_frac, next)
+                if wavy {
+                    let origin = match wave_start.get() {
+                        Some(t) => t,
+                        None => {
+                            wave_start.set(Some(now));
+                            now
+                        }
+                    };
+                    let elapsed = now.saturating_sub(origin).as_secs_f32();
+                    cx.set(wave_phase, (elapsed / 1.4).rem_euclid(1.0))?;
+                }
+                if cx.read(drag_frac)?.is_none() {
+                    let target = range.fraction(*cx.read(snapped_value)?);
+                    let current = *cx.read(anim_frac)?;
+                    if (current - target).abs() > 1e-3 {
+                        let next =
+                            slide_state
+                                .borrow_mut()
+                                .step(now, current, target, timing_duration);
+                        cx.set(anim_frac, next)?;
+                    }
+                }
+                Ok(())
             })
             .paint(move |paint_cx| {
                 let v = paint_cx.read(visual)?.clone();
@@ -824,47 +853,191 @@ impl Render for Slider {
                 };
 
                 let thumb_w = v.thumb_width.min(w);
-                let thumb_h = v.thumb_height.min(h);
+                let thumb_h = if wavy {
+                    v.thumb_height.min(h).min(28.0)
+                } else {
+                    v.thumb_height.min(h)
+                };
                 let pad_x = thumb_w * 0.5;
                 let track_w = (w - thumb_w).max(0.0);
                 let center_y = h * 0.5;
                 let track_h = v.track_height.min(h);
                 let track_y = center_y - track_h * 0.5;
 
-                // Track background
+                let thumb_cx = pad_x + track_w * frac;
+                let thumb_x = thumb_cx - thumb_w * 0.5;
+                let thumb_y = center_y - thumb_h * 0.5;
+                let bar_handle = thumb_h > thumb_w * 1.5;
+
+                // Track background & fill
                 if track_w > 0.0 {
-                    paint_cx.fill_rounded_rect(
-                        Origin {
-                            x: px(pad_x),
-                            y: px(track_y),
-                        },
-                        Size {
-                            width: px(track_w),
-                            height: px(track_h),
-                        },
-                        Corners::all(px(v.track_radius)),
-                        v.track_bg.clone(),
-                    )?;
-                    let fill_w = track_w * frac;
-                    if fill_w > 0.0 {
+                    if wavy {
+                        let stroke = 4.0_f32.min(h * 0.35);
+                        let cap_r = stroke * 0.5;
+                        let gap = 6.0_f32;
+                        let amp = ((h - stroke) * 0.28).clamp(2.0, 3.6);
+                        let wavelength = 28.0_f32;
+                        let cur_phase = if v.animations_enabled {
+                            *paint_cx.read(wave_phase)?
+                        } else {
+                            0.25
+                        };
+
+                        let active_start = pad_x + cap_r;
+                        let active_end = (thumb_x - gap - cap_r).max(active_start);
+                        let is_flowing = *paint_cx.read(wavy_flowing)? && v.animations_enabled;
+                        if active_end > active_start + 1.0
+                            && let Fill::Solid(fill_color) = v.fill_bg
+                        {
+                            if is_flowing {
+                                let span = active_end - active_start;
+                                let steps = (span / 3.0).ceil().max(4.0) as usize;
+                                let pts: Vec<Origin> = (0..=steps)
+                                    .map(|i| {
+                                        let t = i as f32 / steps as f32;
+                                        let x = active_start + span * t;
+                                        let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
+                                        let y = center_y
+                                            + amp
+                                                * edge
+                                                * ((x / wavelength - cur_phase) * TAU).sin();
+                                        Origin { x: px(x), y: px(y) }
+                                    })
+                                    .collect();
+                                if let Some(&first) = pts.first() {
+                                    paint_cx.fill_circle(first, px(cap_r), fill_color)?;
+                                }
+                                if let Some(&last) = pts.last() {
+                                    paint_cx.fill_circle(last, px(cap_r), fill_color)?;
+                                }
+                                paint_cx.stroke_polyline(pts, px(stroke), fill_color)?;
+                            } else {
+                                let bar_w = (thumb_x - gap - pad_x).max(0.0);
+                                if bar_w > 0.0 {
+                                    paint_cx.fill_rounded_rect(
+                                        Origin {
+                                            x: px(pad_x),
+                                            y: px(center_y - stroke * 0.5),
+                                        },
+                                        Size {
+                                            width: px(bar_w),
+                                            height: px(stroke),
+                                        },
+                                        Corners::all(px(cap_r.min(bar_w * 0.5))),
+                                        v.fill_bg.clone(),
+                                    )?;
+                                }
+                            }
+                        }
+
+                        let inactive_start =
+                            (thumb_x + thumb_w + gap).clamp(pad_x, pad_x + track_w);
+                        let inactive_w = (pad_x + track_w - inactive_start).max(0.0);
+                        if inactive_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(inactive_start),
+                                    y: px(center_y - stroke * 0.5),
+                                },
+                                Size {
+                                    width: px(inactive_w),
+                                    height: px(stroke),
+                                },
+                                Corners::all(px(cap_r.min(inactive_w * 0.5))),
+                                v.track_bg.clone(),
+                            )?;
+                        }
+                    } else if bar_handle {
+                        let gap = 6.0_f32;
+                        let outer_r = (track_h * 0.5).min(v.track_radius);
+                        let inner_r = 2.0_f32.min(outer_r);
+                        let active_end = (thumb_x - gap).clamp(pad_x, pad_x + track_w);
+                        let active_w = (active_end - pad_x).max(0.0);
+                        if active_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(pad_x),
+                                    y: px(track_y),
+                                },
+                                Size {
+                                    width: px(active_w),
+                                    height: px(track_h),
+                                },
+                                Corners {
+                                    top_left: px(outer_r),
+                                    bottom_left: px(outer_r),
+                                    top_right: px(inner_r),
+                                    bottom_right: px(inner_r),
+                                },
+                                v.fill_bg.clone(),
+                            )?;
+                        }
+                        let inactive_start =
+                            (thumb_x + thumb_w + gap).clamp(pad_x, pad_x + track_w);
+                        let inactive_w = (pad_x + track_w - inactive_start).max(0.0);
+                        if inactive_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(inactive_start),
+                                    y: px(track_y),
+                                },
+                                Size {
+                                    width: px(inactive_w),
+                                    height: px(track_h),
+                                },
+                                Corners {
+                                    top_left: px(inner_r),
+                                    bottom_left: px(inner_r),
+                                    top_right: px(outer_r),
+                                    bottom_right: px(outer_r),
+                                },
+                                v.track_bg.clone(),
+                            )?;
+                            // End-stop dot on the inactive track when split around a vertical bar handle.
+                            if inactive_w >= 12.0
+                                && let Fill::Solid(dot_color) = v.fill_bg
+                            {
+                                paint_cx.fill_circle(
+                                    Origin {
+                                        x: px(pad_x + track_w - outer_r.max(4.0)),
+                                        y: px(center_y),
+                                    },
+                                    px(2.0),
+                                    dot_color,
+                                )?;
+                            }
+                        }
+                    } else {
                         paint_cx.fill_rounded_rect(
                             Origin {
                                 x: px(pad_x),
                                 y: px(track_y),
                             },
                             Size {
-                                width: px(fill_w),
+                                width: px(track_w),
                                 height: px(track_h),
                             },
                             Corners::all(px(v.track_radius)),
-                            v.fill_bg.clone(),
+                            v.track_bg.clone(),
                         )?;
+                        let fill_w = track_w * frac;
+                        if fill_w > 0.0 {
+                            paint_cx.fill_rounded_rect(
+                                Origin {
+                                    x: px(pad_x),
+                                    y: px(track_y),
+                                },
+                                Size {
+                                    width: px(fill_w),
+                                    height: px(track_h),
+                                },
+                                Corners::all(px(v.track_radius)),
+                                v.fill_bg.clone(),
+                            )?;
+                        }
                     }
                 }
 
-                let thumb_cx = pad_x + track_w * frac;
-                let thumb_x = thumb_cx - thumb_w * 0.5;
-                let thumb_y = center_y - thumb_h * 0.5;
                 let thumb_origin = Origin {
                     x: px(thumb_x),
                     y: px(thumb_y),
@@ -876,8 +1049,29 @@ impl Render for Slider {
                 let thumb_radii = Corners::all(px(v.thumb_radius));
 
                 if let Some(ring_color) = v.focus_ring_color {
-                    let ring = circle_points(thumb_cx, center_y, thumb_w * 0.5 + 3.0, 24);
-                    paint_cx.stroke_polygon(ring, px(2.0), ring_color)?;
+                    if bar_handle {
+                        let expand = 3.0_f32;
+                        paint_cx.fill_rounded_rect(
+                            Origin {
+                                x: px(thumb_x - expand),
+                                y: px(thumb_y - expand),
+                            },
+                            Size {
+                                width: px(thumb_w + expand * 2.0),
+                                height: px(thumb_h + expand * 2.0),
+                            },
+                            Corners::all(px(v.thumb_radius + expand)),
+                            Fill::Solid(Rgba::new(
+                                ring_color.red,
+                                ring_color.green,
+                                ring_color.blue,
+                                (f32::from(ring_color.alpha) * 0.28).round() as u8,
+                            )),
+                        )?;
+                    } else {
+                        let ring = circle_points(thumb_cx, center_y, thumb_w * 0.5 + 3.0, 24);
+                        paint_cx.stroke_polygon(ring, px(2.0), ring_color)?;
+                    }
                 }
 
                 for shadow in v.thumb_shadows.iter().filter(|s| !s.inset) {

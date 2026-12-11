@@ -3,15 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use solor::{Pixels, Rgba, px, rgb, style::BoxShadow};
 use solor_widgets::{
-    Button, ButtonPart, Material, MaterialMode, ModeValues, Part, Recipe, ResolveContext, State,
-    StateSelector, StyleGradient, StylePatch, StyleSet, StyleShadow, StyleValue, Theme, ThemeScope,
-    ThemeStore, Token, TokenDefinition, WidgetStyled, default_styles, default_theme,
+    Button, ButtonPart, ModeValues, Part, Recipe, ResolveContext, State, StateSelector,
+    StyleGradient, StylePatch, StyleSet, StyleShadow, StyleValue, Theme, ThemeScope, ThemeStore,
+    Token, TokenDefinition, WidgetStyled, default_styles, default_theme,
     style::{Resolved, resolve_style},
 };
 
 fn test_theme() -> Theme {
     Theme {
-        material: MaterialMode::Plain,
         modes: BTreeSet::from(["a".into(), "b".into()]),
         style_sets: BTreeMap::from([(
             "base".into(),
@@ -85,15 +84,7 @@ fn instance_base_and_clear_override_lower_layer_states() {
     let instance = StylePatch::default().w(px(13.0)).clear_bg();
 
     let overridden = recipe
-        .resolve(
-            None,
-            MaterialMode::Plain,
-            &[],
-            &instance,
-            &context,
-            &State::Hovered.into(),
-            None,
-        )
+        .resolve(None, &[], &instance, &context, &State::Hovered.into(), None)
         .unwrap();
     assert_eq!(overridden.width, Resolved::Value(px(13.0)));
     assert_eq!(overridden.background, Resolved::Clear);
@@ -101,7 +92,6 @@ fn instance_base_and_clear_override_lower_layer_states() {
     let inherited = recipe
         .resolve(
             None,
-            MaterialMode::Plain,
             &[],
             &StylePatch::default(),
             &context,
@@ -292,9 +282,6 @@ fn theme_store_replace_is_atomic_and_noop_updates_keep_revision() {
     assert!(store.set_mode("missing").is_err());
     assert_eq!(store.mode(), "b");
 
-    assert!(!store.set_material_mode(MaterialMode::Plain));
-    assert_eq!(store.revision(), 1);
-
     store.replace(before).unwrap();
     assert_eq!(store.revision(), 2);
 }
@@ -346,7 +333,6 @@ fn invalid_references_types_cycles_and_inactive_branches_are_rejected() {
 #[test]
 fn default_theme_and_default_button_recipe_validate_across_all_modes_and_variants() {
     let theme = default_theme();
-    assert_eq!(theme.material, MaterialMode::Plain);
     theme.validate().unwrap();
 
     let styles = default_styles();
@@ -367,7 +353,6 @@ fn default_theme_and_default_button_recipe_validate_across_all_modes_and_variant
             let root = recipe
                 .resolve(
                     variant,
-                    MaterialMode::Plain,
                     &[],
                     &StylePatch::default(),
                     &context,
@@ -376,13 +361,11 @@ fn default_theme_and_default_button_recipe_validate_across_all_modes_and_variant
                 )
                 .unwrap();
             assert!(matches!(root.font_size, Resolved::Value(_)));
-            assert!(root.material.is_none());
         }
         assert!(
             recipe
                 .resolve(
                     Some("unknown"),
-                    MaterialMode::Plain,
                     &[],
                     &StylePatch::default(),
                     &context,
@@ -403,30 +386,12 @@ fn default_theme_and_default_button_recipe_validate_across_all_modes_and_variant
     let bad_variant_btn = Button::new("Bad").variant("nonexistent");
     assert!(bad_variant_btn.validate(&context, &styles).is_err());
 
-    // Material::Plain resolves cleanly when applied to an instance.
-    let plain_override = StylePatch::default().material(Material::Plain);
-    let resolved = styles
-        .recipe("button")
-        .unwrap()
-        .resolve(
-            None,
-            MaterialMode::Plain,
-            &[],
-            &plain_override,
-            &context,
-            &StateSelector::default(),
-            None,
-        )
-        .unwrap();
-    assert!(resolved.material.is_none());
-
     // Verify `ComputedStyle::changes_from` separates paint-only from layout changes.
     let prev = styles
         .recipe("button")
         .unwrap()
         .resolve(
             Some("primary"),
-            MaterialMode::Plain,
             &[],
             &StylePatch::default(),
             &context,
@@ -439,7 +404,6 @@ fn default_theme_and_default_button_recipe_validate_across_all_modes_and_variant
         .unwrap()
         .resolve(
             Some("primary"),
-            MaterialMode::Plain,
             &[],
             &StylePatch::default(),
             &context,
@@ -482,20 +446,11 @@ fn style_patch_is_empty_and_resolve_layers_matches_resolve() {
         for sel in [StateSelector::default(), State::Hovered.into()] {
             for part in [None, Some("label"), Some("icon")] {
                 let via_resolve = button_recipe
-                    .resolve(
-                        variant,
-                        MaterialMode::Plain,
-                        &[&extra],
-                        &instance,
-                        &context,
-                        &sel,
-                        part,
-                    )
+                    .resolve(variant, &[&extra], &instance, &context, &sel, part)
                     .unwrap();
                 let via_layers = button_recipe
                     .resolve_layers(
                         variant,
-                        MaterialMode::Plain,
                         &[&empty, &extra, &instance, &empty],
                         &context,
                         &sel,
@@ -663,26 +618,10 @@ fn symbolic_shadows_adapt_across_modes_validate_errors_and_preserve_literal_comp
     ] {
         let recipe = styles.recipes.get(component).expect("component recipe");
         let l = recipe
-            .resolve(
-                None,
-                MaterialMode::Plain,
-                &[],
-                &instance,
-                &light_ctx,
-                &empty_states,
-                part,
-            )
+            .resolve(None, &[], &instance, &light_ctx, &empty_states, part)
             .unwrap();
         let d = recipe
-            .resolve(
-                None,
-                MaterialMode::Plain,
-                &[],
-                &instance,
-                &dark_ctx,
-                &empty_states,
-                part,
-            )
+            .resolve(None, &[], &instance, &dark_ctx, &empty_states, part)
             .unwrap();
         let ls = l.shadows.value().expect("light default shadow");
         let ds = d.shadows.value().expect("dark default shadow");
@@ -698,7 +637,6 @@ fn symbolic_shadows_adapt_across_modes_validate_errors_and_preserve_literal_comp
         let l = recipe
             .resolve(
                 None,
-                MaterialMode::Plain,
                 &[],
                 &instance,
                 &light_ctx,
@@ -709,7 +647,6 @@ fn symbolic_shadows_adapt_across_modes_validate_errors_and_preserve_literal_comp
         let d = recipe
             .resolve(
                 None,
-                MaterialMode::Plain,
                 &[],
                 &instance,
                 &dark_ctx,
@@ -729,15 +666,7 @@ fn symbolic_shadows_adapt_across_modes_validate_errors_and_preserve_literal_comp
     ] {
         let recipe = styles.recipes.get(component).expect("component recipe");
         let disabled = recipe
-            .resolve(
-                None,
-                MaterialMode::Plain,
-                &[],
-                &instance,
-                &light_ctx,
-                &disabled_states,
-                part,
-            )
+            .resolve(None, &[], &instance, &light_ctx, &disabled_states, part)
             .unwrap();
         assert_eq!(
             disabled.shadows,

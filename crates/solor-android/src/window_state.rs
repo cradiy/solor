@@ -1,4 +1,5 @@
 use solor::{
+    Rgba,
     layout::Edges,
     platform::{
         AppLifecycle, ColorScheme, WindowInsets, WindowListeners, WindowState, WindowSubscription,
@@ -52,6 +53,8 @@ pub(super) struct PresentationState {
     motion_listeners: WindowListeners<bool>,
     color_scheme: Cell<Option<ColorScheme>>,
     color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
+    accent_color: Cell<Option<Rgba>>,
+    accent_color_listeners: WindowListeners<Option<Rgba>>,
 }
 
 impl PresentationState {
@@ -128,6 +131,23 @@ impl PresentationState {
         self.color_scheme_listeners.observe(listener)
     }
 
+    pub(super) fn accent_color(&self) -> Option<Rgba> {
+        self.accent_color.get()
+    }
+
+    pub(super) fn update_accent_color(&self, color: Option<Rgba>) {
+        if self.accent_color.replace(color) != color {
+            self.accent_color_listeners.notify(color);
+        }
+    }
+
+    pub(super) fn observe_accent_color(
+        &self,
+        listener: Box<dyn FnMut(Option<Rgba>)>,
+    ) -> WindowSubscription {
+        self.accent_color_listeners.observe(listener)
+    }
+
     pub(super) fn publish(&self) {
         let state = self.get();
         if self.reported.replace(state) != state {
@@ -149,7 +169,22 @@ impl PresentationState {
         self.inset_listeners.clear();
         self.motion_listeners.clear();
         self.color_scheme_listeners.clear();
+        self.accent_color_listeners.clear();
     }
+}
+
+pub(super) fn from_android_argb(argb: i32) -> Option<Rgba> {
+    let bits = argb as u32;
+    let alpha = ((bits >> 24) & 0xff) as u8;
+    if alpha == 0 {
+        return None;
+    }
+    Some(Rgba::new(
+        ((bits >> 16) & 0xff) as u8,
+        ((bits >> 8) & 0xff) as u8,
+        (bits & 0xff) as u8,
+        alpha,
+    ))
 }
 
 pub(super) fn from_android_insets(values: [i32; 12], density: f32) -> anyhow::Result<WindowInsets> {

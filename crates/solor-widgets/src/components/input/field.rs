@@ -24,12 +24,11 @@ use super::super::shared::key_context;
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     style::{
-        BorderMotion, MaterialMode, Part, Resolved, ResolvedGradient, State, StateSelector,
-        StylePatch, WidgetStyled,
+        BorderMotion, ControlSize, FieldChrome, LabelPlacement, Part, Resolved, ResolvedGradient,
+        State, StateSelector, StylePatch, WidgetStyled,
     },
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -38,8 +37,7 @@ use super::{
     resize::{ResizeLimits, ResizeTracker, ResizedSize, TextAreaResize},
 };
 use crate::components::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_material_mode,
-    resolve_with_layers,
+    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
 };
 
 type ChangeCallback = Rc<dyn Fn(&str, &mut Context<'_>) -> Result<()>>;
@@ -49,6 +47,8 @@ type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 /// Sub-part selectors exposed by [`TextInput`] and [`TextArea`] through [`WidgetStyled::part`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputPart {
+    /// Floating label rendered inside the field at rest and above it when focused or non-empty.
+    Label,
     /// Placeholder text rendered when the field is empty and not composing IME input.
     Placeholder,
     /// Focused insertion caret (`text_color` controls caret color, `w` controls caret width).
@@ -66,6 +66,7 @@ pub enum InputPart {
 impl Part for InputPart {
     fn name(&self) -> &str {
         match self {
+            Self::Label => "label",
             Self::Placeholder => "placeholder",
             Self::Caret => "caret",
             Self::Selection => "selection",
@@ -122,6 +123,16 @@ struct InputVisual {
     padding_left: Pixels,
     gap: Pixels,
     radius: AbsoluteLength,
+    bottom_radius: AbsoluteLength,
+    indicator_height: Pixels,
+    indicator_bg: Rgba,
+    label_fg: Rgba,
+    label_notch_bg: Rgba,
+    label_font_size: Pixels,
+    label_font_weight: u16,
+    label_placement: LabelPlacement,
+    is_outlined: bool,
+    box_height: Pixels,
     bg: Fill,
     fg: Rgba,
     font_size: Pixels,
@@ -178,6 +189,16 @@ impl InputVisual {
             padding_left: px(12.0),
             gap: px(8.0),
             radius: px(8.0).into(),
+            bottom_radius: px(8.0).into(),
+            indicator_height: px(0.0),
+            indicator_bg: Rgba::new(0, 0, 0, 0),
+            label_fg: rgb(0x626c7b),
+            label_notch_bg: rgb(0xffffff),
+            label_font_size: px(12.5),
+            label_font_weight: 500,
+            label_placement: LabelPlacement::Outside,
+            is_outlined: true,
+            box_height: px(34.0),
             bg: Fill::Solid(rgb(0xffffff)),
             fg: rgb(0x202126),
             font_size: px(14.0),
@@ -245,11 +266,10 @@ struct VisualSpec {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_prop: Property<bool>,
     invalid_prop: Property<bool>,
     hovered: Signal<bool>,
@@ -272,28 +292,39 @@ fn compute_input_visual(
     let is_focused = !disabled && *r.read(spec.focused)?;
     let is_focus_visible = !disabled && (*r.read(spec.focus_visible)? || is_focused);
 
-    let effective_variant = if is_invalid {
-        Some("invalid")
+    let explicit_invalid_variant = spec.variant.as_deref() == Some("invalid");
+    let effective_variant = if explicit_invalid_variant {
+        None
     } else {
         spec.variant.as_deref()
     };
+    let is_invalid = is_invalid || explicit_invalid_variant;
 
-    let material_mode = resolve_material_mode(r, runtime, spec.material_pref)?;
     let dynamic_style = read_dynamic_style(r, spec.dynamic_patch)?;
 
     let build = || -> Result<InputVisual, StyleError> {
         let recipe = state.styles.recipe(spec.recipe_name)?;
+        let size_layer = recipe.size(spec.size);
         let expected_parts: &[&str] = if spec.multiline {
             &[
+                "label",
                 "placeholder",
                 "caret",
                 "selection",
                 "action_button",
                 "resize_handle",
                 "scrollbar",
+                "indicator",
             ]
         } else {
-            &["placeholder", "caret", "selection", "action_button"]
+            &[
+                "label",
+                "placeholder",
+                "caret",
+                "selection",
+                "action_button",
+                "indicator",
+            ]
         };
         let allowed: BTreeSet<&str> = expected_parts.iter().copied().collect();
         if recipe.parts.iter().any(|p| !allowed.contains(p.as_str())) {
@@ -324,14 +355,16 @@ fn compute_input_visual(
             if is_focus_visible {
                 states.0.insert(State::FocusVisible);
             }
+            if is_invalid {
+                states.0.insert(State::Invalid);
+            }
         }
 
         let resolve_part = |part: Option<&str>, sel: &StateSelector| {
             resolve_with_layers(
                 recipe,
                 effective_variant,
-                material_mode,
-                spec.size_layer.as_ref(),
+                size_layer,
                 &spec.instance_patch,
                 dynamic_style,
                 &context,
@@ -433,24 +466,75 @@ fn compute_input_visual(
             resolved_length(&root.height)
         };
 
-        let (outline_style, outline_width, outline_offset, outline_color) = if is_focus_visible
-            && !disabled
-        {
-            let ring_color = resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255));
+        let (indicator_height, indicator_bg) = if recipe.parts.contains("indicator") {
+            let ind = resolve_part(Some("indicator"), &states)?;
             (
-                BorderStyle::Solid,
-                px(2.0).into(),
-                px(1.0).into(),
-                ring_color,
+                resolved_px(&ind.height, 0.0),
+                resolved_color(&ind.background, transparent),
             )
         } else {
-            (
-                BorderStyle::None,
-                px(0.0).into(),
-                px(0.0).into(),
-                transparent,
-            )
+            (px(0.0), transparent)
         };
+        let chrome = root
+            .field_chrome
+            .unwrap_or(if indicator_height.get() > 0.0 {
+                FieldChrome::Filled
+            } else {
+                FieldChrome::Outlined
+            });
+        let is_outlined = chrome == FieldChrome::Outlined;
+        let label_placement = root.label_placement.unwrap_or(LabelPlacement::Outside);
+        let placeholder_fg = resolved_color(&placeholder.foreground, rgb(0x626c7b));
+        let (label_fg, label_notch_bg, label_font_size, label_font_weight) =
+            if recipe.parts.contains("label") {
+                let lbl = resolve_part(Some("label"), &states)?;
+                (
+                    resolved_color(&lbl.foreground, placeholder_fg),
+                    resolved_color(&lbl.background, transparent),
+                    resolved_px(&lbl.font_size, 12.5),
+                    lbl.font_weight.unwrap_or(500),
+                )
+            } else {
+                (
+                    placeholder_fg,
+                    match &bg {
+                        Fill::Solid(c) if c.alpha > 0 => *c,
+                        _ => rgb(0xffffff),
+                    },
+                    px(12.5),
+                    500,
+                )
+            };
+
+        let (outline_style, outline_width, outline_offset, outline_color) =
+            if is_focus_visible && !disabled {
+                let ring_width = resolved_px(&root.focus_ring_width, 2.0);
+                if ring_width.get() > 0.0 {
+                    let ring_color =
+                        resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255));
+                    let ring_offset = resolved_px(&root.focus_ring_offset, 1.0);
+                    (
+                        BorderStyle::Solid,
+                        ring_width.into(),
+                        ring_offset.into(),
+                        ring_color,
+                    )
+                } else {
+                    (
+                        BorderStyle::None,
+                        px(0.0).into(),
+                        px(0.0).into(),
+                        transparent,
+                    )
+                }
+            } else {
+                (
+                    BorderStyle::None,
+                    px(0.0).into(),
+                    px(0.0).into(),
+                    transparent,
+                )
+            };
 
         let opacity = match root.opacity {
             Resolved::Value(v) => v,
@@ -478,6 +562,20 @@ fn compute_input_visual(
             padding_left,
             gap: resolved_px(&root.gap, 8.0),
             radius: resolved_px(&root.radius, 8.0).into(),
+            bottom_radius: if chrome == FieldChrome::Filled {
+                px(0.0).into()
+            } else {
+                resolved_px(&root.radius, 8.0).into()
+            },
+            indicator_height,
+            indicator_bg,
+            label_fg,
+            label_notch_bg,
+            label_font_size,
+            label_font_weight,
+            label_placement,
+            is_outlined,
+            box_height: resolved_px(&root.height, 34.0),
             bg,
             fg,
             font_size,
@@ -492,7 +590,7 @@ fn compute_input_visual(
             outline_width,
             outline_offset,
             outline_color,
-            placeholder_fg: resolved_color(&placeholder.foreground, rgb(0x626c7b)),
+            placeholder_fg,
             caret_fg: resolved_color(&caret.foreground, rgb(0x1677ff)),
             caret_width: resolved_px(&caret.width, 1.5).max(px(0.5)),
             selection_bg: resolved_color(&selection.background, Rgba::new(22, 119, 255, 56)),
@@ -961,7 +1059,9 @@ fn clear_input_state(
 /// Customizable single-line text or password input widget (`"input"` recipe).
 pub struct TextInput {
     state: Signal<TextInputState>,
+    recipe: &'static str,
     mode: TextInputMode,
+    floating_label: Option<Property<SharedString>>,
     placeholder: Property<SharedString>,
     accessible_label: Option<Property<SharedString>>,
     disabled: Property<bool>,
@@ -990,7 +1090,6 @@ pub struct TextInput {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     transition_duration: Duration,
 }
 
@@ -1026,7 +1125,6 @@ pub struct TextArea {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     transition_duration: Duration,
 }
 
@@ -1237,18 +1335,6 @@ macro_rules! impl_common_input_methods {
                 self
             }
 
-            /// Pins this widget to a fixed [`MaterialMode`], unsubscribing from global material changes.
-            pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-                self.material = MaterialPreference::Fixed(mode);
-                self
-            }
-
-            /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-            pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-                self.material = MaterialPreference::Dynamic(signal);
-                self
-            }
-
             /// Pushes an instance-level [`ThemeScope`] override (repeatable; later scopes take precedence).
             pub fn scope(mut self, scope: ThemeScope) -> Self {
                 self.scopes.push(scope);
@@ -1286,7 +1372,9 @@ impl TextInput {
     pub fn new(state: Signal<TextInputState>) -> Self {
         Self {
             state,
+            recipe: "input",
             mode: TextInputMode::Text,
+            floating_label: None,
             placeholder: Property::from(SharedString::from_static("")),
             accessible_label: None,
             disabled: Property::from(false),
@@ -1315,9 +1403,14 @@ impl TextInput {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             transition_duration: Duration::from_millis(140),
         }
+    }
+
+    /// Sets an optional floating label that rests inside the field and floats upward on focus or input.
+    pub fn label(mut self, text: impl Into<Property<SharedString>>) -> Self {
+        self.floating_label = Some(text.into());
+        self
     }
 
     /// Creates a masked single-line password input with reveal toggle enabled by default.
@@ -1381,7 +1474,22 @@ impl TextInput {
 
     /// Inserts the configured search icon (`WidgetIcons::search` or built-in default) in the prefix slot.
     pub fn search_icon(mut self) -> Self {
-        self.leading.push(InputAdornment::SearchIcon);
+        self.leading.push(InputAdornment::SearchIcon { size: None });
+        self
+    }
+
+    /// Inserts the configured search icon at an explicit size in the prefix slot.
+    pub(crate) fn search_icon_sized(mut self, size: Pixels) -> Self {
+        self.leading
+            .push(InputAdornment::SearchIcon { size: Some(size) });
+        self
+    }
+
+    /// Resolves visuals from `recipe` instead of `"input"`.
+    ///
+    /// The recipe must only declare parts supported by single-line inputs.
+    pub(crate) fn recipe(mut self, recipe: &'static str) -> Self {
+        self.recipe = recipe;
         self
     }
 
@@ -1397,10 +1505,16 @@ impl TextInput {
         }
         self.style.validate(
             &scoped,
-            &["placeholder", "caret", "selection", "action_button"],
+            &[
+                "placeholder",
+                "caret",
+                "selection",
+                "action_button",
+                "indicator",
+            ],
         )?;
         if let Some(variant) = self.variant.as_deref() {
-            let recipe = styles.recipe("input")?;
+            let recipe = styles.recipe(self.recipe)?;
             if !recipe.variants.contains_key(variant) {
                 return Err(StyleError::new(
                     format!("variants.{variant}"),
@@ -1446,7 +1560,6 @@ impl TextArea {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             transition_duration: Duration::from_millis(140),
         }
     }
@@ -1509,6 +1622,7 @@ impl TextArea {
                 "action_button",
                 "resize_handle",
                 "scrollbar",
+                "indicator",
             ],
         )?;
         if let Some(variant) = self.variant.as_deref() {
@@ -1603,9 +1717,9 @@ fn render_input_adornment(
             };
             icon.render(&icon_cx, cx)
         }
-        InputAdornment::SearchIcon => {
+        InputAdornment::SearchIcon { size } => {
             let icon_cx = IconContext {
-                size: Property::from(Length::from(px(14.0))),
+                size: Property::from(Length::from(size.unwrap_or(px(14.0)))),
                 color: adornment_fg,
             };
             resolved_icons
@@ -1649,17 +1763,16 @@ impl Render for TextInput {
         });
 
         let spec = VisualSpec {
-            recipe_name: "input",
+            recipe_name: self.recipe,
             multiline: false,
             rows: 1,
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.map(ControlSize::style_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             disabled_prop: self.disabled.clone(),
             invalid_prop: self.invalid.clone(),
             hovered,
@@ -1674,10 +1787,22 @@ impl Render for TextInput {
             .expect("input visual signal");
 
         let state_sig = self.state;
+        let has_label = self.floating_label.is_some();
+        let label_floated = cx
+            .derived(move |r| {
+                let s = r.read(state_sig)?;
+                Ok(*r.read(focused)? || !s.text().is_empty() || s.preedit().is_some())
+            })
+            .expect("floating label state signal");
         let show_placeholder = cx
             .derived(move |r| {
                 let s = r.read(state_sig)?;
-                Ok(s.text().is_empty() && s.preedit().is_none())
+                let empty = s.text().is_empty() && s.preedit().is_none();
+                if has_label && r.read(visual)?.label_placement == LabelPlacement::Floating {
+                    Ok(empty && *r.read(label_floated)?)
+                } else {
+                    Ok(empty)
+                }
             })
             .expect("placeholder visibility signal");
 
@@ -1727,7 +1852,7 @@ impl Render for TextInput {
             })
             .expect("input ime_enabled");
 
-        let editable_base = div()
+        let mut editable_base = div()
             .relative()
             .flex()
             .flex_row()
@@ -1750,6 +1875,27 @@ impl Render for TextInput {
             .disabled(self.disabled.clone())
             .tab_stop(self.disabled.clone().map(|d| !d))
             .track_focus(focus_handle);
+        if has_label {
+            editable_base = editable_base
+                .pt(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(
+                        if v.label_placement == LabelPlacement::Floating && !v.is_outlined {
+                            px(14.0)
+                        } else {
+                            px(0.0)
+                        },
+                    )
+                }))
+                .pb(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(
+                        if v.label_placement == LabelPlacement::Floating && !v.is_outlined {
+                            px(2.0)
+                        } else {
+                            px(0.0)
+                        },
+                    )
+                }));
+        }
 
         let mut editable_bound = if is_password {
             editable_base.password_text_input(state_sig)
@@ -1800,28 +1946,55 @@ impl Render for TextInput {
             .child_when(show_placeholder, {
                 let placeholder = self.placeholder;
                 move || {
-                    div()
+                    let mut ph = div()
                         .absolute()
                         .inset(px(0.0))
                         .flex()
                         .flex_row()
                         .items_center()
                         .overflow_hidden()
-                        .pointer_events(PointerEvents::None)
-                        .child(
-                            text(placeholder.clone())
-                                .whitespace_nowrap()
-                                .text_color(Property::from_signal(visual, |v| v.placeholder_fg))
-                                .text_size(Property::from_signal(visual, |v| {
-                                    AbsoluteLength::from(v.font_size)
-                                }))
-                                .font_weight(Property::from_signal(visual, |v| v.font_weight)),
-                        )
+                        .pointer_events(PointerEvents::None);
+                    if has_label {
+                        ph = ph
+                            .pt(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(
+                                    if v.label_placement == LabelPlacement::Floating
+                                        && !v.is_outlined
+                                    {
+                                        px(14.0)
+                                    } else {
+                                        px(0.0)
+                                    },
+                                )
+                            }))
+                            .pb(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(
+                                    if v.label_placement == LabelPlacement::Floating
+                                        && !v.is_outlined
+                                    {
+                                        px(2.0)
+                                    } else {
+                                        px(0.0)
+                                    },
+                                )
+                            }));
+                    }
+                    ph.child(
+                        text(placeholder.clone())
+                            .whitespace_nowrap()
+                            .text_color(Property::from_signal(visual, |v| v.placeholder_fg))
+                            .text_size(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(v.font_size)
+                            }))
+                            .font_weight(Property::from_signal(visual, |v| v.font_weight)),
+                    )
                 }
             });
 
         if let Some(a11y) = self.accessible_label {
             editable = editable.label(a11y);
+        } else if let Some(ref lbl) = self.floating_label {
+            editable = editable.label(lbl.clone());
         }
         if let Some(action) = self.submit_action {
             let on_submit = self.on_submit.clone();
@@ -1835,6 +2008,7 @@ impl Render for TextInput {
         }
 
         let mut frame = div()
+            .relative()
             .flex()
             .flex_row()
             .items_center()
@@ -1858,7 +2032,10 @@ impl Render for TextInput {
             .gap(Property::from_signal(visual, |v| {
                 AbsoluteLength::from(v.gap)
             }))
-            .rounded(Property::from_signal(visual, |v| v.radius))
+            .rounded_tl(Property::from_signal(visual, |v| v.radius))
+            .rounded_tr(Property::from_signal(visual, |v| v.radius))
+            .rounded_bl(Property::from_signal(visual, |v| v.bottom_radius))
+            .rounded_br(Property::from_signal(visual, |v| v.bottom_radius))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.bg.clone())
             }))
@@ -1876,6 +2053,7 @@ impl Render for TextInput {
                 [
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
+                    TransitionProperty::BorderWidth,
                     TransitionProperty::Opacity,
                     TransitionProperty::OutlineColor,
                 ],
@@ -2011,6 +2189,136 @@ impl Render for TextInput {
             }
         }
 
+        if let Ok(has_indicator) =
+            cx.derived(move |r| Ok(r.read(visual)?.indicator_height.get() > 0.0))
+        {
+            frame = frame.child_when(has_indicator, move || {
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .h(Property::from_signal(visual, |v| {
+                        Length::from(v.indicator_height)
+                    }))
+                    .bg(Property::from_signal(visual, |v| {
+                        Background::Fixed(Fill::Solid(v.indicator_bg))
+                    }))
+                    .pointer_events(PointerEvents::None)
+                    .transition(
+                        [
+                            TransitionProperty::BackgroundColor,
+                            TransitionProperty::Height,
+                        ],
+                        timing,
+                    )
+            });
+        }
+
+        if let Some(field_label) = self.floating_label {
+            let show_floating = cx
+                .derived(move |r| Ok(r.read(visual)?.label_placement == LabelPlacement::Floating))
+                .expect("show floating label");
+            let show_outside = cx
+                .derived(move |r| Ok(r.read(visual)?.label_placement == LabelPlacement::Outside))
+                .expect("show outside label");
+            let label_layout = cx
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    let floated = *r.read(label_floated)?;
+                    let box_h = v.box_height.get();
+                    let top_margin = if !floated {
+                        ((box_h - v.line_height.get()) * 0.5).max(2.0)
+                    } else if v.is_outlined {
+                        -8.0
+                    } else {
+                        6.0
+                    };
+                    let left_offset = if floated && v.is_outlined {
+                        (v.padding_left.get() - 4.0).max(4.0)
+                    } else {
+                        v.padding_left.get()
+                    };
+                    let pad_x = if floated && v.is_outlined { 4.0 } else { 0.0 };
+                    let notch_bg = if floated && v.is_outlined {
+                        v.label_notch_bg
+                    } else {
+                        Rgba::new(0, 0, 0, 0)
+                    };
+                    let font_size = if floated { px(12.0) } else { v.font_size };
+                    let fg = if floated {
+                        v.label_fg
+                    } else {
+                        v.placeholder_fg
+                    };
+                    Ok((
+                        px(left_offset),
+                        px(top_margin),
+                        px(pad_x),
+                        notch_bg,
+                        font_size,
+                        fg,
+                    ))
+                })
+                .expect("floating label layout signal");
+
+            let floating_text = field_label.clone();
+            frame = frame.w_full().child_when(show_floating, move || {
+                let floating_text = floating_text.clone();
+                div()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(Property::from_signal(label_layout, |l| Length::from(l.0)))
+                    .mt(Property::from_signal(label_layout, |l| {
+                        AbsoluteLength::from(l.1)
+                    }))
+                    .px(Property::from_signal(label_layout, |l| {
+                        AbsoluteLength::from(l.2)
+                    }))
+                    .bg(Property::from_signal(label_layout, |l| {
+                        Background::Fixed(Fill::Solid(l.3))
+                    }))
+                    .rounded(px(2.0))
+                    .pointer_events(PointerEvents::None)
+                    .transition(
+                        [
+                            TransitionProperty::Margin,
+                            TransitionProperty::Padding,
+                            TransitionProperty::BackgroundColor,
+                        ],
+                        timing,
+                    )
+                    .child(
+                        text(floating_text)
+                            .whitespace_nowrap()
+                            .text_size(Property::from_signal(label_layout, |l| {
+                                AbsoluteLength::from(l.4)
+                            }))
+                            .text_color(Property::from_signal(label_layout, |l| l.5))
+                            .transition([TransitionProperty::TextColor], timing),
+                    )
+            });
+
+            return div()
+                .flex()
+                .flex_col()
+                .items_stretch()
+                .gap(px(5.0))
+                .when(!self.full_width, |d| d.flex_shrink(0.0))
+                .w(Property::from_signal(visual, |v| v.width))
+                .min_w(Property::from_signal(visual, |v| v.min_width))
+                .child_when(show_outside, move || {
+                    text(field_label.clone())
+                        .whitespace_nowrap()
+                        .text_size(Property::from_signal(visual, |v| {
+                            AbsoluteLength::from(v.label_font_size)
+                        }))
+                        .font_weight(Property::from_signal(visual, |v| v.label_font_weight))
+                        .text_color(Property::from_signal(visual, |v| v.label_fg))
+                })
+                .child(frame);
+        }
+
         frame
     }
 }
@@ -2039,11 +2347,10 @@ impl Render for TextArea {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.map(ControlSize::style_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             disabled_prop: self.disabled.clone(),
             invalid_prop: self.invalid.clone(),
             hovered,
@@ -2263,7 +2570,6 @@ impl Render for TextArea {
         let fallback_sb_track = initial_visual.scrollbar_track_hover;
         let scrollbar_el = scrollbar(&scroll_handle)
             .w(px(10.0))
-            .when(has_resize, |s| s.pb(px(14.0)))
             .auto_hide(self.scrollbar_auto_hide)
             .paint_with(move |paint_cx, state| {
                 let (thumb_rest, thumb_hover, thumb_drag, track_hover) = match paint_cx.read(visual)
@@ -2318,7 +2624,19 @@ impl Render for TextArea {
             .flex_row()
             .items_stretch()
             .flex_1()
-            .w_full()
+            .min_w(px(0.0))
+            .pt(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.padding_top)
+            }))
+            .pr(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.padding_right)
+            }))
+            .pb(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.padding_bottom)
+            }))
+            .pl(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.padding_left)
+            }))
             .min_h(px(0.0))
             .gap(px(4.0));
         if let Some(fg) = adornment_fg
@@ -2366,7 +2684,6 @@ impl Render for TextArea {
             }
             body_row = body_row.child(row);
         }
-        body_row = body_row.child(scrollbar_el);
 
         let handle_color = cx
             .derived(move |r| {
@@ -2384,26 +2701,17 @@ impl Render for TextArea {
         let mut frame = div()
             .relative()
             .flex()
-            .flex_col()
+            .flex_row()
             .items_stretch()
             .when(!self.full_width, |d| d.flex_shrink(0.0))
             .w(Property::from_signal(effective_width, Clone::clone))
             .h(Property::from_signal(effective_height, Clone::clone))
             .min_w(Property::from_signal(visual, |v| v.min_width))
             .min_h(Property::from_signal(visual, |v| v.min_height))
-            .pt(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_top)
-            }))
-            .pr(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_right)
-            }))
-            .pb(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_bottom)
-            }))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
-            .rounded(Property::from_signal(visual, |v| v.radius))
+            .rounded_tl(Property::from_signal(visual, |v| v.radius))
+            .rounded_tr(Property::from_signal(visual, |v| v.radius))
+            .rounded_bl(Property::from_signal(visual, |v| v.bottom_radius))
+            .rounded_br(Property::from_signal(visual, |v| v.bottom_radius))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.bg.clone())
             }))
@@ -2421,6 +2729,7 @@ impl Render for TextArea {
                 [
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
+                    TransitionProperty::BorderWidth,
                     TransitionProperty::Opacity,
                     TransitionProperty::OutlineColor,
                 ],
@@ -2429,14 +2738,8 @@ impl Render for TextArea {
             .paint(move |paint_cx| {
                 if let Ok(v) = paint_cx.read(visual) {
                     tracker_for_paint.borrow_mut().measured = Size {
-                        width: paint_cx.size.width
-                            + v.padding_left
-                            + v.padding_right
-                            + v.border_width * 2.0,
-                        height: paint_cx.size.height
-                            + v.padding_top
-                            + v.padding_bottom
-                            + v.border_width * 2.0,
+                        width: paint_cx.size.width + v.border_width * 2.0,
+                        height: paint_cx.size.height + v.border_width * 2.0,
                     };
                 }
                 Ok(())
@@ -2453,7 +2756,18 @@ impl Render for TextArea {
                     Ok(())
                 }
             })
-            .child(body_row);
+            .child(body_row)
+            .child(
+                div()
+                    .flex_col()
+                    .items_stretch()
+                    .w(px(10.0))
+                    .flex_shrink(0.0)
+                    .pt(px(4.0))
+                    .pb(px(if has_resize { 18.0 } else { 4.0 }))
+                    .mr(px(1.0))
+                    .child(scrollbar_el.flex_1()),
+            );
 
         let clear_icon = resolved_icons.resolve(BuiltinIcon::Clear);
         let clear_btn: Rc<dyn Fn(&mut Context<'_>) -> AnyElement> = {
@@ -2539,6 +2853,32 @@ impl Render for TextArea {
                         .child(solor::component(move |cx| grip_icon.render(&grip_cx, cx))),
                 )
         });
+
+        if let Ok(has_indicator) =
+            cx.derived(move |r| Ok(r.read(visual)?.indicator_height.get() > 0.0))
+        {
+            frame = frame.child_when(has_indicator, move || {
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .h(Property::from_signal(visual, |v| {
+                        Length::from(v.indicator_height)
+                    }))
+                    .bg(Property::from_signal(visual, |v| {
+                        Background::Fixed(Fill::Solid(v.indicator_bg))
+                    }))
+                    .pointer_events(PointerEvents::None)
+                    .transition(
+                        [
+                            TransitionProperty::BackgroundColor,
+                            TransitionProperty::Height,
+                        ],
+                        timing,
+                    )
+            });
+        }
 
         frame
     }

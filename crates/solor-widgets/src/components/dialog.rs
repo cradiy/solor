@@ -5,8 +5,9 @@ use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Overlay, OverlayPosition,
     ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString,
-    Signal, Styled, Transition, TransitionProperty, component, div, percent, provide_context, px,
-    rgb,
+    Signal, Styled, Transition, TransitionProperty, component, div, percent,
+    platform::WindowInsets,
+    provide_context, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property, Transform},
     text,
@@ -16,16 +17,16 @@ use super::{
     Button, ThemedScrollbar,
     shared::{
         EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
-        focus_ring, key_context, read_dynamic_style, resolve_material_mode, resolve_with_layers,
-        resolved_color, resolved_px, resolved_shadows, validate_component_style,
+        focus_ring, key_context, read_dynamic_style, resolve_with_layers, resolved_color,
+        resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+        resolve_window_insets,
     },
 };
 
@@ -79,8 +80,7 @@ impl DialogDefaultActionRegistry {
         Ok(true)
     }
 }
-type ResolvedDialogParts =
-    std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedDialogParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const DIALOG_PARTS: &[&str] = &[
     "backdrop",
@@ -94,10 +94,6 @@ const DIALOG_PARTS: &[&str] = &[
 ];
 
 const DEFAULT_BODY_CLIP_INSET: f32 = 6.0;
-
-fn part(name: &str) -> PartName {
-    PartName(name.into())
-}
 
 /// Sub-part selectors exposed by [`Dialog`] and [`AlertDialog`] through [`WidgetStyled::part`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,11 +137,10 @@ struct DialogStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     transition_duration: Duration,
     width_override: Option<Pixels>,
 }
@@ -158,7 +153,6 @@ impl DialogStyleContext {
         parts: &[&str],
     ) -> Result<ResolvedDialogParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -183,14 +177,14 @@ impl DialogStyleContext {
                 dynamic.validate(&context, DIALOG_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part_name in parts {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -201,7 +195,6 @@ impl DialogStyleContext {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -315,31 +308,6 @@ impl CloseButtonVisual {
     }
 }
 
-fn dialog_size_patch(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .w(px(380.0))
-            .p(px(16.0))
-            .gap(px(12.0))
-            .part(part("surface"), |s| {
-                s.w(px(380.0)).p(px(16.0)).gap(px(12.0))
-            })
-            .part(part("title"), |s| s.text_size(px(15.5)))
-            .part(part("description"), |s| s.text_size(px(12.5))),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .w(px(540.0))
-            .p(px(24.0))
-            .gap(px(20.0))
-            .part(part("surface"), |s| {
-                s.w(px(540.0)).p(px(24.0)).gap(px(20.0))
-            })
-            .part(part("title"), |s| s.text_size(px(19.0)))
-            .part(part("description"), |s| s.text_size(px(14.5))),
-    })
-}
-
 fn compute_dialog_visual(
     r: &ReadContext<'_>,
     style_cx: &DialogStyleContext,
@@ -357,7 +325,7 @@ fn compute_dialog_visual(
         "footer",
     ];
     let (resolved, animations_enabled) = match style_cx.resolve(r, &states, &parts)? {
-        Ok((resolved, anim, _)) => (resolved, anim),
+        Ok((resolved, anim)) => (resolved, anim),
         Err(_) => return Ok(DialogVisual::fallback()),
     };
     let [backdrop, surface, header, title, description, body, footer] =
@@ -429,7 +397,7 @@ fn compute_close_button_visual(
         false,
     );
     let resolved = match style_cx.resolve(r, &states, &["close_button"])? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(_) => return Ok(CloseButtonVisual::fallback()),
     };
     let [close_btn] = resolved.try_into().expect("resolved close_button part");
@@ -473,7 +441,7 @@ pub struct Dialog {
     accessible_label: Option<Property<SharedString>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
+    insets: Option<Signal<WindowInsets>>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -505,7 +473,7 @@ impl Dialog {
             accessible_label: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
+            insets: None,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -622,18 +590,6 @@ impl Dialog {
         self
     }
 
-    /// Pins this dialog to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -643,6 +599,13 @@ impl Dialog {
     /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
     pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
         self.theme = Some(runtime);
+        self
+    }
+
+    /// Overrides the [`WindowInsets`] signal used for safe-area and software-keyboard avoidance
+    /// instead of reading the nearest ancestor [`crate::provide_window_insets`].
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.insets = Some(insets);
         self
     }
 
@@ -699,6 +662,7 @@ impl WidgetStyled for Dialog {
 impl Render for Dialog {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
         let runtime = resolve_runtime(cx, self.theme);
+        let insets_sig = resolve_window_insets(cx, self.insets);
         let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
         let style_cx = Rc::new(DialogStyleContext {
@@ -706,11 +670,10 @@ impl Render for Dialog {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: dialog_size_patch(self.size),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             transition_duration: self.transition_duration,
             width_override: self.width,
         });
@@ -811,7 +774,9 @@ impl Render for Dialog {
                             v.surface_min_width
                         }))
                         .max_w(percent(100.0))
+                        .min_h(px(0.0))
                         .max_h(max_height)
+                        .flex_shrink(1.0)
                         // Horizontal padding lives on each section so the scrollable body spans
                         // the full inner width and protects child focus rings from horizontal clipping.
                         .pt(Property::from_signal(dialog_visual, move |v| {
@@ -1106,11 +1071,11 @@ impl Render for Dialog {
                         surface = surface.child(footer_row);
                     }
 
-                    div()
+                    let backdrop = div()
                         .w_full()
                         .h_full()
-                        .p(px(24.0))
                         .flex()
+                        .flex_col()
                         .items_center()
                         .justify_center()
                         .bg(Property::from_signal(backdrop_fill, |fill| {
@@ -1124,7 +1089,20 @@ impl Render for Dialog {
                                 }
                                 Ok(())
                             }
-                        })
+                        });
+                    backdrop
+                        .pt(Property::from_signal(insets_sig, |i| {
+                            AbsoluteLength::from(px(24.0 + i.effective().top.get()))
+                        }))
+                        .pr(Property::from_signal(insets_sig, |i| {
+                            AbsoluteLength::from(px(24.0 + i.effective().right.get()))
+                        }))
+                        .pb(Property::from_signal(insets_sig, |i| {
+                            AbsoluteLength::from(px(24.0 + i.effective().bottom.get()))
+                        }))
+                        .pl(Property::from_signal(insets_sig, |i| {
+                            AbsoluteLength::from(px(24.0 + i.effective().left.get()))
+                        }))
                         .child(surface)
                 })
             }
@@ -1181,7 +1159,7 @@ pub struct AlertDialog {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
+    insets: Option<Signal<WindowInsets>>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -1210,7 +1188,7 @@ impl AlertDialog {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
+            insets: None,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -1308,18 +1286,6 @@ impl AlertDialog {
         self
     }
 
-    /// Pins this dialog to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -1329,6 +1295,13 @@ impl AlertDialog {
     /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
     pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
         self.theme = Some(runtime);
+        self
+    }
+
+    /// Overrides the [`WindowInsets`] signal used for safe-area and software-keyboard avoidance
+    /// instead of reading the nearest ancestor [`crate::provide_window_insets`].
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.insets = Some(insets);
         self
     }
 
@@ -1388,7 +1361,6 @@ impl Render for AlertDialog {
         let confirm_label = self.confirm_label;
         let cancel_label = self.cancel_label;
         let size = self.size;
-        let material = self.material;
         let scopes = self.scopes;
         let transition_duration = self.transition_duration;
 
@@ -1462,10 +1434,8 @@ impl Render for AlertDialog {
         if let Some(variant) = self.variant {
             dialog = dialog.variant(variant);
         }
-        match material {
-            MaterialPreference::Fixed(mode) => dialog = dialog.material_mode(mode),
-            MaterialPreference::Dynamic(sig) => dialog = dialog.material_mode_signal(sig),
-            MaterialPreference::Follow => {}
+        if let Some(insets) = self.insets {
+            dialog = dialog.insets(insets);
         }
         for scope in &scopes {
             dialog = dialog.scope(scope.clone());
@@ -1490,6 +1460,7 @@ impl Render for AlertDialog {
                 } else {
                     "primary"
                 })
+                .default_action(!destructive)
                 .auto_focus(!destructive)
                 .theme(runtime)
                 .transition_duration(transition_duration)
@@ -1500,17 +1471,6 @@ impl Render for AlertDialog {
             if let Some(size) = size {
                 cancel_btn = cancel_btn.size(size);
                 confirm_btn = confirm_btn.size(size);
-            }
-            match material {
-                MaterialPreference::Fixed(mode) => {
-                    cancel_btn = cancel_btn.material_mode(mode);
-                    confirm_btn = confirm_btn.material_mode(mode);
-                }
-                MaterialPreference::Dynamic(sig) => {
-                    cancel_btn = cancel_btn.material_mode_signal(sig);
-                    confirm_btn = confirm_btn.material_mode_signal(sig);
-                }
-                MaterialPreference::Follow => {}
             }
             for scope in &button_scopes {
                 cancel_btn = cancel_btn.scope(scope.clone());

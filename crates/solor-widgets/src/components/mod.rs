@@ -2,11 +2,15 @@
 
 pub mod accordion;
 pub mod alert;
+pub mod app_bar;
 pub mod avatar;
 pub mod badge;
+pub mod bottom_sheet;
 pub mod breadcrumb;
 pub mod button;
+pub mod button_group;
 pub mod calendar;
+pub mod card;
 pub mod checkbox;
 pub mod color_picker;
 pub mod combobox;
@@ -15,8 +19,13 @@ pub mod dialog;
 pub mod divider;
 pub mod drawer;
 pub mod empty_state;
+pub mod floating_toolbar;
 pub mod input;
+pub mod interaction;
+pub mod list_item;
 pub mod menu;
+pub mod navigation_bar;
+pub mod navigation_rail;
 pub mod number_input;
 pub mod pagination;
 pub(crate) mod picker;
@@ -25,6 +34,7 @@ pub mod progress;
 pub mod radio;
 pub mod reorderable_list;
 pub mod scroll_area;
+pub mod search_bar;
 pub mod segmented;
 pub mod select;
 mod shared;
@@ -48,22 +58,26 @@ pub use accordion::{
     DisclosurePart,
 };
 pub use alert::{Alert, AlertKind, AlertPart};
+pub use app_bar::AppBar;
 pub use avatar::{Avatar, AvatarGroup, AvatarPart, AvatarShape, AvatarStatus};
 pub use badge::{
     Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, IntoBadgeContent,
     IntoBadgeCount, format_badge_content,
 };
+pub use bottom_sheet::{BottomSheet, sheet_gesture_exclusion};
 pub use breadcrumb::{
     Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbPart, BreadcrumbSeparator,
     IntoBreadcrumbItems,
 };
 pub use button::{Button, ButtonPart};
+pub use button_group::{ButtonGroup, ButtonGroupItem, SplitButton};
 pub use calendar::{
     Calendar, CalendarDate, CalendarDayLabel, CalendarLocale, CalendarPanelView, CalendarPart,
     CalendarSelection, CalendarSelectionMode, CalendarState, DatePicker, DatePickerPart, DateRange,
     Weekday, YearCalendar, YearCalendarPart, YearMonth,
 };
-pub use checkbox::{Checkbox, CheckboxPart, IntoCheckedProperty};
+pub use card::Card;
+pub use checkbox::{Checkbox, CheckboxPart, CheckedBinding, IntoCheckedProperty};
 pub use color_picker::{
     AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerPart, ColorPickerState,
     ColorPickerTrigger, Hsva, format_hex_color, format_hsl_color, format_hsv_color,
@@ -79,11 +93,16 @@ pub use dialog::{AlertDialog, Dialog, DialogPart};
 pub use divider::{Divider, DividerLabelAlign, DividerOrientation, DividerPart};
 pub use drawer::{Drawer, DrawerPart, DrawerSide};
 pub use empty_state::{EmptyState, EmptyStatePart};
+pub use floating_toolbar::{FloatingToolbar, ToolbarItem};
 pub use input::{
     InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
     TextInputMode,
 };
+pub use interaction::{FeedbackLayer, FeedbackSpec, RippleTrigger};
+pub use list_item::ListItem;
 pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
+pub use navigation_bar::{NavigationBar, NavigationBarItem};
+pub use navigation_rail::{NavigationRail, NavigationRailItem};
 pub use number_input::{NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle};
 pub use pagination::{Pagination, PaginationBinding, PaginationPart, PaginationSummary};
 pub use popover::{Popover, PopoverPart, PopoverTrigger};
@@ -96,9 +115,12 @@ pub use reorderable_list::{
 pub use scroll_area::{
     ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
 };
+pub use search_bar::SearchBar;
 pub use segmented::{Segment, Segmented, SegmentedPart};
 pub use select::{Select, SelectAction, SelectOption, SelectPart};
-pub use shared::{IntoSelectionValue, SelectionValue, ShortcutHint, key_context};
+pub use shared::{
+    IntoSelectionValue, IntoValueBinding, SelectionValue, ShortcutHint, ValueBinding, key_context,
+};
 pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonPart, SkeletonShape};
 pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
 pub use split_pane::{SplitAxis, SplitPane, SplitPanePart, SplitSizing};

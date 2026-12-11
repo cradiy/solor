@@ -674,3 +674,81 @@ fn overlay_ignore_declarer_on_outside_pointer_keeps_open_on_anchor_click() -> Re
 
     Ok(())
 }
+
+#[test]
+fn dismiss_top_overlay_respects_lifo_toast_and_modal_barrier() -> Result<()> {
+    let mut ui = Ui::new();
+    let lower_open = ui.context().signal(false);
+    let upper_open = ui.context().signal(false);
+    let toast_open = ui.context().signal(false);
+    let locked_modal_open = ui.context().signal(false);
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .w(px(320.0))
+            .h(px(240.0))
+            .overlay(
+                Overlay::new(lower_open, || div().w(px(100.0)).h(px(60.0)))
+                    .modal(true)
+                    .dismiss_on_escape(true)
+                    .on_dismiss(move |cx| cx.set(lower_open, false)),
+            )
+            .overlay(
+                Overlay::new(upper_open, || div().w(px(80.0)).h(px(40.0)))
+                    .modal(false)
+                    .dismiss_on_escape(true)
+                    .on_dismiss(move |cx| cx.set(upper_open, false)),
+            )
+            .overlay(
+                Overlay::new(toast_open, || div().w(px(80.0)).h(px(30.0)))
+                    .modal(false)
+                    .dismiss_on_escape(false),
+            )
+            .overlay(
+                Overlay::new(locked_modal_open, || div().w(px(120.0)).h(px(80.0)))
+                    .modal(true)
+                    .dismiss_on_escape(false),
+            )
+    }))?;
+
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(!ui.has_dismissible_overlay(view));
+    assert!(!ui.dismiss_top_overlay(view)?);
+
+    // Non-modal non-dismissible overlay (such as a toast) does not intercept back dismissal.
+    ui.context().set(toast_open, true)?;
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(!ui.has_dismissible_overlay(view));
+    assert!(!ui.dismiss_top_overlay(view)?);
+
+    // Open two dismissible overlays beneath the toast -> dismisses LIFO (upper, then lower).
+    ui.context().set(lower_open, true)?;
+    accept(&mut ui, view, 320.0, 240.0)?;
+    ui.context().set(upper_open, true)?;
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(ui.has_dismissible_overlay(view));
+
+    assert!(ui.dismiss_top_overlay(view)?);
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(!*ui.context().read(upper_open)?);
+    assert!(*ui.context().read(lower_open)?);
+    assert!(ui.has_dismissible_overlay(view));
+
+    // A non-dismissible modal on top blocks dismissing lower overlays.
+    ui.context().set(locked_modal_open, true)?;
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(!ui.has_dismissible_overlay(view));
+    assert!(!ui.dismiss_top_overlay(view)?);
+    assert!(*ui.context().read(lower_open)?);
+
+    // Closing the locked modal restores dismissal of the lower overlay.
+    ui.context().set(locked_modal_open, false)?;
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(ui.has_dismissible_overlay(view));
+    assert!(ui.dismiss_top_overlay(view)?);
+    accept(&mut ui, view, 320.0, 240.0)?;
+    assert!(!*ui.context().read(lower_open)?);
+    assert!(!ui.has_dismissible_overlay(view));
+
+    Ok(())
+}

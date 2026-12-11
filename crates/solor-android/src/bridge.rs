@@ -1,8 +1,11 @@
 pub use jni;
 
 use super::{
-    SESSION, Session, WindowLife, cursor::PointerIcon, documents, elapsed, file_drop, mouse,
-    permissions, services, surface::Surface, window_state::from_android_insets,
+    SESSION, Session, WindowLife,
+    cursor::PointerIcon,
+    documents, elapsed, file_drop, mouse, permissions, services,
+    surface::Surface,
+    window_state::{from_android_argb, from_android_insets},
 };
 use anyhow::{Context, Result, ensure};
 use jni::{
@@ -192,6 +195,27 @@ impl WakeHost {
         })
     }
 
+    fn sync_back_overlay(
+        &self,
+        env: &mut JNIEnv<'_>,
+        current: &mut bool,
+        active: bool,
+    ) -> Result<()> {
+        if *current == active {
+            return Ok(());
+        }
+        *current = active;
+        scoped_jni(env, "updating Android overlay back handling", |env| {
+            env.call_method(
+                self.view.as_obj(),
+                "setBackOverlayActive",
+                "(Z)V",
+                &[JValue::Bool(active.into())],
+            )?;
+            Ok(())
+        })
+    }
+
     fn sync_pointer_icon(
         &self,
         env: &mut JNIEnv<'_>,
@@ -305,6 +329,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             "colorSchemeChanged",
             "(I)V",
             color_scheme_changed as *mut c_void,
+        ),
+        method(
+            "accentColorChanged",
+            "(I)V",
+            accent_color_changed as *mut c_void,
         ),
         method(
             "windowInsetsChanged",
@@ -447,6 +476,7 @@ extern "system" fn attach(
                     pointer_icon: Default::default(),
                     file_drop: Default::default(),
                     accessibility: Default::default(),
+                    back_overlay_active: false,
                 });
             }
             let session = current.as_mut().context("missing Android session")?;
@@ -466,6 +496,10 @@ extern "system" fn attach(
                 .call_method(&view, "colorSchemePreference", "()I", &[])?
                 .i()?;
             life.state.update_color_scheme(color_scheme(scheme));
+            let accent = env
+                .call_method(&view, "systemAccentColor", "()I", &[])?
+                .i()?;
+            life.state.update_accent_color(from_android_argb(accent));
             let thermal = env.call_method(&view, "thermalStatus", "()I", &[])?.i()?;
             life.resources.update_thermal(thermal);
             #[cfg(feature = "audio")]
@@ -535,6 +569,15 @@ extern "system" fn color_scheme_changed(mut env: JNIEnv<'_>, _: JClass<'_>, sche
     call(&mut env, |_| {
         if let Ok(life) = services::current_window() {
             life.state.update_color_scheme(color_scheme(scheme));
+        }
+        Ok(())
+    });
+}
+
+extern "system" fn accent_color_changed(mut env: JNIEnv<'_>, _: JClass<'_>, argb: jint) {
+    call(&mut env, |_| {
+        if let Ok(life) = services::current_window() {
+            life.state.update_accent_color(from_android_argb(argb));
         }
         Ok(())
     });
@@ -756,6 +799,11 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                     ui.pointer_cursor(mouse::CURSOR),
                 )?;
             }
+            session.life.wake.sync_back_overlay(
+                env,
+                &mut session.back_overlay_active,
+                ui.has_dismissible_overlay(),
+            )?;
             session.ime_geometry_ready = true;
             if animate {
                 return Ok(0);
@@ -857,7 +905,31 @@ extern "system" fn mouse(
 }
 
 extern "system" fn back(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
-    call(&mut env, |_| {
+    call(&mut env, |env| {
+        let dismissed = SESSION.with_borrow_mut(|session| -> Result<bool> {
+            let Some(session) = session.as_mut() else {
+                return Ok(false);
+            };
+            if !session.life.open.get() {
+                return Ok(false);
+            }
+            let Some(ui) = &mut session.ui else {
+                return Ok(false);
+            };
+            if ui.dismiss_top_overlay()? {
+                session.life.wake.sync_back_overlay(
+                    env,
+                    &mut session.back_overlay_active,
+                    ui.has_dismissible_overlay(),
+                )?;
+                session.life.wake.request();
+                return Ok(true);
+            }
+            Ok(false)
+        })?;
+        if dismissed {
+            return Ok(JNI_FALSE);
+        }
         let guard = SESSION.with_borrow(|session| {
             session
                 .as_ref()

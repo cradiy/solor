@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use crate::{INK, LINE, PAPER, activation_button, label};
+use crate::{INK, LINE, MUTED, activation_button, label, mode_color, theme_color};
 use solor::{
     Context, Div, Fill, IntoElement, Pixels, Rgba, ScrollHandle, SharedString, Signal, Styled,
     component, div, horizontal_scrollbar,
@@ -62,7 +62,11 @@ const FAMILIES: [(&str, Rgba); 9] = [
 
 fn swatch(base: Rgba, step: u8) -> Rgba {
     // Step five is the family color. Each adjacent step mixes in 18% more paper or ink.
-    let end = if step < 5 { PAPER } else { INK };
+    let end = if step < 5 {
+        rgb(0xf8f7f2)
+    } else {
+        rgb(0x252e29)
+    };
     let weight = u16::from(step.abs_diff(5)) * 18;
     let mix = |a, b| ((u16::from(a) * (100 - weight) + u16::from(b) * weight + 50) / 100) as u8;
     Rgba::new(
@@ -167,8 +171,8 @@ fn tile(tone: Tone, selection: Rc<ToneSelection>) -> Div {
         .on_click(move |cx| selection.select(tone, cx))
 }
 
-pub(super) fn sheet() -> impl IntoElement {
-    component(|cx| {
+pub(super) fn sheet(compact: bool) -> impl IntoElement {
+    component(move |cx| {
         let scroll = ScrollHandle::new();
         let selection = Rc::new(ToneSelection::new(cx));
         let selected = selection.current;
@@ -176,6 +180,10 @@ pub(super) fn sheet() -> impl IntoElement {
         let pan = scroll.clone();
         let scroll_for_selection = scroll.clone();
         let keyboard_selection = selection.clone();
+        let highlight_bg = mode_color(cx, LINE, "primary_subtle");
+        let button_bg = mode_color(cx, LINE, "muted_surface");
+        let button_fg = theme_color(cx, "foreground", INK);
+        let muted = theme_color(cx, "foreground_secondary", MUTED);
         let rows = (0..FAMILIES.len()).map(|row| {
             let marked = selection.marked_column[row];
             div()
@@ -184,6 +192,7 @@ pub(super) fn sheet() -> impl IntoElement {
                 .flex_shrink(0.0)
                 .paint(move |paint| {
                     if let Some(column) = *paint.read(marked)? {
+                        let fill = *paint.read(highlight_bg)?;
                         paint.fill_rect(
                             Origin {
                                 x: (TILE_SIZE.width + TILE_GAP) * column as f32,
@@ -193,43 +202,66 @@ pub(super) fn sheet() -> impl IntoElement {
                                 width: TILE_SIZE.width,
                                 height: LABEL_HEIGHT,
                             },
-                            LINE,
+                            fill,
                         )?;
                     }
                     Ok(())
                 })
                 .children((0..TONES).map(|column| tile(Tone { row, column }, selection.clone())))
         });
+        let show_button = activation_button(
+            div()
+                .px(px(10.0))
+                .h(px(28.0))
+                .justify_center()
+                .rounded(px(6.0))
+                .bg(button_bg)
+                .text_color(button_fg)
+                .child(label("Show selection", 12.0, 18.0)),
+            None,
+            move |cx| reveal.scroll_to_reveal(cx.read(selected)?.origin(), TILE_SIZE),
+        );
+        let status_bar = if compact {
+            div()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().size(px(20.0)).rounded(px(5.0)).bg(selection.chip))
+                        .child(
+                            text(selection.readout)
+                                .text_size(px(13.0))
+                                .whitespace_nowrap(),
+                        ),
+                )
+                .child(show_button)
+        } else {
+            div()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(32.0))
+                .child(div().size(px(20.0)).rounded(px(5.0)).bg(selection.chip))
+                .child(
+                    text(selection.readout)
+                        .text_size(px(14.0))
+                        .whitespace_nowrap(),
+                )
+                .child(div().flex_1())
+                .child(label("9 families  /  81 swatches", 12.0, 18.0).text_color(muted))
+                .child(show_button)
+        };
         div()
             .flex_1()
             .items_stretch()
             .gap(px(4.0))
-            .child(
-                div()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .h(px(32.0))
-                    .child(div().size(px(20.0)).rounded(px(5.0)).bg(selection.chip))
-                    .child(
-                        text(selection.readout)
-                            .text_size(px(14.0))
-                            .whitespace_nowrap(),
-                    )
-                    .child(div().flex_1())
-                    .child(label("9 families  /  81 swatches", 12.0, 18.0).text_color(crate::MUTED))
-                    .child(activation_button(
-                        div()
-                            .px(px(10.0))
-                            .h(px(28.0))
-                            .justify_center()
-                            .rounded(px(6.0))
-                            .bg(LINE)
-                            .child(label("Show selection", 12.0, 18.0)),
-                        Some(INK),
-                        move |cx| reveal.scroll_to_reveal(cx.read(selected)?.origin(), TILE_SIZE),
-                    )),
-            )
+            .child(status_bar)
             .child(
                 div()
                     .flex_row()

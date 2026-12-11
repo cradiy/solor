@@ -3,6 +3,7 @@ use crate::{
     layout::{LayoutError, Result},
     style::BoxShadow,
 };
+use smallvec::SmallVec;
 use std::sync::Arc;
 
 impl PaintContext<'_> {
@@ -57,11 +58,24 @@ impl BoxShadow {
     }
 }
 
-pub(super) struct Shadows {
-    layers: Vec<BoxShadow<Pixels>>,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Shadows {
+    layers: SmallVec<[BoxShadow<Pixels>; 2]>,
 }
 
 impl Shadows {
+    pub(crate) fn from_layers(layers: SmallVec<[BoxShadow<Pixels>; 2]>) -> Option<Box<Self>> {
+        let visible: SmallVec<[BoxShadow<Pixels>; 2]> = layers
+            .into_iter()
+            .filter(|layer| layer.color.alpha > 0)
+            .collect();
+        (!visible.is_empty()).then(|| Box::new(Self { layers: visible }))
+    }
+
+    pub(crate) fn layers(&self) -> &[BoxShadow<Pixels>] {
+        &self.layers
+    }
+
     pub(super) fn resolve(style: &Style, units: UnitResolver) -> Result<Option<Box<Self>>> {
         let Some(layers) = style
             .appearance
@@ -70,7 +84,7 @@ impl Shadows {
         else {
             return Ok(None);
         };
-        let mut resolved = Vec::new();
+        let mut resolved = SmallVec::new();
         for layer in layers {
             let shadow = layer.resolve(units)?;
             if shadow.color.alpha > 0 {

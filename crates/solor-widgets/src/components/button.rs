@@ -1,4 +1,4 @@
-//! Highly customizable, theme- and material-aware [`Button`] widget.
+//! Highly customizable, theme-aware [`Button`] widget.
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use anyhow::Result;
@@ -12,18 +12,20 @@ use solor::{
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
+use super::{
+    interaction::{FeedbackLayer, FeedbackSpec},
+    shared::{
+        PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
+    },
 };
 use crate::{
     icon::{IconContext, IconSource},
     style::{
-        BorderMotion, ComputedStyle, MaterialMode, Part, Resolved, ResolvedGradient, State,
+        BorderMotion, ComputedStyle, ControlSize, Part, Resolved, ResolvedGradient, State,
         StateSelector, StylePatch, WidgetStyled,
     },
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -84,6 +86,7 @@ struct ButtonVisual {
     cursor: Cursor,
     touch_min_target: Pixels,
     animations_enabled: bool,
+    feedback: FeedbackSpec,
     error: Option<StyleError>,
 }
 
@@ -125,6 +128,7 @@ impl ButtonVisual {
             cursor: Cursor::Default,
             touch_min_target: px(44.0),
             animations_enabled: false,
+            feedback: FeedbackSpec::default(),
             error: Some(error),
         }
     }
@@ -170,11 +174,10 @@ fn compute_button_visual(
     ancestor_scopes: &[ThemeScope],
     instance_scopes: &[ThemeScope],
     variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     disabled_prop: &Property<bool>,
     selected_prop: &Property<bool>,
     hovered: Signal<bool>,
@@ -190,24 +193,11 @@ fn compute_button_visual(
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
 
-    let surface_free = matches!(variant, Some("text" | "link"));
-    let material_mode = if surface_free {
-        MaterialMode::Plain
-    } else {
-        match material_pref {
-            MaterialPreference::Fixed(mode) => mode,
-            MaterialPreference::Follow => *r.read(runtime.material_signal())?,
-            MaterialPreference::Dynamic(sig) => match *r.read(sig)? {
-                Some(mode) => mode,
-                None => *r.read(runtime.material_signal())?,
-            },
-        }
-    };
-
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> Result<ButtonVisual, StyleError> {
         let recipe = state.styles.recipe("button")?;
+        let size_layer = recipe.size(size);
         if recipe
             .parts
             .iter()
@@ -244,7 +234,6 @@ fn compute_button_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -255,7 +244,6 @@ fn compute_button_visual(
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -266,7 +254,6 @@ fn compute_button_visual(
         let icon = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             instance_patch,
             dynamic_style,
@@ -355,10 +342,12 @@ fn materialize_visual(
     let (outline_style, outline_width, outline_offset, outline_color) =
         if focus_visible && !disabled {
             let ring_color = resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255));
+            let ring_width = resolved_px(&root.focus_ring_width, 2.0);
+            let ring_offset = resolved_px(&root.focus_ring_offset, 2.0);
             (
                 BorderStyle::Solid,
-                px(2.0).into(),
-                px(2.0).into(),
+                ring_width.into(),
+                ring_offset.into(),
                 ring_color,
             )
         } else {
@@ -388,6 +377,24 @@ fn materialize_visual(
         resolved_length(&root.width)
     };
 
+    let radius: AbsoluteLength = resolved_px(&root.radius, 8.0).into();
+    let state_layer_color = resolved_color(&root.state_layer_color, transparent);
+    let state_layer_opacity = if disabled {
+        0.0
+    } else {
+        match root.state_layer_opacity {
+            Resolved::Value(v) => v,
+            Resolved::Clear | Resolved::Unset => 0.0,
+        }
+    };
+    let feedback = FeedbackSpec {
+        color: state_layer_color,
+        state_opacity: state_layer_opacity,
+        ripple: if disabled { None } else { root.ripple },
+        radius,
+        animations_enabled,
+    };
+
     ButtonVisual {
         width,
         height: resolved_length(&root.height),
@@ -398,7 +405,7 @@ fn materialize_visual(
         padding_bottom: resolved_px(&root.padding_bottom, 0.0).into(),
         padding_left: resolved_px(&root.padding_left, 0.0).into(),
         gap: resolved_px(&root.gap, 8.0).into(),
-        radius: resolved_px(&root.radius, 8.0).into(),
+        radius,
         bg,
         fg,
         font_size: font_size.into(),
@@ -426,11 +433,12 @@ fn materialize_visual(
         },
         touch_min_target,
         animations_enabled,
+        feedback,
         error: None,
     }
 }
 
-/// Interactive, theme- and material-aware button supporting variants, slots, sub-parts, and live style patches.
+/// Interactive, theme-aware button supporting variants, slots, sub-parts, and live style patches.
 pub struct Button {
     label: Property<SharedString>,
     accessible_label: Option<Property<SharedString>>,
@@ -443,9 +451,9 @@ pub struct Button {
     selected: Property<bool>,
     full_width: bool,
     auto_focus: bool,
+    default_action: bool,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -471,9 +479,9 @@ impl Button {
             selected: false.into(),
             full_width: false,
             auto_focus: false,
+            default_action: false,
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -527,6 +535,12 @@ impl Button {
         self
     }
 
+    /// Marks this button as the explicit default confirm action inside a [`super::Dialog`] or [`super::Drawer`].
+    pub fn default_action(mut self, is_default: bool) -> Self {
+        self.default_action = is_default;
+        self
+    }
+
     /// Reuses an application-managed [`FocusHandle`].
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
@@ -536,18 +550,6 @@ impl Button {
     /// Sets the property transition duration (`Duration::ZERO` disables transitions and border flow).
     pub fn transition_duration(mut self, duration: Duration) -> Self {
         self.transition_duration = duration;
-        self
-    }
-
-    /// Pins this button to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material, `Some` pins).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -658,10 +660,14 @@ impl Render for Button {
         if let Some(registry) = cx.use_context::<super::dialog::DialogDefaultActionRegistry>()
             && let Some(on_press) = &self.on_press
         {
-            let priority = match self.variant.as_deref() {
-                Some("primary") => 3,
-                Some("destructive") => 2,
-                _ => 1,
+            let priority = if self.default_action {
+                4
+            } else {
+                match self.variant.as_deref() {
+                    Some("primary" | "filled") => 3,
+                    Some("destructive") => 2,
+                    _ => 1,
+                }
             };
             registry.register(priority, self.disabled.clone(), Rc::clone(on_press));
         }
@@ -673,13 +679,12 @@ impl Render for Button {
         let flow_phase = cx.signal(0.0_f32);
 
         let variant = self.variant;
-        let size_layer = self.size.map(ControlSize::style_patch);
+        let size = self.size;
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
         let has_dynamic = dynamic_patch.is_some();
         let has_static_flow = has_flow_border(&instance_patch);
-        let material_pref = self.material;
         let disabled_prop = self.disabled;
         let selected_prop = self.selected;
         let full_width = self.full_width;
@@ -697,11 +702,10 @@ impl Render for Button {
                         &ancestor_scopes,
                         &instance_scopes,
                         variant.as_deref(),
-                        size_layer.as_ref(),
+                        size,
                         &instance_patch,
                         &validation_cache,
                         dynamic_patch,
-                        material_pref,
                         &disabled_prop,
                         &selected_prop,
                         hovered,
@@ -748,6 +752,13 @@ impl Render for Button {
             transition_duration
         };
         let timing = Transition::new(timing_duration).ease_out();
+        let shape_timing = if initial_reduced_motion || timing_duration.is_zero() {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::spring(800.0, 0.7)
+        };
+        let feedback_spec = cx.derived(move |r| Ok(r.read(visual)?.feedback)).ok();
+        let feedback = feedback_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, pressed).ok());
 
         let on_press = self.on_press.unwrap_or_else(|| Rc::new(|_| Ok(())));
         let press_behavior = Pressable::new(move |cx| on_press(cx)).pressed_signal(pressed);
@@ -831,11 +842,13 @@ impl Render for Button {
                 [
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
+                    TransitionProperty::BoxShadow,
                     TransitionProperty::Opacity,
                     TransitionProperty::OutlineColor,
                 ],
                 timing,
             )
+            .transition(TransitionProperty::BorderRadius, shape_timing)
             .role(Role::Button)
             .label(a11y_label)
             .touch_min_size(Size {
@@ -847,8 +860,31 @@ impl Render for Button {
         if let Some(expanded) = self.expanded {
             node = node.expanded(expanded);
         }
-        if let Some(on_key_down) = self.on_key_down {
-            node = node.on_key_down(move |event, cx| on_key_down(event, cx));
+        let trigger = feedback.as_ref().map(|layer| layer.trigger);
+        if let Some(layer) = feedback {
+            node = layer.attach_pointer(node);
+            node = layer.attach_layers(node, !initial_reduced_motion && !timing_duration.is_zero());
+        }
+        if self.on_key_down.is_some() || trigger.is_some() {
+            let on_key_down = self.on_key_down;
+            node = node.on_key_down(move |event, cx| {
+                if let Some(handler) = &on_key_down {
+                    handler(event, cx)?;
+                }
+                if let Some(trigger) = trigger
+                    && !event.repeat
+                    && !event.modifiers.alt
+                    && !event.modifiers.control
+                    && !event.modifiers.meta
+                    && matches!(
+                        event.key,
+                        solor::keyboard::Key::Space | solor::keyboard::Key::Enter
+                    )
+                {
+                    trigger.begin(None, cx)?;
+                }
+                Ok(())
+            });
         }
         let mut node = node
             .pressable(press_behavior)

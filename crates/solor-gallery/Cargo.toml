@@ -24,6 +24,8 @@ shader = ["solor-platform/shader", "solor-render-cpu/shader"]
 anyhow.workspace = true
 log.workspace = true
 solor = { workspace = true, default-features = true }
+solor-widgets.workspace = true
+solor-material3.workspace = true
 solor-io.workspace = true
 solor-platform.workspace = true
 solor-media = { workspace = true, optional = true }

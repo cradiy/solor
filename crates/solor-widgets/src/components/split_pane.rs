@@ -18,14 +18,12 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_material_mode, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-    validate_component_style,
+    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
     style::{Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -136,7 +134,6 @@ struct SplitPaneStyleContext {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 fn compute_split_pane_visual(
@@ -144,7 +141,6 @@ fn compute_split_pane_visual(
     style_cx: &SplitPaneStyleContext,
 ) -> Result<SplitPaneVisual> {
     let state = r.read(style_cx.runtime.state_signal())?;
-    let material = resolve_material_mode(r, style_cx.runtime, style_cx.material_pref)?;
     let dyn_patch = read_dynamic_style(r, style_cx.dynamic_patch)?;
 
     let build = || -> Result<SplitPaneVisual, StyleError> {
@@ -182,7 +178,6 @@ fn compute_split_pane_visual(
             resolve_with_layers(
                 recipe,
                 variant,
-                material,
                 None,
                 &style_cx.instance_patch,
                 dyn_patch,
@@ -473,7 +468,6 @@ pub struct SplitPane {
     variant: Option<String>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
-    material: MaterialPreference,
 }
 
 impl SplitPane {
@@ -509,7 +503,6 @@ impl SplitPane {
             variant: None,
             style: StylePatch::default(),
             dynamic_style: None,
-            material: MaterialPreference::default(),
         }
     }
 
@@ -696,12 +689,6 @@ impl SplitPane {
         self
     }
 
-    /// Sets how this widget chooses between plain and material surfaces.
-    pub fn material(mut self, pref: MaterialPreference) -> Self {
-        self.material = pref;
-        self
-    }
-
     /// Validates style patches against the resolved theme and `"split_pane"` recipe.
     pub fn validate(
         &self,
@@ -740,7 +727,6 @@ impl Render for SplitPane {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
         let visual = cx
             .derived({

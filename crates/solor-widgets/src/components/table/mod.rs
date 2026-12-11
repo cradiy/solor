@@ -7,12 +7,12 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, IntoElement, Length,
+    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, Instant, IntoElement, Length,
     ListScrollHandle, Pixels, Pressable, ReadContext, Render, Rgba, ScrollAlignment, ScrollHandle,
     SharedString, Signal, Styled, Transition, TransitionProperty, component, div,
     keyboard::Shortcut,
@@ -28,17 +28,16 @@ use super::{
     ThemedScrollbar,
     shared::{
         IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_material_mode,
-        resolve_with_layers, resolved_background, resolved_border_fill, resolved_color,
-        resolved_opacity, resolved_px, validate_component_style,
+        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
+        resolved_background, resolved_border_fill, resolved_color, resolved_opacity, resolved_px,
+        validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -262,11 +261,10 @@ struct TableStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl TableStyleConfig {
@@ -279,7 +277,6 @@ impl TableStyleConfig {
         row_h_override: Option<Pixels>,
     ) -> Result<TableChromeVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<TableChromeVisual, StyleError> {
@@ -303,13 +300,13 @@ impl TableStyleConfig {
                 dynamic.validate(&context, TABLE_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(disabled, false, false, focus_visible, false, false);
             let resolve = |part: Option<&str>, sel| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -403,7 +400,6 @@ impl TableStyleConfig {
         pressed: bool,
     ) -> Result<HeaderCellVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<HeaderCellVisual, StyleError> {
@@ -418,11 +414,11 @@ impl TableStyleConfig {
                 false,
                 false,
             );
+            let size_layer = recipe.size(self.size);
             let hc = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -454,7 +450,6 @@ impl TableStyleConfig {
         striped_tint: Option<Rgba>,
     ) -> Result<RowVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<RowVisual, StyleError> {
@@ -469,11 +464,11 @@ impl TableStyleConfig {
                 selected,
                 false,
             );
+            let size_layer = recipe.size(self.size);
             let row = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -483,8 +478,7 @@ impl TableStyleConfig {
             let cell = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -540,7 +534,6 @@ impl TableStyleConfig {
         checked: Checked,
     ) -> Result<CheckboxVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<CheckboxVisual, StyleError> {
@@ -555,11 +548,11 @@ impl TableStyleConfig {
                 checked == Checked::Checked,
                 checked == Checked::Mixed,
             );
+            let size_layer = recipe.size(self.size);
             let cb = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -579,31 +572,6 @@ impl TableStyleConfig {
         };
 
         Ok(build().unwrap_or_else(|_| CheckboxVisual::error_fallback()))
-    }
-}
-
-fn table_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .part(PartName("header".into()), |s| s.h(px(30.0)))
-                .part(PartName("header_cell".into()), |s| {
-                    s.px(px(8.0)).text_size(px(11.5))
-                })
-                .part(PartName("row".into()), |s| s.h(px(26.0)))
-                .part(PartName("cell".into()), |s| {
-                    s.px(px(8.0)).text_size(px(12.5))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .part(PartName("header".into()), |s| s.h(px(42.0)))
-                .part(PartName("row".into()), |s| s.h(px(42.0)))
-                .part(PartName("cell".into()), |s| {
-                    s.px(px(14.0)).text_size(px(14.0))
-                }),
-        ),
     }
 }
 
@@ -699,7 +667,6 @@ pub struct Table {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Table {
@@ -750,7 +717,6 @@ impl Table {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -1026,18 +992,6 @@ impl Table {
         self
     }
 
-    /// Pins this table to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -1200,11 +1154,10 @@ impl Render for Table {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(table_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let row_h_override = self.row_height;

@@ -8,10 +8,12 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Overlay, OverlayPosition,
-    ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString,
-    Signal, Styled, Transition, TransitionProperty, component, div, percent, provide_context, px,
-    rgb,
+    AbsoluteLength, AnyElement, Context, Fill, Instant, IntoElement, Length, Overlay,
+    OverlayPosition, ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle,
+    SharedString, Signal, Styled, Transition, TransitionProperty, component, div, percent,
+    platform::WindowInsets,
+    pointer::{TouchPanEvent, TouchPanPhase, TouchPanResponse},
+    provide_context, px, rgb,
     semantics::Role,
     style::{
         Background, BorderStyle, BoxShadow, Cursor, Display, PointerEvents, Property, Transform,
@@ -24,16 +26,16 @@ use super::{
     dialog::DialogDefaultActionRegistry,
     shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring, key_context,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_px, resolved_shadows, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
+        validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+        resolve_window_insets,
     },
 };
 
@@ -41,8 +43,7 @@ type SlotFactory = Rc<dyn Fn() -> AnyElement>;
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type ResizeCallback = Rc<dyn Fn(Pixels, &mut Context<'_>) -> Result<()>>;
-type ResolvedDrawerParts =
-    std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedDrawerParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const DRAWER_PARTS: &[&str] = &[
     "backdrop",
@@ -57,10 +58,6 @@ const DRAWER_PARTS: &[&str] = &[
 ];
 
 const DEFAULT_BODY_CLIP_INSET: f32 = 6.0;
-
-fn part(name: &str) -> PartName {
-    PartName(name.into())
-}
 
 /// Viewport edge where a [`Drawer`] docks and slides in from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -79,6 +76,19 @@ pub enum DrawerSide {
 impl DrawerSide {
     fn is_horizontal(self) -> bool {
         matches!(self, Self::Left | Self::Right)
+    }
+
+    fn outward_delta(self, dx: f32, dy: f32) -> f32 {
+        match self {
+            Self::Right => dx,
+            Self::Left => -dx,
+            Self::Bottom => dy,
+            Self::Top => -dy,
+        }
+    }
+
+    fn cross_delta(self, dx: f32, dy: f32) -> f32 {
+        if self.is_horizontal() { dy } else { dx }
     }
 
     fn slide_transform(self, progress: f32) -> Rc<[Transform]> {
@@ -142,11 +152,10 @@ struct DrawerStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     transition_duration: Duration,
     side: DrawerSide,
 }
@@ -159,7 +168,6 @@ impl DrawerStyleContext {
         parts: &[&str],
     ) -> Result<ResolvedDrawerParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -184,14 +192,14 @@ impl DrawerStyleContext {
                 dynamic.validate(&context, DRAWER_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part_name in parts {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -202,7 +210,6 @@ impl DrawerStyleContext {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -336,33 +343,6 @@ impl ResizeHandleVisual {
     }
 }
 
-fn drawer_size_patch(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .w(px(340.0))
-            .h(px(260.0))
-            .p(px(16.0))
-            .gap(px(12.0))
-            .part(part("surface"), |s| {
-                s.w(px(340.0)).h(px(260.0)).p(px(16.0)).gap(px(12.0))
-            })
-            .part(part("title"), |s| s.text_size(px(15.5)))
-            .part(part("description"), |s| s.text_size(px(12.5))),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .w(px(520.0))
-            .h(px(400.0))
-            .p(px(24.0))
-            .gap(px(20.0))
-            .part(part("surface"), |s| {
-                s.w(px(520.0)).h(px(400.0)).p(px(24.0)).gap(px(20.0))
-            })
-            .part(part("title"), |s| s.text_size(px(19.0)))
-            .part(part("description"), |s| s.text_size(px(14.5))),
-    })
-}
-
 fn compute_drawer_visual(
     r: &ReadContext<'_>,
     style_cx: &DrawerStyleContext,
@@ -380,7 +360,7 @@ fn compute_drawer_visual(
         "footer",
     ];
     let (resolved, animations_enabled) = match style_cx.resolve(r, &states, &parts)? {
-        Ok((resolved, anim, _)) => (resolved, anim),
+        Ok((resolved, anim)) => (resolved, anim),
         Err(_) => return Ok(DrawerVisual::fallback(style_cx.side)),
     };
     let [backdrop, surface, header, title, description, body, footer] =
@@ -451,7 +431,7 @@ fn compute_close_button_visual(
         false,
     );
     let resolved = match style_cx.resolve(r, &states, &["close_button"])? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(_) => return Ok(CloseButtonVisual::fallback()),
     };
     let [close_btn] = resolved.try_into().expect("resolved close_button part");
@@ -481,7 +461,7 @@ fn compute_resize_handle_visual(
     let is_dragging = *r.read(dragging)?;
     let states = build_state_selector(false, is_hovered, is_dragging, false, false, false);
     let resolved = match style_cx.resolve(r, &states, &["resize_handle"])? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(_) => return Ok(ResizeHandleVisual::fallback()),
     };
     let [handle] = resolved.try_into().expect("resolved resize_handle part");
@@ -497,32 +477,247 @@ struct DragSession {
     start_extent: f32,
 }
 
-fn step_slide_frame(
+const DRAWER_SWIPE_SLOP_PX: f32 = 8.0;
+const DRAWER_DISMISS_RATIO: f32 = 0.35;
+const DRAWER_FLING_MIN_DRAG_PX: f32 = 16.0;
+const DRAWER_FLING_MIN_VELOCITY_PX_PER_SEC: f32 = 450.0;
+const DRAWER_VELOCITY_STALE: Duration = Duration::from_millis(100);
+const DRAWER_VELOCITY_WINDOW: Duration = Duration::from_millis(120);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct DrawerInsets {
+    backdrop_top: f32,
+    backdrop_right: f32,
+    backdrop_bottom: f32,
+    backdrop_left: f32,
+    surface_top: f32,
+    surface_right: f32,
+    surface_bottom: f32,
+    surface_left: f32,
+    extent_bonus: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DrawerLayoutPaddings {
+    backdrop_top: AbsoluteLength,
+    backdrop_right: AbsoluteLength,
+    backdrop_bottom: AbsoluteLength,
+    backdrop_left: AbsoluteLength,
+    surface_top: AbsoluteLength,
+    surface_bottom: AbsoluteLength,
+    section_left: AbsoluteLength,
+    section_right: AbsoluteLength,
+    body_left: AbsoluteLength,
+    body_right: AbsoluteLength,
+    extent_bonus: Pixels,
+}
+
+fn compute_drawer_insets(
+    side: DrawerSide,
+    backdrop_padding: f32,
+    insets: WindowInsets,
+) -> DrawerInsets {
+    let eff = insets.effective();
+    let top = eff.top.get();
+    let right = eff.right.get();
+    let bottom = eff.bottom.get();
+    let left = eff.left.get();
+    if backdrop_padding > 0.0 {
+        return DrawerInsets {
+            backdrop_top: top,
+            backdrop_right: right,
+            backdrop_bottom: bottom,
+            backdrop_left: left,
+            ..DrawerInsets::default()
+        };
+    }
+    match side {
+        DrawerSide::Left => DrawerInsets {
+            backdrop_right: right,
+            surface_top: top,
+            surface_bottom: bottom,
+            surface_left: left,
+            extent_bonus: left,
+            ..DrawerInsets::default()
+        },
+        DrawerSide::Right => DrawerInsets {
+            backdrop_left: left,
+            surface_top: top,
+            surface_bottom: bottom,
+            surface_right: right,
+            extent_bonus: right,
+            ..DrawerInsets::default()
+        },
+        DrawerSide::Top => DrawerInsets {
+            backdrop_bottom: bottom,
+            surface_top: top,
+            surface_left: left,
+            surface_right: right,
+            extent_bonus: top,
+            ..DrawerInsets::default()
+        },
+        DrawerSide::Bottom => DrawerInsets {
+            backdrop_top: top,
+            surface_bottom: bottom,
+            surface_left: left,
+            surface_right: right,
+            extent_bonus: bottom,
+            ..DrawerInsets::default()
+        },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawerMotionPhase {
+    Opening,
+    Idle,
+    Dragging,
+    Settling { dismissing: bool },
+}
+
+struct DrawerMotionState {
+    phase: DrawerMotionPhase,
+    anim_start: Option<Duration>,
+    anim_from: f32,
+    anim_to: f32,
+    anim_duration: Duration,
+    drag_start: solor::layout::Origin,
+    drag_claimed: bool,
+    drag_outward: f32,
+    samples: [(f32, Instant); 4],
+    sample_len: usize,
+}
+
+impl DrawerMotionState {
+    fn new(animated: bool, duration: Duration) -> Self {
+        let animate_open = animated && !duration.is_zero();
+        Self {
+            phase: if animate_open {
+                DrawerMotionPhase::Opening
+            } else {
+                DrawerMotionPhase::Idle
+            },
+            anim_start: None,
+            anim_from: if animate_open { 0.0 } else { 1.0 },
+            anim_to: 1.0,
+            anim_duration: duration,
+            drag_start: solor::layout::Origin::default(),
+            drag_claimed: false,
+            drag_outward: 0.0,
+            samples: [(0.0, Instant::now()); 4],
+            sample_len: 0,
+        }
+    }
+
+    fn record_sample(&mut self, outward: f32, now: Instant) {
+        if self.sample_len < self.samples.len() {
+            self.samples[self.sample_len] = (outward, now);
+            self.sample_len += 1;
+        } else {
+            self.samples.copy_within(1.., 0);
+            self.samples[self.samples.len() - 1] = (outward, now);
+        }
+    }
+
+    fn release_velocity(&self, now: Instant) -> f32 {
+        if self.sample_len < 2 {
+            return 0.0;
+        }
+        let (newest, newest_at) = self.samples[self.sample_len - 1];
+        if now.saturating_duration_since(newest_at) > DRAWER_VELOCITY_STALE {
+            return 0.0;
+        }
+        let mut oldest = None;
+        for &(pos, at) in &self.samples[..self.sample_len - 1] {
+            if newest_at.saturating_duration_since(at) <= DRAWER_VELOCITY_WINDOW {
+                oldest = Some((pos, at));
+                break;
+            }
+        }
+        let Some((oldest_pos, oldest_at)) = oldest else {
+            return 0.0;
+        };
+        let dt = newest_at.saturating_duration_since(oldest_at).as_secs_f32();
+        if dt < 0.002 {
+            return 0.0;
+        }
+        (newest - oldest_pos) / dt
+    }
+
+    fn is_animating(&self) -> bool {
+        matches!(
+            self.phase,
+            DrawerMotionPhase::Opening | DrawerMotionPhase::Settling { .. }
+        )
+    }
+
+    fn start_settle(&mut self, from: f32, dismissing: bool, base_duration: Duration) {
+        let to = if dismissing { 0.0 } else { 1.0 };
+        let dist = (to - from).abs().clamp(0.0, 1.0);
+        let millis = (base_duration.as_secs_f32() * 1000.0 * dist.max(0.35)).clamp(80.0, 240.0);
+        self.phase = DrawerMotionPhase::Settling { dismissing };
+        self.anim_start = None;
+        self.anim_from = from;
+        self.anim_to = to;
+        self.anim_duration = Duration::from_millis(millis.round() as u64);
+    }
+}
+
+fn step_drawer_motion(
     now: Duration,
-    start_time: &Cell<Option<Duration>>,
-    duration: Duration,
+    motion: &RefCell<DrawerMotionState>,
     slide_progress: Signal<f32>,
+    backdrop_opacity: Signal<f32>,
+    motion_active: Signal<bool>,
+    close_drawer: &ActionCallback,
     cx: &mut Context<'_>,
 ) -> Result<()> {
     const FIRST_FRAME_LEAD: Duration = Duration::from_millis(16);
-    let elapsed = match start_time.get() {
-        Some(t) => now.saturating_sub(t).saturating_add(FIRST_FRAME_LEAD),
-        None => {
-            start_time.set(Some(now));
-            FIRST_FRAME_LEAD
+    let (next_progress, fade_backdrop, finished, dismiss_now) = {
+        let mut state = motion.borrow_mut();
+        if !state.is_animating() {
+            cx.set(motion_active, false)?;
+            return Ok(());
+        }
+        let elapsed = match state.anim_start {
+            Some(t) => now.saturating_sub(t).saturating_add(FIRST_FRAME_LEAD),
+            None => {
+                state.anim_start = Some(now);
+                FIRST_FRAME_LEAD
+            }
+        };
+        let duration_secs = state.anim_duration.as_secs_f32();
+        let raw_t = if duration_secs <= 0.0 {
+            1.0
+        } else {
+            (elapsed.as_secs_f32() / duration_secs).clamp(0.0, 1.0)
+        };
+        let eased = 1.0 - (1.0 - raw_t).powi(3);
+        let progress = state.anim_from + (state.anim_to - state.anim_from) * eased;
+        let is_settling = matches!(state.phase, DrawerMotionPhase::Settling { .. });
+        if raw_t >= 1.0 {
+            let dismissing = matches!(
+                state.phase,
+                DrawerMotionPhase::Settling { dismissing: true }
+            );
+            state.phase = DrawerMotionPhase::Idle;
+            state.anim_start = None;
+            (state.anim_to, is_settling, true, dismissing)
+        } else {
+            (progress, is_settling, false, false)
         }
     };
-    let duration_secs = duration.as_secs_f32();
-    if duration_secs <= 0.0 {
-        return cx.set(slide_progress, 1.0);
+    cx.set(slide_progress, next_progress)?;
+    if fade_backdrop {
+        cx.set(backdrop_opacity, next_progress)?;
     }
-    let raw_t = (elapsed.as_secs_f32() / duration_secs).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - raw_t).powi(3);
-    if raw_t >= 1.0 {
-        cx.set(slide_progress, 1.0)
-    } else {
-        cx.set(slide_progress, eased)
+    if finished {
+        cx.set(motion_active, false)?;
+        if dismiss_now {
+            close_drawer(cx)?;
+        }
     }
+    Ok(())
 }
 
 fn clamp_extent(val: Pixels, min_ext: Pixels, max_ext: Pixels) -> Pixels {
@@ -747,6 +942,7 @@ pub struct Drawer {
     confirm_on_enter: bool,
     close_on_escape: bool,
     close_on_backdrop: bool,
+    dismiss_on_swipe: bool,
     show_close_button: bool,
     auto_focus_surface: Option<bool>,
     role: Role,
@@ -756,7 +952,7 @@ pub struct Drawer {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
+    insets: Option<Signal<WindowInsets>>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -785,6 +981,7 @@ impl Drawer {
             confirm_on_enter: true,
             close_on_escape: true,
             close_on_backdrop: true,
+            dismiss_on_swipe: true,
             show_close_button: true,
             auto_focus_surface: None,
             role: Role::Dialog,
@@ -794,7 +991,7 @@ impl Drawer {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
+            insets: None,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(160),
@@ -921,6 +1118,13 @@ impl Drawer {
         self
     }
 
+    /// Controls whether swiping the drawer back toward its docked edge via touch dismisses it
+    /// (`true` by default).
+    pub fn dismiss_on_swipe(mut self, dismiss: bool) -> Self {
+        self.dismiss_on_swipe = dismiss;
+        self
+    }
+
     /// Controls whether the top-right close button is shown (`true` by default).
     pub fn show_close_button(mut self, show: bool) -> Self {
         self.show_close_button = show;
@@ -969,18 +1173,6 @@ impl Drawer {
         self
     }
 
-    /// Pins this drawer to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -990,6 +1182,13 @@ impl Drawer {
     /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
     pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
         self.theme = Some(runtime);
+        self
+    }
+
+    /// Overrides the [`WindowInsets`] signal used for safe-area and software-keyboard avoidance
+    /// instead of reading the nearest ancestor [`crate::provide_window_insets`].
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.insets = Some(insets);
         self
     }
 
@@ -1035,11 +1234,10 @@ impl Render for Drawer {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: drawer_size_patch(self.size),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             transition_duration: self.transition_duration,
             side: self.side,
         });
@@ -1065,6 +1263,8 @@ impl Render for Drawer {
         let is_modal = self.modal;
         let auto_focus_surface = self.auto_focus_surface.unwrap_or(is_modal);
         let close_on_backdrop = self.close_on_backdrop;
+        let dismiss_on_swipe = self.dismiss_on_swipe;
+        let insets_sig = resolve_window_insets(cx, self.insets);
         let show_close_button = self.show_close_button;
         let confirm_on_enter = self.confirm_on_enter;
         let role = self.role;
@@ -1123,25 +1323,81 @@ impl Render for Drawer {
                         })
                         .expect("drawer visual");
 
-                    let initial = cx.read(drawer_visual).expect("drawer visual");
-                    let timing = if initial.animations_enabled {
+                    let animations_enabled = cx
+                        .read(drawer_visual)
+                        .expect("drawer visual")
+                        .animations_enabled;
+                    let timing = if animations_enabled {
                         transition_duration
                     } else {
                         Duration::ZERO
                     };
 
-                    let slide_progress = cx.signal(if initial.animations_enabled {
-                        0.0_f32
-                    } else {
-                        1.0_f32
-                    });
-                    let slide_start = Rc::new(Cell::new(None::<Duration>));
-                    let needs_slide_tick = cx
+                    let animate_open = animations_enabled && !transition_duration.is_zero();
+                    let slide_progress = cx.signal(if animate_open { 0.0_f32 } else { 1.0_f32 });
+                    let backdrop_opacity = cx.signal(1.0_f32);
+                    let motion = Rc::new(RefCell::new(DrawerMotionState::new(
+                        animations_enabled,
+                        transition_duration,
+                    )));
+                    let motion_active = cx.signal(animate_open);
+                    let measured_extent = Rc::new(Cell::new(0.0_f32));
+
+                    let has_header = title.is_some() || description.is_some() || show_close_button;
+                    let has_body = body.is_some();
+                    let has_footer = footer.is_some();
+                    let body_scroll = has_body.then(ScrollHandle::new);
+
+                    let paddings = cx
                         .derived(move |r| {
-                            Ok(r.read(drawer_visual)?.animations_enabled
-                                && *r.read(slide_progress)? < 0.999)
+                            let v = r.read(drawer_visual)?;
+                            let bp = match v.backdrop_padding {
+                                AbsoluteLength::Pixels(p) => p.get(),
+                                AbsoluteLength::Rem(rem) => rem * 16.0,
+                            };
+                            let wi = *r.read(insets_sig)?;
+                            let di = compute_drawer_insets(side, bp, wi);
+                            let base_top = if has_body && !has_header {
+                                (v.surface_padding_top.get()
+                                    - v.body_padding_top.get().min(DEFAULT_BODY_CLIP_INSET))
+                                .max(0.0)
+                            } else {
+                                v.surface_padding_top.get()
+                            };
+                            let base_bottom = if has_body && !has_footer {
+                                (v.surface_padding_bottom.get()
+                                    - v.body_padding_bottom.get().min(DEFAULT_BODY_CLIP_INSET))
+                                .max(0.0)
+                            } else {
+                                v.surface_padding_bottom.get()
+                            };
+                            Ok(DrawerLayoutPaddings {
+                                backdrop_top: AbsoluteLength::from(px(bp + di.backdrop_top)),
+                                backdrop_right: AbsoluteLength::from(px(bp + di.backdrop_right)),
+                                backdrop_bottom: AbsoluteLength::from(px(bp + di.backdrop_bottom)),
+                                backdrop_left: AbsoluteLength::from(px(bp + di.backdrop_left)),
+                                surface_top: AbsoluteLength::from(px(base_top + di.surface_top)),
+                                surface_bottom: AbsoluteLength::from(px(
+                                    base_bottom + di.surface_bottom
+                                )),
+                                section_left: AbsoluteLength::from(px(v
+                                    .surface_padding_left
+                                    .get()
+                                    + di.surface_left)),
+                                section_right: AbsoluteLength::from(px(v
+                                    .surface_padding_right
+                                    .get()
+                                    + di.surface_right)),
+                                body_left: AbsoluteLength::from(px(v.surface_padding_left.get()
+                                    + v.body_padding_left.get()
+                                    + di.surface_left)),
+                                body_right: AbsoluteLength::from(px(v.surface_padding_right.get()
+                                    + v.body_padding_right.get()
+                                    + di.surface_right)),
+                                extent_bonus: px(di.extent_bonus),
+                            })
                         })
-                        .expect("drawer slide tick");
+                        .expect("drawer layout paddings");
 
                     let effective_extent = cx
                         .derived(move |r| {
@@ -1156,34 +1412,19 @@ impl Render for Drawer {
                         })
                         .expect("drawer effective extent");
 
-                    let has_header = title.is_some() || description.is_some() || show_close_button;
-                    let has_body = body.is_some();
-                    let has_footer = footer.is_some();
+                    let rendered_extent = cx
+                        .derived(move |r| {
+                            Ok(px(r.read(effective_extent)?.get()
+                                + r.read(paddings)?.extent_bonus.get()))
+                        })
+                        .expect("drawer rendered extent");
 
                     let mut surface = div()
                         .relative()
                         .overflow_hidden()
                         .pointer_events(PointerEvents::Auto)
-                        .pt(Property::from_signal(drawer_visual, move |v| {
-                            let top = if has_body && !has_header {
-                                (v.surface_padding_top.get()
-                                    - v.body_padding_top.get().min(DEFAULT_BODY_CLIP_INSET))
-                                .max(0.0)
-                            } else {
-                                v.surface_padding_top.get()
-                            };
-                            AbsoluteLength::from(px(top))
-                        }))
-                        .pb(Property::from_signal(drawer_visual, move |v| {
-                            let bottom = if has_body && !has_footer {
-                                (v.surface_padding_bottom.get()
-                                    - v.body_padding_bottom.get().min(DEFAULT_BODY_CLIP_INSET))
-                                .max(0.0)
-                            } else {
-                                v.surface_padding_bottom.get()
-                            };
-                            AbsoluteLength::from(px(bottom))
-                        }))
+                        .pt(Property::from_signal(paddings, |p| p.surface_top))
+                        .pb(Property::from_signal(paddings, |p| p.surface_bottom))
                         .gap(Property::from_signal(drawer_visual, move |v| {
                             if has_body {
                                 AbsoluteLength::from(px(0.0))
@@ -1213,16 +1454,33 @@ impl Render for Drawer {
                         .transform(Property::from_signal(slide_progress, move |&p| {
                             side.slide_transform(p)
                         }))
-                        .on_frame_when(needs_slide_tick, {
-                            let slide_start = Rc::clone(&slide_start);
+                        .on_frame_when(motion_active, {
+                            let motion = Rc::clone(&motion);
+                            let close_drawer = Rc::clone(&close_drawer);
                             move |now, cx| {
-                                step_slide_frame(
+                                step_drawer_motion(
                                     now,
-                                    &slide_start,
-                                    transition_duration,
+                                    &motion,
                                     slide_progress,
+                                    backdrop_opacity,
+                                    motion_active,
+                                    &close_drawer,
                                     cx,
                                 )
+                            }
+                        })
+                        .paint({
+                            let measured_extent = Rc::clone(&measured_extent);
+                            move |paint_cx| {
+                                let extent = if side.is_horizontal() {
+                                    paint_cx.size.width.get()
+                                } else {
+                                    paint_cx.size.height.get()
+                                };
+                                if extent > 1.0 {
+                                    measured_extent.set(extent);
+                                }
+                                Ok(())
                             }
                         })
                         .flex()
@@ -1235,19 +1493,173 @@ impl Render for Drawer {
                         .on_blur(move |cx| cx.set(surface_focus_visible, false))
                         .on_pointer_down(|_, _| Ok(()));
 
+                    if dismiss_on_swipe {
+                        let motion = Rc::clone(&motion);
+                        let measured_extent = Rc::clone(&measured_extent);
+                        let close_drawer = Rc::clone(&close_drawer);
+                        let body_scroll = body_scroll.clone();
+                        surface = surface.on_touch_pan(move |event: &TouchPanEvent, cx| {
+                            let extent = {
+                                let measured = measured_extent.get();
+                                if measured > 1.0 {
+                                    measured
+                                } else {
+                                    cx.read(rendered_extent)?.get().max(120.0)
+                                }
+                            };
+                            let animated = cx.read(drawer_visual)?.animations_enabled
+                                && !transition_duration.is_zero();
+                            let now = Instant::now();
+                            match event.phase {
+                                TouchPanPhase::Start => {
+                                    let mut state = motion.borrow_mut();
+                                    if matches!(
+                                        state.phase,
+                                        DrawerMotionPhase::Settling { dismissing: true }
+                                    ) {
+                                        return Ok(TouchPanResponse::Ignore);
+                                    }
+                                    state.drag_start = event.sample.position;
+                                    state.drag_claimed = false;
+                                    state.drag_outward = 0.0;
+                                    state.sample_len = 0;
+                                    Ok(TouchPanResponse::Pending)
+                                }
+                                TouchPanPhase::Move => {
+                                    let mut state = motion.borrow_mut();
+                                    let dx = (event.sample.position.x - state.drag_start.x).get();
+                                    let dy = (event.sample.position.y - state.drag_start.y).get();
+                                    let outward = side.outward_delta(dx, dy);
+                                    let cross = side.cross_delta(dx, dy);
+                                    if !state.drag_claimed {
+                                        if dx.hypot(dy) < DRAWER_SWIPE_SLOP_PX {
+                                            return Ok(TouchPanResponse::Pending);
+                                        }
+                                        if outward <= 0.0 || cross.abs() >= outward.abs() {
+                                            return Ok(TouchPanResponse::Ignore);
+                                        }
+                                        if let Some(metrics) =
+                                            body_scroll.as_ref().and_then(ScrollHandle::metrics)
+                                        {
+                                            let blocked_by_scroll = match side {
+                                                DrawerSide::Bottom => metrics.offset.y.get() > 0.5,
+                                                DrawerSide::Top => {
+                                                    metrics.offset.y.get() + 0.5
+                                                        < metrics.max_offset.height.get()
+                                                }
+                                                DrawerSide::Left | DrawerSide::Right => false,
+                                            };
+                                            if blocked_by_scroll {
+                                                return Ok(TouchPanResponse::Ignore);
+                                            }
+                                        }
+                                        state.drag_claimed = true;
+                                        state.phase = DrawerMotionPhase::Dragging;
+                                        drop(state);
+                                        cx.set(motion_active, false)?;
+                                        state = motion.borrow_mut();
+                                    }
+                                    let clamped = outward.clamp(0.0, extent);
+                                    state.drag_outward = clamped;
+                                    state.record_sample(outward, now);
+                                    let progress = (1.0 - clamped / extent).clamp(0.0, 1.0);
+                                    drop(state);
+                                    cx.set(slide_progress, progress)?;
+                                    cx.set(backdrop_opacity, progress)?;
+                                    Ok(TouchPanResponse::Claim)
+                                }
+                                TouchPanPhase::End => {
+                                    let (was_claimed, should_dismiss, current_progress) = {
+                                        let mut state = motion.borrow_mut();
+                                        if !state.drag_claimed {
+                                            return Ok(TouchPanResponse::Ignore);
+                                        }
+                                        state.drag_claimed = false;
+                                        let dx =
+                                            (event.sample.position.x - state.drag_start.x).get();
+                                        let dy =
+                                            (event.sample.position.y - state.drag_start.y).get();
+                                        let outward = side.outward_delta(dx, dy).clamp(0.0, extent);
+                                        state.drag_outward = outward;
+                                        let velocity = state.release_velocity(now);
+                                        let dismiss = outward >= extent * DRAWER_DISMISS_RATIO
+                                            || (outward >= DRAWER_FLING_MIN_DRAG_PX
+                                                && velocity
+                                                    >= DRAWER_FLING_MIN_VELOCITY_PX_PER_SEC);
+                                        let progress = (1.0 - outward / extent).clamp(0.0, 1.0);
+                                        if animated {
+                                            state.start_settle(
+                                                progress,
+                                                dismiss,
+                                                transition_duration,
+                                            );
+                                        } else {
+                                            state.phase = DrawerMotionPhase::Idle;
+                                        }
+                                        (true, dismiss, progress)
+                                    };
+                                    if !was_claimed {
+                                        return Ok(TouchPanResponse::Ignore);
+                                    }
+                                    if animated {
+                                        cx.set(slide_progress, current_progress)?;
+                                        cx.set(backdrop_opacity, current_progress)?;
+                                        cx.set(motion_active, true)?;
+                                    } else if should_dismiss {
+                                        cx.set(slide_progress, 0.0)?;
+                                        cx.set(backdrop_opacity, 0.0)?;
+                                        close_drawer(cx)?;
+                                    } else {
+                                        cx.set(slide_progress, 1.0)?;
+                                        cx.set(backdrop_opacity, 1.0)?;
+                                    }
+                                    Ok(TouchPanResponse::Claim)
+                                }
+                                TouchPanPhase::Cancel => {
+                                    let was_claimed = {
+                                        let mut state = motion.borrow_mut();
+                                        if !state.drag_claimed {
+                                            false
+                                        } else {
+                                            state.drag_claimed = false;
+                                            let progress =
+                                                (1.0 - state.drag_outward / extent).clamp(0.0, 1.0);
+                                            if animated {
+                                                state.start_settle(
+                                                    progress,
+                                                    false,
+                                                    transition_duration,
+                                                );
+                                            } else {
+                                                state.phase = DrawerMotionPhase::Idle;
+                                            }
+                                            true
+                                        }
+                                    };
+                                    if !was_claimed {
+                                        return Ok(TouchPanResponse::Ignore);
+                                    }
+                                    if animated {
+                                        cx.set(motion_active, true)?;
+                                    } else {
+                                        cx.set(slide_progress, 1.0)?;
+                                        cx.set(backdrop_opacity, 1.0)?;
+                                    }
+                                    Ok(TouchPanResponse::Claim)
+                                }
+                            }
+                        });
+                    }
+
                     surface = if side.is_horizontal() {
                         surface
-                            .w(Property::from_signal(effective_extent, |&e| {
-                                Length::from(e)
-                            }))
+                            .w(Property::from_signal(rendered_extent, |&e| Length::from(e)))
                             .max_w(percent(100.0))
                             .h_full()
                     } else {
                         surface
                             .w_full()
-                            .h(Property::from_signal(effective_extent, |&e| {
-                                Length::from(e)
-                            }))
+                            .h(Property::from_signal(rendered_extent, |&e| Length::from(e)))
                             .max_h(percent(100.0))
                     };
 
@@ -1298,12 +1710,8 @@ impl Render for Drawer {
                             .items_start()
                             .justify_between()
                             .gap(px(12.0))
-                            .pl(Property::from_signal(drawer_visual, |v| {
-                                AbsoluteLength::from(v.surface_padding_left)
-                            }))
-                            .pr(Property::from_signal(drawer_visual, |v| {
-                                AbsoluteLength::from(v.surface_padding_right)
-                            }))
+                            .pl(Property::from_signal(paddings, |p| p.section_left))
+                            .pr(Property::from_signal(paddings, |p| p.section_right))
                             .flex_shrink(0.0)
                             .child(text_col);
 
@@ -1392,7 +1800,7 @@ impl Render for Drawer {
                     }
 
                     if let Some(body_factory) = body {
-                        let body_scroll = ScrollHandle::new();
+                        let body_scroll = body_scroll.expect("drawer body scroll");
                         let body_viewport = div()
                             .flex()
                             .flex_col()
@@ -1407,16 +1815,8 @@ impl Render for Drawer {
                             .pb(Property::from_signal(drawer_visual, |v| {
                                 AbsoluteLength::from(v.body_padding_bottom)
                             }))
-                            .pl(Property::from_signal(drawer_visual, |v| {
-                                AbsoluteLength::from(px(
-                                    v.surface_padding_left.get() + v.body_padding_left.get()
-                                ))
-                            }))
-                            .pr(Property::from_signal(drawer_visual, |v| {
-                                AbsoluteLength::from(px(
-                                    v.surface_padding_right.get() + v.body_padding_right.get()
-                                ))
-                            }))
+                            .pl(Property::from_signal(paddings, |p| p.body_left))
+                            .pr(Property::from_signal(paddings, |p| p.body_right))
                             .gap(Property::from_signal(drawer_visual, |v| v.body_gap))
                             .text_color(Property::from_signal(drawer_visual, |v| v.body_fg))
                             .child(body_factory());
@@ -1445,12 +1845,8 @@ impl Render for Drawer {
                             .items_center()
                             .justify_end()
                             .gap(Property::from_signal(drawer_visual, |v| v.footer_gap))
-                            .pl(Property::from_signal(drawer_visual, |v| {
-                                AbsoluteLength::from(v.surface_padding_left)
-                            }))
-                            .pr(Property::from_signal(drawer_visual, |v| {
-                                AbsoluteLength::from(v.surface_padding_right)
-                            }))
+                            .pl(Property::from_signal(paddings, |p| p.section_left))
+                            .pr(Property::from_signal(paddings, |p| p.section_right))
                             .flex_shrink(0.0)
                             .child(provide_context(footer_registry, footer_factory()));
                         if has_body {
@@ -1485,14 +1881,24 @@ impl Render for Drawer {
                             if !is_modal {
                                 return Ok(Rgba::new(0, 0, 0, 0));
                             }
-                            Ok(r.read(drawer_visual)?.backdrop_bg)
+                            let base = r.read(drawer_visual)?.backdrop_bg;
+                            let opacity = r.read(backdrop_opacity)?.clamp(0.0, 1.0);
+                            if opacity >= 0.999 {
+                                return Ok(base);
+                            }
+                            let alpha =
+                                (f32::from(base.alpha) * opacity).round().clamp(0.0, 255.0) as u8;
+                            Ok(Rgba::new(base.red, base.green, base.blue, alpha))
                         })
                         .expect("drawer backdrop bg");
 
                     let mut backdrop = div()
                         .w_full()
                         .h_full()
-                        .p(Property::from_signal(drawer_visual, |v| v.backdrop_padding))
+                        .pt(Property::from_signal(paddings, |p| p.backdrop_top))
+                        .pr(Property::from_signal(paddings, |p| p.backdrop_right))
+                        .pb(Property::from_signal(paddings, |p| p.backdrop_bottom))
+                        .pl(Property::from_signal(paddings, |p| p.backdrop_left))
                         .flex()
                         .items_stretch()
                         .bg(Property::from_signal(backdrop_bg, |&c| Background::from(c)))

@@ -16,15 +16,14 @@ use solor::{
 
 use super::shared::{
     IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-    build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_material_mode,
-    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
+    resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
     icon::{IconContext, IconSource},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -110,11 +109,10 @@ struct TabsStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,33 +199,8 @@ impl TabTriggerVisual {
     }
 }
 
-fn tabs_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .gap(px(8.0))
-                .part(PartName("tab".into()), |s| {
-                    s.h(px(32.0)).px(px(10.0)).gap(px(6.0)).text_size(px(12.5))
-                })
-                .part(PartName("icon".into()), |s| s.w(px(13.0)).h(px(13.0)))
-                .part(PartName("panel".into()), |s| s.p(px(12.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .gap(px(16.0))
-                .part(PartName("tab".into()), |s| {
-                    s.h(px(44.0)).px(px(18.0)).gap(px(10.0)).text_size(px(15.5))
-                })
-                .part(PartName("icon".into()), |s| s.w(px(17.0)).h(px(17.0)))
-                .part(PartName("panel".into()), |s| s.p(px(20.0))),
-        ),
-    }
-}
-
 fn compute_tabs_chrome(r: &ReadContext<'_>, cfg: &TabsStyleConfig) -> Result<TabsChromeVisual> {
     let state = r.read(cfg.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, cfg.runtime, cfg.material_pref)?;
     let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
 
     let build = || -> std::result::Result<TabsChromeVisual, StyleError> {
@@ -254,11 +227,10 @@ fn compute_tabs_chrome(r: &ReadContext<'_>, cfg: &TabsStyleConfig) -> Result<Tab
 
         let states = build_state_selector(false, false, false, false, false, false);
         let variant = cfg.variant.as_deref();
-        let size_layer = cfg.size_layer.as_ref();
+        let size_layer = recipe.size(cfg.size);
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -269,7 +241,6 @@ fn compute_tabs_chrome(r: &ReadContext<'_>, cfg: &TabsStyleConfig) -> Result<Tab
         let list = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -280,7 +251,6 @@ fn compute_tabs_chrome(r: &ReadContext<'_>, cfg: &TabsStyleConfig) -> Result<Tab
         let panel = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -336,7 +306,6 @@ fn compute_tab_trigger(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let material_mode = resolve_material_mode(r, cfg.runtime, cfg.material_pref)?;
     let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
 
     let build = || -> std::result::Result<TabTriggerVisual, StyleError> {
@@ -352,11 +321,10 @@ fn compute_tab_trigger(
         );
 
         let variant = cfg.variant.as_deref();
-        let size_layer = cfg.size_layer.as_ref();
+        let size_layer = recipe.size(cfg.size);
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -367,7 +335,6 @@ fn compute_tab_trigger(
         let tab = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -378,7 +345,6 @@ fn compute_tab_trigger(
         let indicator = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -389,7 +355,6 @@ fn compute_tab_trigger(
         let icon = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             size_layer,
             &cfg.instance_patch,
             dynamic_style,
@@ -472,7 +437,6 @@ pub struct Tabs {
     size: Option<ControlSize>,
     focus_handles: Vec<Option<FocusHandle>>,
     transition_duration: Duration,
-    material: MaterialPreference,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
     style: StylePatch,
@@ -494,7 +458,6 @@ impl Tabs {
             size: None,
             focus_handles,
             transition_duration: Duration::from_millis(140),
-            material: MaterialPreference::Follow,
             scopes: Vec::new(),
             theme: None,
             style: StylePatch::default(),
@@ -551,18 +514,6 @@ impl Tabs {
         self
     }
 
-    /// Pins this tabs control to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -616,14 +567,14 @@ impl Render for Tabs {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(tabs_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let selected_prop = self.selected;
+        let selected_writer = selected_prop.clone();
         let selected_sig = cx
             .derived(move |r| selected_prop.read(r))
             .expect("tabs selected signal");
@@ -679,6 +630,7 @@ impl Render for Tabs {
         let roving = RovingFocus::new(effective_active, {
             let tab_meta = Rc::clone(&tab_meta);
             let on_change = on_change.clone();
+            let selected_writer = selected_writer.clone();
             move |target_index, cx| {
                 cx.set(focused_index, target_index)?;
                 if manual {
@@ -691,8 +643,11 @@ impl Render for Tabs {
                     return Ok(());
                 }
                 let already = cx.read(selected_sig)?.as_ref() == Some(val);
-                if !already && let Some(cb) = &on_change {
-                    cb(val.clone(), cx)?;
+                if !already {
+                    selected_writer.write(Some(val.clone()), cx);
+                    if let Some(cb) = &on_change {
+                        cb(val.clone(), cx)?;
+                    }
                 }
                 Ok(())
             }
@@ -775,14 +730,18 @@ impl Render for Tabs {
             let press_behavior = Pressable::new({
                 let on_change = on_change.clone();
                 let tab_value = tab_value.clone();
+                let selected_writer = selected_writer.clone();
                 move |cx| {
                     if tab_disabled {
                         return Ok(());
                     }
                     cx.set(focused_index, index)?;
                     let already = cx.read(selected_sig)?.as_ref() == Some(&tab_value);
-                    if !already && let Some(cb) = &on_change {
-                        cb(tab_value.clone(), cx)?;
+                    if !already {
+                        selected_writer.write(Some(tab_value.clone()), cx);
+                        if let Some(cb) = &on_change {
+                            cb(tab_value.clone(), cx)?;
+                        }
                     }
                     Ok(())
                 }

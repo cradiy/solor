@@ -1,14 +1,14 @@
 //! Default neutral component styling recipes.
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
 use solor::{Rgba, px};
 
 use crate::style::{
-    ComponentStyles, PartName, Recipe, State, StylePatch, StyleShadow, StyleValue, Token,
-    WidgetStyled,
+    ComponentStyles, FieldChrome, LabelPlacement, PartName, Recipe, State, StylePatch, StyleShadow,
+    StyleValue, Token, WidgetStyled,
 };
 
 fn shadow_token() -> Token<Rgba> {
@@ -65,7 +65,7 @@ fn shadow_modal() -> Rc<[StyleShadow]> {
 /// `"reorderable_list"`, `"calendar"`, `"date_picker"`, `"year_calendar"`, and
 /// `"tags_input"`.
 ///
-/// All recipes default to [`crate::style::MaterialMode::Plain`] using neutral
+/// All recipes use neutral semantic tokens in `"light"` and `"dark"` modes.
 /// semantic tokens. `"button"` provides `"secondary"`, `"primary"`, `"dashed"`,
 /// `"text"`, `"link"`, and `"destructive"` variants; `"progress"` provides
 /// `"success"`, `"warning"`, and `"error"` variants; `"badge"` provides
@@ -208,11 +208,12 @@ pub fn default_styles() -> ComponentStyles {
         parts: BTreeSet::from(["label".into(), "icon".into()]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     };
 
     let mut styles = ComponentStyles::new();
     styles.insert("button", button);
+    styles.insert("button_group", button_group_recipe());
     styles.insert("input", input_recipe(false));
     styles.insert("textarea", input_recipe(true));
     styles.insert("checkbox", checkbox_recipe());
@@ -220,6 +221,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("radio", radio_recipe());
     styles.insert("slider", slider_recipe());
     styles.insert("progress", progress_recipe());
+    styles.insert("progress_ring", progress_recipe());
     styles.insert("segmented", segmented_recipe());
     styles.insert("tabs", tabs_recipe());
     styles.insert("select", select_recipe());
@@ -256,14 +258,26 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("date_picker", date_picker_recipe());
     styles.insert("year_calendar", year_calendar_recipe());
     styles.insert("tags_input", tags_input_recipe());
+    styles.insert("navigation_rail", navigation_rail_recipe());
+    styles.insert("floating_toolbar", floating_toolbar_recipe());
+    styles.insert("card", card_recipe());
+    styles.insert("list_item", list_item_recipe());
+    styles.insert("navigation_bar", navigation_bar_recipe());
+    styles.insert("app_bar", app_bar_recipe());
+    styles.insert("search_bar", search_bar_recipe());
+    styles.insert("bottom_sheet", bottom_sheet_recipe());
+    super::default_sizes::insert_sizes(&mut styles);
     styles
 }
 
 fn input_recipe(multiline: bool) -> Recipe {
     let color = |name| Token::<Rgba>::new(name);
     let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
 
     let base = StylePatch::default()
+        .field_chrome(FieldChrome::Outlined)
+        .label_placement(LabelPlacement::Outside)
         .text_size(length("font_body"))
         .font_weight(400)
         .rounded(length("radius_control"))
@@ -278,11 +292,26 @@ fn input_recipe(multiline: bool) -> Recipe {
             s.border_color(color("primary"))
                 .focus_ring_color(color("focus"))
         })
+        .invalid_style(|s| s.border_color(color("error")))
+        .state(State::Invalid & State::Hovered, |s| {
+            s.border_color(color("error_hover"))
+        })
+        .state(State::Invalid & State::FocusVisible, |s| {
+            s.border_color(color("error"))
+                .focus_ring_color(color("error").opacity(0.35))
+        })
         .disabled_style(|s| {
             s.bg(color("surface_disabled"))
                 .text_color(color("foreground_disabled"))
                 .border_color(color("edge_subtle"))
                 .opacity(0.65)
+        })
+        .part(PartName("label".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .text_size(px(12.5))
+                .font_weight(500)
+                .invalid_style(|inv| inv.text_color(color("error")))
+                .disabled_style(|d| d.text_color(color("foreground_disabled")))
         })
         .part(PartName("placeholder".into()), |s| {
             s.text_color(color("placeholder"))
@@ -320,18 +349,38 @@ fn input_recipe(multiline: bool) -> Recipe {
             .px(px(12.0))
     };
 
-    let variants = BTreeMap::from([(
-        "invalid".into(),
-        StylePatch::default()
-            .border_color(color("error"))
-            .hover(|s| s.border_color(color("error_hover")))
-            .focus_visible(|s| {
-                s.border_color(color("error"))
-                    .focus_ring_color(color("error").opacity(0.35))
-            }),
-    )]);
+    let variants = BTreeMap::from([
+        (
+            "invalid".into(),
+            StylePatch::default()
+                .border_color(color("error"))
+                .hover(|s| s.border_color(color("error_hover")))
+                .focus_visible(|s| {
+                    s.border_color(color("error"))
+                        .focus_ring_color(color("error").opacity(0.35))
+                }),
+        ),
+        ("outlined".into(), StylePatch::default()),
+        (
+            "filled".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border_color(color("edge_subtle"))
+                .hover(|s| s.bg(color("fill_hover")).border_color(color("edge_strong")))
+                .invalid_style(|s| s.border_color(color("error"))),
+        ),
+        (
+            "subtle".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border_color(transparent)
+                .hover(|s| s.bg(color("fill_hover")).border_color(transparent))
+                .invalid_style(|s| s.border_color(color("error"))),
+        ),
+    ]);
 
     let mut parts = BTreeSet::from([
+        "label".into(),
         "placeholder".into(),
         "caret".into(),
         "selection".into(),
@@ -346,7 +395,26 @@ fn input_recipe(multiline: bool) -> Recipe {
         parts,
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn button_group_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+
+    let base = StylePatch::default()
+        .gap(px(0.0))
+        .part(PartName("item".into()), |s| s.rounded(px(0.0)))
+        .part(PartName("divider".into()), |s| {
+            s.w(px(1.0))
+                .bg(StyleValue::from(color("on_primary")).opacity(0.28))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["item".into(), "divider".into()]),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -420,7 +488,7 @@ fn checkbox_recipe() -> Recipe {
         parts: BTreeSet::from(["indicator".into(), "mark".into(), "label".into()]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid_indicator_variant())]),
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -478,7 +546,7 @@ fn switch_recipe() -> Recipe {
         parts: BTreeSet::from(["thumb".into(), "label".into()]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -539,7 +607,7 @@ fn radio_recipe() -> Recipe {
         ]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid_indicator_variant())]),
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -593,7 +661,7 @@ fn slider_recipe() -> Recipe {
         parts: BTreeSet::from(["track".into(), "fill".into(), "thumb".into()]),
         base,
         variants: BTreeMap::from([("invalid".into(), invalid)]),
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -627,7 +695,7 @@ fn progress_recipe() -> Recipe {
         parts: BTreeSet::from(["track".into(), "fill".into(), "label".into()]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -673,7 +741,7 @@ fn segmented_recipe() -> Recipe {
         parts: BTreeSet::from(["item".into(), "indicator".into(), "icon".into()]),
         base,
         variants: BTreeMap::new(),
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -737,7 +805,7 @@ fn tabs_recipe() -> Recipe {
         ]),
         base,
         variants: BTreeMap::new(),
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -889,7 +957,7 @@ fn select_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1021,7 +1089,7 @@ fn menu_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1108,7 +1176,7 @@ fn dialog_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1188,7 +1256,7 @@ fn popover_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1261,7 +1329,7 @@ fn scroll_area_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1342,7 +1410,7 @@ fn title_bar_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1448,7 +1516,7 @@ fn tab_strip_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1513,7 +1581,7 @@ fn split_pane_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1597,7 +1665,7 @@ fn disclosure_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1713,7 +1781,7 @@ fn accordion_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1826,7 +1894,7 @@ fn drawer_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1866,7 +1934,7 @@ fn badge_recipe() -> Recipe {
         parts: BTreeSet::from(["label".into()]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1928,7 +1996,7 @@ fn toast_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -1955,7 +2023,7 @@ fn tooltip_recipe() -> Recipe {
         parts: BTreeSet::from(["shortcut".into()]),
         base,
         variants: BTreeMap::new(),
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2100,7 +2168,7 @@ fn command_palette_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2224,7 +2292,7 @@ fn combobox_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2377,7 +2445,7 @@ fn tree_view_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2428,7 +2496,7 @@ fn divider_recipe() -> Recipe {
         parts: BTreeSet::from(["line".into(), "label".into()]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2532,7 +2600,7 @@ fn tag_recipe() -> Recipe {
         parts: BTreeSet::from(["label".into(), "icon".into(), "close_button".into()]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2604,7 +2672,7 @@ fn breadcrumb_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2708,7 +2776,7 @@ fn number_input_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2841,7 +2909,7 @@ fn table_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -2996,7 +3064,7 @@ fn pagination_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3113,7 +3181,7 @@ fn alert_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3182,7 +3250,7 @@ fn empty_state_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3227,7 +3295,7 @@ fn skeleton_recipe() -> Recipe {
         parts: BTreeSet::from(["block".into(), "line".into()]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3320,7 +3388,7 @@ fn avatar_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3416,7 +3484,7 @@ fn color_picker_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3465,7 +3533,7 @@ fn zoom_view_recipe() -> Recipe {
         parts: BTreeSet::from(["viewport".into(), "content".into()]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3529,7 +3597,7 @@ fn reorderable_list_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3607,9 +3675,12 @@ fn calendar_recipe() -> Recipe {
         (
             "compact".into(),
             StylePatch::default()
+                .w(px(288.0))
                 .p(px(8.0))
                 .gap(px(6.0))
-                .part(PartName("root".into()), |s| s.p(px(8.0)).gap(px(6.0))),
+                .part(PartName("root".into()), |s| {
+                    s.w(px(288.0)).p(px(8.0)).gap(px(6.0))
+                }),
         ),
     ]);
 
@@ -3625,7 +3696,7 @@ fn calendar_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3724,7 +3795,7 @@ fn date_picker_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -3835,7 +3906,7 @@ fn year_calendar_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
     }
 }
 
@@ -4016,6 +4087,388 @@ fn tags_input_recipe() -> Recipe {
         ]),
         base,
         variants,
-        materials: HashMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn navigation_rail_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .w(px(200.0))
+        .p(px(10.0))
+        .gap(px(4.0))
+        .rounded(px(12.0))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .part(PartName("item".into()), |s| {
+            s.h(px(38.0))
+                .px(px(12.0))
+                .gap(px(10.0))
+                .rounded(length("radius_control"))
+                .bg(transparent)
+                .text_color(color("foreground_secondary"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .ripple(crate::style::RippleMode::None)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .selected_style(|st| {
+                    st.bg(color("primary_subtle"))
+                        .text_color(color("primary_foreground"))
+                        .font_weight(600)
+                })
+                .focus_visible(|f| {
+                    f.focus_ring_color(color("focus"))
+                        .focus_ring_width(px(2.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.opacity(0.45))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["item".into()]),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn floating_toolbar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .p(px(4.0))
+        .gap(px(2.0))
+        .rounded(px(10.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .shadow(shadow_control())
+        .part(PartName("item".into()), |s| {
+            s.h(px(32.0))
+                .px(px(12.0))
+                .gap(px(6.0))
+                .rounded(px(6.0))
+                .bg(transparent)
+                .text_color(color("foreground_secondary"))
+                .text_size(px(13.0))
+                .font_weight(500)
+                .ripple(crate::style::RippleMode::None)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .selected_style(|st| st.bg(color("primary")).text_color(color("on_primary")))
+                .focus_visible(|f| {
+                    f.focus_ring_color(color("focus"))
+                        .focus_ring_width(px(2.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.opacity(0.45))
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["item".into()]),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn card_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .p(px(16.0))
+        .gap(px(10.0))
+        .rounded(px(12.0))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .text_color(color("foreground"))
+        .ripple(crate::style::RippleMode::None)
+        .hover(|h| h.border_color(color("edge_strong")))
+        .pressed(|p| p.bg(color("fill_pressed")))
+        .focus_visible(|f| {
+            f.focus_ring_color(color("focus"))
+                .focus_ring_width(px(2.0))
+                .focus_ring_offset(px(2.0))
+        })
+        .part(PartName("title".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(px(15.0))
+                .font_weight(600)
+        })
+        .part(PartName("subtitle".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .text_size(length("font_body"))
+                .font_weight(400)
+        });
+
+    let variants = BTreeMap::from([
+        ("outlined".into(), StylePatch::default()),
+        (
+            "elevated".into(),
+            StylePatch::default()
+                .bg(color("surface_raised"))
+                .border(px(1.0))
+                .border_color(color("edge_subtle"))
+                .shadow(shadow_popover()),
+        ),
+        (
+            "filled".into(),
+            StylePatch::default()
+                .bg(color("muted_surface"))
+                .border(px(0.0))
+                .border_color(transparent),
+        ),
+    ]);
+
+    Recipe {
+        parts: BTreeSet::from(["title".into(), "subtitle".into()]),
+        base,
+        variants,
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn list_item_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .min_h(px(44.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .gap(px(12.0))
+        .rounded(length("radius_control"))
+        .bg(transparent)
+        .text_color(color("foreground"))
+        .ripple(crate::style::RippleMode::None)
+        .hover(|h| h.bg(color("fill_hover")))
+        .pressed(|p| p.bg(color("fill_pressed")))
+        .selected_style(|st| {
+            st.bg(color("primary_subtle"))
+                .text_color(color("primary_foreground"))
+        })
+        .focus_visible(|f| {
+            f.focus_ring_color(color("focus"))
+                .focus_ring_width(px(2.0))
+                .focus_ring_offset(px(2.0))
+        })
+        .disabled_style(|d| d.opacity(0.45))
+        .part(PartName("overline".into()), |s| {
+            s.text_color(color("foreground_muted"))
+                .text_size(px(11.0))
+                .font_weight(500)
+        })
+        .part(PartName("headline".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(length("font_body"))
+                .font_weight(500)
+                .selected_style(|st| st.text_color(color("primary_foreground")))
+        })
+        .part(PartName("supporting".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .text_size(px(12.0))
+                .font_weight(400)
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["overline".into(), "headline".into(), "supporting".into()]),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn navigation_bar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let transparent = Rgba::new(0, 0, 0, 0);
+
+    let base = StylePatch::default()
+        .h(px(56.0))
+        .px(px(6.0))
+        .gap(px(4.0))
+        .rounded(px(10.0))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .part(PartName("item".into()), |s| {
+            s.px(px(12.0))
+                .py(px(6.0))
+                .gap(px(3.0))
+                .rounded(px(7.0))
+                .bg(transparent)
+                .text_color(color("foreground_secondary"))
+                .text_size(px(12.0))
+                .font_weight(500)
+                .ripple(crate::style::RippleMode::None)
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+                .pressed(|p| p.bg(color("fill_pressed")).text_color(color("foreground")))
+                .selected_style(|st| {
+                    st.bg(color("primary_subtle"))
+                        .text_color(color("primary_foreground"))
+                        .font_weight(600)
+                })
+                .focus_visible(|f| {
+                    f.focus_ring_color(color("focus"))
+                        .focus_ring_width(px(2.0))
+                        .focus_ring_offset(px(2.0))
+                })
+                .disabled_style(|d| d.opacity(0.45))
+        })
+        .part(PartName("indicator".into()), |s| {
+            s.w(px(0.0)).h(px(0.0)).bg(transparent)
+        });
+
+    Recipe {
+        parts: BTreeSet::from(["item".into(), "indicator".into()]),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn app_bar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+
+    let base = StylePatch::default()
+        .h(px(52.0))
+        .px(px(14.0))
+        .gap(px(12.0))
+        .rounded(px(12.0))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .text_color(color("foreground"))
+        .part(PartName("title".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(px(16.0))
+                .font_weight(600)
+        });
+
+    let variants = BTreeMap::from([(
+        "scrolled".into(),
+        StylePatch::default()
+            .bg(color("surface_raised"))
+            .shadow(shadow_control()),
+    )]);
+
+    Recipe {
+        parts: BTreeSet::from(["title".into()]),
+        base,
+        variants,
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn search_bar_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+    let length = |name| Token::<solor::Pixels>::new(name);
+
+    let base = StylePatch::default()
+        .h(px(40.0))
+        .px(px(12.0))
+        .gap(px(8.0))
+        .rounded(length("radius_control"))
+        .bg(color("surface"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .text_color(color("foreground"))
+        .text_size(length("font_body"))
+        .hover(|h| h.border_color(color("edge_strong")))
+        .focus_visible(|f| {
+            f.border_color(color("primary"))
+                .focus_ring_color(color("focus"))
+                .focus_ring_width(px(2.0))
+                .focus_ring_offset(px(1.0))
+        })
+        .disabled_style(|d| d.opacity(0.55))
+        .part(PartName("placeholder".into()), |s| {
+            s.text_color(color("foreground_muted"))
+        })
+        .part(PartName("caret".into()), |s| {
+            s.text_color(color("primary")).w(px(1.5))
+        })
+        .part(PartName("selection".into()), |s| s.bg(color("selection")))
+        .part(PartName("action_button".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .rounded(px(999.0))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+        });
+
+    Recipe {
+        parts: BTreeSet::from([
+            "placeholder".into(),
+            "caret".into(),
+            "selection".into(),
+            "action_button".into(),
+        ]),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
+    }
+}
+
+fn bottom_sheet_recipe() -> Recipe {
+    let color = |name| Token::<Rgba>::new(name);
+
+    let base = StylePatch::default()
+        .p(px(20.0))
+        .gap(px(12.0))
+        .rounded(px(16.0))
+        .bg(color("surface_raised"))
+        .border(px(1.0))
+        .border_solid()
+        .border_color(color("edge"))
+        .text_color(color("foreground"))
+        .shadow(shadow_modal())
+        .part(PartName("backdrop".into()), |s| s.bg(color("scrim")))
+        .part(PartName("handle".into()), |s| {
+            s.w(px(36.0))
+                .h(px(4.0))
+                .rounded(px(999.0))
+                .bg(color("edge_strong"))
+        })
+        .part(PartName("title".into()), |s| {
+            s.text_color(color("foreground"))
+                .text_size(px(16.0))
+                .font_weight(600)
+        })
+        .part(PartName("description".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .text_size(px(13.0))
+                .font_weight(400)
+        })
+        .part(PartName("close_button".into()), |s| {
+            s.text_color(color("foreground_secondary"))
+                .rounded(px(8.0))
+                .hover(|h| h.bg(color("fill_hover")).text_color(color("foreground")))
+        });
+
+    Recipe {
+        parts: BTreeSet::from([
+            "backdrop".into(),
+            "handle".into(),
+            "title".into(),
+            "description".into(),
+            "close_button".into(),
+        ]),
+        base,
+        variants: BTreeMap::new(),
+        sizes: BTreeMap::new(),
     }
 }

@@ -6,8 +6,8 @@ use anyhow::Result;
 use solor::{
     Draw, NodeId, Styled, Transform2D, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
-    layout::Size,
-    platform::SurfaceRect,
+    layout::{Edges, Size},
+    platform::{SurfaceRect, WindowInsets},
     pointer::{
         PointerButton::Primary,
         PointerId,
@@ -21,7 +21,17 @@ use solor::{
 use solor_widgets::{
     Button, ControlSize, Drawer, DrawerPart, DrawerSide, ResolveContext, TextInput, ThemeRuntime,
     ThemeStore, Token, WidgetStyled, default_styles, default_theme, provide_theme,
+    provide_window_insets,
 };
+
+fn touch_sample(id: u64, x: f32, y: f32) -> PointerSample {
+    PointerSample {
+        id: PointerId(id),
+        kind: PointerKind::Touch,
+        position: solor::layout::Origin { x: px(x), y: px(y) },
+        modifiers: Modifiers::default(),
+    }
+}
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
     PointerSample {
@@ -575,6 +585,156 @@ fn drawer_slide_in_advances_on_first_frame_without_dirtying_backdrop() -> Result
     assert!(!animate3);
     assert_eq!(find_backdrop_fill(&draws3), Some(&backdrop0));
     assert!(find_group_transform(&draws3).is_none());
+
+    Ok(())
+}
+
+#[test]
+fn drawer_respects_window_insets_for_docked_and_floating_sides() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let insets = ui.context().signal(WindowInsets {
+        safe_area: Edges {
+            top: px(48.0),
+            right: px(16.0),
+            bottom: px(28.0),
+            left: px(12.0),
+        },
+        ime: Edges::default(),
+        consumed: Edges::default(),
+    });
+
+    let view = ui.mount(component(move |_| {
+        provide_window_insets(
+            insets,
+            div().w(px(400.0)).h(px(800.0)).child(
+                Drawer::new(open)
+                    .side(DrawerSide::Right)
+                    .extent(px(280.0))
+                    .title("Edge Drawer")
+                    .footer(|| Button::new("Apply").variant("primary"))
+                    .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 400.0, 800.0)?;
+    let node_rect = |ui: &Ui, id: NodeId| -> Result<SurfaceRect> {
+        let tree = ui.semantic_tree(view)?;
+        tree.get(id)
+            .and_then(|n| n.bounds)
+            .ok_or_else(|| anyhow::anyhow!("missing semantic bounds"))
+    };
+    let dlg = find_nodes_by_role(&ui, view, Role::Dialog)?[0];
+    let surface_rect = node_rect(&ui, dlg)?;
+    // Docked right drawer extends edge-to-edge vertically and pads content inside safe area.
+    assert!((surface_rect.origin.y.get()).abs() < 1.0);
+    assert!((surface_rect.size.height.get() - 800.0).abs() < 1.0);
+    // Width includes right safe inset bonus (280 + 16 = 296).
+    assert!((surface_rect.size.width.get() - 296.0).abs() < 1.0);
+
+    let apply_btn = find_nodes_by_role(&ui, view, Role::Button)?
+        .into_iter()
+        .find(|&id| {
+            ui.semantic_tree(view)
+                .ok()
+                .and_then(|t| t.get(id).and_then(|s| s.label.clone()))
+                .as_deref()
+                == Some("Apply")
+        })
+        .expect("Apply footer button");
+    let apply_rect = node_rect(&ui, apply_btn)?;
+    // Footer clears bottom safe area (28px) plus surface bottom padding.
+    assert!(apply_rect.origin.y.get() + apply_rect.size.height.get() <= 800.0 - 28.0);
+    assert!(apply_rect.origin.x.get() + apply_rect.size.width.get() <= 400.0 - 16.0);
+
+    // Raising IME lifts footer above keyboard.
+    ui.context().set(
+        insets,
+        WindowInsets {
+            safe_area: Edges {
+                top: px(48.0),
+                right: px(16.0),
+                bottom: px(28.0),
+                left: px(12.0),
+            },
+            ime: Edges {
+                bottom: px(260.0),
+                ..Edges::default()
+            },
+            consumed: Edges::default(),
+        },
+    )?;
+    accept(&mut ui, view, 400.0, 800.0)?;
+    let apply_rect_ime = node_rect(&ui, apply_btn)?;
+    assert!(apply_rect_ime.origin.y.get() + apply_rect_ime.size.height.get() <= 800.0 - 260.0);
+
+    Ok(())
+}
+
+#[test]
+fn drawer_touch_pan_swipes_to_dismiss_snaps_back_and_respects_opt_out() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let close_count = ui.context().signal(0usize);
+
+    let view = ui.mount(component(move |_| {
+        div().w(px(400.0)).h(px(700.0)).child(
+            Drawer::new(open)
+                .side(DrawerSide::Right)
+                .extent(px(300.0))
+                .title("Swipe Drawer")
+                .transition_duration(Duration::ZERO)
+                .on_close(move |cx| cx.update_in_place(close_count, |n| *n += 1)),
+        )
+    }))?;
+
+    accept(&mut ui, view, 400.0, 700.0)?;
+    assert!(*ui.context().read(open)?);
+
+    // 1. Short swipe right (60px < 35% of 300px) snaps back and keeps drawer open.
+    ui.dispatch_pointer(view, Down(touch_sample(1, 200.0, 300.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch_sample(1, 230.0, 300.0)))?;
+    ui.dispatch_pointer(view, Move(touch_sample(1, 260.0, 300.0)))?;
+    ui.dispatch_pointer(view, Up(touch_sample(1, 260.0, 300.0), Primary))?;
+    accept(&mut ui, view, 400.0, 700.0)?;
+    assert!(*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(close_count)?, 0);
+
+    // 2. Vertical drag (scrolling direction) does NOT dismiss horizontal drawer.
+    ui.dispatch_pointer(view, Down(touch_sample(2, 200.0, 200.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch_sample(2, 205.0, 420.0)))?;
+    ui.dispatch_pointer(view, Up(touch_sample(2, 205.0, 420.0), Primary))?;
+    accept(&mut ui, view, 400.0, 700.0)?;
+    assert!(*ui.context().read(open)?);
+
+    // 3. Long swipe right (150px >= 35% of 300px) dismisses drawer and fires on_close.
+    ui.dispatch_pointer(view, Down(touch_sample(3, 180.0, 300.0), Primary))?;
+    ui.dispatch_pointer(view, Move(touch_sample(3, 240.0, 302.0)))?;
+    ui.dispatch_pointer(view, Move(touch_sample(3, 330.0, 302.0)))?;
+    ui.dispatch_pointer(view, Up(touch_sample(3, 330.0, 302.0), Primary))?;
+    accept(&mut ui, view, 400.0, 700.0)?;
+    assert!(!*ui.context().read(open)?);
+    assert_eq!(*ui.context().read(close_count)?, 1);
+
+    // 4. Opting out with dismiss_on_swipe(false) prevents swipe dismissal.
+    let mut locked_ui = Ui::new();
+    let locked_open = locked_ui.context().signal(true);
+    let locked_view = locked_ui.mount(component(move |_| {
+        div().w(px(400.0)).h(px(700.0)).child(
+            Drawer::new(locked_open)
+                .side(DrawerSide::Right)
+                .extent(px(300.0))
+                .dismiss_on_swipe(false)
+                .transition_duration(Duration::ZERO),
+        )
+    }))?;
+    accept(&mut locked_ui, locked_view, 400.0, 700.0)?;
+    locked_ui.dispatch_pointer(locked_view, Down(touch_sample(4, 180.0, 300.0), Primary))?;
+    locked_ui.dispatch_pointer(locked_view, Move(touch_sample(4, 360.0, 300.0)))?;
+    locked_ui.dispatch_pointer(locked_view, Up(touch_sample(4, 360.0, 300.0), Primary))?;
+    accept(&mut locked_ui, locked_view, 400.0, 700.0)?;
+    assert!(*locked_ui.context().read(locked_open)?);
 
     Ok(())
 }

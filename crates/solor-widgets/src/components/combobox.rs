@@ -25,19 +25,17 @@ use super::{
     shared::{
         EntranceMotion, IntoSelectionValue, PatchValidationCache, SelectionValue,
         build_resolve_context, build_state_selector, key_context, placement_entrance_transform,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+        resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
     style::{
-        ComputedStyle, MaterialMode, Part, Resolved, ResolvedGradient, StylePatch, Token,
-        WidgetStyled,
+        ComputedStyle, ControlSize, Part, Resolved, ResolvedGradient, StylePatch, WidgetStyled,
     },
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -46,8 +44,7 @@ type ClearCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type QueryChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type SubmitCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
-type ResolvedComboboxParts =
-    std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedComboboxParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const COMBOBOX_PARTS: &[&str] = &[
     "popup",
@@ -258,11 +255,10 @@ struct ComboboxStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     full_width: bool,
     transition_duration: Duration,
 }
@@ -275,7 +271,6 @@ impl ComboboxStyleConfig {
         parts: &[Option<&str>],
     ) -> Result<ResolvedComboboxParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -304,13 +299,13 @@ impl ComboboxStyleConfig {
             }
 
             let variant = self.variant.as_deref();
+            let size_layer = recipe.size(self.size);
             let mut resolved = Vec::with_capacity(parts.len());
             for part in parts {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -321,7 +316,6 @@ impl ComboboxStyleConfig {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -421,7 +415,7 @@ fn compute_combobox_visual(
         ],
     )?;
 
-    let Ok((parts, animations_enabled, _)) = resolved else {
+    let Ok((parts, animations_enabled)) = resolved else {
         return Ok(ComboboxVisual::error_fallback());
     };
 
@@ -556,7 +550,7 @@ fn compute_option_visual(
         ],
     )?;
 
-    let Ok((parts, _, _)) = resolved else {
+    let Ok((parts, _)) = resolved else {
         return Ok(ComboboxOptionVisual::error_fallback(
             disabled,
             is_selected,
@@ -632,7 +626,6 @@ pub struct Combobox {
     key_bindings: Vec<(Shortcut, ComboboxAction)>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -672,7 +665,6 @@ impl Combobox {
             key_bindings: default_combobox_bindings(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -840,9 +832,14 @@ impl Combobox {
     }
 
     /// Sets an explicit accessible label on the combobox and embedded input.
-    pub fn aria_label(mut self, label: impl Into<Property<SharedString>>) -> Self {
+    pub fn accessible_label(mut self, label: impl Into<Property<SharedString>>) -> Self {
         self.accessible_label = Some(label.into());
         self
+    }
+
+    /// Alias for [`Self::accessible_label`].
+    pub fn aria_label(self, label: impl Into<Property<SharedString>>) -> Self {
+        self.accessible_label(label)
     }
 
     /// Reuses an application-owned [`FocusHandle`] on the text input.
@@ -866,18 +863,6 @@ impl Combobox {
     /// Pins this combobox to a specific [`ThemeRuntime`] instead of resolving from context.
     pub fn theme(mut self, theme: ThemeRuntime) -> Self {
         self.theme = Some(theme);
-        self
-    }
-
-    /// Pins this widget to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -1030,11 +1015,10 @@ impl Render for Combobox {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
-            size_layer: self.size.map(ControlSize::style_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             full_width: self.full_width,
             transition_duration: self.transition_duration,
         });
@@ -1321,6 +1305,7 @@ impl Render for Combobox {
             let set_open_with_restore = Rc::clone(&set_open_with_restore);
             let options_source = options_source.clone();
             let suppress_focus_open = Rc::clone(&suppress_focus_open);
+            let value_writer = value_prop.clone();
             Rc::new(
                 move |idx: usize, refocus: bool, cx: &mut Context<'_>| -> Result<()> {
                     let options = options_source.read_in(cx)?;
@@ -1332,6 +1317,7 @@ impl Render for Combobox {
                     }
                     cx.set(is_editing, false)?;
                     set_input_text(cx, input_state, opt.label.as_str())?;
+                    value_writer.write(Some(opt.value.clone()), cx);
                     if let Some(cb) = &on_change {
                         cb(opt.value.clone(), cx)?;
                     }
@@ -1447,23 +1433,12 @@ impl Render for Combobox {
             text_input = text_input.size(size);
         }
 
-        let color = Token::<Rgba>::new;
-        let transparent = Rgba::new(0, 0, 0, 0);
         match self.variant.as_deref() {
             Some("invalid") => {
                 text_input = text_input.invalid(true);
             }
-            Some("filled") => {
-                text_input = text_input
-                    .bg(color("muted_surface"))
-                    .border_color(color("edge_subtle"))
-                    .hover(move |s| s.bg(color("fill_hover")).border_color(color("edge_strong")));
-            }
-            Some("subtle") => {
-                text_input = text_input
-                    .bg(transparent)
-                    .border_color(transparent)
-                    .hover(move |s| s.bg(color("fill_hover")).border_color(transparent));
+            Some(v @ ("filled" | "subtle")) => {
+                text_input = text_input.variant(v);
             }
             _ => {}
         }
@@ -1493,6 +1468,7 @@ impl Render for Combobox {
                 let set_open = Rc::clone(&set_open);
                 let is_open_now = Rc::clone(&is_open_now);
                 let list_scroll = list_scroll.clone();
+                let value_writer = value_prop.clone();
                 move |value, cx| {
                     let was_editing = *cx.read(is_editing)?;
                     cx.set(is_editing, true)?;
@@ -1501,11 +1477,11 @@ impl Render for Combobox {
                         set_open(true, cx)?;
                     }
                     list_scroll.scroll_to(0, ScrollAlignment::Top);
-                    if !was_editing
-                        && value.is_empty()
-                        && let Some(cb) = &on_clear
-                    {
-                        cb(cx)?;
+                    if !was_editing && value.is_empty() {
+                        value_writer.write(None, cx);
+                        if let Some(cb) = &on_clear {
+                            cb(cx)?;
+                        }
                     }
                     if let Some(cb) = &on_query_change {
                         cb(SharedString::from(value.to_owned()), cx)?;
@@ -2000,6 +1976,7 @@ impl Render for Combobox {
                                 let raw =
                                     SharedString::from(cx.read(input_state)?.text().to_owned());
                                 cx.set(is_editing, false)?;
+                                value_prop.write(Some(raw.clone()), cx);
                                 if let Some(cb) = &on_change_submit {
                                     cb(raw.clone(), cx)?;
                                 }
@@ -2015,6 +1992,7 @@ impl Render for Combobox {
                                 if !loading_now {
                                     let raw =
                                         SharedString::from(cx.read(input_state)?.text().to_owned());
+                                    value_prop.write(Some(raw.clone()), cx);
                                     if let Some(cb) = &on_change_submit {
                                         cb(raw.clone(), cx)?;
                                     }

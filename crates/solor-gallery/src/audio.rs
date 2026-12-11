@@ -1,4 +1,7 @@
-use crate::{CITRON, INK, MUTED, PAPER, activation_button, label};
+use crate::{
+    INK, LILAC, LINE, MUTED, PAPER, activation_button, label, mode_color, specimen_view,
+    theme_color,
+};
 use solor::clipboard::Clipboard;
 use solor::{Context, Div, IntoElement, SharedString, Styled, component, div, px, text};
 use solor_media::{AudioPlayer, PlaybackState, Url};
@@ -7,7 +10,7 @@ use std::time::Duration;
 
 mod outputs;
 
-pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElement {
+pub(super) fn page(player: AudioPlayer, clipboard: Clipboard, compact: bool) -> impl IntoElement {
     component(move |cx| {
         let track = cx.signal(SharedString::from("Choose an audio file"));
         let status = cx.signal(SharedString::from("Idle"));
@@ -95,6 +98,7 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
         };
         let volume = div()
             .flex_row()
+            .flex_wrap()
             .gap(px(8.))
             .items_center()
             .child(transport(
@@ -134,26 +138,43 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 |player| player.seek(Duration::ZERO),
                 status,
             ));
+        let hero_bg = mode_color(cx, INK, "surface");
+        let hero_fg = mode_color(cx, PAPER, "foreground");
+        let hero_accent = mode_color(cx, LILAC, "primary");
+        let hero_edge = theme_color(cx, "edge", LINE);
         let page = div()
-            .p(px(22.))
+            .p(px(if compact { 14. } else { 22. }))
             .items_stretch()
             .gap(px(16.))
-            .child(label("Audio", 33., 44.).letter_spacing(px(-1.3)))
+            .child(
+                label(
+                    "Audio",
+                    if compact { 28. } else { 33. },
+                    if compact { 36. } else { 44. },
+                )
+                .letter_spacing(px(-1.3)),
+            )
             .child(
                 div()
-                    .p(px(20.))
+                    .p(px(if compact { 16. } else { 20. }))
                     .rounded_lg()
-                    .bg(INK)
-                    .text_color(PAPER)
+                    .bg(hero_bg)
+                    .border(px(1.))
+                    .border_color(hero_edge)
+                    .text_color(hero_fg)
                     .gap(px(8.))
-                    .child(text(track).text_size(px(24.)).truncate())
-                    .child(text(status).text_size(px(15.)).text_color(CITRON)),
+                    .child(
+                        text(track)
+                            .text_size(px(if compact { 20. } else { 24. }))
+                            .truncate(),
+                    )
+                    .child(text(status).text_size(px(15.)).text_color(hero_accent)),
             )
             .child(sources)
             .child(controls)
             .child(volume)
             .children(outputs::panel(cx));
-        page.child_when(adjustable_rate, move || {
+        specimen_view(page.child_when(adjustable_rate, move || {
             div()
                 .flex_row()
                 .flex_wrap()
@@ -162,7 +183,7 @@ pub(super) fn page(player: AudioPlayer, clipboard: Clipboard) -> impl IntoElemen
                 .child(rate_button("Slower", player.clone(), -0.25, status))
                 .child(text(rate))
                 .child(rate_button("Faster", player.clone(), 0.25, status))
-        })
+        }))
     })
 }
 
@@ -210,15 +231,32 @@ fn button(
     primary: bool,
     activate: impl Fn(&mut Context<'_>) -> anyhow::Result<()> + Clone + 'static,
 ) -> Div {
-    activation_button(
-        div()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded_md()
-            .bg(if primary { CITRON } else { PAPER })
-            .text_color(if primary { INK } else { MUTED })
-            .child(text(caption.into()).text_size(px(14.)).line_height(px(20.))),
-        None,
-        activate,
-    )
+    let caption = caption.into();
+    div().child(component(move |cx| {
+        let bg = if primary {
+            mode_color(cx, LILAC, "primary_subtle")
+        } else {
+            theme_color(cx, "muted_surface", PAPER)
+        };
+        let fg = if primary {
+            theme_color(cx, "primary_foreground", INK)
+        } else {
+            theme_color(cx, "foreground", MUTED)
+        };
+        activation_button(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .rounded_md()
+                .bg(bg)
+                .text_color(fg)
+                .child(
+                    text(caption.clone())
+                        .text_size(px(14.))
+                        .line_height(px(20.)),
+                ),
+            None,
+            activate.clone(),
+        )
+    }))
 }

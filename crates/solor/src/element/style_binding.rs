@@ -31,9 +31,12 @@ pub(super) fn prepare<E: Element>(
     let mut child_bindings = inherited_bindings.clone();
     child_bindings.extend(&node.style.bindings.inherited());
 
+    let mut layout_sources = Vec::new();
+    node.body.layout_sources(&mut layout_sources);
     let mut sources: Vec<_> = inherited_bindings
         .sources()
         .chain(node.style.bindings.sources())
+        .chain(layout_sources.into_iter().map(|id| (id, true)))
         .collect();
     let fixed = sources.is_empty();
     let bound_visibility = node.style.bindings.contains("appearance_mut.visibility")
@@ -597,12 +600,36 @@ impl crate::Instance {
         node.blend_mode = appearance.and_then(|a| a.blend_mode).unwrap_or_default();
         node.gradient_map = gradient_map(&style);
         node.transform = next_transform;
-        let radii = self.transitions.radii.retarget(
-            id,
-            node.corner_radii,
-            style.corner_radii,
-            timing(crate::TransitionProperty::BorderRadius),
-        );
+        let radius_timing = timing(crate::TransitionProperty::BorderRadius);
+        let radii = if radius_timing.is_none_or(crate::Transition::is_immediate) {
+            self.transitions.radii.remove_with_data(id);
+            style.corner_radii
+        } else {
+            let fitted = self
+                .scene
+                .geometry(id)
+                .map(|g| g.metrics.size)
+                .filter(|s| s.width.get() > 0.0 && s.height.get() > 0.0);
+            let (from_radii, to_radii) = match fitted {
+                Some(size) => (
+                    node.corner_radii.fit_to(size),
+                    style.corner_radii.fit_to(size),
+                ),
+                None => (node.corner_radii, style.corner_radii),
+            };
+            if from_radii == to_radii {
+                self.transitions.radii.remove_with_data(id);
+                style.corner_radii
+            } else {
+                self.transitions.radii.retarget_with_data(
+                    id,
+                    from_radii,
+                    to_radii,
+                    radius_timing,
+                    style.corner_radii,
+                )
+            }
+        };
         node.opacity = self.transitions.opacity.retarget(
             id,
             node.opacity,
@@ -681,7 +708,21 @@ impl crate::Instance {
                 self.transitions.colors.remove(key);
             }
         }
-        node.shadows = shadows;
+        let shadow_timing = timing(crate::TransitionProperty::BoxShadow);
+        let current_shadows: crate::transition::ShadowLayers = node
+            .shadows
+            .as_deref()
+            .map(|s| s.layers().iter().copied().collect())
+            .unwrap_or_default();
+        let target_shadows: crate::transition::ShadowLayers = shadows
+            .as_deref()
+            .map(|s| s.layers().iter().copied().collect())
+            .unwrap_or_default();
+        let displayed_shadows =
+            self.transitions
+                .shadows
+                .retarget(id, current_shadows, target_shadows, shadow_timing);
+        node.shadows = super::shadow::Shadows::from_layers(displayed_shadows);
         if routing_changed || rounded_clip_changed {
             self.invalidate_geometry();
         }

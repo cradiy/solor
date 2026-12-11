@@ -5,16 +5,18 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, AsyncContext, Context, Fill, IntoElement, Length, Overlay,
+    AbsoluteLength, AnyElement, AsyncContext, Context, Fill, Instant, IntoElement, Length, Overlay,
     OverlayPosition, ParentElement, Pixels, ReadContext, Rgba, SharedString, Signal, Styled,
     component, div,
     keyboard::{Key, NamedKey},
-    percent, px, rgb,
+    percent,
+    platform::WindowInsets,
+    px, rgb,
     semantics::Role,
     sleep,
     style::{Background, BorderStyle, BoxShadow, Cursor, PointerEvents, Property, Transform},
@@ -24,16 +26,16 @@ use state::{DEFAULT_ESTIMATED_CARD_HEIGHT, Entry, Motion, ShiftMotion};
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color, resolved_px,
-    resolved_shadows, validate_component_style,
+    read_dynamic_style, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
+    validate_component_style,
 };
 use crate::{
     StyleError,
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, Resolved, StateSelector, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StateSelector, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+        resolve_window_insets,
     },
 };
 
@@ -1031,11 +1033,10 @@ struct ToastStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 fn compute_toast_visual(
@@ -1043,11 +1044,11 @@ fn compute_toast_visual(
     style_cx: &ToastStyleContext,
 ) -> Result<ToastHostVisual> {
     let state = r.read(style_cx.runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, style_cx.runtime, style_cx.material_pref)?;
     let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
 
     let build = || -> Result<ToastHostVisual, StyleError> {
         let recipe = state.styles.recipe("toast")?;
+        let size_layer = recipe.size(style_cx.size);
         let context =
             build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
         style_cx.validation_cache.validate(
@@ -1072,8 +1073,7 @@ fn compute_toast_visual(
                 resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
-                    style_cx.size_layer.as_ref(),
+                    size_layer,
                     &style_cx.instance_patch,
                     dynamic_style,
                     &context,
@@ -1149,16 +1149,6 @@ fn compute_toast_visual(
     Ok(build().unwrap_or_else(ToastHostVisual::fallback))
 }
 
-fn toast_size_layer(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    let (width, pad) = match size {
-        ControlSize::Sm => (px(300.0), px(12.0)),
-        ControlSize::Md => (px(360.0), px(16.0)),
-        ControlSize::Lg => (px(420.0), px(18.0)),
-    };
-    Some(StylePatch::default().w(width).p(pad))
-}
-
 /// Non-modal notification overlay host mounted inside a view root and controlled via [`ToastHandle`].
 pub struct ToastHost {
     handle: ToastHandle,
@@ -1172,7 +1162,7 @@ pub struct ToastHost {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
+    insets: Option<Signal<WindowInsets>>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
 }
@@ -1192,7 +1182,7 @@ impl ToastHost {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
+            insets: None,
             style: StylePatch::default(),
             dynamic_style: None,
         }
@@ -1258,15 +1248,10 @@ impl ToastHost {
         self
     }
 
-    /// Pins all toast cards to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
+    /// Overrides the [`WindowInsets`] signal used for safe-area and software-keyboard avoidance
+    /// instead of reading the nearest ancestor [`crate::provide_window_insets`].
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.insets = Some(insets);
         self
     }
 
@@ -1313,11 +1298,10 @@ impl IntoElement for ToastHost {
                 ancestor_scopes,
                 instance_scopes: self.scopes,
                 variant: self.variant,
-                size_layer: toast_size_layer(self.size),
+                size: self.size,
                 instance_patch: self.style,
                 validation_cache: PatchValidationCache::default(),
                 dynamic_patch: self.dynamic_style,
-                material_pref: self.material,
             });
             let visual = cx
                 .derived({
@@ -1360,6 +1344,7 @@ impl IntoElement for ToastHost {
                 })
                 .expect("toast reduced motion subscription");
 
+            let insets_sig = resolve_window_insets(cx, self.insets);
             // Start the persistent timer loop and pump any entries queued before ToastHost mounted.
             spawn_host_timer_loop(&handle.inner, cx);
             pump_host(&handle.inner, Some(cx)).expect("toast initial pump");
@@ -1384,7 +1369,18 @@ impl IntoElement for ToastHost {
                     let mut viewport = div()
                         .w_full()
                         .h_full()
-                        .p(margin)
+                        .pt(Property::from_signal(insets_sig, move |i| {
+                            AbsoluteLength::from(px(margin.get() + i.effective().top.get()))
+                        }))
+                        .pr(Property::from_signal(insets_sig, move |i| {
+                            AbsoluteLength::from(px(margin.get() + i.effective().right.get()))
+                        }))
+                        .pb(Property::from_signal(insets_sig, move |i| {
+                            AbsoluteLength::from(px(margin.get() + i.effective().bottom.get()))
+                        }))
+                        .pl(Property::from_signal(insets_sig, move |i| {
+                            AbsoluteLength::from(px(margin.get() + i.effective().left.get()))
+                        }))
                         .flex()
                         .flex_col()
                         .pointer_events(PointerEvents::None)

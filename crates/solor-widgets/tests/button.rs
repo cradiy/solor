@@ -1,4 +1,4 @@
-//! Integration tests for [`Button`], [`ThemeRuntime`], material isolation, scopes, and semantics.
+//! Integration tests for [`Button`], [`ThemeRuntime`], scopes, and semantics.
 use std::time::Duration;
 
 use anyhow::Result;
@@ -16,9 +16,9 @@ use solor::{
     semantics::{Role, SemanticAction},
 };
 use solor_widgets::{
-    BorderMotion, BuiltinIcon, Button, ButtonPart, ControlSize, IconSource, MaterialMode,
-    ModeValues, StyleGradient, StylePatch, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope,
-    ThemeStore, WidgetStyled, default_styles, default_theme, provide_scope, provide_theme,
+    BorderMotion, BuiltinIcon, Button, ButtonPart, ControlSize, IconSource, ModeValues,
+    StyleGradient, StylePatch, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope, ThemeStore,
+    WidgetStyled, default_styles, default_theme, provide_scope, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -261,70 +261,6 @@ fn injected_theme_updates_controls_preserves_explicit_scopes_and_rejects_invalid
         ui.geometry(view, buttons[1]).unwrap().metrics.size.width,
         px(238.0)
     );
-
-    Ok(())
-}
-
-#[test]
-fn material_channel_defaults_to_plain_and_noop_updates_do_not_invalidate_controls() -> Result<()> {
-    let mut ui = Ui::new();
-    let runtime_holder = ui.context().signal(None::<ThemeRuntime>);
-    let dynamic_pref = ui.context().signal(Some(MaterialMode::Plain));
-
-    let view = ui.mount(component(move |cx| {
-        let runtime = ThemeRuntime::default_in(cx);
-        let _ = cx.set(runtime_holder, Some(runtime));
-        provide_theme(
-            runtime,
-            div()
-                .w(px(500.0))
-                .h(px(300.0))
-                .flex_col()
-                .gap(px(12.0))
-                .child(Button::new("Following").transition_duration(Duration::ZERO))
-                .child(
-                    Button::new("Fixed Plain")
-                        .material_mode(MaterialMode::Plain)
-                        .transition_duration(Duration::ZERO),
-                )
-                .child(
-                    Button::new("Text Button")
-                        .variant("text")
-                        .transition_duration(Duration::ZERO),
-                )
-                .child(
-                    Button::new("Dynamic Binding")
-                        .material_mode_signal(dynamic_pref)
-                        .transition_duration(Duration::ZERO),
-                ),
-        )
-    }))?;
-
-    accept(&mut ui, view, 500.0, 300.0)?;
-    let runtime = ui.context().read(runtime_holder)?.unwrap();
-    assert_eq!(runtime.material_mode(&ui.context())?, MaterialMode::Plain);
-    let buttons = find_button_nodes(&ui, view)?;
-    assert_eq!(buttons.len(), 4);
-
-    let mut scratch = Vec::new();
-    ui.collect_repaints(view, &mut scratch)?;
-    let rev_before = runtime.revision(&ui.context())?;
-
-    {
-        let mut cx = ui.context();
-        runtime.set_material_mode(&mut cx, MaterialMode::Plain)?;
-    }
-    ui.flush()?;
-
-    assert_eq!(runtime.revision(&ui.context())?, rev_before);
-    let mut repaints = Vec::new();
-    ui.collect_repaints(view, &mut repaints)?;
-    assert!(repaints.is_empty());
-
-    // Switching dynamic material preference from pinned Plain back to Follow (`None`) stays clean.
-    ui.context().set(dynamic_pref, None)?;
-    accept(&mut ui, view, 500.0, 300.0)?;
-    assert_eq!(runtime.material_mode(&ui.context())?, MaterialMode::Plain);
 
     Ok(())
 }

@@ -37,16 +37,15 @@ use super::{
     shared::{
         EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
         focus_ring, key_context, placement_entrance_transform, read_dynamic_style,
-        resolve_material_mode, resolve_with_layers, resolved_background, resolved_border_fill,
-        resolved_color, resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        resolve_with_layers, resolved_background, resolved_border_fill, resolved_color,
+        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -298,17 +297,15 @@ struct TagsInputStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     full_width: bool,
     transition_duration: Duration,
 }
 
-type ResolvedTagParts =
-    std::result::Result<(Vec<crate::style::ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedTagParts = std::result::Result<(Vec<crate::style::ComputedStyle>, bool), StyleError>;
 
 struct PopupOverlaySpec {
     model: SuggestionsModel,
@@ -331,10 +328,9 @@ impl TagsInputStyleConfig {
         parts: &[Option<&str>],
     ) -> Result<ResolvedTagParts> {
         let theme_state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
-        let result = (|| -> std::result::Result<(Vec<_>, bool, MaterialMode), StyleError> {
+        let result = (|| -> std::result::Result<(Vec<_>, bool), StyleError> {
             let recipe = theme_state.styles.recipe("tags_input")?;
             if recipe
                 .parts
@@ -357,13 +353,13 @@ impl TagsInputStyleConfig {
             if let Some(dynamic) = dynamic_style {
                 dynamic.validate(&context, TAGS_INPUT_PARTS)?;
             }
+            let size_layer = recipe.size(self.size);
             let mut out = Vec::with_capacity(parts.len());
             for part in parts {
                 out.push(resolve_with_layers(
                     recipe,
                     effective_variant,
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -371,7 +367,7 @@ impl TagsInputStyleConfig {
                     *part,
                 )?);
             }
-            Ok((out, !theme_state.reduced_motion, material_mode))
+            Ok((out, !theme_state.reduced_motion))
         })();
 
         Ok(result)
@@ -598,52 +594,6 @@ impl SuggestionOptionVisual {
     }
 }
 
-fn tags_input_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .min_h(px(28.0))
-                .px(px(7.0))
-                .py(px(3.0))
-                .gap(px(4.0))
-                .part(PartName("tag".into()), |s| {
-                    s.h(px(20.0))
-                        .pl(px(6.0))
-                        .pr(px(3.0))
-                        .gap(px(3.0))
-                        .text_size(px(11.5))
-                })
-                .part(PartName("tag_label".into()), |s| s.text_size(px(11.5)))
-                .part(PartName("tag_remove".into()), |s| s.w(px(14.0)).h(px(14.0)))
-                .part(PartName("input".into()), |s| s.text_size(px(12.5)))
-                .part(PartName("clear_button".into()), |s| {
-                    s.w(px(18.0)).h(px(18.0))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .min_h(px(44.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .gap(px(8.0))
-                .part(PartName("tag".into()), |s| {
-                    s.h(px(28.0))
-                        .pl(px(10.0))
-                        .pr(px(5.0))
-                        .gap(px(5.0))
-                        .text_size(px(13.5))
-                })
-                .part(PartName("tag_label".into()), |s| s.text_size(px(13.5)))
-                .part(PartName("tag_remove".into()), |s| s.w(px(18.0)).h(px(18.0)))
-                .part(PartName("input".into()), |s| s.text_size(px(14.5)))
-                .part(PartName("clear_button".into()), |s| {
-                    s.w(px(22.0)).h(px(22.0))
-                }),
-        ),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compute_tags_input_visual(
     r: &ReadContext<'_>,
@@ -705,12 +655,12 @@ fn compute_tags_input_visual(
         ],
     )?;
 
-    let Ok((parts, animations_enabled, _)) = resolved else {
+    let Ok((parts, animations_enabled)) = resolved else {
         return Ok(TagsInputVisual::error_fallback());
     };
     let clear_resolved =
         cfg.resolve_parts(r, &clear_states, effective_variant, &[Some("clear_button")])?;
-    let Ok((clear_parts, _, _)) = clear_resolved else {
+    let Ok((clear_parts, _)) = clear_resolved else {
         return Ok(TagsInputVisual::error_fallback());
     };
 
@@ -842,12 +792,12 @@ fn compute_chip_visual(
         effective_variant,
         &[Some("tag"), Some("tag_label")],
     )?;
-    let Ok((chip_parts, _, _)) = chip_resolved else {
+    let Ok((chip_parts, _)) = chip_resolved else {
         return Ok(ChipVisual::error_fallback(pill));
     };
     let remove_resolved =
         cfg.resolve_parts(r, &remove_states, effective_variant, &[Some("tag_remove")])?;
-    let Ok((remove_parts, _, _)) = remove_resolved else {
+    let Ok((remove_parts, _)) = remove_resolved else {
         return Ok(ChipVisual::error_fallback(pill));
     };
 
@@ -898,7 +848,7 @@ fn compute_suggestion_option_visual(
         &[Some("option"), Some("option_description")],
     )?;
 
-    let Ok((parts, _, _)) = resolved else {
+    let Ok((parts, _)) = resolved else {
         return Ok(SuggestionOptionVisual::error_fallback(
             disabled,
             is_highlighted,
@@ -1639,7 +1589,6 @@ pub struct TagsInput {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -1675,7 +1624,6 @@ impl TagsInput {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(140),
@@ -1936,18 +1884,6 @@ impl TagsInput {
         self
     }
 
-    /// Pins this widget to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -2045,11 +1981,10 @@ impl Render for TagsInput {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(tags_input_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             full_width: self.full_width,
             transition_duration: self.transition_duration,
         });

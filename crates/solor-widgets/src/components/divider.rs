@@ -11,14 +11,13 @@ use solor::{
 };
 
 use super::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_material_mode,
-    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
+    resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
-    style::{MaterialMode, Part, StateSelector, StylePatch, WidgetStyled},
+    style::{Part, StateSelector, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -111,14 +110,12 @@ fn compute_divider_visual(
     instance_patch: &StylePatch,
     validation_cache: &PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     orientation: DividerOrientation,
     thickness_override: Option<Pixels>,
     style_override: Option<BorderStyle>,
     length_override: Option<Length>,
 ) -> Result<DividerVisual> {
     let state = r.read(runtime.state_signal())?;
-    let material_mode = resolve_material_mode(r, runtime, material_pref)?;
     let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
 
     let build_visual = || -> std::result::Result<DividerVisual, StyleError> {
@@ -141,7 +138,6 @@ fn compute_divider_visual(
         let root = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             None,
             instance_patch,
             dynamic_style,
@@ -152,7 +148,6 @@ fn compute_divider_visual(
         let line = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             None,
             instance_patch,
             dynamic_style,
@@ -163,7 +158,6 @@ fn compute_divider_visual(
         let label = resolve_with_layers(
             recipe,
             variant,
-            material_mode,
             None,
             instance_patch,
             dynamic_style,
@@ -291,7 +285,6 @@ pub struct Divider {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Default for Divider {
@@ -315,7 +308,6 @@ impl Divider {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -385,18 +377,6 @@ impl Divider {
         self
     }
 
-    /// Pins this divider to a fixed [`MaterialMode`].
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.scopes.push(scope);
@@ -450,7 +430,6 @@ impl Render for Divider {
         let instance_scopes = self.scopes;
         let instance_patch = self.style;
         let dynamic_patch = self.dynamic_style;
-        let material_pref = self.material;
         let thickness_override = self.thickness;
         let style_override = self.stroke_style;
         let length_override = self.length;
@@ -467,7 +446,6 @@ impl Render for Divider {
                     &instance_patch,
                     &validation_cache,
                     dynamic_patch,
-                    material_pref,
                     orientation,
                     thickness_override,
                     style_override,

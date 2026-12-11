@@ -16,16 +16,15 @@ use super::{
     NumberInput, NumberStepperStyle, Select, SelectOption,
     shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-        resolved_color, resolved_opacity, resolved_px, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_background, resolved_color,
+        resolved_opacity, resolved_px, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -239,58 +238,6 @@ fn ellipsis_jump_step(sibling_count: usize) -> usize {
     sibling_count.saturating_mul(2).saturating_add(3)
 }
 
-fn pagination_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .gap(px(4.0))
-                .part(PartName("item".into()), |s| {
-                    s.min_w(px(24.0))
-                        .h(px(24.0))
-                        .px(px(6.0))
-                        .text_size(px(12.0))
-                })
-                .part(PartName("active_item".into()), |s| {
-                    s.min_w(px(24.0))
-                        .h(px(24.0))
-                        .px(px(6.0))
-                        .text_size(px(12.0))
-                })
-                .part(PartName("nav_button".into()), |s| {
-                    s.w(px(24.0)).h(px(24.0)).text_size(px(12.0))
-                })
-                .part(PartName("ellipsis".into()), |s| {
-                    s.min_w(px(22.0)).h(px(24.0)).text_size(px(12.0))
-                })
-                .part(PartName("summary".into()), |s| s.text_size(px(12.0))),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .gap(px(8.0))
-                .part(PartName("item".into()), |s| {
-                    s.min_w(px(36.0))
-                        .h(px(36.0))
-                        .px(px(10.0))
-                        .text_size(px(14.0))
-                })
-                .part(PartName("active_item".into()), |s| {
-                    s.min_w(px(36.0))
-                        .h(px(36.0))
-                        .px(px(10.0))
-                        .text_size(px(14.0))
-                })
-                .part(PartName("nav_button".into()), |s| {
-                    s.w(px(36.0)).h(px(36.0)).text_size(px(14.0))
-                })
-                .part(PartName("ellipsis".into()), |s| {
-                    s.min_w(px(32.0)).h(px(36.0)).text_size(px(14.0))
-                })
-                .part(PartName("summary".into()), |s| s.text_size(px(13.5))),
-        ),
-    }
-}
-
 fn control_height_for_size(size: ControlSize) -> Pixels {
     match size {
         ControlSize::Sm => px(24.0),
@@ -390,17 +337,15 @@ struct PaginationConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl PaginationConfig {
     fn compute_chrome(&self, r: &ReadContext<'_>, disabled: bool) -> Result<ChromeVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<ChromeVisual, StyleError> {
@@ -426,12 +371,12 @@ impl PaginationConfig {
             if let Some(dynamic) = dynamic_style {
                 dynamic.validate(&context, PAGINATION_PARTS)?;
             }
+            let size_layer = recipe.size(self.size);
             let root_states = build_state_selector(disabled, false, false, false, false, false);
             let root = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -442,8 +387,7 @@ impl PaginationConfig {
             let summary = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -454,8 +398,7 @@ impl PaginationConfig {
             let nav = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -495,7 +438,6 @@ impl PaginationConfig {
         focus_visible: bool,
     ) -> Result<PartVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<PartVisual, StyleError> {
@@ -510,11 +452,11 @@ impl PaginationConfig {
                 false,
                 false,
             );
+            let size_layer = recipe.size(self.size);
             let style = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -597,7 +539,6 @@ pub struct Pagination {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Pagination {
@@ -629,7 +570,6 @@ impl Pagination {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -772,18 +712,6 @@ impl Pagination {
     /// Overrides icons used by navigation chevrons and embedded controls.
     pub fn icons(mut self, icons: WidgetIcons) -> Self {
         self.icons = icons;
-        self
-    }
-
-    /// Sets how this widget resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal (`None` follows theme default).
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
         self
     }
 
@@ -990,11 +918,10 @@ impl Render for Pagination {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
-            size_layer: self.size.and_then(pagination_size_patch),
+            size: self.size,
             instance_patch: self.style.clone(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
@@ -1217,7 +1144,6 @@ impl Render for Pagination {
         let effective_size = self.size.unwrap_or(ControlSize::Md);
         let control_h = control_height_for_size(effective_size);
         let instance_scopes = self.scopes.clone();
-        let material = self.material;
         let accessible_label = self.accessible_label.clone();
 
         div()
@@ -1355,13 +1281,6 @@ impl Render for Pagination {
                             });
                         for scope in &instance_scopes {
                             input = input.scope(scope.clone());
-                        }
-                        match material {
-                            MaterialPreference::Follow => {}
-                            MaterialPreference::Fixed(mode) => input = input.material_mode(mode),
-                            MaterialPreference::Dynamic(sig) => {
-                                input = input.material_mode_signal(sig)
-                            }
                         }
 
                         let total_label = cx
@@ -1799,13 +1718,6 @@ impl Render for Pagination {
                         for scope in &instance_scopes {
                             select = select.scope(scope.clone());
                         }
-                        match material {
-                            MaterialPreference::Follow => {}
-                            MaterialPreference::Fixed(mode) => select = select.material_mode(mode),
-                            MaterialPreference::Dynamic(sig) => {
-                                select = select.material_mode_signal(sig)
-                            }
-                        }
                         row = row.child(select);
                     }
 
@@ -1836,13 +1748,6 @@ impl Render for Pagination {
                             });
                         for scope in &instance_scopes {
                             jumper = jumper.scope(scope.clone());
-                        }
-                        match material {
-                            MaterialPreference::Follow => {}
-                            MaterialPreference::Fixed(mode) => jumper = jumper.material_mode(mode),
-                            MaterialPreference::Dynamic(sig) => {
-                                jumper = jumper.material_mode_signal(sig)
-                            }
                         }
 
                         row = row.child(

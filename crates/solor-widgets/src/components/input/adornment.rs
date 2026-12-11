@@ -19,7 +19,10 @@ pub(crate) enum InputAdornment {
         icon: IconSource,
         size: Option<Pixels>,
     },
-    SearchIcon,
+    /// Configured search icon (`WidgetIcons::search` or built-in), optionally sized.
+    SearchIcon {
+        size: Option<Pixels>,
+    },
     Action {
         icon: IconSource,
         label: Property<SharedString>,

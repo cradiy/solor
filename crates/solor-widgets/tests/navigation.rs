@@ -5,23 +5,23 @@ use anyhow::Result;
 use solor::{
     Draw, NodeId, SharedString, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers},
-    layout::Size,
-    platform::SurfaceRect,
+    layout::{Edges, Size},
+    platform::{SurfaceRect, WindowInsets},
     pointer::{
         PointerButton::Primary,
         PointerId,
-        PointerInput::{Down, Up},
+        PointerInput::{Down, Move, Up},
         PointerKind, PointerSample,
     },
-    px,
+    px, rgb,
     semantics::{Checked, Role, SemanticAction},
     style::BoxShadow,
     text::TextInputState,
 };
 use solor_widgets::{
-    BuiltinIcon, ControlSize, ResolveContext, Segment, Segmented, SegmentedPart, Tab, Tabs,
-    TabsPart, TextInput, ThemeRuntime, ThemeStore, Token, WidgetStyled, default_styles,
-    default_theme, provide_theme,
+    AppBar, BuiltinIcon, ControlSize, NavigationBar, NavigationBarItem, ResolveContext, Segment,
+    Segmented, SegmentedPart, Tab, Tabs, TabsPart, TextInput, ThemeRuntime, ThemeStore, Token,
+    WidgetStyled, default_styles, default_theme, provide_theme, provide_window_insets,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -480,6 +480,164 @@ fn segmented_indicator_paints_theme_aware_shadows_and_clears_when_disabled() -> 
         disabled_shadows.is_empty(),
         "disabled segmented indicator should not paint shadows"
     );
+
+    Ok(())
+}
+
+#[test]
+fn segmented_divided_items_clamp_inner_hover_corners_to_dividers() -> Result<()> {
+    use solor::{Fill, Rgba};
+
+    let hover_color = Rgba::new(20, 30, 40, 24);
+    let mut ui = Ui::new();
+    let view = ui.mount(component(move |cx| {
+        let runtime = ThemeRuntime::default_in(cx);
+        provide_theme(
+            runtime,
+            div().w(px(360.0)).h(px(100.0)).p(px(12.0)).child(
+                Segmented::new(
+                    [
+                        Segment::new("day", "Day"),
+                        Segment::new("week", "Week"),
+                        Segment::new("month", "Month"),
+                    ],
+                    "day",
+                )
+                .p(px(0.0))
+                .border(px(1.0))
+                .border_solid()
+                .border_color(rgb(0x888888))
+                .part(SegmentedPart::Item, move |s| {
+                    s.rounded(px(999.0)).hover(move |h| h.bg(hover_color))
+                })
+                .transition_duration(Duration::ZERO),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 360.0, 100.0)?;
+    let radios = find_nodes_by_role(&ui, view, Role::Radio)?;
+    assert_eq!(radios.len(), 3);
+
+    let hover_radii_of =
+        |ui: &mut Ui, index: usize| -> Result<solor::style::Corners<solor::Pixels>> {
+            let r = view_rect(ui, view, radios[index])?;
+            let cx_pt = r.origin.x.get() + r.size.width.get() * 0.5;
+            let cy_pt = r.origin.y.get() + r.size.height.get() * 0.5;
+            ui.dispatch_pointer(view, Move(mouse_sample(1, cx_pt, cy_pt)))?;
+            accept(ui, view, 360.0, 100.0)?;
+            let mut draws = Vec::new();
+            ui.paint(view, radios[index], &mut draws)?;
+            draws
+                .into_iter()
+                .find_map(|d| match d {
+                    Draw::Fill {
+                        fill: Fill::Solid(c),
+                        corner_radii,
+                        ..
+                    } if c == hover_color => Some(corner_radii),
+                    _ => None,
+                })
+                .ok_or_else(|| anyhow::anyhow!("missing hover fill on segment {index}"))
+        };
+
+    // First item ("Day"): rounded outer left corners, flush 0px inner right corners.
+    let first = hover_radii_of(&mut ui, 0)?;
+    assert!(first.top_left.get() > 10.0 && first.bottom_left.get() > 10.0);
+    assert_eq!(first.top_right, px(0.0));
+    assert_eq!(first.bottom_right, px(0.0));
+
+    // Middle item ("Week"): flush 0px on all four corners between the two dividers.
+    let middle = hover_radii_of(&mut ui, 1)?;
+    assert_eq!(middle.top_left, px(0.0));
+    assert_eq!(middle.top_right, px(0.0));
+    assert_eq!(middle.bottom_right, px(0.0));
+    assert_eq!(middle.bottom_left, px(0.0));
+
+    // Last item ("Month"): flush 0px inner left corners, rounded outer right corners.
+    let last = hover_radii_of(&mut ui, 2)?;
+    assert_eq!(last.top_left, px(0.0));
+    assert_eq!(last.bottom_left, px(0.0));
+    assert!(last.top_right.get() > 10.0 && last.bottom_right.get() > 10.0);
+
+    Ok(())
+}
+
+#[test]
+fn app_bar_and_navigation_bar_apply_safe_area_only_when_opted_in() -> Result<()> {
+    let mut ui = Ui::new();
+    let selected = ui.context().signal("home");
+    let insets = ui.context().signal(WindowInsets {
+        safe_area: Edges {
+            top: px(44.0),
+            right: px(8.0),
+            bottom: px(24.0),
+            left: px(8.0),
+        },
+        ime: Edges {
+            bottom: px(300.0),
+            ..Edges::default()
+        },
+        consumed: Edges::default(),
+    });
+
+    let view = ui.mount(component(move |_| {
+        provide_window_insets(
+            insets,
+            div()
+                .w(px(400.0))
+                .h(px(600.0))
+                .flex()
+                .flex_col()
+                .items_stretch()
+                .child(
+                    div()
+                        .role(Role::Region)
+                        .label("InlineBar")
+                        .child(AppBar::new("Inline")),
+                )
+                .child(
+                    div()
+                        .role(Role::Region)
+                        .label("EdgeBar")
+                        .child(AppBar::new("Edge").safe_area(true)),
+                )
+                .child(
+                    div()
+                        .role(Role::Region)
+                        .label("InlineNav")
+                        .child(NavigationBar::new(
+                            selected,
+                            [NavigationBarItem::new("home", "Home")],
+                        )),
+                )
+                .child(
+                    div().role(Role::Region).label("EdgeNav").child(
+                        NavigationBar::new(selected, [NavigationBarItem::new("home", "Home")])
+                            .safe_area(true),
+                    ),
+                ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 400.0, 600.0)?;
+    let tree = ui.semantic_tree(view)?;
+    let find_by_label = |role: Role, want: &str| -> Result<SurfaceRect> {
+        let id = find_nodes_by_role(&ui, view, role)?
+            .into_iter()
+            .find(|&id| tree.get(id).and_then(|s| s.label.as_deref()) == Some(want))
+            .ok_or_else(|| anyhow::anyhow!("missing node {want}"))?;
+        view_rect(&ui, view, id)
+    };
+
+    let inline_bar = find_by_label(Role::Region, "InlineBar")?;
+    let edge_bar = find_by_label(Role::Region, "EdgeBar")?;
+    assert!((edge_bar.size.height.get() - inline_bar.size.height.get() - 44.0).abs() < 1.0);
+
+    let inline_nav = find_by_label(Role::Region, "InlineNav")?;
+    let edge_nav = find_by_label(Role::Region, "EdgeNav")?;
+    // NavigationBar safe area uses safe_area.bottom (24px), not ime.bottom (300px).
+    assert!((edge_nav.size.height.get() - inline_nav.size.height.get() - 24.0).abs() < 1.0);
 
     Ok(())
 }

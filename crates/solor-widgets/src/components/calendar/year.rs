@@ -19,15 +19,13 @@ use super::{
 use crate::{
     components::shared::{
         PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-        resolved_border_fill, resolved_color, resolved_opacity, resolved_px,
-        validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
+        resolved_color, resolved_opacity, resolved_px, validate_component_style,
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, StylePatch, WidgetStyled},
+    style::{Part, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -96,7 +94,6 @@ struct YearCalendarConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 #[derive(Clone, PartialEq)]
@@ -201,7 +198,6 @@ impl YearCalendarConfig {
     fn compute_visual(&self, r: &ReadContext<'_>) -> Result<YearCalendarVisual> {
         let state = r.read(self.runtime.state_signal())?;
         let styles = &state.styles;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<YearCalendarVisual, StyleError> {
@@ -245,7 +241,6 @@ impl YearCalendarConfig {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
                     None,
                     &self.instance_patch,
                     dynamic_style,
@@ -369,7 +364,6 @@ pub struct YearCalendar {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl YearCalendar {
@@ -396,7 +390,6 @@ impl YearCalendar {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -508,12 +501,6 @@ impl YearCalendar {
         self
     }
 
-    /// Pins surface material mode.
-    pub fn material(mut self, material: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(material);
-        self
-    }
-
     /// Binds a dynamic [`StylePatch`] override signal.
     pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
         self.dynamic_style = Some(patch);
@@ -558,7 +545,6 @@ impl Render for YearCalendar {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
         let visual = cx
             .derived(move |r| cfg.compute_visual(r))

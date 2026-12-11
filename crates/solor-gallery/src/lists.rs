@@ -1,4 +1,4 @@
-use crate::{INK, LINE, MUTED, Selection, label, tone_sheet};
+use crate::{INK, LINE, MUTED, Selection, label, theme_color, tone_sheet};
 use solor::{
     Context, Div, IntoElement, ListScrollHandle, ListScrollPosition, Pixels, Signal, Styled,
     component, div,
@@ -51,24 +51,35 @@ pub(super) fn bind_keys(ui: &mut solor::Ui) {
     );
 }
 
-pub(super) fn palette() -> impl IntoElement {
-    component(|cx| {
+pub(super) fn palette(compact: bool) -> impl IntoElement {
+    component(move |cx| {
         let modes = Selection::new(cx, 0, false);
         div()
             .flex_1()
             .items_stretch()
-            .p(px(22.0))
+            .p(px(if compact { 14.0 } else { 22.0 }))
             .gap(px(8.0))
             .child(
                 div()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .child(label("Color atlas", 33.0, 44.0).letter_spacing(px(-1.3)))
+                    .gap(px(8.0))
+                    .child(
+                        label(
+                            "Color atlas",
+                            if compact { 26.0 } else { 33.0 },
+                            if compact { 34.0 } else { 44.0 },
+                        )
+                        .letter_spacing(px(-1.3)),
+                    )
                     .child(modes.buttons(["RGB list", "Tone sheet"])),
             )
             .child_when(modes.choices[0].selected, rgb_list)
-            .child_when(modes.choices[1].selected, tone_sheet::sheet)
+            .child_when(modes.choices[1].selected, move || {
+                tone_sheet::sheet(compact)
+            })
     })
 }
 
@@ -76,6 +87,7 @@ fn rgb_list() -> impl IntoElement {
     component(|cx| {
         let (list, position) = ListScrollHandle::with_position_signal(cx);
         let seek = list.clone();
+        let muted = theme_color(cx, "foreground_secondary", MUTED);
         div()
             .key_context(RGB_LIST)
             .focus_indicator(crate::viewport_focus_indicator)
@@ -85,10 +97,15 @@ fn rgb_list() -> impl IntoElement {
             .child(
                 div()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(12.0))
-                    .child(label("16,777,216 colors", 13.0, 20.0).text_color(MUTED))
-                    .child(seek_bar(cx, list.clone(), position).flex_1()),
+                    .child(label("16,777,216 colors", 13.0, 20.0).text_color(muted))
+                    .child(
+                        seek_bar(cx, list.clone(), position)
+                            .flex_1()
+                            .min_w(px(120.0)),
+                    ),
             )
             .child(
                 div()
@@ -96,7 +113,7 @@ fn rgb_list() -> impl IntoElement {
                     .items_stretch()
                     .flex_1()
                     .child(
-                        uniform_list(COLORS, ROW_HEIGHT, color_row)
+                        uniform_list(COLORS, ROW_HEIGHT, move |index| color_row(index, muted))
                             .scroll_handle(&list)
                             .flex_1(),
                     )
@@ -105,7 +122,7 @@ fn rgb_list() -> impl IntoElement {
     })
 }
 
-fn color_row(index: usize) -> Div {
+fn color_row(index: usize, muted: Signal<solor::Rgba>) -> Div {
     // Interleave the channel bits so neighboring swatches span the RGB cube.
     let channel = |channel: usize| -> u8 {
         (0..8).fold(0, |value, bit| {
@@ -131,7 +148,7 @@ fn color_row(index: usize) -> Div {
         .child(
             text(format!("rgb({r}, {g}, {b})"))
                 .text_size(px(12.0))
-                .text_color(MUTED),
+                .text_color(muted),
         )
 }
 
@@ -141,6 +158,8 @@ fn seek_bar(
     position: Signal<Option<ListScrollPosition>>,
 ) -> Div {
     let owner = cx.signal(None);
+    let rail_color = theme_color(cx, "edge", LINE);
+    let fill_color = theme_color(cx, "foreground", INK);
     let seek = move |event: &PointerEvent| -> anyhow::Result<()> {
         let width = f64::from(event.content_size().width);
         if width > 0.0 {
@@ -158,6 +177,8 @@ fn seek_bar(
             let Some(position) = *cx.read(position)? else {
                 return Ok(());
             };
+            let rail_tint = *cx.read(rail_color)?;
+            let active_tint = *cx.read(fill_color)?;
             let x = cx.size.width * (position.percent() / 100.0) as f32;
             let y = cx.size.height / 2.0;
             let origin = Origin {
@@ -168,9 +189,9 @@ fn seek_bar(
                 width: cx.size.width,
                 height: px(4.0),
             };
-            cx.fill_rect(origin, rail, LINE)?;
-            cx.fill_rect(origin, Size { width: x, ..rail }, INK)?;
-            cx.fill_circle(Origin { x, y }, px(6.0), INK)
+            cx.fill_rect(origin, rail, rail_tint)?;
+            cx.fill_rect(origin, Size { width: x, ..rail }, active_tint)?;
+            cx.fill_circle(Origin { x, y }, px(6.0), active_tint)
         })
         .on_pointer_down(move |event, cx| {
             if event.is_primary_action() && cx.read(owner)?.is_none() {

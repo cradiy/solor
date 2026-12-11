@@ -57,7 +57,7 @@ impl StyleShadow {
     }
 
     /// Validates numeric parameters and resolves `color` against `context`.
-    pub(crate) fn resolve(&self, context: &ResolveContext<'_>) -> Result<BoxShadow, StyleError> {
+    pub fn resolve(&self, context: &ResolveContext<'_>) -> Result<BoxShadow, StyleError> {
         if !self.x.get().is_finite()
             || !self.y.get().is_finite()
             || !self.spread.get().is_finite()

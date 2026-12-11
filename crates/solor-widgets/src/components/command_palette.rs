@@ -23,19 +23,15 @@ use super::{
     },
     shared::{
         EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context,
-        build_state_selector, key_context, read_dynamic_style, resolve_material_mode,
-        resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-        validate_component_style,
+        build_state_selector, key_context, read_dynamic_style, resolve_with_layers, resolved_color,
+        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{
-        ComputedStyle, MaterialMode, Part, Resolved, ResolvedGradient, StylePatch, WidgetStyled,
-    },
+    style::{ComputedStyle, Part, Resolved, ResolvedGradient, StylePatch, WidgetStyled},
     theme::{
-        MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime,
-        resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -43,8 +39,7 @@ type InvokeCallback = Rc<dyn Fn(CommandItem, &mut Context<'_>) -> Result<()>>;
 type QueryChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type DismissCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
-type ResolvedPaletteParts =
-    std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedPaletteParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const COMMAND_PALETTE_PARTS: &[&str] = &[
     "backdrop",
@@ -313,7 +308,6 @@ struct PaletteStyleConfig {
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     transition_duration: Duration,
 }
 
@@ -325,7 +319,6 @@ impl PaletteStyleConfig {
         parts: &[Option<&str>],
     ) -> Result<ResolvedPaletteParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -359,7 +352,6 @@ impl PaletteStyleConfig {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
                     None,
                     &self.instance_patch,
                     dynamic_style,
@@ -371,7 +363,6 @@ impl PaletteStyleConfig {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -488,7 +479,7 @@ fn compute_palette_visual(r: &ReadContext<'_>, cfg: &PaletteStyleConfig) -> Resu
         ],
     )?;
 
-    let Ok((parts, animations_enabled, _)) = resolved else {
+    let Ok((parts, animations_enabled)) = resolved else {
         return Ok(PaletteVisual::error_fallback());
     };
 
@@ -635,7 +626,7 @@ fn compute_item_visual(
         ],
     )?;
 
-    let Ok((parts, _, _)) = resolved else {
+    let Ok((parts, _)) = resolved else {
         return Ok(ItemRowVisual::error_fallback());
     };
 
@@ -713,7 +704,6 @@ pub struct CommandPalette {
     variant: Option<String>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -757,7 +747,6 @@ impl CommandPalette {
             variant: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(140),
@@ -917,18 +906,6 @@ impl CommandPalette {
     /// Pins this palette to a specific [`ThemeRuntime`] instead of resolving from context.
     pub fn theme(mut self, theme: ThemeRuntime) -> Self {
         self.theme = Some(theme);
-        self
-    }
-
-    /// Pins this widget to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
         self
     }
 
@@ -1666,7 +1643,6 @@ impl Render for CommandPalette {
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             transition_duration: self.transition_duration,
         });
 

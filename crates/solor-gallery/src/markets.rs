@@ -302,8 +302,8 @@ fn live_updates(
 }
 
 #[solor::lazy_page]
-pub(super) fn market() -> impl IntoElement {
-    component(|cx| {
+pub(super) fn market(compact: bool) -> impl IntoElement {
+    component(move |cx| {
         let tapes: [Tape; SYMBOLS.len()] =
             std::array::from_fn(|i| Tape::new(SYMBOLS[i].2, 9127 + i as u32 * 31));
         let (lo, hi) = tapes[0].range();
@@ -342,8 +342,11 @@ pub(super) fn market() -> impl IntoElement {
             .flex_row()
             .items_center()
             .justify_between()
-            .h(px(55.0))
-            .px(px(18.0))
+            .flex_wrap()
+            .gap(px(if compact { 6.0 } else { 0.0 }))
+            .min_h(px(55.0))
+            .px(px(if compact { 14.0 } else { 18.0 }))
+            .py(px(if compact { 8.0 } else { 0.0 }))
             .bg(PANEL)
             .child(
                 div()
@@ -406,7 +409,7 @@ pub(super) fn market() -> impl IntoElement {
         let detail = div()
             .flex_1()
             .items_stretch()
-            .p(px(18.0))
+            .p(px(if compact { 14.0 } else { 18.0 }))
             .gap(px(8.0))
             .overflow_hidden()
             .child(
@@ -431,8 +434,10 @@ pub(super) fn market() -> impl IntoElement {
             .child(
                 div()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .child(
                         div()
                             .flex_row()
@@ -440,9 +445,9 @@ pub(super) fn market() -> impl IntoElement {
                             .gap(px(10.0))
                             .child(
                                 text(quotes.last)
-                                    .text_size(px(40.0))
+                                    .text_size(px(if compact { 32.0 } else { 40.0 }))
                                     .letter_spacing(px(-1.0))
-                                    .line_height(px(50.0)),
+                                    .line_height(px(if compact { 40.0 } else { 50.0 })),
                             )
                             .child(text(quotes.change).text_color(quotes.ink)),
                     )
@@ -514,12 +519,15 @@ pub(super) fn market() -> impl IntoElement {
             .child(
                 div()
                     .flex_row()
+                    .flex_wrap()
                     .justify_between()
+                    .gap(px(6.0))
                     .text_color(DIM)
                     .child(
                         div()
                             .flex_row()
-                            .gap(px(12.0))
+                            .flex_wrap()
+                            .gap(px(10.0))
                             .child(text(sample_count).text_size(px(11.0)).line_height(px(18.0)))
                             .child(label("Scroll or Up/Down to zoom", 11.0, 18.0)),
                     )
@@ -529,20 +537,63 @@ pub(super) fn market() -> impl IntoElement {
                             .line_height(px(18.0)),
                     ),
             );
-        let rows = watchlist(quotes, feed);
+        let body = if compact {
+            let options = SYMBOLS
+                .iter()
+                .map(|&(symbol, name, _)| solor_widgets::SelectOption::new(symbol, name))
+                .collect();
+            let market_scope = solor_widgets::ThemeScope::new()
+                .color("surface", PANEL)
+                .color("surface_raised", PANEL)
+                .color("muted_surface", ACTIVE)
+                .color("foreground", INK)
+                .color("foreground_muted", DIM)
+                .color("edge", rgb(0x303843))
+                .color("edge_strong", rgb(0x4b5563))
+                .color("m3_surface_container", PANEL)
+                .color("m3_surface_container_highest", PANEL)
+                .color("m3_on_surface", INK)
+                .color("m3_on_surface_variant", DIM)
+                .color("m3_outline", rgb(0x303843))
+                .color("m3_secondary_container", ACTIVE)
+                .color("m3_on_secondary_container", INK);
+            div()
+                .flex_1()
+                .items_stretch()
+                .child(
+                    div()
+                        .px(px(14.0))
+                        .pt(px(10.0))
+                        .child(solor_widgets::provide_scope(
+                            market_scope,
+                            solor_widgets::Select::new(quotes.symbol, options)
+                                .full_width()
+                                .aria_label("Watchlist")
+                                .on_change(move |symbol, cx| {
+                                    if let Some(i) =
+                                        SYMBOLS.iter().position(|entry| entry.0 == symbol.as_ref())
+                                    {
+                                        quotes.select(cx, i, feed[i])?;
+                                    }
+                                    Ok(())
+                                }),
+                        )),
+                )
+                .child(detail)
+        } else {
+            div()
+                .flex_1()
+                .flex_row()
+                .items_stretch()
+                .child(watchlist(quotes, feed))
+                .child(detail)
+        };
         div()
             .flex_1()
             .items_stretch()
             .bg(BASE)
             .text_color(INK)
             .child(toolbar)
-            .child(
-                div()
-                    .flex_1()
-                    .flex_row()
-                    .items_stretch()
-                    .child(rows)
-                    .child(detail),
-            )
+            .child(body)
     })
 }

@@ -1,15 +1,11 @@
 //! Anchored dropdown (`DropdownMenu`) and right-click context (`ContextMenu`) menus with submenus.
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Checked, Context, Fill, FocusHandle,
-    IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels,
-    ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, component, div,
+    Instant, IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement,
+    Pixels, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, component, div,
     keyboard::{Key, Modifier, NamedKey, Shortcut},
     layout::{Origin, Size},
     px, rgb,
@@ -23,16 +19,15 @@ use super::{
     shared::{
         EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context,
         build_state_selector, focus_ring, key_context, placement_entrance_transform,
-        read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
+        resolved_shadows, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, MaterialMode, Part, Resolved, StylePatch, WidgetStyled},
+    style::{ComputedStyle, ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -41,7 +36,7 @@ type IndexCallback = Rc<dyn Fn(usize, &mut Context<'_>) -> Result<()>>;
 type ToggleCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type CustomTriggerFn = Box<dyn FnOnce(MenuTrigger) -> AnyElement>;
-type ResolvedMenuParts = std::result::Result<(Vec<ComputedStyle>, bool, MaterialMode), StyleError>;
+type ResolvedMenuParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
 
 const MENU_PARTS: &[&str] = &[
     "popup",
@@ -360,11 +355,10 @@ struct MenuStyleContext {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
     transition_duration: Duration,
 }
 
@@ -376,7 +370,6 @@ impl MenuStyleContext {
         parts: &[&str],
     ) -> Result<ResolvedMenuParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -401,14 +394,14 @@ impl MenuStyleContext {
                 dynamic.validate(&context, MENU_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part in parts {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -419,7 +412,6 @@ impl MenuStyleContext {
             Ok((
                 resolved,
                 !state.reduced_motion && !self.transition_duration.is_zero(),
-                material_mode,
             ))
         };
 
@@ -591,82 +583,6 @@ impl MenuItemVisual {
     }
 }
 
-fn menu_size_patch(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .min_w(px(160.0))
-            .part(PartName_popup(), |s| s.min_w(px(160.0)).p(px(3.0)))
-            .part(PartName_item(), |s| {
-                s.min_h(px(26.0))
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .gap(px(6.0))
-                    .text_size(px(13.0))
-            })
-            .part(PartName_label(), |s| s.text_size(px(13.0)))
-            .part(PartName_shortcut(), |s| s.text_size(px(11.0)))
-            .part(PartName_icon(), |s| s.w(px(13.0)).h(px(13.0)))
-            .part(PartName_indicator(), |s| s.w(px(12.0)).h(px(12.0)))
-            .part(PartName_chevron(), |s| s.w(px(12.0)).h(px(12.0)))
-            .part(PartName_section(), |s| {
-                s.px(px(8.0)).pt(px(4.0)).pb(px(2.0)).text_size(px(10.5))
-            }),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .min_w(px(210.0))
-            .part(PartName_popup(), |s| s.min_w(px(210.0)).p(px(6.0)))
-            .part(PartName_item(), |s| {
-                s.min_h(px(36.0))
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .gap(px(10.0))
-                    .text_size(px(15.0))
-            })
-            .part(PartName_label(), |s| s.text_size(px(15.0)))
-            .part(PartName_shortcut(), |s| s.text_size(px(13.0)))
-            .part(PartName_icon(), |s| s.w(px(17.0)).h(px(17.0)))
-            .part(PartName_indicator(), |s| s.w(px(15.0)).h(px(15.0)))
-            .part(PartName_chevron(), |s| s.w(px(14.0)).h(px(14.0)))
-            .part(PartName_section(), |s| {
-                s.px(px(12.0)).pt(px(7.0)).pb(px(4.0)).text_size(px(12.0))
-            }),
-    })
-}
-
-#[allow(non_snake_case)]
-fn PartName_popup() -> crate::style::PartName {
-    crate::style::PartName("popup".into())
-}
-#[allow(non_snake_case)]
-fn PartName_item() -> crate::style::PartName {
-    crate::style::PartName("item".into())
-}
-#[allow(non_snake_case)]
-fn PartName_label() -> crate::style::PartName {
-    crate::style::PartName("label".into())
-}
-#[allow(non_snake_case)]
-fn PartName_shortcut() -> crate::style::PartName {
-    crate::style::PartName("shortcut".into())
-}
-#[allow(non_snake_case)]
-fn PartName_icon() -> crate::style::PartName {
-    crate::style::PartName("icon".into())
-}
-#[allow(non_snake_case)]
-fn PartName_indicator() -> crate::style::PartName {
-    crate::style::PartName("indicator".into())
-}
-#[allow(non_snake_case)]
-fn PartName_chevron() -> crate::style::PartName {
-    crate::style::PartName("chevron".into())
-}
-#[allow(non_snake_case)]
-fn PartName_section() -> crate::style::PartName {
-    crate::style::PartName("section".into())
-}
-
 fn compute_panel_visual(
     r: &ReadContext<'_>,
     style_cx: &MenuStyleContext,
@@ -676,7 +592,7 @@ fn compute_panel_visual(
     let states = build_state_selector(false, false, false, is_focus_visible, false, false);
     let (resolved, animations_enabled) =
         match style_cx.resolve(r, states, &["popup", "separator", "section", "item"])? {
-            Ok((parts, anim, _)) => (parts, anim),
+            Ok((parts, anim)) => (parts, anim),
             Err(err) => return Ok(MenuPanelVisual::fallback(err)),
         };
     let [popup, separator, section, item] =
@@ -746,7 +662,7 @@ fn compute_item_visual(
         "chevron",
     ];
     let resolved = match style_cx.resolve(r, states, &parts)? {
-        Ok((resolved, _, _)) => resolved,
+        Ok((resolved, _)) => resolved,
         Err(err) => return Ok(MenuItemVisual::fallback(err)),
     };
     let [
@@ -954,7 +870,6 @@ struct MenuConfig {
     key_bindings: Vec<(Shortcut, MenuAction)>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -975,7 +890,6 @@ impl MenuConfig {
             key_bindings: default_menu_bindings(),
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -992,11 +906,10 @@ impl MenuConfig {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
-            size_layer: menu_size_patch(self.size),
+            size: self.size,
             instance_patch: self.style.clone(),
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
             transition_duration: self.transition_duration,
         }
     }
@@ -1717,12 +1630,6 @@ impl DropdownMenu {
         self
     }
 
-    /// Overrides the surface material preference resolved from [`crate::ThemeRuntime`].
-    pub fn material(mut self, material: MaterialPreference) -> Self {
-        self.config.material = material;
-        self
-    }
-
     /// Pushes an instance-level [`ThemeScope`] override.
     pub fn scope(mut self, scope: ThemeScope) -> Self {
         self.config.scopes.push(scope);
@@ -1914,11 +1821,6 @@ impl Render for DropdownMenu {
                             set_open(!cur, cx)
                         }
                     });
-                match self.config.material {
-                    MaterialPreference::Fixed(mode) => button = button.material_mode(mode),
-                    MaterialPreference::Dynamic(sig) => button = button.material_mode_signal(sig),
-                    MaterialPreference::Follow => {}
-                }
                 if let Some(handle) = self.focus_handle {
                     button = button.focus_handle(handle);
                 }
@@ -2009,12 +1911,6 @@ impl ContextMenu {
     /// Selects a named `"menu"` recipe variant (`"default"` or `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.config.variant = Some(name.into());
-        self
-    }
-
-    /// Overrides the surface material preference resolved from [`crate::ThemeRuntime`].
-    pub fn material(mut self, material: MaterialPreference) -> Self {
-        self.config.material = material;
         self
     }
 

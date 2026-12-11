@@ -7,7 +7,7 @@ use std::{
 use smallvec::SmallVec;
 use solor::{Pixels, Rgba};
 
-use crate::style::{MaterialMode, StyleType, StyleValue};
+use crate::style::{StyleType, StyleValue};
 
 /// Validation or resolution failure in a theme, style patch, or component recipe.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,14 +123,12 @@ impl StyleSet {
     }
 }
 
-/// Symbolic theme containing supported color modes, style sets, and default material preference.
+/// Symbolic theme containing supported color modes and style sets.
 ///
 /// Themes hold semantic tokens only; component recipes live independently in
 /// [`crate::style::ComponentStyles`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Theme {
-    /// Global material mode preference associated with this theme.
-    pub material: MaterialMode,
     /// Valid color mode names (for example `"light"` and `"dark"`).
     pub modes: BTreeSet<String>,
     /// Named style sets keyed by identifier (default includes `"neutral"`).
@@ -681,16 +679,6 @@ impl ThemeStore {
         self.revision
     }
 
-    /// Updates the theme's material preference, returning `true` if it changed.
-    pub fn set_material_mode(&mut self, material: MaterialMode) -> bool {
-        if self.theme.material == material {
-            return false;
-        }
-        self.theme.material = material;
-        self.revision = self.revision.wrapping_add(1);
-        true
-    }
-
     /// Switches to another declared mode, returning `Ok(true)` if the active mode changed.
     pub fn set_mode(&mut self, mode: impl Into<String>) -> Result<bool, StyleError> {
         let mode = mode.into();
@@ -720,7 +708,7 @@ impl ThemeStore {
 /// Complete validated application appearance selection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeConfig {
-    /// Theme definition (modes, style sets, and material mode).
+    /// Theme definition (color modes and style sets).
     pub theme: Theme,
     /// Initial active color mode.
     pub mode: String,

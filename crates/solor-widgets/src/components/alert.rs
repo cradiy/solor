@@ -13,15 +13,14 @@ use solor::{
 
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-    resolved_border_fill, resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
+    resolved_color, resolved_opacity, resolved_px, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, Resolved, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -100,36 +99,6 @@ impl AlertKind {
     }
 }
 
-fn alert_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .px(px(12.0))
-                .py(px(9.0))
-                .gap(px(10.0))
-                .part(PartName("icon".into()), |s| s.w(px(16.0)).h(px(16.0)))
-                .part(PartName("title".into()), |s| s.text_size(px(13.0)))
-                .part(PartName("description".into()), |s| s.text_size(px(12.0)))
-                .part(PartName("close_button".into()), |s| {
-                    s.w(px(20.0)).h(px(20.0))
-                }),
-        ),
-        ControlSize::Md => None,
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .px(px(18.0))
-                .py(px(15.0))
-                .gap(px(14.0))
-                .part(PartName("icon".into()), |s| s.w(px(20.0)).h(px(20.0)))
-                .part(PartName("title".into()), |s| s.text_size(px(14.5)))
-                .part(PartName("description".into()), |s| s.text_size(px(13.5)))
-                .part(PartName("close_button".into()), |s| {
-                    s.w(px(28.0)).h(px(28.0))
-                }),
-        ),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct AlertVisual {
     width: Length,
@@ -205,17 +174,15 @@ struct AlertConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl AlertConfig {
     fn compute_visual(&self, r: &ReadContext<'_>) -> Result<AlertVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<AlertVisual, StyleError> {
@@ -239,13 +206,13 @@ impl AlertConfig {
                 dynamic.validate(&context, ALERT_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let states = build_state_selector(false, false, false, false, false, false);
             let resolve = |part: Option<&str>| {
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -303,19 +270,18 @@ impl AlertConfig {
         focus_visible: bool,
     ) -> Result<CloseButtonVisual> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<CloseButtonVisual, StyleError> {
             let recipe = state.styles.recipe("alert")?;
+            let size_layer = recipe.size(self.size);
             let context =
                 build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
             let states = build_state_selector(false, hovered, pressed, focus_visible, false, false);
             let close = resolve_with_layers(
                 recipe,
                 self.variant.as_deref(),
-                material_mode,
-                self.size_layer.as_ref(),
+                size_layer,
                 &self.instance_patch,
                 dynamic_style,
                 &context,
@@ -376,7 +342,6 @@ pub struct Alert {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl Alert {
@@ -399,7 +364,6 @@ impl Alert {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -497,18 +461,6 @@ impl Alert {
         self
     }
 
-    /// Sets how this alert resolves theme surfaces and materials.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds material resolution dynamically to a reactive signal.
-    pub fn material_mode_signal(mut self, mode: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(mode);
-        self
-    }
-
     /// Appends a theme scope layer applied when resolving this component's recipe.
     pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
         self.scopes.push(scope.into());
@@ -571,11 +523,10 @@ impl Render for Alert {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: Some(effective_variant),
-            size_layer: self.size.and_then(alert_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let visual = cx

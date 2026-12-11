@@ -54,6 +54,7 @@ internal object Bridge {
     @JvmStatic external fun active(active: Boolean)
     @JvmStatic external fun appForegroundChanged(foreground: Boolean)
     @JvmStatic external fun colorSchemeChanged(scheme: Int)
+    @JvmStatic external fun accentColorChanged(argb: Int)
     @JvmStatic external fun trimMemory(level: Int)
     @JvmStatic external fun thermalStatusChanged(status: Int)
     @JvmStatic external fun audioOutputsChanged()
@@ -263,11 +264,15 @@ open class SolorActivity : Activity() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
         if (view.dismissTextEditMenu()) return
-        if (!view.hasSession || Bridge.back()) super.onBackPressed()
+        if (!view.hasSession || Bridge.back()) {
+            super.onBackPressed()
+        } else {
+            view.requestFrame()
+        }
     }
 
     @Suppress("DEPRECATION")
-    internal fun updateCloseGuardBack(enabled: Boolean) {
+    internal fun updateBackIntercept(enabled: Boolean) {
         if (Build.VERSION.SDK_INT < 33) return
         val registered = closeGuardBackCallback
         if (enabled && registered == null) {
@@ -307,6 +312,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
     private var closeGuardEnabled = false
+    private var backOverlayActive = false
     private var pendingFullscreen: Boolean? = null
     private var pendingReducedMotion: Boolean? = null
     private var latestInsets: IntArray? = null
@@ -411,9 +417,19 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             else -> 0
         }
 
+    fun systemAccentColor(): Int =
+        if (Build.VERSION.SDK_INT >= 31) {
+            runCatching { context.getColor(android.R.color.system_accent1_500) }.getOrDefault(0)
+        } else {
+            0
+        }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (hasSession) Bridge.colorSchemeChanged(colorSchemePreference())
+        if (hasSession) {
+            Bridge.colorSchemeChanged(colorSchemePreference())
+            Bridge.accentColorChanged(systemAccentColor())
+        }
     }
 
     fun thermalStatus(): Int = resourceMonitor.thermalStatus
@@ -478,10 +494,21 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         pointerIcon = if (type == PointerIcon.TYPE_ARROW) null else PointerIcon.getSystemIcon(context, type)
     }
 
+    private fun syncBackIntercept() {
+        activity.updateBackIntercept(resumed && (closeGuardEnabled || backOverlayActive))
+    }
+
     fun enableCloseGuard() {
         if (disposed) return
         closeGuardEnabled = true
-        activity.updateCloseGuardBack(resumed)
+        syncBackIntercept()
+    }
+
+    @Suppress("unused") // Called from Rust.
+    fun setBackOverlayActive(active: Boolean) {
+        if (disposed || backOverlayActive == active) return
+        backOverlayActive = active
+        syncBackIntercept()
     }
 
     fun hostActivity(): SolorActivity = activity
@@ -640,7 +667,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         resumed = true
         motionPreferences.resume()
         accessibility.resume()
-        activity.updateCloseGuardBack(closeGuardEnabled)
+        syncBackIntercept()
         focusChanged()
         wake()
     }
@@ -650,7 +677,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         resumed = false
         motionPreferences.pause()
         accessibility.pause()
-        activity.updateCloseGuardBack(false)
+        syncBackIntercept()
         cancelTouches()
         focusChanged()
         stopFrames()
@@ -666,7 +693,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (usb.isInitialized()) usb.value.close()
         motionPreferences.pause()
         if (pointerIcon != null) pointerIcon = null
-        activity.updateCloseGuardBack(false)
+        backOverlayActive = false
+        activity.updateBackIntercept(false)
         syncIme()
         stopFrames()
         if (hasSession) Bridge.destroy()

@@ -79,6 +79,9 @@ pub trait Element: LayoutNode {
         false
     }
 
+    /// Appends signals read by [`LayoutNode::measure`] or [`LayoutNode::layout`] so updates invalidate layout.
+    fn layout_sources(&self, _sources: &mut Vec<SignalId>) {}
+
     /// Appends signals read by [`Element::semantics`] so updates invalidate the semantic tree.
     fn semantic_sources(&self, _sources: &mut Vec<SignalId>) {}
 
@@ -1793,6 +1796,15 @@ impl MountedNode {
         if let Some(outline) = &mut self.outline {
             outline.set_radii(radii);
         }
+        true
+    }
+
+    pub(crate) fn set_shadows(&mut self, layers: crate::transition::ShadowLayers) -> bool {
+        let next = shadow::Shadows::from_layers(layers);
+        if self.shadows == next {
+            return false;
+        }
+        self.shadows = next;
         true
     }
 

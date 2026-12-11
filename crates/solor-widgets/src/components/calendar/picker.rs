@@ -20,19 +20,18 @@ use super::{
 };
 use crate::{
     components::{
-        Popover, PopoverPart, PopoverTrigger,
+        Popover, PopoverTrigger,
         shared::{
             PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-            read_dynamic_style, resolve_material_mode, resolve_with_layers, resolved_background,
-            resolved_border_fill, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
+            read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
+            resolved_color, resolved_opacity, resolved_px, resolved_shadows,
             validate_component_style,
         },
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{MaterialMode, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, PartName, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -84,15 +83,15 @@ struct DatePickerConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 #[derive(Clone, PartialEq)]
 struct DatePickerVisual {
+    min_width: Pixels,
     height: Pixels,
     px_pad: Pixels,
     gap: Pixels,
@@ -101,9 +100,11 @@ struct DatePickerVisual {
     border_style: BorderStyle,
     border_fill: Fill,
     bg: Fill,
+    value_font_size: Pixels,
     value_fg: Rgba,
     placeholder_fg: Rgba,
     icon_fg: Rgba,
+    clear_radius: Pixels,
     clear_fg: Rgba,
     clear_hover_bg: Fill,
     clear_hover_fg: Rgba,
@@ -114,9 +115,11 @@ struct DatePickerVisual {
         solor::AbsoluteLength,
         Rgba,
     ),
-    popup_bg: Fill,
+    popup_padding: Pixels,
+    popup_bg: Rgba,
     popup_border_width: Pixels,
-    popup_border_fill: Fill,
+    popup_border_style: BorderStyle,
+    popup_border_color: Rgba,
     popup_radius: Pixels,
     popup_shadows: Rc<[BoxShadow]>,
 }
@@ -125,6 +128,7 @@ impl DatePickerVisual {
     fn error_fallback() -> Self {
         let transparent = Rgba::new(0, 0, 0, 0);
         Self {
+            min_width: px(210.0),
             height: px(34.0),
             px_pad: px(10.0),
             gap: px(8.0),
@@ -133,9 +137,11 @@ impl DatePickerVisual {
             border_style: BorderStyle::Solid,
             border_fill: Fill::from(rgb(0xd9d9d9)),
             bg: Fill::from(rgb(0xffffff)),
+            value_font_size: px(13.0),
             value_fg: rgb(0x1f2937),
             placeholder_fg: rgb(0x9ca3af),
             icon_fg: rgb(0x6b7280),
+            clear_radius: px(4.0),
             clear_fg: rgb(0x6b7280),
             clear_hover_bg: Fill::from(rgb(0xf3f4f6)),
             clear_hover_fg: rgb(0x1f2937),
@@ -146,9 +152,11 @@ impl DatePickerVisual {
                 px(0.0).into(),
                 transparent,
             ),
-            popup_bg: Fill::from(rgb(0xffffff)),
+            popup_padding: px(10.0),
+            popup_bg: rgb(0xffffff),
             popup_border_width: px(1.0),
-            popup_border_fill: Fill::from(rgb(0xe5e7eb)),
+            popup_border_style: BorderStyle::Solid,
+            popup_border_color: rgb(0xe5e7eb),
             popup_radius: px(12.0),
             popup_shadows: Rc::from([]),
         }
@@ -166,7 +174,6 @@ impl DatePickerConfig {
     ) -> Result<DatePickerVisual> {
         let state = r.read(self.runtime.state_signal())?;
         let styles = &state.styles;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<DatePickerVisual, StyleError> {
@@ -193,13 +200,13 @@ impl DatePickerConfig {
                 dynamic.validate(&context, DATE_PICKER_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let resolve = |part: Option<&str>, h: bool, sel: bool| {
                 let states = build_state_selector(disabled, h, false, focus_visible, sel, false);
                 resolve_with_layers(
                     recipe,
                     self.variant.as_deref(),
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -218,6 +225,7 @@ impl DatePickerConfig {
             let outline = focus_ring(focus_visible, disabled, &trig.focus_ring_color);
 
             Ok(DatePickerVisual {
+                min_width: resolved_px(&trig.min_width, 210.0),
                 height: resolved_px(&trig.height, 34.0),
                 px_pad: resolved_px(&trig.padding_left, 10.0),
                 gap: resolved_px(&trig.gap, 8.0),
@@ -226,17 +234,21 @@ impl DatePickerConfig {
                 border_style: trig.border_style.unwrap_or(BorderStyle::Solid),
                 border_fill: resolved_border_fill(&trig, rgb(0xd9d9d9)),
                 bg: resolved_background(&trig, rgb(0xffffff)),
+                value_font_size: resolved_px(&val.font_size, 13.0),
                 value_fg: resolved_color(&val.foreground, rgb(0x1f2937)),
                 placeholder_fg: resolved_color(&ph.foreground, rgb(0x9ca3af)),
                 icon_fg: resolved_color(&icon.foreground, rgb(0x6b7280)),
+                clear_radius: resolved_px(&clear_rest.radius, 4.0),
                 clear_fg: resolved_color(&clear_rest.foreground, rgb(0x6b7280)),
                 clear_hover_bg: resolved_background(&clear_hov, rgb(0xf3f4f6)),
                 clear_hover_fg: resolved_color(&clear_hov.foreground, rgb(0x1f2937)),
                 opacity: resolved_opacity(&trig.opacity, 1.0),
                 outline,
-                popup_bg: resolved_background(&popup, rgb(0xffffff)),
+                popup_padding: resolved_px(&popup.padding_left, 10.0),
+                popup_bg: resolved_color(&popup.background, rgb(0xffffff)),
                 popup_border_width: resolved_px(&popup.border_width, 1.0),
-                popup_border_fill: resolved_border_fill(&popup, rgb(0xe5e7eb)),
+                popup_border_style: popup.border_style.unwrap_or(BorderStyle::Solid),
+                popup_border_color: resolved_color(&popup.border_color, rgb(0xe5e7eb)),
                 popup_radius: resolved_px(&popup.radius, 12.0),
                 popup_shadows: resolved_shadows(&popup.shadows),
             })
@@ -244,21 +256,6 @@ impl DatePickerConfig {
 
         Ok(build().unwrap_or_else(|_| DatePickerVisual::error_fallback()))
     }
-}
-
-fn size_layer(size: Option<ControlSize>) -> Option<StylePatch> {
-    let size = size?;
-    Some(match size {
-        ControlSize::Sm => StylePatch::default()
-            .h(px(28.0))
-            .px(px(8.0))
-            .part(PartName("trigger".into()), |s| s.h(px(28.0)).px(px(8.0))),
-        ControlSize::Md => StylePatch::default(),
-        ControlSize::Lg => StylePatch::default()
-            .h(px(40.0))
-            .px(px(12.0))
-            .part(PartName("trigger".into()), |s| s.h(px(40.0)).px(px(12.0))),
-    })
 }
 
 fn default_format_selection(selection: &CalendarSelection) -> Option<SharedString> {
@@ -313,7 +310,6 @@ pub struct DatePicker {
     dynamic_style: Option<Signal<StylePatch>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
 }
 
 impl DatePicker {
@@ -349,7 +345,6 @@ impl DatePicker {
             dynamic_style: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
         }
     }
 
@@ -521,12 +516,6 @@ impl DatePicker {
         self
     }
 
-    /// Pins surface material mode.
-    pub fn material(mut self, material: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(material);
-        self
-    }
-
     /// Attaches a live reactive [`StylePatch`] override signal.
     pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
         self.dynamic_style = Some(patch);
@@ -570,11 +559,10 @@ impl Render for DatePicker {
             ancestor_scopes,
             instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
-            size_layer: size_layer(self.size),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         };
 
         let disabled_prop = self.disabled;
@@ -635,7 +623,28 @@ impl Render for DatePicker {
         let show_today_button = self.show_today_button;
         let show_clear_button = self.show_clear_button;
 
-        let init_popup = cx.read(base_visual).ok().cloned();
+        let popup_dynamic_style = cx
+            .derived(move |r| {
+                let v = r.read(base_visual)?;
+                let shadows: Vec<BoxShadow> = v.popup_shadows.iter().cloned().collect();
+                Ok(
+                    StylePatch::default().part(PartName("popup".into()), move |s| {
+                        let styled = s
+                            .p(v.popup_padding)
+                            .rounded(v.popup_radius)
+                            .border(v.popup_border_width)
+                            .border_style(v.popup_border_style)
+                            .border_color(v.popup_border_color)
+                            .bg(v.popup_bg);
+                        if shadows.is_empty() {
+                            styled.clear_shadow()
+                        } else {
+                            styled.shadow(shadows)
+                        }
+                    }),
+                )
+            })
+            .expect("date_picker popup dynamic style");
         let state_for_close = state.clone();
         let on_change_for_close = on_change.clone();
 
@@ -795,7 +804,9 @@ impl Render for DatePicker {
                             .child(
                                 div().flex_1().min_w(px(0.0)).overflow_hidden().child(
                                     text(display_text_sig)
-                                        .text_size(px(13.0))
+                                        .text_size(Property::from_signal(trigger_visual, |v| {
+                                            AbsoluteLength::from(v.value_font_size)
+                                        }))
                                         .font_weight(400_u16)
                                         .text_color(Property::from_signal(text_color, |&c| c)),
                                 ),
@@ -813,7 +824,9 @@ impl Render for DatePicker {
 
                         let mut trigger = div()
                             .w_full()
-                            .min_w(px(210.0))
+                            .min_w(Property::from_signal(trigger_visual, |v| {
+                                solor::Length::from(v.min_width)
+                            }))
                             .h(Property::from_signal(trigger_visual, |v| {
                                 AbsoluteLength::from(v.height)
                             }))
@@ -908,7 +921,9 @@ impl Render for DatePicker {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .rounded(px(4.0))
+                                            .rounded(Property::from_signal(trigger_visual, |v| {
+                                                AbsoluteLength::from(v.clear_radius)
+                                            }))
                                             .bg(Property::from_signal(bg, |f| {
                                                 Background::Fixed(f.clone())
                                             }))
@@ -997,16 +1012,7 @@ impl Render for DatePicker {
         .max_height(px(460.0))
         .close_on_escape(true)
         .close_on_outside_click(true)
-        .part(PopoverPart::Popup, move |s| {
-            let base = s.p(px(10.0));
-            if let Some(v) = init_popup {
-                base.rounded(v.popup_radius)
-                    .border(v.popup_border_width)
-                    .border_solid()
-            } else {
-                base
-            }
-        });
+        .dynamic_style(popup_dynamic_style);
 
         if let Some(open_sig) = self.open {
             popover = popover.open(open_sig);

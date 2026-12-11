@@ -7,12 +7,12 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, IntoElement, Length,
+    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, Instant, IntoElement, Length,
     ListScrollHandle, Pixels, ReadContext, Render, Rgba, ScrollAlignment, SharedString, Signal,
     Styled, component, div,
     keyboard::{Key, Modifier, NamedKey, Shortcut},
@@ -29,19 +29,15 @@ use super::{
     TextInput, ThemedScrollbar,
     shared::{
         IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_material_mode,
-        resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-        validate_component_style,
+        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
+        resolved_color, resolved_opacity, resolved_px, validate_component_style,
     },
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{
-        ComputedStyle, MaterialMode, PartName, Resolved, ResolvedGradient, StylePatch, WidgetStyled,
-    },
+    style::{ComputedStyle, ControlSize, Resolved, ResolvedGradient, StylePatch, WidgetStyled},
     theme::{
-        ControlSize, MaterialPreference, ResolveContext, StyleError, ThemeRuntime, ThemeScope,
-        resolve_runtime, resolve_scope_stack,
+        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
 };
 
@@ -67,7 +63,7 @@ type RenameCallback = Rc<dyn Fn(SharedString, SharedString, &mut Context<'_>) ->
 type RenameCancelCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type DropCallback = Rc<dyn Fn(TreeDropEvent, &mut Context<'_>) -> Result<()>>;
 type RowRenderer = Rc<dyn Fn(&TreeRowContext, &mut Context<'_>) -> AnyElement>;
-type ResolvedTreeParts = std::result::Result<(Vec<ComputedStyle>, MaterialMode), StyleError>;
+type ResolvedTreeParts = std::result::Result<Vec<ComputedStyle>, StyleError>;
 
 const DEFAULT_ROW_HEIGHT_PX: f32 = 28.0;
 const MIN_ROW_HEIGHT_PX: f32 = 16.0;
@@ -82,11 +78,10 @@ struct TreeStyleConfig {
     ancestor_scopes: Rc<[ThemeScope]>,
     instance_scopes: Vec<ThemeScope>,
     variant: Option<String>,
-    size_layer: Option<StylePatch>,
+    size: Option<ControlSize>,
     instance_patch: StylePatch,
     validation_cache: PatchValidationCache,
     dynamic_patch: Option<Signal<StylePatch>>,
-    material_pref: MaterialPreference,
 }
 
 impl TreeStyleConfig {
@@ -97,7 +92,6 @@ impl TreeStyleConfig {
         parts: &[Option<&str>],
     ) -> Result<ResolvedTreeParts> {
         let state = r.read(self.runtime.state_signal())?;
-        let material_mode = resolve_material_mode(r, self.runtime, self.material_pref)?;
         let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
 
         let build = || -> std::result::Result<_, StyleError> {
@@ -125,14 +119,14 @@ impl TreeStyleConfig {
                 dynamic.validate(&context, TREE_VIEW_PARTS)?;
             }
 
+            let size_layer = recipe.size(self.size);
             let variant = self.variant.as_deref();
             let mut resolved = Vec::with_capacity(parts.len());
             for part in parts {
                 resolved.push(resolve_with_layers(
                     recipe,
                     variant,
-                    material_mode,
-                    self.size_layer.as_ref(),
+                    size_layer,
                     &self.instance_patch,
                     dynamic_style,
                     &context,
@@ -140,7 +134,7 @@ impl TreeStyleConfig {
                     *part,
                 )?);
             }
-            Ok((resolved, material_mode))
+            Ok(resolved)
         };
 
         Ok(build())
@@ -250,7 +244,7 @@ fn compute_root_visual(
         ],
     )?;
 
-    let Ok((parts, _)) = resolved else {
+    let Ok(parts) = resolved else {
         return Ok(TreeRootVisual::error_fallback(disabled));
     };
 
@@ -434,7 +428,7 @@ fn compute_row_visual(
         ],
     )?;
 
-    let Ok((parts, _)) = resolved else {
+    let Ok(parts) = resolved else {
         return Ok(TreeRowVisual::error_fallback(
             disabled,
             is_selected,
@@ -501,7 +495,7 @@ fn compute_checkbox_visual(
     );
     let resolved = cfg.resolve_parts(r, &states, &[Some("checkbox")])?;
 
-    let Ok((parts, _)) = resolved else {
+    let Ok(parts) = resolved else {
         return Ok(TreeCheckboxVisual::error_fallback(disabled, state));
     };
     let cb = &parts[0];
@@ -561,7 +555,6 @@ pub struct TreeView {
     variant: Option<String>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
-    material: MaterialPreference,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
 }
@@ -609,7 +602,6 @@ impl TreeView {
             variant: None,
             scopes: Vec::new(),
             theme: None,
-            material: MaterialPreference::Follow,
             style: StylePatch::default(),
             dynamic_style: None,
         }
@@ -883,18 +875,6 @@ impl TreeView {
         self
     }
 
-    /// Pins this widget to a fixed [`MaterialMode`], unsubscribing from global material changes.
-    pub fn material_mode(mut self, mode: MaterialMode) -> Self {
-        self.material = MaterialPreference::Fixed(mode);
-        self
-    }
-
-    /// Binds a reactive `Option<MaterialMode>` signal (`None` follows global material).
-    pub fn material_mode_signal(mut self, signal: Signal<Option<MaterialMode>>) -> Self {
-        self.material = MaterialPreference::Dynamic(signal);
-        self
-    }
-
     /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
     pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
         self.dynamic_style = Some(patch);
@@ -924,32 +904,6 @@ impl WidgetStyled for TreeView {
 
     fn style_mut(&mut self) -> &mut StylePatch {
         &mut self.style
-    }
-}
-
-fn tree_size_patch(size: ControlSize) -> Option<StylePatch> {
-    match size {
-        ControlSize::Md => None,
-        ControlSize::Sm => Some(
-            StylePatch::default()
-                .part(PartName("row".into()), |s| {
-                    s.min_h(px(24.0))
-                        .px(px(6.0))
-                        .gap(px(5.0))
-                        .text_size(px(12.5))
-                })
-                .part(PartName("label".into()), |s| s.text_size(px(12.5))),
-        ),
-        ControlSize::Lg => Some(
-            StylePatch::default()
-                .part(PartName("row".into()), |s| {
-                    s.min_h(px(34.0))
-                        .px(px(10.0))
-                        .gap(px(8.0))
-                        .text_size(px(14.0))
-                })
-                .part(PartName("label".into()), |s| s.text_size(px(14.0))),
-        ),
     }
 }
 
@@ -1424,11 +1378,10 @@ impl Render for TreeView {
             ancestor_scopes,
             instance_scopes: self.scopes,
             variant: self.variant,
-            size_layer: self.size.and_then(tree_size_patch),
+            size: self.size,
             instance_patch: self.style,
             validation_cache: PatchValidationCache::default(),
             dynamic_patch: self.dynamic_style,
-            material_pref: self.material,
         });
 
         let nodes_source = self.nodes;
