@@ -14,7 +14,9 @@ use solor::{
     OverlayPosition, ParentElement, Pixels, ReadContext, Rgba, SharedString, Signal, Styled,
     component, div,
     keyboard::{Key, NamedKey},
-    percent, px, rgb,
+    percent,
+    platform::WindowInsets,
+    px, rgb,
     semantics::Role,
     sleep,
     style::{Background, BorderStyle, BoxShadow, Cursor, PointerEvents, Property, Transform},
@@ -31,7 +33,10 @@ use crate::{
     StyleError,
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
     style::{ControlSize, Part, Resolved, StateSelector, StylePatch, WidgetStyled},
-    theme::{ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
+    theme::{
+        ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+        resolve_window_insets,
+    },
 };
 
 const TOAST_PARTS: &[&str] = &["message", "description", "icon", "close"];
@@ -1157,6 +1162,7 @@ pub struct ToastHost {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
+    insets: Option<Signal<WindowInsets>>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
 }
@@ -1176,6 +1182,7 @@ impl ToastHost {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
+            insets: None,
             style: StylePatch::default(),
             dynamic_style: None,
         }
@@ -1238,6 +1245,13 @@ impl ToastHost {
     /// Binds an explicit [`ThemeRuntime`] instead of reading from context.
     pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
         self.theme = Some(runtime);
+        self
+    }
+
+    /// Overrides the [`WindowInsets`] signal used for safe-area and software-keyboard avoidance
+    /// instead of reading the nearest ancestor [`crate::provide_window_insets`].
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.insets = Some(insets);
         self
     }
 
@@ -1330,6 +1344,7 @@ impl IntoElement for ToastHost {
                 })
                 .expect("toast reduced motion subscription");
 
+            let insets_sig = resolve_window_insets(cx, self.insets);
             // Start the persistent timer loop and pump any entries queued before ToastHost mounted.
             spawn_host_timer_loop(&handle.inner, cx);
             pump_host(&handle.inner, Some(cx)).expect("toast initial pump");
@@ -1354,7 +1369,18 @@ impl IntoElement for ToastHost {
                     let mut viewport = div()
                         .w_full()
                         .h_full()
-                        .p(margin)
+                        .pt(Property::from_signal(insets_sig, move |i| {
+                            AbsoluteLength::from(px(margin.get() + i.effective().top.get()))
+                        }))
+                        .pr(Property::from_signal(insets_sig, move |i| {
+                            AbsoluteLength::from(px(margin.get() + i.effective().right.get()))
+                        }))
+                        .pb(Property::from_signal(insets_sig, move |i| {
+                            AbsoluteLength::from(px(margin.get() + i.effective().bottom.get()))
+                        }))
+                        .pl(Property::from_signal(insets_sig, move |i| {
+                            AbsoluteLength::from(px(margin.get() + i.effective().left.get()))
+                        }))
                         .flex()
                         .flex_col()
                         .pointer_events(PointerEvents::None)

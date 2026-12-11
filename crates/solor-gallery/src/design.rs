@@ -17,11 +17,11 @@ use solor_material3::{
 };
 use solor_widgets::{
     Alert, AlertKind, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button, ButtonGroup,
-    ButtonGroupItem, Card, Checkbox, DesignPack, FloatingToolbar, IconSource, ListItem,
-    NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, Progress, ProgressShape,
-    RadioGroup, RadioOption, ResolveContext, SearchBar, Segment, Segmented, Select, SelectOption,
-    Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag, TextInput, ThemeRuntime, ThemeStore,
-    Token, ToolbarItem,
+    ButtonGroupItem, Card, Checkbox, DesignPack, Drawer, DrawerSide, FloatingToolbar, IconSource,
+    ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, Progress,
+    ProgressShape, RadioGroup, RadioOption, ResolveContext, SearchBar, Segment, Segmented, Select,
+    SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag, TextInput, ThemeRuntime,
+    ThemeStore, Token, ToolbarItem,
 };
 
 use crate::{LINE, label};
@@ -717,6 +717,7 @@ fn sampler(
     let selected_item = cx.signal(0_usize);
     let search_state = cx.signal(solor::text::TextInputState::new(""));
     let sheet_open = cx.signal(false);
+    let drawer_open = cx.signal(false);
 
     let play_btn_label = cx
         .derived(move |r| {
@@ -913,17 +914,17 @@ fn sampler(
             .child(
                 AppBar::new("Workspace")
                     .scrolled(app_bar_scrolled)
+                    .leading(
+                        Button::new("Menu")
+                            .variant("text")
+                            .size(solor_widgets::ControlSize::Sm)
+                            .on_press(move |cx| cx.set(drawer_open, true)),
+                    )
                     .action(
                         Button::new("Sheet")
                             .variant("primary")
                             .size(solor_widgets::ControlSize::Sm)
                             .on_press(move |cx| cx.set(sheet_open, true)),
-                    )
-                    .action(
-                        Button::new("Elevate")
-                            .variant("secondary")
-                            .size(solor_widgets::ControlSize::Sm)
-                            .on_press(move |cx| cx.update(app_bar_scrolled, |v| *v = !*v)),
                     ),
             )
             .child(SearchBar::new(search_state).placeholder("Filter workspace..."))
@@ -941,6 +942,12 @@ fn sampler(
             .child(
                 AppBar::new("Solor Workspace")
                     .scrolled(app_bar_scrolled)
+                    .leading(
+                        Button::new("Menu")
+                            .variant("text")
+                            .size(solor_widgets::ControlSize::Sm)
+                            .on_press(move |cx| cx.set(drawer_open, true)),
+                    )
                     .action(
                         div()
                             .w(px(240.))
@@ -1035,6 +1042,48 @@ fn sampler(
                     ],
                 ))
         })
+        .child(
+            Drawer::new(drawer_open)
+                .side(DrawerSide::Left)
+                .extent(px(300.))
+                .title("Workspace navigation")
+                .description("Swipe left or press Back to dismiss.")
+                .body(move || {
+                    div()
+                        .flex_col()
+                        .items_stretch()
+                        .gap(px(6.))
+                        .child(
+                            ListItem::new("Explore")
+                                .supporting("Browse tokens, components, and previews")
+                                .on_press(move |cx| {
+                                    cx.set(active_section, SharedString::from("explore"))?;
+                                    cx.set(drawer_open, false)
+                                }),
+                        )
+                        .child(
+                            ListItem::new("Media")
+                                .supporting("Inspect wavy playback progress and scrubbers")
+                                .on_press(move |cx| {
+                                    cx.set(active_section, SharedString::from("media"))?;
+                                    cx.set(drawer_open, false)
+                                }),
+                        )
+                        .child(
+                            ListItem::new("Library")
+                                .supporting("Review saved themes and recent files")
+                                .on_press(move |cx| {
+                                    cx.set(active_section, SharedString::from("library"))?;
+                                    cx.set(drawer_open, false)
+                                }),
+                        )
+                })
+                .footer(move || {
+                    Button::new("Close")
+                        .variant("secondary")
+                        .on_press(move |cx| cx.set(drawer_open, false))
+                }),
+        )
         .child(
             BottomSheet::new(sheet_open)
                 .title("Workspace quick actions")

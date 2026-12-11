@@ -7,7 +7,9 @@ use std::{rc::Rc, time::Duration};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, ReadContext, Render, Rgba,
-    SharedString, Styled, Transition, TransitionProperty, div, px, rgb,
+    SharedString, Signal, Styled, Transition, TransitionProperty, div,
+    platform::WindowInsets,
+    px, rgb,
     style::{Background, BorderStyle, BoxShadow, Property},
     text,
 };
@@ -15,7 +17,9 @@ use solor::{
 use super::shared::{build_resolve_context, resolve_with_layers, resolved_color, resolved_px};
 use crate::{
     style::{Resolved, StateSelector, StylePatch},
-    theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
+    theme::{
+        ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack, resolve_window_insets,
+    },
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +121,8 @@ pub struct AppBar {
     leading: Option<AnyElement>,
     actions: Vec<AnyElement>,
     theme: Option<ThemeRuntime>,
+    safe_area: bool,
+    insets: Option<Signal<WindowInsets>>,
 }
 
 impl AppBar {
@@ -129,6 +135,8 @@ impl AppBar {
             leading: None,
             actions: Vec::new(),
             theme: None,
+            safe_area: false,
+            insets: None,
         }
     }
 
@@ -161,12 +169,29 @@ impl AppBar {
         self.theme = Some(theme);
         self
     }
+
+    /// Pads top and horizontal safe-area insets from [`crate::provide_window_insets`] so the bar's
+    /// surface extends behind status bars and display cutouts (`false` by default).
+    pub fn safe_area(mut self, enabled: bool) -> Self {
+        self.safe_area = enabled;
+        self
+    }
+
+    /// Binds an explicit [`WindowInsets`] signal and enables top/horizontal safe-area padding.
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.safe_area = true;
+        self.insets = Some(insets);
+        self
+    }
 }
 
 impl Render for AppBar {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
         let runtime = resolve_runtime(cx, self.theme);
         let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let insets_sig = self
+            .safe_area
+            .then(|| resolve_window_insets(cx, self.insets));
         let scrolled_prop = self.scrolled;
 
         let visual = cx
@@ -181,7 +206,7 @@ impl Render for AppBar {
             Transition::new(Duration::ZERO)
         };
 
-        let mut bar = div()
+        let mut bar_row = div()
             .flex()
             .flex_row()
             .items_center()
@@ -193,30 +218,10 @@ impl Render for AppBar {
             }))
             .gap(Property::from_signal(visual, |v| {
                 AbsoluteLength::from(px(v.gap))
-            }))
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.radius))
-            }))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(Fill::Solid(v.bg))
-            }))
-            .text_color(Property::from_signal(visual, |v| v.fg))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.border_width))
-            }))
-            .border_style(BorderStyle::Solid)
-            .border_color(Property::from_signal(visual, |v| v.border_color))
-            .shadow(Property::from_signal(visual, |v| Rc::clone(&v.shadows)))
-            .transition(
-                [
-                    TransitionProperty::BackgroundColor,
-                    TransitionProperty::BoxShadow,
-                ],
-                timing,
-            );
+            }));
 
         if let Some(leading) = self.leading {
-            bar = bar.child(leading);
+            bar_row = bar_row.child(leading);
         }
 
         let mut title_slot = div()
@@ -237,16 +242,68 @@ impl Render for AppBar {
                 }))
                 .font_weight(Property::from_signal(visual, |v| v.title_weight)),
         );
-        bar = bar.child(title_slot);
+        bar_row = bar_row.child(title_slot);
 
         if !self.actions.is_empty() {
             let mut actions_row = div().flex().flex_row().items_center().gap(px(6.0));
             for action in self.actions {
                 actions_row = actions_row.child(action);
             }
-            bar = bar.child(actions_row);
+            bar_row = bar_row.child(actions_row);
         }
 
-        bar
+        let apply_chrome = |node: solor::Div| {
+            node.rounded(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(px(v.radius))
+            }))
+            .bg(Property::from_signal(visual, |v| {
+                Background::Fixed(Fill::Solid(v.bg))
+            }))
+            .text_color(Property::from_signal(visual, |v| v.fg))
+            .border(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(px(v.border_width))
+            }))
+            .border_style(BorderStyle::Solid)
+            .border_color(Property::from_signal(visual, |v| v.border_color))
+            .shadow(Property::from_signal(visual, |v| Rc::clone(&v.shadows)))
+            .transition(
+                [
+                    TransitionProperty::BackgroundColor,
+                    TransitionProperty::BoxShadow,
+                ],
+                timing,
+            )
+        };
+
+        if let Some(insets) = insets_sig {
+            let total_height = cx
+                .derived(move |r| {
+                    let h = r.read(visual)?.height;
+                    let i = r.read(insets)?;
+                    let top = i.safe_area.top.saturating_sub(i.consumed.top).get();
+                    Ok(Length::from(px(h + top)))
+                })
+                .expect("app bar safe area height");
+            apply_chrome(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_stretch()
+                    .h(Property::from_signal(total_height, |&h| h))
+                    .pt(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.safe_area.top.saturating_sub(i.consumed.top))
+                    }))
+                    .pl(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.safe_area.left.saturating_sub(i.consumed.left))
+                    }))
+                    .pr(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.safe_area.right.saturating_sub(i.consumed.right))
+                    }))
+                    .child(bar_row.h(Length::Auto).flex_1()),
+            )
+        } else {
+            apply_chrome(bar_row)
+        }
     }
 }

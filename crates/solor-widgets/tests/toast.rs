@@ -7,8 +7,8 @@ use anyhow::Result;
 use solor::{
     Draw, NodeId, Styled, Transform2D, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
-    layout::{Origin, Size},
-    platform::SurfaceRect,
+    layout::{Edges, Origin, Size},
+    platform::{SurfaceRect, WindowInsets},
     pointer::{
         PointerButton::Primary,
         PointerId,
@@ -21,6 +21,7 @@ use solor::{
 use solor_widgets::{
     Button, ResolveContext, ThemeRuntime, ThemeStore, Toast, ToastHandle, ToastHost, ToastKind,
     ToastPart, ToastPlacement, Token, WidgetStyled, default_styles, default_theme, provide_theme,
+    provide_window_insets,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -438,6 +439,56 @@ fn toast_animation_immediate_first_frame_and_flip_shift() -> Result<()> {
         has_negative_shift && handle.contains(id2) && !handle.contains(id1),
         "surviving bottom toast should receive negative Y FLIP offset when lower card finishes exiting: layers={layers2:?}"
     );
+
+    Ok(())
+}
+
+#[test]
+fn toast_host_avoids_safe_area_and_ime_insets() -> Result<()> {
+    let handle_slot: Rc<Cell<Option<ToastHandle>>> = Rc::new(Cell::new(None));
+    let mut ui = Ui::new();
+    let insets = ui.context().signal(WindowInsets {
+        safe_area: Edges {
+            top: px(50.0),
+            right: px(12.0),
+            bottom: px(28.0),
+            left: px(12.0),
+        },
+        ime: Edges {
+            bottom: px(240.0),
+            ..Edges::default()
+        },
+        consumed: Edges::default(),
+    });
+    let view = {
+        let slot = Rc::clone(&handle_slot);
+        ui.mount(component(move |cx| {
+            let handle = ToastHandle::new(cx);
+            slot.set(Some(handle.clone()));
+            provide_window_insets(
+                insets,
+                div().w(px(400.0)).h(px(800.0)).child(
+                    ToastHost::new(handle)
+                        .placement(ToastPlacement::Bottom)
+                        .margin(px(16.0))
+                        .animated(false),
+                ),
+            )
+        }))?
+    };
+
+    accept(&mut ui, view, 400.0, 800.0)?;
+    let handle = handle_slot.take().expect("toast handle");
+    {
+        let mut cx = ui.context();
+        handle.show(Toast::new("Saved above IME"), &mut cx)?;
+    }
+    accept(&mut ui, view, 400.0, 800.0)?;
+
+    let card = find_nodes_by_role(&ui, view, Role::Status)?[0];
+    let rect = view_rect(&ui, view, card)?;
+    // Bottom edge must clear IME (240px) + margin (16px).
+    assert!(rect.origin.y.get() + rect.size.height.get() <= 800.0 - 240.0 - 16.0 + 0.5);
 
     Ok(())
 }

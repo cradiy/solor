@@ -5,8 +5,8 @@ use anyhow::Result;
 use solor::{
     Draw, NodeId, OverlayPlacement, Styled, Transform2D, Ui, ViewId, component, div,
     keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, NamedKey},
-    layout::Size,
-    platform::SurfaceRect,
+    layout::{Edges, Size},
+    platform::{SurfaceRect, WindowInsets},
     pointer::{
         PointerButton::Primary,
         PointerId,
@@ -22,6 +22,7 @@ use solor_widgets::{
     AlertDialog, BuiltinIcon, Button, ControlSize, Dialog, DialogPart, Popover, PopoverPart,
     ResolveContext, TextArea, TextInput, ThemeRuntime, ThemeStore, Token, WidgetIcons,
     WidgetStyled, default_styles, default_theme, key_context, provide_icons, provide_theme,
+    provide_window_insets,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -1371,6 +1372,69 @@ fn dialog_key_context_routes_scoped_bindings_and_isolates_background_shortcuts()
         ui.context().read(log)?.as_slice(),
         &["dialog:confirm", "bg:action", "bg:shortcut"]
     );
+
+    Ok(())
+}
+
+#[test]
+fn dialog_avoids_safe_area_and_lifts_above_ime() -> Result<()> {
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+    let insets = ui.context().signal(WindowInsets {
+        safe_area: Edges {
+            top: px(48.0),
+            bottom: px(24.0),
+            ..Edges::default()
+        },
+        ime: Edges::default(),
+        consumed: Edges::default(),
+    });
+
+    let view = ui.mount(component(move |_| {
+        provide_window_insets(
+            insets,
+            div().w(px(400.0)).h(px(800.0)).child(
+                Dialog::new(open)
+                    .title("Edit Profile")
+                    .transition_duration(Duration::ZERO)
+                    .body(|| div().h(px(400.0)).child(text("Tall form body")))
+                    .footer(|| Button::new("Save").variant("primary")),
+            ),
+        )
+    }))?;
+
+    accept(&mut ui, view, 400.0, 800.0)?;
+    let node_rect = |ui: &Ui, id: NodeId| -> Result<SurfaceRect> {
+        let tree = ui.semantic_tree(view)?;
+        tree.get(id)
+            .and_then(|n| n.bounds)
+            .ok_or_else(|| anyhow::anyhow!("missing semantic bounds"))
+    };
+    let dlg = find_nodes_by_role(&ui, view, Role::Dialog)?[0];
+    let resting = node_rect(&ui, dlg)?;
+
+    // Open software keyboard (320px bottom IME): dialog must lift and shrink to stay above keyboard.
+    ui.context().set(
+        insets,
+        WindowInsets {
+            safe_area: Edges {
+                top: px(48.0),
+                bottom: px(24.0),
+                ..Edges::default()
+            },
+            ime: Edges {
+                bottom: px(320.0),
+                ..Edges::default()
+            },
+            consumed: Edges::default(),
+        },
+    )?;
+    accept(&mut ui, view, 400.0, 800.0)?;
+    let lifted = node_rect(&ui, dlg)?;
+
+    assert!(lifted.origin.y.get() >= 48.0 + 24.0 - 0.5);
+    assert!(lifted.origin.y.get() + lifted.size.height.get() <= 800.0 - 320.0 - 24.0 + 0.5);
+    assert!(lifted.origin.y.get() < resting.origin.y.get());
 
     Ok(())
 }

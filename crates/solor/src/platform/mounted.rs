@@ -219,6 +219,19 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         self.ui.drop_files(self.view, target, paths)
     }
 
+    fn has_dismissible_overlay(&self) -> bool {
+        self.ui.has_dismissible_overlay(self.view)
+    }
+
+    fn dismiss_top_overlay(&mut self) -> Result<bool> {
+        self.ui.flush()?;
+        let dismissed = self.ui.dismiss_top_overlay(self.view)?;
+        if dismissed {
+            self.ui.flush()?;
+        }
+        Ok(dismissed)
+    }
+
     fn text_input_session(&self) -> Option<u64> {
         self.ui
             .text_input_session(self.view)

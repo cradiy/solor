@@ -110,6 +110,7 @@ struct Session {
     pointer_icon: cursor::PointerIcon,
     file_drop: file_drop::FileDrop,
     accessibility: accessibility::Accessibility,
+    back_overlay_active: bool,
 }
 
 impl Session {

@@ -195,6 +195,27 @@ impl WakeHost {
         })
     }
 
+    fn sync_back_overlay(
+        &self,
+        env: &mut JNIEnv<'_>,
+        current: &mut bool,
+        active: bool,
+    ) -> Result<()> {
+        if *current == active {
+            return Ok(());
+        }
+        *current = active;
+        scoped_jni(env, "updating Android overlay back handling", |env| {
+            env.call_method(
+                self.view.as_obj(),
+                "setBackOverlayActive",
+                "(Z)V",
+                &[JValue::Bool(active.into())],
+            )?;
+            Ok(())
+        })
+    }
+
     fn sync_pointer_icon(
         &self,
         env: &mut JNIEnv<'_>,
@@ -455,6 +476,7 @@ extern "system" fn attach(
                     pointer_icon: Default::default(),
                     file_drop: Default::default(),
                     accessibility: Default::default(),
+                    back_overlay_active: false,
                 });
             }
             let session = current.as_mut().context("missing Android session")?;
@@ -777,6 +799,11 @@ extern "system" fn draw(mut env: JNIEnv<'_>, _: JClass<'_>, timestamp: jlong) ->
                     ui.pointer_cursor(mouse::CURSOR),
                 )?;
             }
+            session.life.wake.sync_back_overlay(
+                env,
+                &mut session.back_overlay_active,
+                ui.has_dismissible_overlay(),
+            )?;
             session.ime_geometry_ready = true;
             if animate {
                 return Ok(0);
@@ -878,7 +905,31 @@ extern "system" fn mouse(
 }
 
 extern "system" fn back(mut env: JNIEnv<'_>, _: JClass<'_>) -> jboolean {
-    call(&mut env, |_| {
+    call(&mut env, |env| {
+        let dismissed = SESSION.with_borrow_mut(|session| -> Result<bool> {
+            let Some(session) = session.as_mut() else {
+                return Ok(false);
+            };
+            if !session.life.open.get() {
+                return Ok(false);
+            }
+            let Some(ui) = &mut session.ui else {
+                return Ok(false);
+            };
+            if ui.dismiss_top_overlay()? {
+                session.life.wake.sync_back_overlay(
+                    env,
+                    &mut session.back_overlay_active,
+                    ui.has_dismissible_overlay(),
+                )?;
+                session.life.wake.request();
+                return Ok(true);
+            }
+            Ok(false)
+        })?;
+        if dismissed {
+            return Ok(JNI_FALSE);
+        }
         let guard = SESSION.with_borrow(|session| {
             session
                 .as_ref()

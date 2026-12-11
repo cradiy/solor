@@ -807,6 +807,18 @@ impl Instance {
         Ok(self.scene.parent(id)?)
     }
 
+    pub(crate) fn has_dismissible_overlay(&self) -> bool {
+        for ov in self.active_overlays.iter().rev() {
+            if ov.dismiss_on_escape {
+                return ov.on_dismiss.is_some();
+            }
+            if ov.modal {
+                return false;
+            }
+        }
+        false
+    }
+
     pub(crate) fn dismiss_top_overlay_on_escape(
         &mut self,
         tasks: &Tasks,
@@ -2482,6 +2494,34 @@ impl Ui {
         repaints.commands.remove(&node);
         repaints.dirty.remove(&node);
         Ok(())
+    }
+
+    /// Reports whether `view` has an active overlay that responds to Escape or system back dismissal.
+    pub fn has_dismissible_overlay(&self, view: ViewId) -> bool {
+        self.instances
+            .get(&view)
+            .is_some_and(Instance::has_dismissible_overlay)
+    }
+
+    /// Dismisses the topmost dismissible overlay in `view` using the same LIFO rules as Escape.
+    /// Returns `Ok(true)` when an overlay handled the dismissal.
+    pub fn dismiss_top_overlay(&mut self, view: ViewId) -> Result<bool> {
+        let tasks = &self.tasks;
+        let engine = &self.engine;
+        let (instance, state) = self
+            .instances
+            .get_mut(&view)
+            .ok_or_else(|| anyhow::anyhow!("view is no longer mounted"))
+            .map(|instance| (instance, self.state.get_mut()))?;
+        let mut dismiss_request = None;
+        let Some(result) =
+            instance.dismiss_top_overlay_on_escape(tasks, engine, state, &mut dismiss_request)
+        else {
+            return Ok(false);
+        };
+        result?;
+        instance.apply_focus_request(dismiss_request, state, engine, tasks);
+        Ok(true)
     }
 
     /// Retires a mounted tree, its local signals and subscriptions.

@@ -8,7 +8,9 @@ use std::{rc::Rc, time::Duration};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, Context, Fill, IntoElement, Length, Pressable, ReadContext, Render, Rgba,
-    SharedString, Signal, Styled, Transition, TransitionProperty, div, px, rgb,
+    SharedString, Signal, Styled, Transition, TransitionProperty, div,
+    platform::WindowInsets,
+    px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, Cursor, Property},
     text,
@@ -23,7 +25,9 @@ use super::{
 use crate::{
     icon::{IconContext, IconSource},
     style::{Resolved, State, StateSelector, StylePatch},
-    theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
+    theme::{
+        ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack, resolve_window_insets,
+    },
 };
 
 type ChangeCallback<T> = Rc<dyn Fn(&T, &mut Context<'_>) -> Result<()>>;
@@ -288,6 +292,8 @@ pub struct NavigationBar<T: Clone + PartialEq + 'static> {
     items: Vec<NavigationBarItem<T>>,
     on_change: Option<ChangeCallback<T>>,
     theme: Option<ThemeRuntime>,
+    safe_area: bool,
+    insets: Option<Signal<WindowInsets>>,
 }
 
 impl<T: Clone + PartialEq + 'static> NavigationBar<T> {
@@ -298,6 +304,8 @@ impl<T: Clone + PartialEq + 'static> NavigationBar<T> {
             items: items.into_iter().collect(),
             on_change: None,
             theme: None,
+            safe_area: false,
+            insets: None,
         }
     }
 
@@ -312,12 +320,29 @@ impl<T: Clone + PartialEq + 'static> NavigationBar<T> {
         self.theme = Some(theme);
         self
     }
+
+    /// Pads bottom and horizontal safe-area insets from [`crate::provide_window_insets`] so the
+    /// bar's background extends behind system navigation bars (`false` by default).
+    pub fn safe_area(mut self, enabled: bool) -> Self {
+        self.safe_area = enabled;
+        self
+    }
+
+    /// Binds an explicit [`WindowInsets`] signal and enables bottom/horizontal safe-area padding.
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.safe_area = true;
+        self.insets = Some(insets);
+        self
+    }
 }
 
 impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
         let runtime = resolve_runtime(cx, self.theme);
         let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let insets_sig = self
+            .safe_area
+            .then(|| resolve_window_insets(cx, self.insets));
         let scopes_bar = Rc::clone(&ancestor_scopes);
         let container = cx
             .derived(move |r| compute_bar_container(r, runtime, &scopes_bar))
@@ -329,7 +354,7 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             Transition::new(Duration::ZERO)
         };
 
-        let mut bar = div()
+        let mut bar_row = div()
             .w_full()
             .flex()
             .flex_row()
@@ -343,17 +368,6 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             .gap(Property::from_signal(container, |v| {
                 AbsoluteLength::from(px(v.gap))
             }))
-            .rounded(Property::from_signal(container, |v| {
-                AbsoluteLength::from(px(v.radius))
-            }))
-            .bg(Property::from_signal(container, |v| {
-                Background::Fixed(Fill::Solid(v.bg))
-            }))
-            .border(Property::from_signal(container, |v| {
-                AbsoluteLength::from(px(v.border_width))
-            }))
-            .border_style(BorderStyle::Solid)
-            .border_color(Property::from_signal(container, |v| v.border_color))
             .role(Role::Group);
 
         for item in self.items {
@@ -508,9 +522,52 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                     .transition([TransitionProperty::TextColor], timing),
             );
 
-            bar = bar.child(btn);
+            bar_row = bar_row.child(btn);
         }
 
-        bar
+        let apply_chrome = |node: solor::Div| {
+            node.rounded(Property::from_signal(container, |v| {
+                AbsoluteLength::from(px(v.radius))
+            }))
+            .bg(Property::from_signal(container, |v| {
+                Background::Fixed(Fill::Solid(v.bg))
+            }))
+            .border(Property::from_signal(container, |v| {
+                AbsoluteLength::from(px(v.border_width))
+            }))
+            .border_style(BorderStyle::Solid)
+            .border_color(Property::from_signal(container, |v| v.border_color))
+        };
+
+        if let Some(insets) = insets_sig {
+            let total_height = cx
+                .derived(move |r| {
+                    let h = r.read(container)?.height;
+                    let i = r.read(insets)?;
+                    let bottom = i.safe_area.bottom.saturating_sub(i.consumed.bottom).get();
+                    Ok(Length::from(px(h + bottom)))
+                })
+                .expect("navigation bar safe area height");
+            apply_chrome(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_stretch()
+                    .h(Property::from_signal(total_height, |&h| h))
+                    .pb(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.safe_area.bottom.saturating_sub(i.consumed.bottom))
+                    }))
+                    .pl(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.safe_area.left.saturating_sub(i.consumed.left))
+                    }))
+                    .pr(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.safe_area.right.saturating_sub(i.consumed.right))
+                    }))
+                    .child(bar_row.h(Length::Auto).flex_1()),
+            )
+        } else {
+            apply_chrome(bar_row)
+        }
     }
 }

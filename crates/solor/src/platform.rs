@@ -1163,6 +1163,16 @@ pub trait WindowHandler<T: Presentation> {
         Ok(false)
     }
 
+    /// Reports whether this window currently displays an overlay dismissible by Escape or system back.
+    fn has_dismissible_overlay(&self) -> bool {
+        false
+    }
+
+    /// Dismisses the topmost dismissible overlay, returning `Ok(true)` if one handled the request.
+    fn dismiss_top_overlay(&mut self) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Identifies the current text-input focus within this window. The token changes
     /// when a field regains focus so queued edits can be matched to their session.
     fn text_input_session(&self) -> Option<u64> {

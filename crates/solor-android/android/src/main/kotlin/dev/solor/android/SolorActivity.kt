@@ -264,11 +264,15 @@ open class SolorActivity : Activity() {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
         if (view.dismissTextEditMenu()) return
-        if (!view.hasSession || Bridge.back()) super.onBackPressed()
+        if (!view.hasSession || Bridge.back()) {
+            super.onBackPressed()
+        } else {
+            view.requestFrame()
+        }
     }
 
     @Suppress("DEPRECATION")
-    internal fun updateCloseGuardBack(enabled: Boolean) {
+    internal fun updateBackIntercept(enabled: Boolean) {
         if (Build.VERSION.SDK_INT < 33) return
         val registered = closeGuardBackCallback
         if (enabled && registered == null) {
@@ -308,6 +312,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private val contacts = mutableSetOf<Int>()
     private var resumed = false
     private var closeGuardEnabled = false
+    private var backOverlayActive = false
     private var pendingFullscreen: Boolean? = null
     private var pendingReducedMotion: Boolean? = null
     private var latestInsets: IntArray? = null
@@ -489,10 +494,21 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         pointerIcon = if (type == PointerIcon.TYPE_ARROW) null else PointerIcon.getSystemIcon(context, type)
     }
 
+    private fun syncBackIntercept() {
+        activity.updateBackIntercept(resumed && (closeGuardEnabled || backOverlayActive))
+    }
+
     fun enableCloseGuard() {
         if (disposed) return
         closeGuardEnabled = true
-        activity.updateCloseGuardBack(resumed)
+        syncBackIntercept()
+    }
+
+    @Suppress("unused") // Called from Rust.
+    fun setBackOverlayActive(active: Boolean) {
+        if (disposed || backOverlayActive == active) return
+        backOverlayActive = active
+        syncBackIntercept()
     }
 
     fun hostActivity(): SolorActivity = activity
@@ -651,7 +667,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         resumed = true
         motionPreferences.resume()
         accessibility.resume()
-        activity.updateCloseGuardBack(closeGuardEnabled)
+        syncBackIntercept()
         focusChanged()
         wake()
     }
@@ -661,7 +677,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         resumed = false
         motionPreferences.pause()
         accessibility.pause()
-        activity.updateCloseGuardBack(false)
+        syncBackIntercept()
         cancelTouches()
         focusChanged()
         stopFrames()
@@ -677,7 +693,8 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         if (usb.isInitialized()) usb.value.close()
         motionPreferences.pause()
         if (pointerIcon != null) pointerIcon = null
-        activity.updateCloseGuardBack(false)
+        backOverlayActive = false
+        activity.updateBackIntercept(false)
         syncIme()
         stopFrames()
         if (hasSession) Bridge.destroy()

@@ -5,8 +5,9 @@ use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Overlay, OverlayPosition,
     ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString,
-    Signal, Styled, Transition, TransitionProperty, component, div, percent, provide_context, px,
-    rgb,
+    Signal, Styled, Transition, TransitionProperty, component, div, percent,
+    platform::WindowInsets,
+    provide_context, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property, Transform},
     text,
@@ -25,6 +26,7 @@ use crate::{
     style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
         ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+        resolve_window_insets,
     },
 };
 
@@ -439,6 +441,7 @@ pub struct Dialog {
     accessible_label: Option<Property<SharedString>>,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
+    insets: Option<Signal<WindowInsets>>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -470,6 +473,7 @@ impl Dialog {
             accessible_label: None,
             scopes: Vec::new(),
             theme: None,
+            insets: None,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -598,6 +602,13 @@ impl Dialog {
         self
     }
 
+    /// Overrides the [`WindowInsets`] signal used for safe-area and software-keyboard avoidance
+    /// instead of reading the nearest ancestor [`crate::provide_window_insets`].
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.insets = Some(insets);
+        self
+    }
+
     /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
     pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
         self.dynamic_style = Some(patch);
@@ -651,6 +662,7 @@ impl WidgetStyled for Dialog {
 impl Render for Dialog {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
         let runtime = resolve_runtime(cx, self.theme);
+        let insets_sig = resolve_window_insets(cx, self.insets);
         let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
         let style_cx = Rc::new(DialogStyleContext {
@@ -762,7 +774,9 @@ impl Render for Dialog {
                             v.surface_min_width
                         }))
                         .max_w(percent(100.0))
+                        .min_h(px(0.0))
                         .max_h(max_height)
+                        .flex_shrink(1.0)
                         // Horizontal padding lives on each section so the scrollable body spans
                         // the full inner width and protects child focus rings from horizontal clipping.
                         .pt(Property::from_signal(dialog_visual, move |v| {
@@ -1057,11 +1071,11 @@ impl Render for Dialog {
                         surface = surface.child(footer_row);
                     }
 
-                    div()
+                    let backdrop = div()
                         .w_full()
                         .h_full()
-                        .p(px(24.0))
                         .flex()
+                        .flex_col()
                         .items_center()
                         .justify_center()
                         .bg(Property::from_signal(backdrop_fill, |fill| {
@@ -1075,7 +1089,20 @@ impl Render for Dialog {
                                 }
                                 Ok(())
                             }
-                        })
+                        });
+                    backdrop
+                        .pt(Property::from_signal(insets_sig, |i| {
+                            AbsoluteLength::from(px(24.0 + i.effective().top.get()))
+                        }))
+                        .pr(Property::from_signal(insets_sig, |i| {
+                            AbsoluteLength::from(px(24.0 + i.effective().right.get()))
+                        }))
+                        .pb(Property::from_signal(insets_sig, |i| {
+                            AbsoluteLength::from(px(24.0 + i.effective().bottom.get()))
+                        }))
+                        .pl(Property::from_signal(insets_sig, |i| {
+                            AbsoluteLength::from(px(24.0 + i.effective().left.get()))
+                        }))
                         .child(surface)
                 })
             }
@@ -1132,6 +1159,7 @@ pub struct AlertDialog {
     icons: WidgetIcons,
     scopes: Vec<ThemeScope>,
     theme: Option<ThemeRuntime>,
+    insets: Option<Signal<WindowInsets>>,
     style: StylePatch,
     dynamic_style: Option<Signal<StylePatch>>,
     transition_duration: Duration,
@@ -1160,6 +1188,7 @@ impl AlertDialog {
             icons: WidgetIcons::default(),
             scopes: Vec::new(),
             theme: None,
+            insets: None,
             style: StylePatch::default(),
             dynamic_style: None,
             transition_duration: Duration::from_millis(120),
@@ -1266,6 +1295,13 @@ impl AlertDialog {
     /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
     pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
         self.theme = Some(runtime);
+        self
+    }
+
+    /// Overrides the [`WindowInsets`] signal used for safe-area and software-keyboard avoidance
+    /// instead of reading the nearest ancestor [`crate::provide_window_insets`].
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.insets = Some(insets);
         self
     }
 
@@ -1397,6 +1433,9 @@ impl Render for AlertDialog {
         }
         if let Some(variant) = self.variant {
             dialog = dialog.variant(variant);
+        }
+        if let Some(insets) = self.insets {
+            dialog = dialog.insets(insets);
         }
         for scope in &scopes {
             dialog = dialog.scope(scope.clone());
