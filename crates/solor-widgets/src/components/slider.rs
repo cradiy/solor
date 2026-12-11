@@ -7,9 +7,10 @@ use std::{
     time::Duration,
 };
 
+use crate::{Adjustable, Interactive};
 use anyhow::Result;
 use solor::{
-    Adjustable, Context, Fill, FocusHandle, IntoElement, Length, Pixels, ReadContext, Render, Rgba,
+    Context, Fill, FocusHandle, IntoElement, Length, Pixels, ReadContext, Render, Rgba,
     SharedString, Signal, Styled, div,
     layout::{Origin, Size},
     pointer::PointerId,

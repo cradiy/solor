@@ -5,14 +5,15 @@ pub mod state;
 
 use std::{cell::RefCell, rc::Rc};
 
+use crate::{Adjustable, Interactive, Pressable};
 use anyhow::Result;
 pub use color::{
     Hsva, format_hex_color, format_hsl_color, format_hsv_color, format_rgb_color, parse_hex_color,
 };
 use solor::{
-    AbsoluteLength, Adjustable, AnyElement, Checkerboard, ColorStop, Context, Fill, FocusHandle,
-    IntoElement, Length, Orientation, Pixels, Pressable, ReadContext, Render, Rgba, SharedString,
-    Signal, Styled, checkerboard, div,
+    AbsoluteLength, AnyElement, Checkerboard, ColorStop, Context, Fill, FocusHandle, IntoElement,
+    Length, Orientation, Pixels, ReadContext, Render, Rgba, SharedString, Signal, Styled,
+    checkerboard, div,
     keyboard::{Key, KeyState, NamedKey},
     layout::{Origin, Size},
     linear_gradient, percent,
@@ -22,6 +23,7 @@ use solor::{
     style::{Background, BorderStyle, Corners, Cursor, Property},
     text,
 };
+
 pub use state::{ColorPickerEvent, ColorPickerState};
 
 use super::shared::{

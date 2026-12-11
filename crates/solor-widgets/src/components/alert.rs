@@ -2,10 +2,11 @@
 //! action controls, and dismissible close button.
 use std::{rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pixels, Pressable, ReadContext,
-    Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div, px, rgb,
+    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pixels, ReadContext, Render,
+    Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div, px, rgb,
     semantics::{LiveRegion, Role},
     style::{Background, BorderStyle, Cursor, Display, Property},
     text,

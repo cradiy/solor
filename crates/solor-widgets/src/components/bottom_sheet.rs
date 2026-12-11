@@ -21,11 +21,12 @@ use std::{
     time::Duration,
 };
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Div, Fill, Instant, IntoElement, Length, Overlay,
-    OverlayPosition, ParentElement, Pressable, ReadContext, Render, Rgba, ScrollHandle,
-    SharedString, Signal, Styled, component, div, element,
+    OverlayPosition, ParentElement, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal,
+    Styled, component, div, element,
     platform::WindowInsets,
     pointer::PointerKind,
     px, rgb,

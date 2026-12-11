@@ -3,6 +3,8 @@
 pub mod components;
 pub mod design;
 pub mod icon;
+pub mod interaction;
+pub mod scrollbar;
 pub mod style;
 pub mod theme;
 
@@ -52,7 +54,13 @@ pub use components::{
 };
 pub use design::DesignPack;
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
+pub use interaction::{
+    Adjustable, Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation,
+};
 pub use jiff;
+pub use scrollbar::{
+    Scrollbar, ScrollbarPaintState, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar,
+};
 pub use solor::Checked;
 pub use style::{
     BorderMotion, CORE_RECIPE_CONTRACTS, ComponentStyles, ComputedStyle, ControlSize, FieldChrome,
@@ -116,6 +124,12 @@ pub mod prelude {
     pub use crate::design::DesignPack;
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,
+    };
+    pub use crate::interaction::{
+        Adjustable, Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation,
+    };
+    pub use crate::scrollbar::{
+        Scrollbar, ScrollbarPaintState, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar,
     };
     pub use crate::style::{
         BorderMotion, ControlSize, FieldChrome, IntoStyleShadows, LabelPlacement, Part,

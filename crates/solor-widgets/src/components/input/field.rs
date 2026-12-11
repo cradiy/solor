@@ -6,14 +6,15 @@ use std::{
     time::Duration,
 };
 
+use crate::{Interactive, Pressable, scrollbar};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
+    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
     ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, Transition,
     TransitionProperty, div,
     keyboard::{Key, KeyDownContext, KeyEvent, NamedKey},
     layout::{Origin, Size},
-    percent, px, rgb, scrollbar,
+    percent, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, Cursor, PointerEvents, Property, WhiteSpace},
     text,

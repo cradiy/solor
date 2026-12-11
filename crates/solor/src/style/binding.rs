@@ -288,7 +288,7 @@ type Apply = Rc<dyn Fn(&Runtime<()>, &mut StyleRefinement) -> Result<()>>;
 
 #[derive(Clone)]
 pub(super) struct Field {
-    pub key: &'static str,
+    pub keys: &'static [&'static str],
     pub inherited: bool,
     pub layout: bool,
     pub specified: fn(&StyleRefinement) -> bool,
@@ -306,10 +306,16 @@ struct Binding {
     clear: fn(&mut StyleRefinement),
 }
 
+impl Binding {
+    fn is_batch(&self) -> bool {
+        self.field.keys.is_empty()
+    }
+}
+
 impl fmt::Debug for Bindings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
-            .entries(self.entries().iter().map(|b| (b.field.key, b.source)))
+            .entries(self.entries().iter().map(|b| (b.field.keys, b.source)))
             .finish()
     }
 }
@@ -324,12 +330,16 @@ impl Bindings {
     }
 
     pub(crate) fn contains(&self, key: &str) -> bool {
-        self.entries().iter().any(|b| b.field.key == key)
+        self.entries().iter().any(|b| b.field.keys.contains(&key))
+    }
+
+    pub(crate) fn has_property_bindings(&self) -> bool {
+        self.entries().iter().any(|b| !b.is_batch())
     }
 
     pub(crate) fn without_fixed_overrides(&self, style: &StyleRefinement) -> Self {
         let mut active = self.clone();
-        active.retain(|b| !(b.field.specified)(style));
+        active.retain(|b| b.is_batch() || !(b.field.specified)(style));
         active
     }
 
@@ -357,12 +367,19 @@ impl Bindings {
     pub(crate) fn unshadowed(&self, later: &StyleRefinement) -> Self {
         let mut result = self.clone();
         result.retain(|b| {
-            !(b.field.specified)(later)
-                && !later
+            if b.is_batch() {
+                return true;
+            }
+            if (b.field.specified)(later) {
+                return false;
+            }
+            !b.field.keys.iter().all(|key| {
+                later
                     .bindings
                     .entries()
                     .iter()
-                    .any(|v| v.field.key == b.field.key)
+                    .any(|v| v.field.keys.contains(key))
+            })
         });
         result
     }
@@ -383,11 +400,45 @@ impl Bindings {
         }
     }
 
-    pub(crate) fn resolve(&self, state: &Runtime<()>, style: &mut StyleRefinement) -> Result<()> {
+    pub(crate) fn resolve_properties(
+        &self,
+        state: &Runtime<()>,
+        style: &mut StyleRefinement,
+    ) -> Result<()> {
         for b in self.entries() {
-            (b.apply)(state, style)?;
+            if !b.is_batch() {
+                (b.apply)(state, style)?;
+            }
         }
         Ok(())
+    }
+
+    pub(crate) fn resolve_batches(
+        &self,
+        state: &Runtime<()>,
+        style: &mut StyleRefinement,
+    ) -> Result<()> {
+        for b in self.entries() {
+            if b.is_batch() {
+                (b.apply)(state, style)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn push_batch(&mut self, source: SignalId, layout: bool, apply: Apply) {
+        let entry = Binding {
+            field: Field {
+                keys: &[],
+                inherited: false,
+                layout,
+                specified: |_| false,
+            },
+            source,
+            apply,
+            clear: |_| {},
+        };
+        Rc::make_mut(self.0.get_or_insert_with(Default::default)).push(entry);
     }
 }
 
@@ -399,9 +450,17 @@ impl<T: 'static> Property<T> {
         set: fn(&mut StyleRefinement, T),
         clear: fn(&mut StyleRefinement),
     ) {
-        style.bindings.retain(|b| b.field.key != field.key);
+        let keys = field.keys;
+        style
+            .bindings
+            .retain(|b| b.is_batch() || !b.field.keys.iter().all(|key| keys.contains(key)));
         match self.0 {
-            Source::Fixed(value) => set(style, value),
+            Source::Fixed(value) => {
+                set(style, value);
+                let mut bindings = std::mem::take(&mut style.bindings);
+                bindings.retain(|b| b.is_batch() || !(b.field.specified)(style));
+                style.bindings = bindings;
+            }
             Source::Signal(source, read) => {
                 clear(style);
                 let entry = Binding {
@@ -420,6 +479,28 @@ impl<T: 'static> Property<T> {
 }
 
 impl StyleRefinement {
+    pub(super) fn bind_signal<S: 'static>(
+        &mut self,
+        signal: Signal<S>,
+        affects_layout: bool,
+        apply: impl Fn(&S, StyleRefinement) -> StyleRefinement + 'static,
+    ) {
+        let source = signal.id();
+        self.bindings.push_batch(
+            source,
+            affects_layout,
+            Rc::new(move |state, style| {
+                let value = state
+                    .signal_value(source)?
+                    .downcast_ref::<S>()
+                    .expect("bind_style signal type");
+                let current = std::mem::take(style);
+                *style = apply(value, current);
+                Ok(())
+            }),
+        );
+    }
+
     pub(crate) fn bind_transition_background(&mut self, base: &Style) {
         let has_color_rule = |rules: &Rc<TransitionRules>| {
             rules.contains_key(&crate::TransitionProperty::BackgroundColor)
@@ -445,7 +526,7 @@ impl StyleRefinement {
         source.declare(
             self,
             Field {
-                key: "background",
+                keys: &["background"],
                 inherited: false,
                 layout: false,
                 specified: |s| s.background.is_some(),

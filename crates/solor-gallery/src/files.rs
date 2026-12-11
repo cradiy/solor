@@ -2,10 +2,11 @@ use crate::{INK, LILAC, LINE, MUTED, activation_button, label, mode_color, rule,
 use anyhow::Result;
 use solor::{
     AsyncContext, Div, IntoElement, ListScrollHandle, ScrollAlignment, SharedString, Signal,
-    Styled, component, div, layout::Origin, px, rgb, scrollbar, style::Cursor, text, uniform_list,
+    Styled, component, div, layout::Origin, px, rgb, style::Cursor, text, uniform_list,
 };
 use solor_io::{DirectoryEntryKind, FileHandle, FileSystem, LocationHandle, SystemLocation};
 use solor_platform::{FilePickerOptions, PickerOptions, export_file, pick_directory, pick_files};
+use solor_widgets::scrollbar;
 use std::{
     cell::Cell,
     ffi::OsStr,

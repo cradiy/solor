@@ -1,11 +1,12 @@
 //! Modal dialogs ([`Dialog`]) and confirmation alerts ([`AlertDialog`]) with focus trapping.
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Overlay, OverlayPosition,
-    ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString,
-    Signal, Styled, Transition, TransitionProperty, component, div, percent,
+    ParentElement, Pixels, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled,
+    Transition, TransitionProperty, component, div, percent,
     platform::WindowInsets,
     provide_context, px, rgb,
     semantics::Role,

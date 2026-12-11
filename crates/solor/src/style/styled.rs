@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 macro_rules! declare {
     ($style:expr, $value:expr, $group:ident, $($field:ident).+) => {{
         let field = binding::Field {
-            key: stringify!($group.$($field).+),
+            keys: &[stringify!($group.$($field).+)],
             inherited: inheritable!($group),
             layout: affects_layout!($group.$($field).+),
             specified: |s| group_ref!(s, $group).is_some_and(|g| g.$($field).+.is_some()),
@@ -17,12 +17,54 @@ macro_rules! declare {
     }};
     ($style:expr, $value:expr, $($field:ident).+) => {{
         let field = binding::Field {
-            key: stringify!($($field).+),
+            keys: &[stringify!($($field).+)],
             inherited: inheritable!($($field).+),
             layout: affects_layout!($($field).+),
             specified: |s| s.$($field).+.is_some(),
         };
         $value.declare($style, field, |s, v| s.$($field).+ = Some(v), |s| s.$($field).+ = None);
+    }};
+}
+macro_rules! declare_edges {
+    ($style:expr, $value:expr, $group:ident, $field:ident, [$($edge:ident),+]) => {{
+        let field = binding::Field {
+            keys: &[$(stringify!($group.$field.$edge)),+],
+            inherited: inheritable!($group),
+            layout: affects_layout!($group.$field.top),
+            specified: |s| group_ref!(s, $group).is_some_and(|g| $(g.$field.$edge.is_some())&&+),
+        };
+        $value.declare(
+            $style,
+            field,
+            |s, v| {
+                let g = s.$group();
+                $(g.$field.$edge = Some(v.clone());)+
+            },
+            |s| {
+                if group_ref!(s, $group).is_some() {
+                    let g = s.$group();
+                    $(g.$field.$edge = None;)+
+                }
+            },
+        );
+    }};
+    ($style:expr, $value:expr, $field:ident, [$($edge:ident),+]) => {{
+        let field = binding::Field {
+            keys: &[$(stringify!($field.$edge)),+],
+            inherited: false,
+            layout: affects_layout!($field.top_left),
+            specified: |s| $(s.$field.$edge.is_some())&&+,
+        };
+        $value.declare(
+            $style,
+            field,
+            |s, v| {
+                $(s.$field.$edge = Some(v);)+
+            },
+            |s| {
+                $(s.$field.$edge = None;)+
+            },
+        );
     }};
 }
 macro_rules! affects_layout {
@@ -122,8 +164,7 @@ macro_rules! side_setters {
     ($group:ident, $field:ident: $ty:ty; $($name:ident => [$($edge:ident),+]);+ $(;)?) => {$(
         #[doc = concat!("Sets `", stringify!($field), "` on the ", stringify!($($edge),+), " edges.")]
         fn $name(mut self, value: impl Into<Property<$ty>>) -> Self {
-            let value = value.into();
-            $(declare!(self.style(), value.clone(), $group, $field.$edge);)+
+            declare_edges!(self.style(), value.into(), $group, $field, [$($edge),+]);
             self
         }
     )+};
@@ -147,8 +188,7 @@ macro_rules! box_methods {
     ($field:ident; $($name:ident, $long:ident => [$($edge:ident),+];)+) => {$(
         #[doc = concat!("Sets ", stringify!($field), " for ", stringify!($($edge),+), ".")]
         fn $name(mut self, value: impl Into<Property<AbsoluteLength>>) -> Self {
-            let value = value.into();
-            $(declare!(self.style(), value.clone(), $field.$edge);)+
+            declare_edges!(self.style(), value.into(), $field, [$($edge),+]);
             self
         }
         #[doc = concat!("Sets ", stringify!($field), " for ", stringify!($($edge),+), ".")]
@@ -236,6 +276,23 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Refines multiple style properties from a single signal in one subscription.
+    ///
+    /// Set `affects_layout` to `true` when `apply` mutates layout properties (dimensions,
+    /// padding, margins, gap, border widths, flex/grid, or font metrics). Batch bindings run
+    /// in registration order after fixed declarations and property bindings on the same
+    /// element, and apply to this element's own style (use `visible_when` or property
+    /// bindings for dynamic visibility or inherited text propagation).
+    fn bind_style<S: 'static>(
+        mut self,
+        signal: Signal<S>,
+        affects_layout: bool,
+        apply: impl Fn(&S, StyleRefinement) -> StyleRefinement + 'static,
+    ) -> Self {
+        self.style().bind_signal(signal, affects_layout, apply);
+        self
+    }
+
     property_setters! { layout_mut;
         display => display: Display, position => position: Position, box_sizing => box_sizing: BoxSizing,
         overflow_x => overflow_x: Overflow, overflow_y => overflow_y: Overflow,
@@ -305,10 +362,38 @@ pub trait Styled: Sized {
         underline_thickness => underline_thickness: AbsoluteLength, strikethrough_thickness => strikethrough_thickness: AbsoluteLength
     }
     /// Sets the paint for both underline and strikethrough.
-    fn decoration_color(self, color: impl Into<Property<crate::Ink>>) -> Self {
-        let color = color.into();
-        self.underline_color(color.clone())
-            .strikethrough_color(color)
+    fn decoration_color(mut self, color: impl Into<Property<crate::Ink>>) -> Self {
+        let field = binding::Field {
+            keys: &[
+                "attributes_mut.underline_color",
+                "attributes_mut.strikethrough_color",
+            ],
+            inherited: true,
+            layout: false,
+            specified: |s| {
+                s.text
+                    .attributes
+                    .as_deref()
+                    .is_some_and(|a| a.underline_color.is_some() && a.strikethrough_color.is_some())
+            },
+        };
+        color.into().declare(
+            self.style(),
+            field,
+            |s, v| {
+                let a = s.attributes_mut();
+                a.underline_color = Some(v.clone());
+                a.strikethrough_color = Some(v);
+            },
+            |s| {
+                if s.text.attributes.is_some() {
+                    let a = s.attributes_mut();
+                    a.underline_color = None;
+                    a.strikethrough_color = None;
+                }
+            },
+        );
+        self
     }
     /// Sets the thickness of both underline and strikethrough.
     fn decoration_thickness(self, thickness: impl Into<Property<AbsoluteLength>>) -> Self {
@@ -461,9 +546,26 @@ pub trait Styled: Sized {
         self
     }
     /// Sets both dimensions to the same length.
-    fn size(self, side: impl Into<Property<Length>>) -> Self {
-        let side = side.into();
-        self.w(side.clone()).h(side)
+    fn size(mut self, side: impl Into<Property<Length>>) -> Self {
+        let field = binding::Field {
+            keys: &["width", "height"],
+            inherited: false,
+            layout: true,
+            specified: |s| s.width.is_some() && s.height.is_some(),
+        };
+        side.into().declare(
+            self.style(),
+            field,
+            |s, v| {
+                s.width = Some(v);
+                s.height = Some(v);
+            },
+            |s| {
+                s.width = None;
+                s.height = None;
+            },
+        );
+        self
     }
     /// Derives preferred width from content.
     fn w_auto(self) -> Self {
@@ -475,9 +577,24 @@ pub trait Styled: Sized {
     }
     /// Sets the spacing between adjacent items.
     fn gap(mut self, gap: impl Into<Property<AbsoluteLength>>) -> Self {
-        let gap = gap.into();
-        declare!(self.style(), gap.clone(), row_gap);
-        declare!(self.style(), gap, column_gap);
+        let field = binding::Field {
+            keys: &["row_gap", "column_gap"],
+            inherited: false,
+            layout: true,
+            specified: |s| s.row_gap.is_some() && s.column_gap.is_some(),
+        };
+        gap.into().declare(
+            self.style(),
+            field,
+            |s, v| {
+                s.row_gap = Some(v);
+                s.column_gap = Some(v);
+            },
+            |s| {
+                s.row_gap = None;
+                s.column_gap = None;
+            },
+        );
         self
     }
     /// Sets the spacing between columns.
@@ -501,12 +618,14 @@ pub trait Styled: Sized {
         self
     }
     /// Sets the radius of the background corners.
-    fn rounded(self, radius: impl Into<Property<AbsoluteLength>>) -> Self {
-        let r = radius.into();
-        self.rounded_tl(r.clone())
-            .rounded_tr(r.clone())
-            .rounded_bl(r.clone())
-            .rounded_br(r)
+    fn rounded(mut self, radius: impl Into<Property<AbsoluteLength>>) -> Self {
+        declare_edges!(
+            self.style(),
+            radius.into(),
+            corner_radii,
+            [top_left, top_right, bottom_right, bottom_left]
+        );
+        self
     }
     /// Sets the inherited foreground paint for text and monochrome SVGs.
     fn text_color(mut self, color: impl Into<Foreground>) -> Self {

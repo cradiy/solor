@@ -6,8 +6,6 @@ mod scroll;
 mod scroll_rows;
 pub(crate) use scroll::{CaretScrollKey, ScrollAxes, TrackedScroll};
 pub use scroll::{ScrollHandle, ScrollMetrics};
-mod tooltip;
-pub use tooltip::{Tooltip, TooltipAlignment, TooltipPlacement, TooltipStyle};
 
 use crate::{
     Context, Result,
@@ -323,7 +321,6 @@ pub(crate) struct Handlers {
     pub(crate) touch_min_size: Option<Size>,
     hover: Option<HoverHandler>,
     hover_position: Option<HoverPositionHandler>,
-    pub(crate) tooltip: Option<Box<Tooltip>>,
     control: Option<crate::WindowControl>,
     pub(crate) down: Option<DownHandler>,
     pub(crate) context_menu: Option<PositionHandler>,
@@ -371,7 +368,14 @@ macro_rules! event_handlers {
     ($($(#[$doc:meta])* $name:ident => $slot:ident ($event:ty, $cx:ty);)+) => {$(
         $(#[$doc])*
         pub fn $name(mut self, handler: impl Fn($event, $cx) -> Result<()> + 'static) -> Self {
-            self.handlers.get_or_insert_with(Default::default).$slot = Some(Box::new(handler));
+            let slot = &mut self.handlers.get_or_insert_with(Default::default).$slot;
+            *slot = match slot.take() {
+                Some(prev) => Some(Box::new(move |event, cx| {
+                    prev(event, cx)?;
+                    handler(event, cx)
+                })),
+                None => Some(Box::new(handler)),
+            };
             self
         }
     )+};
@@ -410,15 +414,6 @@ impl<E: crate::Element> crate::Node<E> {
         self
     }
 
-    /// Shows a text hint after a mouse dwells on this element or its descendants.
-    /// The hint is drawn above the view and leaves pointer targeting unchanged.
-    pub fn tooltip(mut self, tooltip: impl Into<Tooltip>) -> Self {
-        let tooltip = tooltip.into();
-        self.handlers.get_or_insert_with(Default::default).tooltip =
-            (!tooltip.text.is_empty()).then(|| Box::new(tooltip));
-        self
-    }
-
     /// Registers an ancestor touch-pan coordinator for uncaptured single-finger touch gestures
     /// starting within this subtree.
     ///
@@ -441,12 +436,43 @@ impl<E: crate::Element> crate::Node<E> {
         self
     }
 
+    /// Handles a key press while focus is on this element or a descendant.
+    ///
+    /// Events bubble from the focused element outward along ancestors within any active
+    /// modal boundary until `cx.prevent_default()` is called. Multiple listeners on the same
+    /// element run in registration order and stop once `cx.prevent_default()` is called.
+    pub fn on_key_down(
+        mut self,
+        handler: impl Fn(
+            &crate::keyboard::KeyEvent,
+            &mut crate::keyboard::KeyDownContext<'_>,
+        ) -> Result<()>
+        + 'static,
+    ) -> Self {
+        let slot = &mut self.handlers.get_or_insert_with(Default::default).key_down;
+        *slot = match slot.take() {
+            Some(prev) => Some(Box::new(move |event, cx| {
+                prev(event, cx)?;
+                if cx.is_default_prevented() {
+                    return Ok(());
+                }
+                handler(event, cx)
+            })),
+            None => Some(Box::new(handler)),
+        };
+        self
+    }
+
+    /// Overrides wheel scrolling on this element. Call `cx.propagate()` to pass the delta to an ancestor.
+    pub fn on_scroll(
+        mut self,
+        handler: impl Fn(&ScrollEvent, &mut ScrollContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.handlers.get_or_insert_with(Default::default).scroll = Some(Box::new(handler));
+        self
+    }
+
     event_handlers! {
-        /// Handles a key press while focus is on this element or a descendant.
-        ///
-        /// Events bubble from the focused element outward along ancestors within any active
-        /// modal boundary until `cx.prevent_default()` is called.
-        on_key_down => key_down (&crate::keyboard::KeyEvent, &mut crate::keyboard::KeyDownContext<'_>);
         /// Handles a key release while focus is on this element or a descendant.
         ///
         /// Events bubble from the focused element outward along ancestors within any active
@@ -467,8 +493,6 @@ impl<E: crate::Element> crate::Node<E> {
         /// Receives dropped file handles on native hosts and in the browser.
         /// The nearest compatible listening ancestor receives the drop.
         on_drop_files => file_handle_drop (&[solor_io::FileHandle], &mut Context<'_>);
-        /// Overrides wheel scrolling on this element. Call `cx.propagate()` to pass the delta to an ancestor.
-        on_scroll => scroll (&ScrollEvent, &mut ScrollContext<'_>);
         /// Handles a button press on this element. The callback can capture the pointer.
         on_pointer_down => down (&PointerEvent, &mut PointerDownContext<'_>);
         /// Handles a secondary (context menu) button press on this element or its descendants.

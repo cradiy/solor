@@ -150,7 +150,6 @@ pub(crate) struct PointerRouter {
     touch_scroll: Option<TouchScroll>,
     touch_fling: Option<TouchFling>,
     pub(super) hover: super::hover::Hover,
-    pub(crate) tooltips: super::tooltip::Tooltips,
 }
 
 impl PointerRouter {
@@ -181,7 +180,6 @@ impl PointerRouter {
     pub(crate) fn retire(&mut self, node: NodeId) {
         self.scroll_offsets.remove(&node);
         self.hover.retire(node);
-        self.tooltips.retire(node);
         self.presses.retain(|_, presses| {
             presses.retain(|press| press.owner != node);
             !presses.is_empty()
@@ -222,7 +220,6 @@ impl PointerRouter {
 struct Delivery<'a> {
     focus_request: Option<crate::FocusHandle>,
     tasks: &'a crate::Tasks,
-    tooltip_style: &'a crate::TooltipStyle,
     instance: &'a mut Instance,
     state: &'a mut Runtime<()>,
     engine: &'a TextSystem,
@@ -285,10 +282,6 @@ impl Delivery<'_> {
             |id| !self.instance.blocked_by_modal(id),
         );
         self.instance.pointer.hover = hover;
-        let router = &mut self.instance.pointer;
-        router
-            .tooltips
-            .reconcile(&router.hover, self.tooltip_style, &self.instance.bodies);
         let mut result = Ok(());
         for (id, change) in changes {
             let (handlers, mut cx) = self.handlers(id).expect("live hover listener");
@@ -1059,7 +1052,6 @@ impl Ui {
             .context("pointer view is no longer mounted")?;
         let mut delivery = Delivery {
             focus_request: None,
-            tooltip_style: &self.tooltip_style,
             instance,
             tasks: &self.tasks,
             state: self.state.get_mut(),
@@ -1355,17 +1347,20 @@ impl Ui {
         {
             return Some(Instant::now());
         }
-        let deadline = instance.pointer.tooltips.deadline();
         #[cfg(any(feature = "gif", feature = "webp"))]
-        let deadline = instance
-            .repaints
-            .borrow()
-            .image_deadlines
-            .values()
-            .copied()
-            .chain(deadline)
-            .min();
-        deadline
+        {
+            instance
+                .repaints
+                .borrow()
+                .image_deadlines
+                .values()
+                .copied()
+                .min()
+        }
+        #[cfg(not(any(feature = "gif", feature = "webp")))]
+        {
+            None
+        }
     }
 
     /// Makes this submission's snapshot authoritative for input. Active sequences whose
@@ -1441,7 +1436,6 @@ impl Ui {
             }
             let router = &mut delivery.instance.pointer;
             router.hover.observe(input);
-            router.tooltips.observe(input, &router.hover);
             let hover = delivery.hover_changed();
             let routed = match input {
                 PointerInput::Down(sample, button) => delivery.down(sample, button),

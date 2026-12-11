@@ -13,7 +13,7 @@ mod transitions;
 use anyhow::Result;
 use solor::{
     AbsoluteLength, Context, Div, Fill, Gradient, IntoElement, Render, ResizeEdge, Rgba, Signal,
-    Styled, TooltipStyle, Ui, checkerboard,
+    Styled, Ui, checkerboard,
     clipboard::Clipboard,
     color_stop, component, diagonal_stripes, div,
     keyboard::{Key, KeyBinding},
@@ -304,7 +304,7 @@ fn activation_button(
         .on_action(move |_: &ActivateChoice, cx| activate(cx))
 }
 
-fn brand() -> Div {
+fn brand() -> impl IntoElement {
     let mark = div()
         .size(px(26.0))
         .rounded(px(8.0))
@@ -315,21 +315,23 @@ fn brand() -> Div {
         .children(
             [8.0, 14.0, 8.0].map(|width| div().w(px(width)).h(px(2.5)).rounded(px(2.0)).bg(INK)),
         );
-    activation_button(
-        div()
-            .flex_row()
-            .gap(px(9.0))
-            .items_center()
-            .tooltip("Open the Solor repository")
-            .child(mark)
-            .child(label("Solor Gallery", 17.0, 24.0)),
-        Some(LILAC),
-        |cx| {
-            cx.spawn(|_| async {
-                solor_platform::open_url("https://github.com/cradiy/solor").await
-            });
-            Ok(())
-        },
+    solor_widgets::Tooltip::new(
+        "Open the Solor repository",
+        activation_button(
+            div()
+                .flex_row()
+                .gap(px(9.0))
+                .items_center()
+                .child(mark)
+                .child(label("Solor Gallery", 17.0, 24.0)),
+            Some(LILAC),
+            |cx| {
+                cx.spawn(|_| async {
+                    solor_platform::open_url("https://github.com/cradiy/solor").await
+                });
+                Ok(())
+            },
+        ),
     )
 }
 
@@ -360,11 +362,6 @@ impl Gallery {
         lists::bind_keys(&mut ui);
         markets::bind_keys(&mut ui);
         tone_sheet::bind_keys(&mut ui);
-        ui.set_tooltip_style(TooltipStyle {
-            background: INK.into(),
-            text_color: PAPER,
-            ..TooltipStyle::default()
-        })?;
         let ramp = linear_gradient(
             110.0,
             specimens::STOPS.map(|(at, color, _)| color_stop(color, at)),

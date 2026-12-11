@@ -1,8 +1,6 @@
 //! Physical mouse presence on the frontmost branch of an accepted view.
-use super::{
-    HoverPosition, PointerButton, PointerFrame, PointerId, PointerInput, PointerKind, PointerSample,
-};
-use crate::{NodeId, WindowControl, layout::Origin, style::Cursor};
+use super::{HoverPosition, PointerFrame, PointerId, PointerInput, PointerKind, PointerSample};
+use crate::{NodeId, WindowControl, style::Cursor};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
@@ -12,7 +10,6 @@ struct Mouse {
     sample: PointerSample,
     path: Owners,
     cursor: Option<Cursor>,
-    buttons: SmallVec<[PointerButton; 2]>,
 }
 
 pub(super) enum HoverChange {
@@ -44,23 +41,16 @@ impl Hover {
         if sample.kind != PointerKind::Mouse {
             return;
         }
-        let mouse = if let Some(i) = self.mice.iter().position(|m| m.sample.id == sample.id) {
+        if let Some(i) = self.mice.iter().position(|m| m.sample.id == sample.id) {
             self.mice[i..].rotate_left(1);
             let mouse = self.mice.last_mut().expect("observed mouse");
             mouse.sample = sample;
-            mouse
         } else {
-            self.mice.push_mut(Mouse {
+            self.mice.push(Mouse {
                 sample,
                 path: Owners::new(),
                 cursor: None,
-                buttons: SmallVec::new(),
-            })
-        };
-        match input {
-            PointerInput::Down(_, b) if !mouse.buttons.contains(&b) => mouse.buttons.push(b),
-            PointerInput::Up(_, b) => mouse.buttons.retain(|v| *v != b),
-            _ => {}
+            });
         }
     }
 
@@ -73,20 +63,10 @@ impl Hover {
     fn mouse(&self, id: PointerId) -> Option<&Mouse> {
         self.mice.iter().find(|m| m.sample.id == id)
     }
-    pub(super) fn position(&self, id: PointerId) -> Option<Origin> {
-        Some(self.mouse(id)?.sample.position)
-    }
     pub(super) fn cursor(&self, id: PointerId) -> Cursor {
         self.mouse(id)
             .and_then(|m| m.cursor)
             .unwrap_or(Cursor::Default)
-    }
-
-    pub(super) fn path(&self, id: PointerId) -> &[NodeId] {
-        self.mouse(id).map_or(&[], |m| &m.path)
-    }
-    pub(super) fn unpressed(&self, id: PointerId) -> bool {
-        self.mouse(id).is_some_and(|m| m.buttons.is_empty())
     }
 
     pub(super) fn reconcile(

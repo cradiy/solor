@@ -3,12 +3,13 @@ use std::rc::Rc;
 use crate::{INK, LINE, MUTED, activation_button, label, mode_color, theme_color};
 use solor::{
     Context, Div, Fill, IntoElement, Pixels, Rgba, ScrollHandle, SharedString, Signal, Styled,
-    component, div, horizontal_scrollbar,
+    component, div,
     keyboard::{Key, KeyBinding, Modifier},
     layout::{Origin, Size},
     pointer::ScrollDelta,
-    px, rgb, scrollbar, text,
+    px, rgb, text,
 };
+use solor_widgets::{horizontal_scrollbar, scrollbar};
 
 const TILE_SIZE: Size = Size {
     width: px(124.0),

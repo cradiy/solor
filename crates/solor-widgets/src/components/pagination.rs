@@ -2,11 +2,11 @@
 //! page-size selector, quick jumper, item-range summary, and compact simple mode.
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, IntoElement, Length, Pixels, Pressable, ReadContext,
-    Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, component, div, px,
-    rgb,
+    AbsoluteLength, AnyElement, Context, IntoElement, Length, Pixels, ReadContext, Render, Rgba,
+    SharedString, Signal, Styled, Transition, TransitionProperty, component, div, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, Cursor, Property},
     text,

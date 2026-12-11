@@ -4,9 +4,10 @@ pub mod model;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
+    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
     ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
     keyboard::Shortcut,
     percent,

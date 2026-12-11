@@ -1,11 +1,11 @@
 //! Accessible, roving-focus [`RadioGroup`] and [`RadioOption`] form selection widgets.
 use std::{rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
-    ReadContext, Render, Rgba, RovingFocus, RovingItem, RovingOrientation, SharedString, Signal,
-    Styled, Transition, TransitionProperty, div,
+    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, Pixels, ReadContext, Render,
+    Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
     layout::Size,
     px, rgb,
     semantics::{Checked, Orientation, Role},

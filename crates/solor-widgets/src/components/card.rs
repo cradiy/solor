@@ -5,9 +5,10 @@
 //! hover/press state layer, ripple, and focus ring.
 use std::{rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Pressable, ReadContext, Render, Rgba,
+    AbsoluteLength, AnyElement, Context, Fill, IntoElement, ReadContext, Render, Rgba,
     SharedString, Styled, Transition, TransitionProperty, div, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, BoxShadow, Cursor, Property},

@@ -1,10 +1,11 @@
 //! Vertical [`NavigationRail`] widget styled through the `"navigation_rail"` recipe.
 use std::{rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pressable, ReadContext, Render,
-    Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div, px, rgb,
+    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, ReadContext, Render, Rgba,
+    SharedString, Signal, Styled, Transition, TransitionProperty, div, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, Cursor, Property},
     text,

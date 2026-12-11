@@ -1,11 +1,12 @@
 //! Anchored floating content popover ([`Popover`]) for filters, forms, and inspector cards.
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Context, Fill, FocusHandle,
     IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels,
-    Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, Transition,
+    ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, Transition,
     TransitionProperty, component, div,
     keyboard::{Key, NamedKey},
     px, rgb,

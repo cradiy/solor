@@ -9,7 +9,7 @@ use solor::{
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     px,
     raster::RasterScale,
-    rgb, scrollbar, text, uniform_list, variable_list,
+    rgb, text, uniform_list, variable_list,
 };
 use solor_render_cpu::CpuWindow;
 
@@ -203,12 +203,13 @@ fn a_signal_vec_color_edit_repairs_only_the_clicked_row() -> Result<()> {
 }
 
 #[test]
-fn growing_offscreen_content_resizes_the_thumb_in_the_first_cpu_frame() -> Result<()> {
+fn growing_offscreen_content_updates_position_observer_in_the_first_cpu_frame() -> Result<()> {
     let mut window = CpuWindow::mount(
         Ui::new(),
         component(|cx| {
             let count = cx.signal(20usize);
             let handle = ListScrollHandle::new();
+            let position = handle.observe_position(cx);
             div()
                 .flex_row()
                 .items_stretch()
@@ -220,7 +221,25 @@ fn growing_offscreen_content_resizes_the_thumb_in_the_first_cpu_frame() -> Resul
                     .scroll_handle(&handle)
                     .flex_1(),
                 )
-                .child(scrollbar(&handle).p(px(0.0)))
+                .child(div().w(px(12.0)).flex_shrink(0.0).paint(move |cx| {
+                    let Some(pos) = *cx.read(*position)? else {
+                        return Ok(());
+                    };
+                    if pos.max_offset_px <= 0.0 {
+                        return Ok(());
+                    }
+                    let viewport = f64::from(pos.viewport_extent);
+                    let length = (f64::from(cx.size.height) * viewport
+                        / (viewport + pos.max_offset_px)) as f32;
+                    cx.fill_rect(
+                        Origin::default(),
+                        Size {
+                            width: cx.size.width,
+                            height: px(length),
+                        },
+                        rgb(0x999999),
+                    )
+                }))
         }),
     )?;
     let size = Size {

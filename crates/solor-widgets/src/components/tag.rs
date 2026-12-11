@@ -1,11 +1,12 @@
 //! Compact status, filter, or removable [`Tag`] chip widget.
 use std::{rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
-    Pressable, ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition,
-    TransitionProperty, div, px, rgb,
+    ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
+    px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, Cursor, Property},
     text,

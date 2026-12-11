@@ -614,7 +614,7 @@ fn build_caption_button(
             color: icon_color,
         };
 
-        let mut btn = div()
+        let btn = div()
             .flex()
             .flex_row()
             .items_center()
@@ -664,26 +664,23 @@ fn build_caption_button(
             .on_pointer_cancel(move |_, cx| cx.set(pressed, false))
             .child(icon_source.render(&icon_cx, cx));
 
-        btn = match action {
-            CaptionAction::Minimize => btn
-                .window_minimize_button()
-                .label("Minimize window")
-                .tooltip("Minimize"),
-            CaptionAction::Maximize => btn
-                .window_maximize_button()
-                .label("Maximize window")
-                .tooltip("Maximize"),
-            CaptionAction::Restore => btn
-                .window_maximize_button()
-                .label("Restore window")
-                .tooltip("Restore"),
-            CaptionAction::Close => btn
-                .window_close_button()
-                .label("Close window")
-                .tooltip("Close"),
+        let (btn, tip) = match action {
+            CaptionAction::Minimize => (
+                btn.window_minimize_button().label("Minimize window"),
+                "Minimize",
+            ),
+            CaptionAction::Maximize => (
+                btn.window_maximize_button().label("Maximize window"),
+                "Maximize",
+            ),
+            CaptionAction::Restore => (
+                btn.window_maximize_button().label("Restore window"),
+                "Restore",
+            ),
+            CaptionAction::Close => (btn.window_close_button().label("Close window"), "Close"),
         };
 
-        btn
+        crate::Tooltip::new(tip, btn)
     })
 }
 

@@ -2,10 +2,11 @@
 //! unchecked, and indeterminate (`Mixed`) states.
 use std::{rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
-    ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
+    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, Pixels, ReadContext, Render,
+    Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
     layout::Size,
     px, rgb,
     semantics::{Checked, Role},

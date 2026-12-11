@@ -1,10 +1,11 @@
 //! Floating contextual [`FloatingToolbar`] widget styled through the `"floating_toolbar"` recipe.
 use std::{rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, IntoElement, Length, Pressable, ReadContext, Render, Rgba,
-    SharedString, Signal, Styled, Transition, TransitionProperty, div, px, rgb,
+    AbsoluteLength, Context, Fill, IntoElement, Length, ReadContext, Render, Rgba, SharedString,
+    Signal, Styled, Transition, TransitionProperty, div, px, rgb,
     semantics::Role,
     style::{Background, BorderStyle, BoxShadow, Cursor, Property},
     text,

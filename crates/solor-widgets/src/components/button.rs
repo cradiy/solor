@@ -1,9 +1,10 @@
 //! Highly customizable, theme-aware [`Button`] widget.
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
+    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
     ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
     layout::Size,
     percent, px, rgb,

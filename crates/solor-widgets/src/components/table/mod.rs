@@ -10,10 +10,11 @@ use std::{
     time::Duration,
 };
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, Instant, IntoElement, Length,
-    ListScrollHandle, Pixels, Pressable, ReadContext, Render, Rgba, ScrollAlignment, ScrollHandle,
+    ListScrollHandle, Pixels, ReadContext, Render, Rgba, ScrollAlignment, ScrollHandle,
     SharedString, Signal, Styled, Transition, TransitionProperty, component, div,
     keyboard::Shortcut,
     percent,

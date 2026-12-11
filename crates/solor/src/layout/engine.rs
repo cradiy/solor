@@ -1583,6 +1583,8 @@ impl Scene {
                 .remove_subtree(node)
                 .map_err(AccessError::from)?;
         }
+        crate::state::maybe_shrink_vec(&mut self.nodes);
+        crate::state::maybe_shrink_set(&mut self.flow_updates);
         Ok(())
     }
 

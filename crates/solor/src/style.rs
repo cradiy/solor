@@ -467,16 +467,8 @@ impl StyleRefinement {
         Rc::make_mut(self.text.attributes.get_or_insert_with(Rc::default))
     }
 
-    /// Overlays specified fields while retaining other declarations.
-    pub fn refine(&mut self, later: &Self) {
-        let higher = later.bindings.without_fixed_overrides(later);
-        let mut bindings = self
-            .bindings
-            .without_fixed_overrides(self)
-            .unshadowed(later);
-        bindings.extend(&higher);
-        self.bindings = bindings;
-        higher.clear_fixed(self);
+    /// Overlays specified fixed fields onto `self` without touching `self.bindings`.
+    pub(crate) fn overlay_fixed(&mut self, later: &Self) {
         macro_rules! overlay {
             ($($($field:ident).+),+) => {$(if later.$($field).+.is_some() {
                 self.$($field).+ = later.$($field).+.clone();
@@ -501,5 +493,18 @@ impl StyleRefinement {
         overlay_group(&mut self.appearance, &later.appearance);
         overlay_group(&mut self.transitions, &later.transitions);
         self.text = self.text.overlay(&later.text);
+    }
+
+    /// Overlays specified fields while retaining other declarations.
+    pub fn refine(&mut self, later: &Self) {
+        let higher = later.bindings.without_fixed_overrides(later);
+        let mut bindings = self
+            .bindings
+            .without_fixed_overrides(self)
+            .unshadowed(later);
+        bindings.extend(&higher);
+        self.bindings = bindings;
+        higher.clear_fixed(self);
+        self.overlay_fixed(later);
     }
 }

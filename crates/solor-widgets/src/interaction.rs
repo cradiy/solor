@@ -5,11 +5,10 @@ use std::{
 };
 
 use anyhow::Result;
-
-use crate::{
+use solor::{
     Context, Element, FocusHandle, Node, Signal,
-    keyboard::{Key, KeyDownContext, KeyEvent, KeyState},
-    pointer::{PointerButton, PointerDownContext, PointerEvent, PointerId},
+    keyboard::{Key, KeyState},
+    pointer::PointerButton,
     semantics::{Orientation, SemanticAction, SemanticActionKind},
     style::Property,
 };
@@ -17,141 +16,6 @@ use crate::{
 type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type RovingChangeCallback = Rc<dyn Fn(usize, &mut Context<'_>) -> Result<()>>;
 type AdjustChangeCallback = Rc<dyn Fn(f64, &mut Context<'_>) -> Result<()>>;
-
-fn chain_pointer_down<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(&PointerEvent, &mut PointerDownContext<'_>) -> Result<()> + 'static,
-) -> Node<E> {
-    let prev = node.handlers.as_deref_mut().and_then(|h| h.down.take());
-    node.handlers.get_or_insert_with(Default::default).down = Some(Box::new(move |event, cx| {
-        if let Some(prev) = &prev {
-            prev(event, cx)?;
-        }
-        next(event, cx)
-    }));
-    node
-}
-
-fn chain_pointer_up<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(&PointerEvent, &mut Context<'_>) -> Result<()> + 'static,
-) -> Node<E> {
-    let prev = node.handlers.as_deref_mut().and_then(|h| h.up.take());
-    node.handlers.get_or_insert_with(Default::default).up = Some(Box::new(move |event, cx| {
-        if let Some(prev) = &prev {
-            prev(event, cx)?;
-        }
-        next(event, cx)
-    }));
-    node
-}
-
-fn chain_pointer_cancel<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(PointerId, &mut Context<'_>) -> Result<()> + 'static,
-) -> Node<E> {
-    let prev = node.handlers.as_deref_mut().and_then(|h| h.cancel.take());
-    node.handlers.get_or_insert_with(Default::default).cancel = Some(Box::new(move |id, cx| {
-        if let Some(prev) = &prev {
-            prev(id, cx)?;
-        }
-        next(id, cx)
-    }));
-    node
-}
-
-fn chain_click<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
-) -> Node<E> {
-    let prev = node.handlers.as_deref_mut().and_then(|h| h.click.take());
-    node.handlers.get_or_insert_with(Default::default).click = Some(Box::new(move |cx| {
-        if let Some(prev) = &prev {
-            prev(cx)?;
-        }
-        next(cx)
-    }));
-    node
-}
-
-fn chain_focus<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
-) -> Node<E> {
-    let prev = node.handlers.as_deref_mut().and_then(|h| h.focus.take());
-    node.handlers.get_or_insert_with(Default::default).focus = Some(Box::new(move |cx| {
-        if let Some(prev) = &prev {
-            prev(cx)?;
-        }
-        next(cx)
-    }));
-    node
-}
-
-fn chain_blur<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
-) -> Node<E> {
-    let prev = node.handlers.as_deref_mut().and_then(|h| h.blur.take());
-    node.handlers.get_or_insert_with(Default::default).blur = Some(Box::new(move |cx| {
-        if let Some(prev) = &prev {
-            prev(cx)?;
-        }
-        next(cx)
-    }));
-    node
-}
-
-fn chain_key_down<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(&KeyEvent, &mut KeyDownContext<'_>) -> Result<()> + 'static,
-) -> Node<E> {
-    let prev = node.handlers.as_deref_mut().and_then(|h| h.key_down.take());
-    node.handlers.get_or_insert_with(Default::default).key_down =
-        Some(Box::new(move |event, cx| {
-            if let Some(prev) = &prev {
-                prev(event, cx)?;
-                if cx.is_default_prevented() {
-                    return Ok(());
-                }
-            }
-            next(event, cx)
-        }));
-    node
-}
-
-fn chain_key_up<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(&KeyEvent, &mut Context<'_>) -> Result<()> + 'static,
-) -> Node<E> {
-    let prev = node.handlers.as_deref_mut().and_then(|h| h.key_up.take());
-    node.handlers.get_or_insert_with(Default::default).key_up = Some(Box::new(move |event, cx| {
-        if let Some(prev) = &prev {
-            prev(event, cx)?;
-        }
-        next(event, cx)
-    }));
-    node
-}
-
-fn chain_semantic_action<E: Element>(
-    mut node: Node<E>,
-    next: impl Fn(&SemanticAction, &mut Context<'_>) -> Result<bool> + 'static,
-) -> Node<E> {
-    let prev = node
-        .semantics
-        .as_deref_mut()
-        .and_then(|s| s.on_action.take());
-    node.semantics_mut().on_action = Some(Box::new(move |action, cx| {
-        if let Some(prev) = &prev
-            && prev(action, cx)?
-        {
-            return Ok(true);
-        }
-        next(action, cx)
-    }));
-    node
-}
 
 /// Coordinates primary pointer activation, Space/Enter keyboard activation, semantic click,
 /// and active pressed state tracking on an element.
@@ -386,9 +250,20 @@ impl Adjustable {
     }
 }
 
-impl<E: Element> Node<E> {
+/// Extension trait attaching composable widget behaviors onto [`solor::Node`].
+pub trait Interactive: Sized {
     /// Attaches [`Pressable`] pointer, Space/Enter keyboard, semantic click, and pressed state tracking.
-    pub fn pressable(mut self, pressable: Pressable) -> Self {
+    fn pressable(self, pressable: Pressable) -> Self;
+
+    /// Registers this element in a [`RovingFocus`] group as a single-Tab-stop navigable item.
+    fn roving_item(self, group: &RovingFocus, item: impl Into<RovingItem>) -> Self;
+
+    /// Attaches [`Adjustable`] numeric range keyboard controls and semantic value metadata/actions.
+    fn adjustable(self, adjustable: Adjustable) -> Self;
+}
+
+impl<E: Element> Interactive for Node<E> {
+    fn pressable(mut self, pressable: Pressable) -> Self {
         if pressable.focusable {
             self = self.focusable();
         }
@@ -406,7 +281,7 @@ impl<E: Element> Node<E> {
         {
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
-            self = chain_pointer_down(self, move |event, cx| {
+            self = self.on_pointer_down(move |event, cx| {
                 if event.button == Some(PointerButton::Primary) {
                     pointer_pressed.set(true);
                     sync(true, space_pressed.get(), cx)?;
@@ -417,7 +292,7 @@ impl<E: Element> Node<E> {
         {
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
-            self = chain_pointer_up(self, move |event, cx| {
+            self = self.on_pointer_up(move |event, cx| {
                 if event.button == Some(PointerButton::Primary) {
                     pointer_pressed.set(false);
                     sync(false, space_pressed.get(), cx)?;
@@ -428,7 +303,7 @@ impl<E: Element> Node<E> {
         {
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
-            self = chain_pointer_cancel(self, move |_, cx| {
+            self = self.on_pointer_cancel(move |_, cx| {
                 if pointer_pressed.replace(false) {
                     sync(false, space_pressed.get(), cx)?;
                 }
@@ -437,7 +312,7 @@ impl<E: Element> Node<E> {
         }
         {
             let on_press = Rc::clone(&pressable.on_press);
-            self = chain_click(self, move |cx| on_press(cx));
+            self = self.on_click(move |cx| on_press(cx));
         }
         {
             let on_press = Rc::clone(&pressable.on_press);
@@ -445,7 +320,7 @@ impl<E: Element> Node<E> {
             let space_pressed = Rc::clone(&space_pressed);
             let activate_on_enter = pressable.activate_on_enter;
             let activate_on_space = pressable.activate_on_space;
-            self = chain_key_down(self, move |event, cx| {
+            self = self.on_key_down(move |event, cx| {
                 if event.state != KeyState::Down
                     || event.modifiers.control
                     || event.modifiers.alt
@@ -472,7 +347,7 @@ impl<E: Element> Node<E> {
             let pointer_pressed = Rc::clone(&pointer_pressed);
             let space_pressed = Rc::clone(&space_pressed);
             let activate_on_space = pressable.activate_on_space;
-            self = chain_key_up(self, move |event, cx| {
+            self = self.on_key_up(move |event, cx| {
                 if activate_on_space
                     && event.state == KeyState::Up
                     && event.key == Key::Space
@@ -484,23 +359,20 @@ impl<E: Element> Node<E> {
                 Ok(())
             });
         }
-        self = chain_blur(self, move |cx| {
+        self.on_blur(move |cx| {
             let p_changed = pointer_pressed.replace(false);
             let s_changed = space_pressed.replace(false);
             if p_changed || s_changed {
                 sync(false, false, cx)?;
             }
             Ok(())
-        });
-
-        self
+        })
     }
 
-    /// Registers this element in a [`RovingFocus`] group as a single-Tab-stop navigable item.
-    pub fn roving_item(mut self, group: &RovingFocus, item: impl Into<RovingItem>) -> Self {
+    fn roving_item(mut self, group: &RovingFocus, item: impl Into<RovingItem>) -> Self {
         let item = item.into();
         let index = item.index;
-        let existing_handle = self.handlers.as_deref().and_then(|h| h.focus_handle);
+        let existing_handle = self.focus_handle();
         let handle = item
             .handle
             .or(existing_handle)
@@ -524,7 +396,7 @@ impl<E: Element> Node<E> {
 
         {
             let state = Rc::clone(&group.0);
-            self = chain_focus(self, move |cx| {
+            self = self.on_focus(move |cx| {
                 if state.active.read_in(cx)? != index {
                     (state.on_change)(index, cx)?;
                 }
@@ -533,7 +405,7 @@ impl<E: Element> Node<E> {
         }
         {
             let state = Rc::clone(&group.0);
-            self = chain_key_down(self, move |event, cx| {
+            self = self.on_key_down(move |event, cx| {
                 if event.state != KeyState::Down
                     || event.modifiers.control
                     || event.modifiers.alt
@@ -626,8 +498,7 @@ impl<E: Element> Node<E> {
         self
     }
 
-    /// Attaches [`Adjustable`] numeric range keyboard controls and semantic value metadata/actions.
-    pub fn adjustable(mut self, adjustable: Adjustable) -> Self {
+    fn adjustable(mut self, adjustable: Adjustable) -> Self {
         if adjustable.focusable {
             self = self.focusable();
         }
@@ -682,7 +553,7 @@ impl<E: Element> Node<E> {
 
         {
             let spec = spec.clone();
-            self = chain_semantic_action(self, move |action, cx| match action {
+            self = self.on_semantic_action(move |action, cx| match action {
                 SemanticAction::Increment => {
                     let next = spec.value.read_in(cx)? + spec.step.read_in(cx)?;
                     spec.commit(next, cx)?;
@@ -701,7 +572,7 @@ impl<E: Element> Node<E> {
             });
         }
 
-        self = chain_key_down(self, move |event, cx| {
+        self.on_key_down(move |event, cx| {
             if event.state != KeyState::Down
                 || event.modifiers.control
                 || event.modifiers.alt
@@ -748,8 +619,6 @@ impl<E: Element> Node<E> {
                 spec.commit(target, cx)?;
             }
             Ok(())
-        });
-
-        self
+        })
     }
 }

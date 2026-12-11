@@ -2045,15 +2045,17 @@ impl Render for TabStrip {
                             width: tab_w,
                         };
 
+                        let tab_tooltip = if !hover_preview_enabled {
+                            initial_item.tooltip.clone()
+                        } else {
+                            None
+                        };
+
                         let mut tab_box = div()
-                            .absolute()
-                            .left(Property::from_signal(displayed_x, |x| Length::from(*x)))
-                            .bottom(Property::from_signal(tab_bottom, |b| Length::from(*b)))
                             .w(Property::from_signal(tab_w, |w| Length::from(*w)))
                             .h(Property::from_signal(visual, |v| {
                                 Length::from(v.tab_height)
                             }))
-                            .z_index(Property::from_signal(z_sig, |z| *z))
                             .bg(Property::from_signal(paint_state, |p| {
                                 Background::from(p.bg.clone())
                             }))
@@ -2071,10 +2073,6 @@ impl Render for TabStrip {
                             .selected(Property::from_signal(is_selected, |s| *s))
                             .label(Property::from_signal(item_sig, |i| i.title.clone()))
                             .disabled(Property::from_signal(item_sig, |i| i.disabled));
-
-                        if !hover_preview_enabled && let Some(tip) = initial_item.tooltip.clone() {
-                            tab_box = tab_box.tooltip(tip);
-                        }
 
                         if use_wings {
                             tab_box = tab_box
@@ -2626,7 +2624,22 @@ impl Render for TabStrip {
                                 Ok(())
                             });
 
-                        tab_box
+                        if let Some(tip) = tab_tooltip {
+                            div()
+                                .absolute()
+                                .left(Property::from_signal(displayed_x, |x| Length::from(*x)))
+                                .bottom(Property::from_signal(tab_bottom, |b| Length::from(*b)))
+                                .z_index(Property::from_signal(z_sig, |z| *z))
+                                .child(crate::Tooltip::new(tip, tab_box))
+                                .into_element()
+                        } else {
+                            tab_box
+                                .absolute()
+                                .left(Property::from_signal(displayed_x, |x| Length::from(*x)))
+                                .bottom(Property::from_signal(tab_bottom, |b| Length::from(*b)))
+                                .z_index(Property::from_signal(z_sig, |z| *z))
+                                .into_element()
+                        }
                     })
                 }
             });
@@ -2696,12 +2709,7 @@ impl Render for TabStrip {
                     size: Property::from(Length::from(px(12.0))),
                     color: add_fg,
                 };
-                div()
-                    .absolute()
-                    .left(Property::from_signal(layout_sig, |l| {
-                        Length::from(l.add_button_x)
-                    }))
-                    .bottom(Property::from_signal(add_bottom, |b| Length::from(*b)))
+                let add_button = div()
                     .w(Property::from_signal(visual, |v| Length::from(v.add_size)))
                     .h(Property::from_signal(visual, |v| Length::from(v.add_size)))
                     .rounded(Property::from_signal(visual, |v| v.add_radius))
@@ -2716,7 +2724,6 @@ impl Render for TabStrip {
                     .focusable()
                     .role(Role::Button)
                     .label("New tab")
-                    .tooltip("New tab")
                     .on_hover(move |inside, cx| {
                         if !inside {
                             let _ = cx.set(add_pressed, false);
@@ -2732,7 +2739,14 @@ impl Render for TabStrip {
                     .on_pointer_up(move |_, cx| cx.set(add_pressed, false))
                     .on_pointer_cancel(move |_, cx| cx.set(add_pressed, false))
                     .on_click(move |cx| on_add(cx))
-                    .child(add_icon_src.render(&icon_cx, cx))
+                    .child(add_icon_src.render(&icon_cx, cx));
+                div()
+                    .absolute()
+                    .left(Property::from_signal(layout_sig, |l| {
+                        Length::from(l.add_button_x)
+                    }))
+                    .bottom(Property::from_signal(add_bottom, |b| Length::from(*b)))
+                    .child(crate::Tooltip::new("New tab", add_button))
             });
             track = track.child(add_btn);
         }

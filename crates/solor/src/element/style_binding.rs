@@ -342,15 +342,31 @@ struct StyleRecipe {
 
 impl StyleRecipe {
     fn resolve(&self, state: &Runtime<()>, units: UnitResolver) -> Result<Style> {
-        let mut inherited = StyleRefinement {
-            text: self.inherited.fixed.clone(),
-            ..Default::default()
+        let inherited = if self.inherited.bindings.has_property_bindings() {
+            let mut resolved = StyleRefinement::default();
+            self.inherited
+                .bindings
+                .resolve_properties(state, &mut resolved)?;
+            resolved.text = resolved.text.overlay(&self.inherited.fixed);
+            resolved.text
+        } else {
+            self.inherited.fixed.clone()
         };
-        self.inherited.bindings.resolve(state, &mut inherited)?;
-        let mut local = self.local.clone();
-        self.local.bindings.resolve(state, &mut local)?;
+        let mut local = if self.local.bindings.has_property_bindings() {
+            let mut resolved = StyleRefinement::default();
+            self.local
+                .bindings
+                .resolve_properties(state, &mut resolved)?;
+            resolved.overlay_fixed(&self.local);
+            resolved
+        } else {
+            let mut resolved = self.local.clone();
+            resolved.bindings = crate::style::Bindings::default();
+            resolved
+        };
+        self.local.bindings.resolve_batches(state, &mut local)?;
         let mut style = self.base.clone();
-        style.refine(&local, &inherited.text, units);
+        style.refine(&local, &inherited, units);
         Ok(style)
     }
 }

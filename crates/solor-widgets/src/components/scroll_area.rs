@@ -1,12 +1,13 @@
 //! Theme-aware scroll viewports ([`ScrollArea`]) and standalone scrollbars ([`ThemedScrollbar`]).
 use std::rc::Rc;
 
+use crate::{Scrollbar, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar};
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, ListScrollHandle, Pixels,
-    ReadContext, Render, Rgba, ScrollAxis, ScrollHandle, Scrollbar, ScrollbarThumbStyle, Signal,
-    StyleRefinement, Styled, component, div, horizontal_scrollbar,
+    ReadContext, Render, Rgba, ScrollAxis, ScrollHandle, Signal, StyleRefinement, Styled,
+    component, div,
     layout::{Origin, Size},
-    px, scrollbar,
+    px,
     style::{Background, BorderStyle, Property},
 };
 

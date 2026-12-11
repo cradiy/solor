@@ -6,11 +6,12 @@ use std::{
     time::Duration,
 };
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Fill, Instant, IntoElement, Length, Overlay,
-    OverlayPosition, ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle,
-    SharedString, Signal, Styled, Transition, TransitionProperty, component, div, percent,
+    OverlayPosition, ParentElement, Pixels, ReadContext, Render, Rgba, ScrollHandle, SharedString,
+    Signal, Styled, Transition, TransitionProperty, component, div, percent,
     platform::WindowInsets,
     pointer::{TouchPanEvent, TouchPanPhase, TouchPanResponse},
     provide_context, px, rgb,
