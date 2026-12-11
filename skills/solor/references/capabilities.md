@@ -28,6 +28,8 @@ Put the window example from [the skill entry point](../SKILL.md) in `src/main.rs
 | Crate | When to depend on it |
 | --- | --- |
 | [solor](https://github.com/cradiy/solor/blob/main/crates/solor/src/lib.rs) | Application UI, state, text, layout, interaction, drawing declarations, images and virtual lists. |
+| [solor-widgets](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/lib.rs) | Design-system-agnostic themed widgets (Neutral default), `ThemeRuntime`, `DesignPack`, overlays, navigation, inputs, calendars and safe-area inset propagation. |
+| [solor-material3](https://github.com/cradiy/solor/blob/main/crates/solor-material3/src/lib.rs) | Material 3 Expressive design pack (`DesignPack::material3`), HCT dynamic color roles, shape/elevation/motion/type tokens, typed variant extensions and Material-exclusive widgets (`LoadingIndicator`, `FabMenu`). |
 | [solor-platform](https://github.com/cradiy/solor/blob/main/crates/solor-platform/src/lib.rs) | Shared application entry point, window or canvas host selection, and platform services. |
 | [solor-io](https://github.com/cradiy/solor/blob/main/crates/solor-io/src/lib.rs) | File and directory handles, asynchronous I/O and provider-backed storage. Add it directly when an application names these types or I/O options. |
 | [cargo-solor](https://github.com/cradiy/solor/blob/main/crates/cargo-solor/src/lib.rs) | Development launcher and packaging tool. Its `solor` and `cargo-solor` executables operate on Cargo targets. |

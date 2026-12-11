@@ -13,6 +13,7 @@ Inspect the application's existing Solor dependencies before choosing features o
 | Run, diagnose or package a Cargo target | [Solor CLI commands](references/platforms.md#run-and-package-a-cargo-target) |
 | Open windows or use platform capabilities | [Platform integration](references/platforms.md) |
 | Build a reusable control, add keyboard or text input, or draw custom content | [Components and interaction](references/components.md) |
+| Use ready-made themed widgets, design packs, Material 3, or mobile overlays | [Widgets and design systems](references/widgets.md) |
 | Bind state, subscribe to changes, or publish results from background work | [Signal ownership and updates](references/state.md) |
 | Edit, reorder or page a virtual list | [List identity and paging](references/lists.md) |
 | Open, edit or export files, load images, or play media | [Application recipes](references/recipes.md) |
