@@ -8,7 +8,8 @@ use material_colors::{
 use solor::{Rgba, Ui, rgb};
 use solor_material3::{
     self as material3, ColorSpec, M3ButtonExt, M3CardExt, M3InputExt, M3TagExt,
-    MATERIAL3_RECIPE_CONTRACTS, Material3DesignPackExt, SchemeOptions, SchemeVariant,
+    MATERIAL3_RECIPE_CONTRACTS, Material3DesignPackExt, Material3Theme, SchemeOptions,
+    SchemeVariant,
 };
 use solor_widgets::{DesignPack, ResolveContext, StyleValue, ThemeRuntime, Token};
 
@@ -493,16 +494,12 @@ fn material3_selection_recipes_match_expressive_metrics() -> Result<()> {
 #[test]
 fn material3_slider_renders_split_track_and_bar_handle() -> Result<()> {
     use solor::{Draw, Styled, component, div, layout::Size, px};
-    use solor_widgets::{Slider, provide_theme};
+    use solor_widgets::{Slider, WidgetThemeRuntime, provide_widget_theme};
 
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::from_design(
-        &mut ui.context(),
-        DesignPack::material3(SchemeOptions::default()),
-        "light",
-    )?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), Material3Theme::light());
     let view = ui.mount(component(move |_| {
-        provide_theme(runtime, div().p(px(12.0)).child(Slider::new(50.0)))
+        provide_widget_theme(runtime, div().p(px(12.0)).child(Slider::new(50.0)))
     }))?;
     ui.flush()?;
     ui.layout(
@@ -1108,22 +1105,19 @@ fn material3_bento_loading_toolbar_fab_menu_and_rail_work() -> Result<()> {
     };
     use solor_material3::{FabMenu, FabMenuItem, LoadingIndicator};
     use solor_widgets::{
-        FloatingToolbar, NavigationRail, NavigationRailItem, ToolbarItem, provide_theme,
+        FloatingToolbar, NavigationRail, NavigationRailItem, ToolbarItem, WidgetThemeRuntime,
+        provide_widget_theme,
     };
 
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::from_design(
-        &mut ui.context(),
-        DesignPack::material3(SchemeOptions::default()),
-        "light",
-    )?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), Material3Theme::light());
     let anim = ui.context().signal(true);
     let tool = ui.context().signal(SharedString::from("draw"));
     let fab_open = ui.context().signal(false);
     let rail = ui.context().signal(SharedString::from("friends"));
 
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -1678,20 +1672,45 @@ fn contracts_invalid_state_and_dialog_default_action_work() -> Result<()> {
 
 #[test]
 fn typed_extensions_and_exclusive_widgets_adapt_across_m3_and_neutral() -> Result<()> {
-    use solor::{Draw, Fill, Styled, component, div, layout::Size, px, text::TextInputState};
+    use solor::{Draw, Fill, Styled, component, div, layout::Size, px, rgb, text::TextInputState};
     use solor_material3::{FabMenu, FabMenuItem, LoadingIndicator};
-    use solor_widgets::{Button, Card, Tag, TextInput, provide_theme};
+    use solor_widgets::{
+        Button, Card, Tag, TextInput, ThemeMode, ThemePalette, WidgetTheme, WidgetThemeRuntime,
+        provide_widget_theme,
+    };
+
+    struct CustomToneTheme {
+        mode: ThemeMode,
+        primary: solor::Rgba,
+    }
+    impl WidgetTheme for CustomToneTheme {
+        fn name(&self) -> &str {
+            "custom"
+        }
+        fn mode(&self) -> ThemeMode {
+            self.mode
+        }
+        fn palette(&self) -> ThemePalette {
+            ThemePalette {
+                primary: self.primary,
+                on_selection: self.primary,
+                ..ThemePalette::default()
+            }
+        }
+    }
 
     let m3 = DesignPack::material3(SchemeOptions::default());
     m3.styles.validate_contracts(MATERIAL3_RECIPE_CONTRACTS)?;
 
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::from_design(&mut ui.context(), m3, "light")?;
+    let m3_theme = Material3Theme::light();
+    let m3_shape = m3_theme.roles().on_secondary_container;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), m3_theme);
     let input = ui.context().signal(TextInputState::new("hello"));
     let fab_open = ui.context().signal(true);
 
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -1728,14 +1747,17 @@ fn typed_extensions_and_exclusive_widgets_adapt_across_m3_and_neutral() -> Resul
             _ => None,
         })
         .expect("loading indicator polygon in Material 3");
-    assert_eq!(
-        m3_poly_color,
-        runtime.resolve_color(&ui.context(), "m3_primary")?
-    );
+    assert_eq!(m3_poly_color, m3_shape);
 
-    // Switching to Neutral pack (which has no "loading_indicator" or "fab_menu" recipe)
-    // seamlessly adapts LoadingIndicator and FabMenu to Neutral semantic tokens in light and dark.
-    runtime.apply_design(&mut ui.context(), DesignPack::neutral())?;
+    // Switching to another WidgetTheme seamlessly adapts LoadingIndicator and FabMenu in light and dark.
+    let custom_light = rgb(0x1677ff);
+    runtime.set(
+        &mut ui.context(),
+        CustomToneTheme {
+            mode: ThemeMode::Light,
+            primary: custom_light,
+        },
+    )?;
     let neutral_light = present(&mut ui)?;
     let neutral_light_poly = neutral_light
         .draws()
@@ -1747,14 +1769,18 @@ fn typed_extensions_and_exclusive_widgets_adapt_across_m3_and_neutral() -> Resul
             } => Some(*color),
             _ => None,
         })
-        .expect("loading indicator polygon in Neutral light");
-    assert_eq!(
-        neutral_light_poly,
-        runtime.resolve_color(&ui.context(), "primary")?
-    );
+        .expect("loading indicator polygon in custom light theme");
+    assert_eq!(neutral_light_poly, custom_light);
     assert_ne!(neutral_light_poly, m3_poly_color);
 
-    runtime.set_mode(&mut ui.context(), "dark")?;
+    let custom_dark = rgb(0x4096ff);
+    runtime.set(
+        &mut ui.context(),
+        CustomToneTheme {
+            mode: ThemeMode::Dark,
+            primary: custom_dark,
+        },
+    )?;
     let neutral_dark = present(&mut ui)?;
     let neutral_dark_poly = neutral_dark
         .draws()
@@ -1766,11 +1792,8 @@ fn typed_extensions_and_exclusive_widgets_adapt_across_m3_and_neutral() -> Resul
             } => Some(*color),
             _ => None,
         })
-        .expect("loading indicator polygon in Neutral dark");
-    assert_eq!(
-        neutral_dark_poly,
-        runtime.resolve_color(&ui.context(), "primary")?
-    );
+        .expect("loading indicator polygon in custom dark theme");
+    assert_eq!(neutral_dark_poly, custom_dark);
     Ok(())
 }
 

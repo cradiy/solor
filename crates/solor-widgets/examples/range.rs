@@ -8,7 +8,7 @@ use solor::{
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     Button, ControlSize, Progress, ProgressShape, ResolveContext, Slider, SliderRange,
-    ThemeRuntime, ThemeScope, ThemeStore, Token, default_theme, provide_theme,
+    ThemeRuntime, ThemeStore, Token, default_theme, provide_theme,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -179,7 +179,11 @@ fn main() -> Result<()> {
             Slider::new(smooth)
                 .range(continuous_range)
                 .size(ControlSize::Lg)
-                .scope(ThemeScope::new().color("primary", rgb(0x0f766e)))
+                .style_with(|s, _| {
+                    let teal = rgb(0x0f766e);
+                    s.fill_bg = solor::Fill::Solid(teal);
+                    s.thumb_border_color = teal;
+                })
                 .accessible_label("Continuous smooth slider")
                 .disabled(is_disabled.clone())
                 .on_change(move |next, cx| cx.set(smooth, next)),

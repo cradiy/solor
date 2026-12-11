@@ -1,4 +1,4 @@
-//! Shape-morphing [`LoadingIndicator`] widget styled through the `"loading_indicator"` recipe.
+//! Shape-morphing [`LoadingIndicator`] widget styled for Material 3 Expressive.
 //!
 //! Renders an organic foreground shape that continuously rotates and morphs between expressive
 //! polar silhouettes (scalloped cookie, 4-leaf clover, soft oval, and 6-petal flower), optionally
@@ -11,16 +11,14 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use solor::{
-    Context, IntoElement, Length, ReadContext, Render, Rgba, SharedString, Styled, div,
-    layout::Origin, px, rgb, semantics::Role, style::Property,
+    Context, IntoElement, Render, Rgba, SharedString, Styled, div,
+    layout::Origin,
+    px,
+    semantics::Role,
+    style::{Property, StyleRefinement},
 };
-
-use solor_widgets::{
-    ControlSize, StateSelector, StyleValue, ThemeRuntime, ThemeScope, Token, resolve_runtime,
-    resolve_scope_stack,
-};
+use solor_widgets::{ControlSize, ThemePalette, WidgetThemeRuntime, resolve_widget_theme};
 
 #[derive(Clone, Copy, Debug)]
 struct ShapeKeyframe {
@@ -63,61 +61,6 @@ struct LoadingVisual {
     animations_enabled: bool,
 }
 
-fn compute_loading_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    scopes: &[ThemeScope],
-    size: Option<ControlSize>,
-    animated: &Property<bool>,
-) -> Result<LoadingVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let is_animated = r.read_prop(animated)?;
-    let ctx = state.resolve_context(scopes, &[]).ok();
-    let default_shape = ctx
-        .as_ref()
-        .and_then(|c| {
-            c.resolve(&StyleValue::from(Token::<Rgba>::new("primary")))
-                .ok()
-        })
-        .unwrap_or_else(|| rgb(0x2866c7));
-    let default_container = ctx
-        .as_ref()
-        .and_then(|c| {
-            c.resolve(&StyleValue::from(Token::<Rgba>::new("primary_subtle")))
-                .ok()
-        })
-        .unwrap_or_else(|| rgb(0xe8f0fe));
-    let fallback = LoadingVisual {
-        diameter: match size {
-            Some(ControlSize::Sm) => 36.0,
-            Some(ControlSize::Lg) => 64.0,
-            _ => 48.0,
-        },
-        shape_color: default_shape,
-        container_color: default_container,
-        animations_enabled: !state.reduced_motion && is_animated,
-    };
-    let (Ok(recipe), Some(ctx)) = (state.styles.recipe("loading_indicator"), ctx.as_ref()) else {
-        return Ok(fallback);
-    };
-    let size_layer = recipe.size(size);
-    let extra = size_layer.as_slice();
-    let Ok(root) = recipe.resolve_layers(None, extra, ctx, &StateSelector::default(), None) else {
-        return Ok(fallback);
-    };
-    let diameter = match size {
-        Some(ControlSize::Sm) => 36.0,
-        Some(ControlSize::Lg) => 64.0,
-        _ => root.width.px_or(48.0).get(),
-    };
-    Ok(LoadingVisual {
-        diameter,
-        shape_color: root.foreground.color_or(default_shape),
-        container_color: root.background.color_or(default_container),
-        animations_enabled: !state.reduced_motion && is_animated,
-    })
-}
-
 fn sample_morphed_polygon(cx: f32, cy: f32, radius: f32, phase: f32) -> Vec<Origin> {
     let count = KEYFRAMES.len();
     let scaled = phase.rem_euclid(1.0) * count as f32;
@@ -144,13 +87,16 @@ fn sample_morphed_polygon(cx: f32, cy: f32, radius: f32, phase: f32) -> Vec<Orig
         .collect()
 }
 
-/// Shape-morphing loading indicator adapting to the active design pack (`"loading_indicator"` recipe).
+/// Shape-morphing loading indicator adapting to the active [`WidgetThemeRuntime`].
 pub struct LoadingIndicator {
     contained: bool,
-    size: Option<ControlSize>,
+    size: ControlSize,
     animated: Property<bool>,
     accessible_label: Property<SharedString>,
-    theme: Option<ThemeRuntime>,
+    shape_color: Option<Rgba>,
+    container_color: Option<Rgba>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
 }
 
 impl Default for LoadingIndicator {
@@ -164,10 +110,13 @@ impl LoadingIndicator {
     pub fn new() -> Self {
         Self {
             contained: true,
-            size: None,
+            size: ControlSize::Md,
             animated: true.into(),
             accessible_label: Property::from(SharedString::from_static("Loading")),
+            shape_color: None,
+            container_color: None,
             theme: None,
+            user_style: StyleRefinement::default(),
         }
     }
 
@@ -179,7 +128,7 @@ impl LoadingIndicator {
 
     /// Sets the indicator size preset (`Sm` 36dp, `Md` 48dp, `Lg` 64dp).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -195,23 +144,68 @@ impl LoadingIndicator {
         self
     }
 
-    /// Binds this loading indicator to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Overrides the morphing foreground shape color.
+    pub fn shape_color(mut self, color: Rgba) -> Self {
+        self.shape_color = Some(color);
+        self
+    }
+
+    /// Overrides the circular container backdrop color when [`Self::contained`] is enabled.
+    pub fn container_color(mut self, color: Rgba) -> Self {
+        self.container_color = Some(color);
+        self
+    }
+
+    /// Binds this loading indicator to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
 }
 
+impl Styled for LoadingIndicator {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
+    }
+}
+
 impl Render for LoadingIndicator {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let size = self.size;
         let animated = self.animated;
         let contained = self.contained;
+        let custom_shape_color = self.shape_color;
+        let custom_container_color = self.container_color;
+
+        let diameter = match size {
+            ControlSize::Sm => 36.0,
+            ControlSize::Md => 48.0,
+            ControlSize::Lg => 64.0,
+        };
 
         let visual = cx
-            .derived(move |r| compute_loading_visual(r, runtime, &ancestor_scopes, size, &animated))
+            .derived(move |r| {
+                let is_animated = r.read_prop(&animated)?;
+                let (palette, reduced_motion) = match theme_runtime {
+                    Some(rt) => {
+                        let st = r.read(rt.state_signal())?;
+                        (st.theme.palette(), st.reduced_motion)
+                    }
+                    None => (ThemePalette::default(), false),
+                };
+                let default_shape = if contained {
+                    palette.on_selection
+                } else {
+                    palette.primary
+                };
+                Ok(LoadingVisual {
+                    diameter,
+                    shape_color: custom_shape_color.unwrap_or(default_shape),
+                    container_color: custom_container_color.unwrap_or(palette.selection),
+                    animations_enabled: !reduced_motion && is_animated,
+                })
+            })
             .expect("loading indicator visual");
         let active = cx
             .derived(move |r| Ok(r.read(visual)?.animations_enabled))
@@ -219,14 +213,9 @@ impl Render for LoadingIndicator {
         let phase = cx.signal(0.0_f32);
         let anim_start = Rc::new(Cell::new(None::<Duration>));
 
-        div()
+        let mut node = div()
             .flex_shrink(0.0)
-            .w(Property::from_signal(visual, |v| {
-                Length::from(px(v.diameter))
-            }))
-            .h(Property::from_signal(visual, |v| {
-                Length::from(px(v.diameter))
-            }))
+            .bind_base_style(visual, true, |v, s| s.w(px(v.diameter)).h(px(v.diameter)))
             .role(Role::ProgressBar)
             .label(self.accessible_label)
             .paint(move |paint_cx| {
@@ -264,6 +253,9 @@ impl Render for LoadingIndicator {
                 };
                 let elapsed = now.saturating_sub(origin).as_secs_f32();
                 cx.set(phase, (elapsed / CYCLE_SECONDS).rem_euclid(1.0))
-            })
+            });
+
+        node.style().refine(&self.user_style);
+        node
     }
 }

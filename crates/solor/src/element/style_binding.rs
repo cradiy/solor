@@ -155,6 +155,13 @@ fn bind_text_color<E: Element>(
     if node.style.text.color.is_none() && inherited.animated_color {
         return Ok(true);
     }
+    // Batch style bindings (`bind_base_style` / `bind_style`) may supply `text.color`
+    // dynamically at resolve time; avoid clobbering them with an inherited color override.
+    // Solid batch-resolved text colors animate through `TransitionProperty::COLORS` in
+    // `update_style`.
+    if node.style.text.color.is_none() && node.style.bindings.has_batches() {
+        return Ok(false);
+    }
     let property = crate::TransitionProperty::TextColor;
     let timing = |style: &Option<Rc<crate::style::TransitionRules>>| {
         style.as_deref().and_then(|rules| property.timing(rules))
@@ -670,7 +677,6 @@ impl crate::Instance {
             blur,
             timing(property),
         );
-        node.text_color = style.text.color;
         let color_timing = timing(crate::TransitionProperty::BackgroundColor);
         if let (Some(Background::GradientColor(current)), Some(Background::GradientColor(target))) = (
             node.background.as_ref().map(|paint| &paint.source),
@@ -712,6 +718,7 @@ impl crate::Instance {
         node.background = background;
         node.border = border;
         node.outline = outline;
+        node.text_color = style.text.color;
         let rounded_clip_changed = clip.x && clip.y && node.corner_radii != radii;
         node.corner_radii = style.corner_radii;
         node.set_corner_radii(radii);

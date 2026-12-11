@@ -4,297 +4,27 @@ use std::{rc::Rc, time::Duration};
 use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
-    ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
-    px, rgb,
+    AnyElement, Checked, Context, Div, FocusHandle, IntoElement, Length, ReadContext, Render,
+    SharedString, Signal, Styled, Transition, TransitionProperty, div, px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property},
+    style::{Background, BorderStyle, Cursor, Property, StyleRefinement},
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-    resolved_color, resolved_opacity, resolved_px, validate_component_style,
-};
 use crate::{
+    appearance::{TagSpec, TagState, TagStyle, WidgetThemeRuntime, resolve_widget_theme},
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    style::ControlSize,
 };
 
 type VoidCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type SelectChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
-
-const TAG_PARTS: &[&str] = &["label", "icon", "close_button"];
-
-/// Sub-part selectors exposed by [`Tag`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TagPart {
-    /// Text label inside the tag.
-    Label,
-    /// Optional leading icon inside the tag.
-    Icon,
-    /// Optional trailing dismiss button when [`Tag::closable`] or [`Tag::on_close`] is set.
-    CloseButton,
-}
-
-impl Part for TagPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Label => "label",
-            Self::Icon => "icon",
-            Self::CloseButton => "close_button",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TagVisual {
-    height: Length,
-    min_width: Length,
-    padding_top: Pixels,
-    padding_right: Pixels,
-    padding_bottom: Pixels,
-    padding_left: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    label_fg: Rgba,
-    label_size: Pixels,
-    label_weight: u16,
-    icon_size: Pixels,
-    icon_fg: Rgba,
-    close_size: Pixels,
-    close_radius: Pixels,
-    close_bg: Fill,
-    close_fg: Rgba,
-    close_outline_style: BorderStyle,
-    close_outline_width: AbsoluteLength,
-    close_outline_offset: AbsoluteLength,
-    close_outline_color: Rgba,
-    animations_enabled: bool,
-}
-
-impl TagVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            height: Length::from(px(26.0)),
-            min_width: Length::Auto,
-            padding_top: px(0.0),
-            padding_right: px(9.0),
-            padding_bottom: px(0.0),
-            padding_left: px(9.0),
-            gap: px(5.0),
-            radius: px(6.0).into(),
-            bg: Fill::Solid(rgb(0xf0f0f0)),
-            fg: err,
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            label_fg: err,
-            label_size: px(12.5),
-            label_weight: 500,
-            icon_size: px(13.0),
-            icon_fg: err,
-            close_size: px(16.0),
-            close_radius: px(4.0),
-            close_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            close_fg: err,
-            close_outline_style: BorderStyle::None,
-            close_outline_width: px(0.0).into(),
-            close_outline_offset: px(0.0).into(),
-            close_outline_color: Rgba::new(0, 0, 0, 0),
-            animations_enabled: false,
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_tag_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    ancestor_scopes: &[ThemeScope],
-    instance_scopes: &[ThemeScope],
-    variant: Option<&str>,
-    size: Option<ControlSize>,
-    instance_patch: &StylePatch,
-    validation_cache: &PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    disabled_sig: Signal<bool>,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-    selected_sig: Signal<bool>,
-    close_hovered: Signal<bool>,
-    close_pressed: Signal<bool>,
-    close_focus_visible: Signal<bool>,
-    interactive: bool,
-    pill: bool,
-) -> Result<TagVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let disabled = *r.read(disabled_sig)?;
-    let is_hovered = interactive && !disabled && *r.read(hovered)?;
-    let is_pressed = interactive && !disabled && *r.read(pressed)?;
-    let is_focus_visible = interactive && !disabled && *r.read(focus_visible)?;
-    let is_selected = *r.read(selected_sig)?;
-    let is_close_hovered = !disabled && *r.read(close_hovered)?;
-    let is_close_pressed = !disabled && *r.read(close_pressed)?;
-    let is_close_fv = !disabled && *r.read(close_focus_visible)?;
-    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
-
-    let build_visual = || -> std::result::Result<TagVisual, StyleError> {
-        let recipe = state.styles.recipe("tag")?;
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !TAG_PARTS.contains(&part.as_str()))
-        {
-            return Err(StyleError::new("tag.parts", "unsupported tag part"));
-        }
-
-        let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        validation_cache.validate(state.revision, instance_patch, &context, TAG_PARTS)?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, TAG_PARTS)?;
-        }
-
-        let size_layer = recipe.size(size);
-        let states = build_state_selector(
-            disabled,
-            is_hovered,
-            is_pressed,
-            is_focus_visible,
-            is_selected,
-            false,
-        );
-        let close_states = build_state_selector(
-            disabled,
-            is_close_hovered,
-            is_close_pressed,
-            is_close_fv,
-            false,
-            false,
-        );
-
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let label = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("label"),
-        )?;
-        let icon = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("icon"),
-        )?;
-        let close_btn = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &close_states,
-            Some("close_button"),
-        )?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let fg = resolved_color(&root.foreground, rgb(0x202126));
-        let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring(is_focus_visible, disabled, &root.focus_ring_color);
-        let (close_outline_style, close_outline_width, close_outline_offset, close_outline_color) =
-            focus_ring(is_close_fv, disabled, &close_btn.focus_ring_color);
-
-        let radius = if pill {
-            px(999.0).into()
-        } else {
-            resolved_px(&root.radius, 6.0).into()
-        };
-
-        Ok(TagVisual {
-            height: match root.height {
-                crate::style::Resolved::Value(h) => Length::from(h),
-                _ => Length::from(px(26.0)),
-            },
-            min_width: match root.min_width {
-                crate::style::Resolved::Value(w) => Length::from(w),
-                _ => Length::Auto,
-            },
-            padding_top: resolved_px(&root.padding_top, 0.0),
-            padding_right: resolved_px(&root.padding_right, 9.0),
-            padding_bottom: resolved_px(&root.padding_bottom, 0.0),
-            padding_left: resolved_px(&root.padding_left, 9.0),
-            gap: resolved_px(&root.gap, 5.0),
-            radius,
-            bg: resolved_background(&root, rgb(0xf0f0f0)),
-            fg,
-            border_width: resolved_px(&root.border_width, 1.0),
-            border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-            border_fill: resolved_border_fill(&root, rgb(0xe7e9ee)),
-            opacity: resolved_opacity(&root.opacity, 1.0),
-            outline_style,
-            outline_width,
-            outline_offset,
-            outline_color,
-            label_fg: resolved_color(&label.foreground, fg),
-            label_size: resolved_px(&label.font_size, 12.5),
-            label_weight: label.font_weight.unwrap_or(500),
-            icon_size: resolved_px(&icon.width, 13.0),
-            icon_fg: resolved_color(&icon.foreground, fg),
-            close_size: resolved_px(&close_btn.width, 16.0),
-            close_radius: resolved_px(&close_btn.radius, 4.0),
-            close_bg: resolved_background(&close_btn, transparent),
-            close_fg: resolved_color(&close_btn.foreground, fg),
-            close_outline_style,
-            close_outline_width,
-            close_outline_offset,
-            close_outline_color,
-            animations_enabled: !state.reduced_motion,
-        })
-    };
-
-    Ok(build_visual().unwrap_or_else(|_| TagVisual::error_fallback()))
-}
+type TagStyleFn = Rc<dyn Fn(&mut TagStyle, TagState)>;
+type TagStyleCxFn = Rc<dyn Fn(&mut TagStyle, TagState, &ReadContext<'_>) -> Result<()>>;
+type TagDecoratorFn =
+    Box<dyn FnOnce(Div, Signal<TagState>, Signal<TagStyle>, &mut Context<'_>) -> Div>;
 
 /// Interactive or informational tag/chip widget supporting semantic variants, selection, and dismissal.
-#[derive(Clone)]
 pub struct Tag {
     label: Property<SharedString>,
     icon: Option<IconSource>,
@@ -309,14 +39,15 @@ pub struct Tag {
     on_click: Option<VoidCallback>,
     disabled: Property<bool>,
     pill: bool,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
     focus_handle: Option<FocusHandle>,
     icons: WidgetIcons,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<TagStyleFn>,
+    style_cx_override: Option<TagStyleCxFn>,
+    decorator: Option<TagDecoratorFn>,
 }
 
 impl Tag {
@@ -336,14 +67,15 @@ impl Tag {
             on_click: None,
             disabled: Property::from(false),
             pill: false,
-            size: None,
+            size: ControlSize::Md,
             variant: None,
             focus_handle: None,
             icons: WidgetIcons::default(),
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -427,12 +159,12 @@ impl Tag {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named recipe variant (`"neutral"`, `"outline"`, `"primary"`, `"accent"`,
-    /// `"success"`, `"warning"`, `"error"`, or `"info"`).
+    /// Selects a named variant (`"neutral"`, `"outline"`, `"primary"`, `"accent"`,
+    /// `"success"`, `"warning"`, `"error"`, `"info"`, or M3 chip variants).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -450,54 +182,47 @@ impl Tag {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`TagStyle`] based on live [`TagState`].
+    pub fn style_with(mut self, f: impl Fn(&mut TagStyle, TagState) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this tag's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "tag",
-            TAG_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`TagStyle`] with live [`TagState`] and [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut TagStyle, TagState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the tag's root [`Div`].
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, Signal<TagState>, Signal<TagStyle>, &mut Context<'_>) -> Div + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Tag {
-    type Part = TagPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Tag {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Tag {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let resolved_icons = resolve_icons(cx, &self.icons);
 
         let hovered = cx.signal(false);
@@ -537,54 +262,63 @@ impl Render for Tag {
             })
             .expect("tag disabled signal");
 
+        let state_sig = cx
+            .derived(move |r| {
+                let disabled = *r.read(is_disabled)?;
+                Ok(TagState {
+                    hovered: is_interactive && !disabled && *r.read(hovered)?,
+                    pressed: is_interactive && !disabled && *r.read(pressed)?,
+                    focused: is_interactive && !disabled && *r.read(focus_visible)?,
+                    selected: *r.read(selected_sig)?,
+                    disabled,
+                    close_hovered: is_closable && !disabled && *r.read(close_hovered)?,
+                    close_pressed: is_closable && !disabled && *r.read(close_pressed)?,
+                    close_focused: is_closable && !disabled && *r.read(close_focus_visible)?,
+                })
+            })
+            .expect("tag state signal");
+
         let variant = self.variant;
         let size = self.size;
-        let instance_scopes = self.scopes;
-        let instance_patch = self.style;
-        let dynamic_patch = self.dynamic_style;
         let pill = self.pill;
-        let validation_cache = PatchValidationCache::default();
+        let custom_style = self.style_override;
+        let custom_style_cx = self.style_cx_override;
 
         let visual = cx
             .derived(move |r| {
-                compute_tag_visual(
-                    r,
-                    runtime,
-                    &ancestor_scopes,
-                    &instance_scopes,
-                    variant.as_deref(),
+                let st = *r.read(state_sig)?;
+                let spec = TagSpec {
+                    variant: variant.as_deref(),
                     size,
-                    &instance_patch,
-                    &validation_cache,
-                    dynamic_patch,
-                    is_disabled,
-                    hovered,
-                    pressed,
-                    focus_visible,
-                    selected_sig,
-                    close_hovered,
-                    close_pressed,
-                    close_focus_visible,
-                    is_interactive,
+                    interactive: is_interactive,
                     pill,
-                )
+                };
+                let mut resolved = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.tag_style(spec, st),
+                    None => TagStyle::unstyled(spec, st),
+                };
+                if let Some(f) = &custom_style {
+                    f(&mut resolved, st);
+                }
+                if let Some(f) = &custom_style_cx {
+                    f(&mut resolved, st, r)?;
+                }
+                Ok(resolved)
             })
             .expect("tag derived visual signal");
 
-        let anim_duration = cx
-            .read(visual)
-            .map(|v| {
-                if v.animations_enabled {
-                    Duration::from_millis(120)
-                } else {
-                    Duration::ZERO
-                }
-            })
-            .unwrap_or(Duration::ZERO);
-        let timing = Transition::new(anim_duration).ease_out();
+        let reduced_motion = theme_runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
+            .unwrap_or(false);
+        let timing = Transition::new(if reduced_motion {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(120)
+        })
+        .ease_out();
 
         let icon_color = cx
-            .derived(move |r| Ok(r.read(visual)?.icon_fg))
+            .derived(move |r| Ok(r.read(visual)?.icon_color))
             .expect("tag icon color");
         let icon_el: Option<AnyElement> = self.icon.map(|source| {
             source.render(
@@ -596,13 +330,14 @@ impl Render for Tag {
             )
         });
 
-        let label_el = text(self.label.clone())
+        let mut label_el = text(self.label.clone())
             .whitespace_nowrap()
-            .text_color(Property::from_signal(visual, |v| v.label_fg))
-            .text_size(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.label_size)
-            }))
-            .font_weight(Property::from_signal(visual, |v| v.label_weight));
+            .bind_base_style(visual, true, |v, s| {
+                s.text_color(v.label_color)
+                    .text_size(v.label_size)
+                    .font_weight(v.label_weight)
+            });
+        label_el.style().refine_text(&self.user_style);
 
         let activate_body: Option<VoidCallback> = if is_interactive {
             let on_select_change = self.on_select_change;
@@ -669,22 +404,16 @@ impl Render for Tag {
                     .flex_shrink(0.0)
                     .items_center()
                     .justify_center()
-                    .w(Property::from_signal(visual, |v| {
-                        Length::from(v.close_size)
-                    }))
-                    .h(Property::from_signal(visual, |v| {
-                        Length::from(v.close_size)
-                    }))
-                    .rounded(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.close_radius)
-                    }))
-                    .bg(Property::from_signal(visual, |v| {
-                        Background::Fixed(v.close_bg.clone())
-                    }))
-                    .outline_style(Property::from_signal(visual, |v| v.close_outline_style))
-                    .outline_width(Property::from_signal(visual, |v| v.close_outline_width))
-                    .outline_offset(Property::from_signal(visual, |v| v.close_outline_offset))
-                    .outline_color(Property::from_signal(visual, |v| v.close_outline_color))
+                    .bind_base_style(visual, true, |v, s| {
+                        s.w(v.close_size)
+                            .h(v.close_size)
+                            .rounded(v.close_radius)
+                            .bg(Background::Fixed(v.close_bg.clone()))
+                            .outline_style(v.close_focus_ring.style)
+                            .outline_width(v.close_focus_ring.width)
+                            .outline_offset(v.close_focus_ring.offset)
+                            .outline_color(v.close_focus_ring.color)
+                    })
                     .cursor(disabled_prop.clone().map(|d| {
                         if d {
                             Cursor::NotAllowed
@@ -711,37 +440,30 @@ impl Render for Tag {
             .flex_row()
             .flex_shrink(0.0)
             .items_center()
-            .h(Property::from_signal(visual, |v| v.height))
-            .min_w(Property::from_signal(visual, |v| v.min_width))
-            .pt(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_top)
-            }))
-            .pr(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_right)
-            }))
-            .pb(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_bottom)
-            }))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.gap)
-            }))
-            .rounded(Property::from_signal(visual, |v| v.radius))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
+            .bind_base_style(visual, true, |v, s| {
+                s.h(v.height)
+                    .min_w(v.min_width)
+                    .pt(v.padding.top)
+                    .pr(v.padding.right)
+                    .pb(v.padding.bottom)
+                    .pl(v.padding.left)
+                    .gap(v.gap)
+                    .rounded(v.radius)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .border(v.border_width)
+                    .border_style(if v.border_width.get() > 0.0 {
+                        v.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_fill(v.border_fill.clone())
+                    .shadow(v.shadows.clone())
+                    .opacity(v.opacity)
+                    .outline_style(v.focus_ring.style)
+                    .outline_width(v.focus_ring.width)
+                    .outline_offset(v.focus_ring.offset)
+                    .outline_color(v.focus_ring.color)
+            })
             .transition(
                 [
                     TransitionProperty::BackgroundColor,
@@ -761,9 +483,7 @@ impl Render for Tag {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.gap)
-                    }))
+                    .bind_base_style(visual, true, |v, s| s.gap(v.gap))
                     .cursor(disabled_prop.clone().map(|d| {
                         if d {
                             Cursor::NotAllowed
@@ -829,6 +549,10 @@ impl Render for Tag {
                 .when_some(close_btn_el, |d, btn| d.child(btn));
         }
 
+        if let Some(decorator) = self.decorator {
+            root = decorator(root, state_sig, visual, cx);
+        }
+        root.style().refine(&self.user_style);
         root
     }
 }

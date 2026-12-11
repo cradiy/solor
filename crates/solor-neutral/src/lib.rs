@@ -9,10 +9,18 @@ use solor::{
     style::{BorderStyle, BoxShadow, Corners, Cursor, Transform},
 };
 use solor_widgets::{
+    AlertKind, AlertSpec, AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle,
+    ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot, ButtonGroupSpec, ButtonGroupState,
     ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState, CardStyle, CheckboxSpec,
-    CheckboxState, CheckboxStyle, ControlSize, FieldChrome, FocusRingStyle, InputSpec, InputState,
-    InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle, SwitchSpec,
-    SwitchState, SwitchStyle, ThemeMode, ThemePalette, WidgetTheme, color_mix, color_with_alpha,
+    CheckboxState, CheckboxStyle, ControlSize, DividerSpec, DividerStyle, FeedbackSpec,
+    FieldChrome, FloatingToolbarItemStyle, FloatingToolbarStyle, FocusRingStyle, InputSpec,
+    InputState, InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle,
+    NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, NavigationRailItemStyle,
+    NavigationRailStyle, ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec,
+    RadioState, RadioStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle,
+    SliderSpec, SliderState, SliderStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState,
+    TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState, TagStyle, ThemeMode, ThemePalette,
+    WidgetTheme, color_mix, color_with_alpha,
 };
 
 const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
@@ -910,5 +918,527 @@ impl WidgetTheme for NeutralTheme {
             indicator_height: px(0.0),
             indicator_color: TRANSPARENT,
         }
+    }
+
+    fn divider_style(&self, spec: DividerSpec<'_>) -> DividerStyle {
+        let p = &self.palette;
+        let (line_color, line_style) = match spec.variant {
+            Some("subtle") => (color_mix(p.edge_subtle, p.canvas, 0.35), BorderStyle::Solid),
+            Some("strong") => (p.edge_strong, BorderStyle::Solid),
+            Some("dashed") => (p.edge_subtle, BorderStyle::Dashed),
+            Some("dotted") => (p.edge_subtle, BorderStyle::Dotted),
+            _ => (p.edge_subtle, BorderStyle::Solid),
+        };
+        DividerStyle {
+            gap: px(12.0),
+            opacity: 1.0,
+            line_thickness: px(1.0),
+            line_color,
+            line_style,
+            label_color: p.foreground_muted,
+            label_size: px(12.0),
+            label_weight: 500,
+            padding: Edges::all(px(0.0)),
+            length: None,
+        }
+    }
+
+    fn alert_style(&self, spec: AlertSpec<'_>) -> AlertStyle {
+        let mut style = AlertStyle::from_palette(self.palette(), self.mode, spec);
+        let p = &self.palette;
+        let tone = spec.variant.unwrap_or(match spec.kind {
+            AlertKind::Neutral => "neutral",
+            AlertKind::Info => "info",
+            AlertKind::Success => "success",
+            AlertKind::Warning => "warning",
+            AlertKind::Error => "error",
+        });
+        if tone == "neutral" {
+            style.bg = Fill::Solid(p.muted_surface);
+            style.border_fill = Fill::Solid(p.edge);
+        }
+        style.close_hover_bg = p.fill_hover;
+        style.close_press_bg = p.fill_pressed;
+        style
+    }
+
+    fn tag_style(&self, spec: TagSpec<'_>, state: TagState) -> TagStyle {
+        let mut style = TagStyle::from_palette(self.palette(), self.mode, spec, state);
+        let p = &self.palette;
+        if (spec.variant.is_none() || spec.variant == Some("neutral"))
+            && !state.selected
+            && !state.disabled
+        {
+            let bg = if state.pressed {
+                p.fill_pressed
+            } else if state.hovered {
+                p.fill_hover
+            } else {
+                p.muted_surface
+            };
+            style.bg = Fill::Solid(bg);
+            style.border_fill = Fill::Solid(p.edge_subtle);
+        }
+        style
+    }
+
+    fn badge_style(&self, spec: BadgeSpec<'_>) -> BadgeStyle {
+        let mut style = BadgeStyle::from_palette(self.palette(), self.mode, spec);
+        if spec.variant.is_none() {
+            style.bg = Fill::Solid(self.palette.primary);
+            style.label_color = self.palette.on_primary;
+        }
+        style
+    }
+
+    fn radio_style(&self, spec: RadioSpec<'_>, state: RadioState) -> RadioStyle {
+        let p = &self.palette;
+        let (indicator_size, dot_size, label_size) = match spec.size {
+            ControlSize::Sm => (px(16.0), px(6.0), px(12.5)),
+            ControlSize::Md => (px(18.0), px(7.0), px(14.0)),
+            ControlSize::Lg => (px(20.0), px(8.0), px(15.5)),
+        };
+        let accent = if state.invalid { p.error } else { p.primary };
+        let accent_hover = if state.invalid {
+            p.error_hover
+        } else {
+            p.primary_hover
+        };
+        let (bg, border, dot) = if state.disabled {
+            (p.surface_disabled, p.edge, p.foreground_disabled)
+        } else if state.selected {
+            let fill = if state.pressed {
+                if state.invalid {
+                    p.error_pressed
+                } else {
+                    p.primary_pressed
+                }
+            } else if state.hovered {
+                accent_hover
+            } else {
+                accent
+            };
+            (fill, fill, p.on_primary)
+        } else {
+            let border = if state.invalid {
+                p.error
+            } else if state.hovered {
+                p.edge_strong
+            } else {
+                p.edge
+            };
+            (p.surface, border, p.on_primary)
+        };
+        RadioStyle {
+            group_gap: px(10.0),
+            item_gap: px(8.0),
+            item_padding_y: px(2.0),
+            opacity: if state.disabled { 0.55 } else { 1.0 },
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            indicator_size,
+            indicator_radius: px(999.0),
+            indicator_bg: Fill::Solid(bg),
+            indicator_border_width: px(1.5),
+            indicator_border_style: BorderStyle::Solid,
+            indicator_border_color: border,
+            indicator_shadows: Rc::clone(&self.empty_shadows),
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(
+                    if state.invalid { p.error } else { p.focus },
+                    px(2.0),
+                    px(2.0),
+                )
+            } else {
+                FocusRingStyle::NONE
+            },
+            dot_size,
+            dot_bg: Fill::Solid(dot),
+            label_color: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground
+            },
+            label_size,
+            label_weight: 400,
+            feedback: FeedbackSpec::default(),
+        }
+    }
+
+    fn slider_style(&self, spec: SliderSpec<'_>, state: SliderState) -> SliderStyle {
+        let p = &self.palette;
+        let (height, track_h, thumb_d) = match spec.size {
+            ControlSize::Sm => (px(28.0), px(4.0), px(16.0)),
+            ControlSize::Md => (px(36.0), px(6.0), px(20.0)),
+            ControlSize::Lg => (px(44.0), px(8.0), px(24.0)),
+        };
+        let accent = if state.invalid { p.error } else { p.primary };
+        let thumb_border = if state.disabled {
+            p.fill_disabled
+        } else if state.pressed {
+            if state.invalid {
+                p.error_pressed
+            } else {
+                p.primary_pressed
+            }
+        } else if state.hovered {
+            if state.invalid {
+                p.error_hover
+            } else {
+                p.primary_hover
+            }
+        } else {
+            accent
+        };
+        SliderStyle {
+            width: px(280.0).into(),
+            height: height.into(),
+            opacity: if state.disabled { 0.55 } else { 1.0 },
+            track_height: track_h,
+            track_radius: px(999.0),
+            track_bg: Fill::Solid(p.surface_sunken),
+            fill_bg: Fill::Solid(if state.disabled {
+                p.fill_disabled
+            } else {
+                accent
+            }),
+            thumb_width: thumb_d,
+            thumb_height: thumb_d,
+            thumb_radius: px(999.0),
+            thumb_bg: Fill::Solid(p.surface_contrast),
+            thumb_border_width: px(2.0),
+            thumb_border_color: thumb_border,
+            thumb_shadows: if state.disabled {
+                Rc::clone(&self.empty_shadows)
+            } else {
+                Rc::clone(&self.handle_shadow)
+            },
+            focus_ring_color: (state.focused && !state.disabled).then_some(if state.invalid {
+                p.error
+            } else {
+                p.focus
+            }),
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else if state.pressed {
+                Cursor::Grabbing
+            } else {
+                Cursor::Pointer
+            },
+        }
+    }
+
+    fn progress_style(&self, spec: ProgressSpec<'_>, state: ProgressState) -> ProgressStyle {
+        let mut style = ProgressStyle::from_palette(self.palette(), self.mode, spec, state);
+        let p = &self.palette;
+        style.track_color = p.surface_sunken;
+        style.track_fill = Fill::Solid(p.surface_sunken);
+        if matches!(spec.shape, ProgressShape::Ring | ProgressShape::WavyRing) {
+            style.label_color = p.foreground;
+        }
+        style
+    }
+
+    fn tabs_style(&self, spec: TabsSpec<'_>) -> TabsStyle {
+        let p = &self.palette;
+        let _ = spec;
+        TabsStyle {
+            root_gap: px(12.0),
+            list_gap: px(4.0),
+            list_divider: p.edge_subtle,
+            panel_padding: px(16.0),
+            panel_radius: px(8.0),
+            panel_bg: Fill::Solid(p.surface),
+            panel_border_width: px(1.0),
+            panel_border_style: BorderStyle::Solid,
+            panel_border_color: p.edge_subtle,
+            panel_fg: p.foreground,
+            panel_font_size: px(14.0),
+        }
+    }
+
+    fn tab_item_style(&self, spec: TabsSpec<'_>, state: TabItemState) -> TabItemStyle {
+        let mut style = TabItemStyle::from_palette(self.palette(), self.mode, spec, state);
+        let p = &self.palette;
+        if !state.disabled && !state.selected {
+            if state.pressed {
+                style.bg = Fill::Solid(p.fill_pressed);
+            } else if state.hovered {
+                style.bg = Fill::Solid(p.fill_hover);
+            }
+        }
+        style
+    }
+
+    fn segmented_style(&self, spec: SegmentedSpec<'_>, disabled: bool) -> SegmentedStyle {
+        let p = &self.palette;
+        let height = match spec.size {
+            ControlSize::Sm => px(32.0),
+            ControlSize::Md => px(38.0),
+            ControlSize::Lg => px(44.0),
+        };
+        SegmentedStyle {
+            width: if spec.full_width {
+                percent(100.0)
+            } else {
+                px(300.0).into()
+            },
+            height: height.into(),
+            padding_x: px(4.0),
+            padding_y: px(4.0),
+            radius: px(999.0),
+            bg: Fill::Solid(p.surface_sunken),
+            border_width: px(0.0),
+            border_style: BorderStyle::None,
+            border_color: TRANSPARENT,
+            divider_width: px(0.0),
+            opacity: if disabled { 0.55 } else { 1.0 },
+            indicator_bg: Fill::Solid(p.surface_raised),
+            indicator_radius: px(999.0),
+            indicator_shadows: if disabled {
+                Rc::clone(&self.empty_shadows)
+            } else {
+                Rc::clone(&self.control_shadow)
+            },
+        }
+    }
+
+    fn segment_item_style(&self, spec: SegmentedSpec<'_>, state: SegmentState) -> SegmentItemStyle {
+        let mut style = SegmentItemStyle::from_palette(self.palette(), self.mode, spec, state);
+        style.radius = Corners::all(px(999.0));
+        if !state.disabled && !state.selected && state.hovered {
+            style.bg = color_with_alpha(self.palette.foreground, 0.04);
+        }
+        style
+    }
+
+    fn button_group_chrome(&self) -> ButtonGroupChrome {
+        ButtonGroupChrome {
+            gap: px(0.0),
+            divider_width: px(1.0),
+            divider_color: color_with_alpha(self.palette.on_primary, 0.28),
+        }
+    }
+
+    fn button_group_item_style(
+        &self,
+        spec: ButtonGroupSpec<'_>,
+        state: ButtonGroupState,
+    ) -> ButtonGroupItemStyle {
+        let p = &self.palette;
+        let (height, pad_x, font_size) = match spec.size {
+            ControlSize::Sm => (px(28.0), px(10.0), px(12.5)),
+            ControlSize::Md => (px(34.0), px(14.0), px(14.0)),
+            ControlSize::Lg => (px(42.0), px(18.0), px(15.5)),
+        };
+        let is_primary = spec.variant == Some("primary")
+            || spec.variant == Some("filled")
+            || (!spec.connected_group && spec.variant.is_none());
+        let is_destructive = spec.variant == Some("destructive");
+
+        let (bg, fg, border_w, border_color) = if state.disabled {
+            (p.surface_disabled, p.foreground_disabled, px(1.0), p.edge)
+        } else if is_primary || (spec.connected_group && state.selected) {
+            let (base, hover, press, fg) = if is_destructive {
+                (p.error, p.error_hover, p.error_pressed, p.on_error)
+            } else {
+                (p.primary, p.primary_hover, p.primary_pressed, p.on_primary)
+            };
+            let bg = if state.pressed {
+                press
+            } else if state.hovered {
+                hover
+            } else {
+                base
+            };
+            if spec.connected_group {
+                (bg, fg, px(1.0), bg)
+            } else {
+                (bg, fg, px(1.0), TRANSPARENT)
+            }
+        } else {
+            let bg = if state.pressed {
+                p.fill_pressed
+            } else if state.hovered {
+                p.fill_hover
+            } else {
+                p.surface
+            };
+            (bg, p.foreground, px(1.0), p.edge)
+        };
+
+        let outer = px(8.0);
+        let inner = px(0.0);
+        let radius = match spec.slot {
+            ButtonGroupSlot::Single => Corners::all(outer),
+            ButtonGroupSlot::First => Corners {
+                top_left: outer,
+                bottom_left: outer,
+                top_right: inner,
+                bottom_right: inner,
+            },
+            ButtonGroupSlot::Middle => Corners::all(inner),
+            ButtonGroupSlot::Last => Corners {
+                top_left: inner,
+                bottom_left: inner,
+                top_right: outer,
+                bottom_right: outer,
+            },
+        };
+        let collapse_offset =
+            if matches!(spec.slot, ButtonGroupSlot::Middle | ButtonGroupSlot::Last)
+                && border_w.get() > 0.0
+            {
+                px(-border_w.get())
+            } else {
+                px(0.0)
+            };
+        let z_index = if state.focused {
+            3
+        } else if state.selected {
+            2
+        } else if state.hovered || state.pressed {
+            1
+        } else {
+            0
+        };
+        let show_inner_divider =
+            !spec.connected_group && spec.slot == ButtonGroupSlot::Last && border_color.alpha == 0;
+
+        ButtonGroupItemStyle {
+            height,
+            trigger_width: height,
+            padding_x: pad_x,
+            gap: px(6.0),
+            bg: Fill::Solid(bg),
+            fg,
+            font_size,
+            font_weight: 500,
+            border_width: border_w,
+            border_style: BorderStyle::Solid,
+            border_color,
+            shadows: Rc::clone(&self.empty_shadows),
+            opacity: if state.disabled { 0.55 } else { 1.0 },
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(p.focus, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            radius,
+            collapse_offset,
+            z_index,
+            show_inner_divider,
+            divider_width: px(1.0),
+            divider_color: color_with_alpha(p.on_primary, 0.28),
+            feedback: FeedbackSpec::default(),
+            shape_transition: None,
+        }
+    }
+
+    fn app_bar_style(&self, _spec: AppBarSpec<'_>, state: AppBarState) -> AppBarStyle {
+        let p = &self.palette;
+        AppBarStyle {
+            height: px(52.0),
+            padding_x: px(14.0),
+            gap: px(12.0),
+            radius: px(12.0),
+            bg: Fill::Solid(if state.scrolled {
+                p.surface_raised
+            } else {
+                p.surface
+            }),
+            fg: p.foreground,
+            border_width: px(1.0),
+            border_color: p.edge,
+            shadows: if state.scrolled {
+                Rc::clone(&self.card_shadow)
+            } else {
+                Rc::clone(&self.empty_shadows)
+            },
+            title_color: p.foreground,
+            title_size: px(16.0),
+            title_weight: 600,
+        }
+    }
+
+    fn navigation_bar_style(&self) -> NavigationBarStyle {
+        let p = &self.palette;
+        NavigationBarStyle {
+            height: px(60.0),
+            padding_x: px(8.0),
+            gap: px(4.0),
+            radius: px(12.0),
+            bg: Fill::Solid(p.surface),
+            border_width: px(1.0),
+            border_color: p.edge,
+        }
+    }
+
+    fn navigation_bar_item_style(&self, state: NavigationItemState) -> NavigationBarItemStyle {
+        let mut style = NavigationBarItemStyle::from_palette(self.palette(), state);
+        let p = &self.palette;
+        if !state.disabled && !state.selected {
+            if state.pressed {
+                style.bg = Fill::Solid(p.fill_pressed);
+            } else if state.hovered {
+                style.bg = Fill::Solid(p.fill_hover);
+            }
+        }
+        style
+    }
+
+    fn navigation_rail_style(&self) -> NavigationRailStyle {
+        let p = &self.palette;
+        NavigationRailStyle {
+            width: px(200.0),
+            padding: px(10.0),
+            gap: px(4.0),
+            radius: px(12.0),
+            bg: Fill::Solid(p.surface),
+            border_width: px(1.0),
+            border_color: p.edge,
+        }
+    }
+
+    fn navigation_rail_item_style(&self, state: NavigationItemState) -> NavigationRailItemStyle {
+        let mut style = NavigationRailItemStyle::from_palette(self.palette(), state);
+        let p = &self.palette;
+        if !state.disabled && !state.selected {
+            if state.pressed {
+                style.bg = Fill::Solid(p.fill_pressed);
+            } else if state.hovered {
+                style.bg = Fill::Solid(p.fill_hover);
+            }
+        }
+        style
+    }
+
+    fn floating_toolbar_style(&self) -> FloatingToolbarStyle {
+        let p = &self.palette;
+        FloatingToolbarStyle {
+            padding: px(5.0),
+            gap: px(4.0),
+            radius: px(12.0),
+            bg: Fill::Solid(p.surface_raised),
+            border_width: px(1.0),
+            border_color: p.edge,
+            shadows: Rc::clone(&self.card_shadow),
+        }
+    }
+
+    fn floating_toolbar_item_style(&self, state: NavigationItemState) -> FloatingToolbarItemStyle {
+        let mut style = FloatingToolbarItemStyle::from_palette(self.palette(), state);
+        let p = &self.palette;
+        if !state.disabled && !state.selected {
+            if state.pressed {
+                style.bg = Fill::Solid(p.fill_pressed);
+            } else if state.hovered {
+                style.bg = Fill::Solid(p.fill_hover);
+            }
+        }
+        style
     }
 }

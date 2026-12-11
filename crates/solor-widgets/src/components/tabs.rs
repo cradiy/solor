@@ -5,30 +5,32 @@ use std::{rc::Rc, time::Duration};
 use crate::{Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
-    ReadContext, Render, Rgba, SemanticHandle, SharedString, Signal, Styled, Transition,
-    TransitionProperty, div,
+    AnyElement, Context, Div, Fill, FocusHandle, IntoElement, Length, ReadContext, Render,
+    SemanticHandle, SharedString, Styled, Transition, TransitionProperty, div,
     layout::Size,
-    px, rgb,
+    px,
     semantics::{Orientation, Role},
-    style::{Background, BorderStyle, Cursor, Display, Property},
+    style::{Background, BorderStyle, Display, Property, StyleRefinement},
     text,
 };
 
-use super::shared::{
-    IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-    build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
-    resolved_color, resolved_opacity, resolved_px, validate_component_style,
+use super::{
+    interaction::LazyFeedback,
+    shared::{IntoSelectionValue, SelectionValue, key_context},
 };
 use crate::{
-    icon::{IconContext, IconSource},
-    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        TabItemState, TabItemStyle, TabsSpec, TabsStyle, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{IconContext, IconSource},
+    style::ControlSize,
 };
 
 type ChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
+type TabsStyleFn = Rc<dyn Fn(&mut TabsStyle)>;
+type TabItemStyleFn = Rc<dyn Fn(&mut TabItemStyle, TabItemState)>;
+type TabItemStyleCxFn = Rc<dyn Fn(&mut TabItemStyle, TabItemState, &ReadContext<'_>) -> Result<()>>;
+type TabsDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 
 /// Single tab entry with an optional retained panel element.
 pub struct Tab {
@@ -77,356 +79,6 @@ impl Tab {
     }
 }
 
-/// Sub-part selectors exposed by [`Tabs`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TabsPart {
-    /// Horizontal tab list bar container (`Role::TabList`).
-    List,
-    /// Individual clickable tab trigger (`Role::Tab`).
-    Tab,
-    /// Active bottom underline indicator bar.
-    Indicator,
-    /// Optional leading icon inside a tab trigger.
-    Icon,
-    /// Content panel container (`Role::TabPanel`).
-    Panel,
-}
-
-impl Part for TabsPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::List => "list",
-            Self::Tab => "tab",
-            Self::Indicator => "indicator",
-            Self::Icon => "icon",
-            Self::Panel => "panel",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct TabsStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TabsChromeVisual {
-    root_gap: AbsoluteLength,
-    list_gap: AbsoluteLength,
-    list_divider: Rgba,
-    panel_padding: AbsoluteLength,
-    panel_radius: AbsoluteLength,
-    panel_bg: Fill,
-    panel_border_width: AbsoluteLength,
-    panel_border_style: BorderStyle,
-    panel_border_color: Rgba,
-    panel_fg: Rgba,
-    panel_font_size: AbsoluteLength,
-}
-
-impl TabsChromeVisual {
-    fn error_fallback() -> Self {
-        Self {
-            root_gap: px(12.0).into(),
-            list_gap: px(4.0).into(),
-            list_divider: rgb(0xe7e9ee),
-            panel_padding: px(16.0).into(),
-            panel_radius: px(8.0).into(),
-            panel_bg: Fill::Solid(rgb(0xffffff)),
-            panel_border_width: px(1.0).into(),
-            panel_border_style: BorderStyle::Solid,
-            panel_border_color: rgb(0xe7e9ee),
-            panel_fg: rgb(0x202126),
-            panel_font_size: px(14.0).into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TabTriggerVisual {
-    height: Length,
-    padding_x: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    opacity: f32,
-    indicator_height: Length,
-    indicator_radius: AbsoluteLength,
-    indicator_bg: Fill,
-    icon_size: Length,
-    icon_fg: Rgba,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    cursor: Cursor,
-    touch_min_target: Pixels,
-}
-
-impl TabTriggerVisual {
-    fn error_fallback() -> Self {
-        Self {
-            height: px(38.0).into(),
-            padding_x: px(14.0).into(),
-            gap: px(8.0).into(),
-            radius: px(8.0).into(),
-            bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            fg: rgb(0xb91c1c),
-            font_size: px(14.0).into(),
-            font_weight: 500,
-            opacity: 1.0,
-            indicator_height: px(2.5).into(),
-            indicator_radius: px(999.0).into(),
-            indicator_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            icon_size: px(15.0).into(),
-            icon_fg: rgb(0xb91c1c),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            cursor: Cursor::Default,
-            touch_min_target: px(44.0),
-        }
-    }
-}
-
-fn compute_tabs_chrome(r: &ReadContext<'_>, cfg: &TabsStyleConfig) -> Result<TabsChromeVisual> {
-    let state = r.read(cfg.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
-
-    let build = || -> std::result::Result<TabsChromeVisual, StyleError> {
-        let recipe = state.styles.recipe("tabs")?;
-        let part_names = ["list", "tab", "indicator", "icon", "panel"];
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !part_names.contains(&part.as_str()))
-        {
-            return Err(StyleError::new("tabs.parts", "unsupported tabs part"));
-        }
-
-        let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        cfg.validation_cache.validate(
-            state.revision,
-            &cfg.instance_patch,
-            &context,
-            &part_names,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, &part_names)?;
-        }
-
-        let states = build_state_selector(false, false, false, false, false, false);
-        let variant = cfg.variant.as_deref();
-        let size_layer = recipe.size(cfg.size);
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let list = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("list"),
-        )?;
-        let panel = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("panel"),
-        )?;
-
-        let root_fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
-        let root_font_size = resolved_px(&root.font_size, 14.0);
-        let panel_bg = if let Some(grad) = &panel.background_gradient {
-            Fill::Gradient(grad.to_solor(0.0))
-        } else {
-            Fill::Solid(resolved_color(
-                &panel.background,
-                Rgba::new(255, 255, 255, 255),
-            ))
-        };
-
-        Ok(TabsChromeVisual {
-            root_gap: resolved_px(&root.gap, 12.0).into(),
-            list_gap: resolved_px(&list.gap, 4.0).into(),
-            list_divider: resolved_color(&list.border_color, Rgba::new(231, 233, 238, 255)),
-            panel_padding: resolved_px(&panel.padding_top, 16.0).into(),
-            panel_radius: resolved_px(&panel.radius, 8.0).into(),
-            panel_bg,
-            panel_border_width: resolved_px(&panel.border_width, 1.0).into(),
-            panel_border_style: panel.border_style.unwrap_or(BorderStyle::Solid),
-            panel_border_color: resolved_color(&panel.border_color, Rgba::new(231, 233, 238, 255)),
-            panel_fg: resolved_color(&panel.foreground, root_fg),
-            panel_font_size: resolved_px(&panel.font_size, root_font_size.get()).into(),
-        })
-    };
-
-    Ok(build().unwrap_or_else(|err| {
-        log::warn!("Tabs style error: {err}");
-        TabsChromeVisual::error_fallback()
-    }))
-}
-
-fn compute_tab_trigger(
-    r: &ReadContext<'_>,
-    cfg: &TabsStyleConfig,
-    disabled_sig: Signal<bool>,
-    selected_sig: Signal<bool>,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-) -> Result<TabTriggerVisual> {
-    let state = r.read(cfg.runtime.state_signal())?;
-    let disabled = *r.read(disabled_sig)?;
-    let selected = *r.read(selected_sig)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_pressed = !disabled && *r.read(pressed)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
-
-    let build = || -> std::result::Result<TabTriggerVisual, StyleError> {
-        let recipe = state.styles.recipe("tabs")?;
-        let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        let states = build_state_selector(
-            disabled,
-            is_hovered,
-            is_pressed,
-            is_focus_visible,
-            selected,
-            false,
-        );
-
-        let variant = cfg.variant.as_deref();
-        let size_layer = recipe.size(cfg.size);
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let tab = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("tab"),
-        )?;
-        let indicator = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("indicator"),
-        )?;
-        let icon = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("icon"),
-        )?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let root_fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
-        let fg = resolved_color(&tab.foreground, root_fg);
-        let root_font_size = resolved_px(&root.font_size, 14.0);
-        let root_font_weight = root.font_weight.unwrap_or(500);
-
-        let tab_bg = if let Some(grad) = &tab.background_gradient {
-            Fill::Gradient(grad.to_solor(0.0))
-        } else {
-            Fill::Solid(resolved_color(&tab.background, transparent))
-        };
-
-        let indicator_bg = if selected {
-            if let Some(grad) = &indicator.background_gradient {
-                Fill::Gradient(grad.to_solor(0.0))
-            } else {
-                Fill::Solid(resolved_color(
-                    &indicator.background,
-                    Rgba::new(22, 119, 255, 255),
-                ))
-            }
-        } else {
-            Fill::Solid(transparent)
-        };
-
-        let icon_extent = match icon.width {
-            Resolved::Value(v) => v,
-            _ => px(15.0),
-        };
-        let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring(is_focus_visible, disabled, &tab.focus_ring_color);
-
-        Ok(TabTriggerVisual {
-            height: Length::from(resolved_px(&tab.height, 38.0)),
-            padding_x: resolved_px(&tab.padding_left, 14.0).into(),
-            gap: resolved_px(&tab.gap, 8.0).into(),
-            radius: resolved_px(&tab.radius, 8.0).into(),
-            bg: tab_bg,
-            fg,
-            font_size: resolved_px(&tab.font_size, root_font_size.get()).into(),
-            font_weight: tab.font_weight.unwrap_or(root_font_weight),
-            opacity: resolved_opacity(&tab.opacity, 1.0),
-            indicator_height: Length::from(resolved_px(&indicator.height, 2.5)),
-            indicator_radius: resolved_px(&indicator.radius, 999.0).into(),
-            indicator_bg,
-            icon_size: Length::from(icon_extent),
-            icon_fg: resolved_color(&icon.foreground, fg),
-            outline_style,
-            outline_width,
-            outline_offset,
-            outline_color,
-            cursor: if disabled {
-                Cursor::NotAllowed
-            } else {
-                Cursor::Pointer
-            },
-            touch_min_target: state.touch_min_target,
-        })
-    };
-
-    Ok(build().unwrap_or_else(|_| TabTriggerVisual::error_fallback()))
-}
-
 /// Accessible horizontal tab strip and retained content panel container.
 pub struct Tabs {
     tabs: Vec<Tab>,
@@ -435,13 +87,15 @@ pub struct Tabs {
     accessible_label: Option<Property<SharedString>>,
     on_change: Option<ChangeCallback>,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     focus_handles: Vec<Option<FocusHandle>>,
     transition_duration: Duration,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    chrome_override: Option<TabsStyleFn>,
+    item_override: Option<TabItemStyleFn>,
+    item_cx_override: Option<TabItemStyleCxFn>,
+    decorator: Option<TabsDecoratorFn>,
 }
 
 impl Tabs {
@@ -456,13 +110,15 @@ impl Tabs {
             accessible_label: None,
             on_change: None,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             focus_handles,
             transition_duration: Duration::from_millis(140),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            chrome_override: None,
+            item_override: None,
+            item_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -489,7 +145,7 @@ impl Tabs {
         self
     }
 
-    /// Selects a named recipe variant.
+    /// Selects a named variant (`"underline"`, `"pill"`, or custom).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -497,7 +153,7 @@ impl Tabs {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -515,64 +171,58 @@ impl Tabs {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the container and panel [`TabsStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut TabsStyle) + 'static) -> Self {
+        self.chrome_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this tabs control's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "tabs",
-            &["list", "tab", "indicator", "icon", "panel"],
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes each tab trigger's [`TabItemStyle`] based on its live [`TabItemState`].
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut TabItemStyle, TabItemState) + 'static,
+    ) -> Self {
+        self.item_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each tab trigger's [`TabItemStyle`] with reactive [`ReadContext`] access.
+    pub fn item_style_with_cx(
+        mut self,
+        f: impl Fn(&mut TabItemStyle, TabItemState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.item_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the tabs root [`Div`].
+    pub fn decorate(mut self, f: impl FnOnce(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Tabs {
-    type Part = TabsPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Tabs {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Tabs {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let cfg = Rc::new(TabsStyleConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        });
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
+        let variant: Option<Rc<str>> = self.variant.map(Rc::from);
+        let size = self.size;
+        let chrome_override = self.chrome_override;
+        let item_override = self.item_override;
+        let item_cx_override = self.item_cx_override;
 
         let selected_prop = self.selected;
         let selected_writer = selected_prop.clone();
@@ -582,8 +232,21 @@ impl Render for Tabs {
 
         let chrome = cx
             .derived({
-                let cfg = Rc::clone(&cfg);
-                move |r| compute_tabs_chrome(r, &cfg)
+                let variant = variant.clone();
+                move |r| {
+                    let spec = TabsSpec {
+                        variant: variant.as_deref(),
+                        size,
+                    };
+                    let mut resolved = match theme_runtime {
+                        Some(rt) => r.read(rt.state_signal())?.theme.tabs_style(spec),
+                        None => TabsStyle::unstyled(spec),
+                    };
+                    if let Some(f) = &chrome_override {
+                        f(&mut resolved);
+                    }
+                    Ok(resolved)
+                }
             })
             .expect("tabs chrome visual signal");
 
@@ -657,10 +320,13 @@ impl Render for Tabs {
         .loop_navigation(true)
         .home_end(true);
 
-        let initial_reduced_motion = cx
-            .read(runtime.state_signal())
-            .map(|s| s.reduced_motion)
-            .unwrap_or(false);
+        let (initial_reduced_motion, initial_touch) = theme_runtime
+            .and_then(|rt| {
+                cx.read(rt.state_signal())
+                    .ok()
+                    .map(|s| (s.reduced_motion, s.touch_min_target))
+            })
+            .unwrap_or((false, px(44.0)));
         let timing_duration = if initial_reduced_motion {
             Duration::ZERO
         } else {
@@ -673,10 +339,12 @@ impl Render for Tabs {
             .flex()
             .flex_row()
             .items_end()
-            .gap(Property::from_signal(chrome, |c| c.list_gap))
-            .border_b(px(1.0))
-            .border_bottom_style(BorderStyle::Solid)
-            .border_bottom_color(Property::from_signal(chrome, |c| c.list_divider))
+            .bind_base_style(chrome, true, |c, s| {
+                s.gap(c.list_gap)
+                    .border_b(px(1.0))
+                    .border_bottom_style(BorderStyle::Solid)
+                    .border_bottom_color(c.list_divider)
+            })
             .role(Role::TabList)
             .orientation(Orientation::Horizontal);
 
@@ -684,7 +352,7 @@ impl Render for Tabs {
             list = list.label(a11y_label);
         }
 
-        let mut panels: Vec<solor::Div> = Vec::new();
+        let mut panels: Vec<Div> = Vec::new();
 
         for (index, tab) in self.tabs.into_iter().enumerate() {
             let hovered = cx.signal(false);
@@ -694,7 +362,6 @@ impl Render for Tabs {
             let tab_value = tab.value;
             let tab_disabled = tab.disabled;
             let item_disabled_prop: Property<bool> = tab_disabled.into();
-            let item_disabled_sig = cx.signal(tab_disabled);
 
             let is_selected = cx
                 .derived({
@@ -705,25 +372,47 @@ impl Render for Tabs {
 
             let visual = cx
                 .derived({
-                    let cfg = Rc::clone(&cfg);
+                    let variant = variant.clone();
+                    let item_override = item_override.clone();
+                    let item_cx_override = item_cx_override.clone();
                     move |r| {
-                        compute_tab_trigger(
-                            r,
-                            &cfg,
-                            item_disabled_sig,
-                            is_selected,
-                            hovered,
-                            pressed,
-                            focus_visible,
-                        )
+                        let st = TabItemState {
+                            selected: *r.read(is_selected)?,
+                            hovered: !tab_disabled && *r.read(hovered)?,
+                            pressed: !tab_disabled && *r.read(pressed)?,
+                            focused: !tab_disabled && *r.read(focus_visible)?,
+                            disabled: tab_disabled,
+                        };
+                        let spec = TabsSpec {
+                            variant: variant.as_deref(),
+                            size,
+                        };
+                        let (mut resolved, reduced) = match theme_runtime {
+                            Some(rt) => {
+                                let state = r.read(rt.state_signal())?;
+                                (state.theme.tab_item_style(spec, st), state.reduced_motion)
+                            }
+                            None => (TabItemStyle::unstyled(spec, st), false),
+                        };
+                        if reduced {
+                            resolved.feedback.animations_enabled = false;
+                        }
+                        if tab_disabled {
+                            resolved.feedback.state_opacity = 0.0;
+                            resolved.feedback.ripple = None;
+                        }
+                        if let Some(f) = &item_override {
+                            f(&mut resolved, st);
+                        }
+                        if let Some(f) = &item_cx_override {
+                            f(&mut resolved, st, r)?;
+                        }
+                        Ok(resolved)
                     }
                 })
                 .expect("tab trigger visual signal");
 
-            let initial_touch = cx
-                .read(visual)
-                .map(|v| v.touch_min_target)
-                .unwrap_or_else(|_| px(44.0));
+            let feedback = LazyFeedback::new(cx);
 
             let tab_sem = SemanticHandle::new();
             let panel_sem = tab.panel.as_ref().map(|_| SemanticHandle::new());
@@ -759,42 +448,51 @@ impl Render for Tabs {
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .h(Property::from_signal(visual, |v| v.height))
-                .pl(Property::from_signal(visual, |v| v.padding_x))
-                .pr(Property::from_signal(visual, |v| v.padding_x))
-                .gap(Property::from_signal(visual, |v| v.gap))
-                .rounded(Property::from_signal(visual, |v| v.radius))
-                .bg(Property::from_signal(visual, |v| {
-                    Background::Fixed(v.bg.clone())
-                }))
+                .bind_base_style(visual, true, |v, s| {
+                    s.h(v.height)
+                        .px(v.padding_x)
+                        .gap(v.gap)
+                        .rounded(v.radius)
+                        .bg(Background::Fixed(v.bg.clone()))
+                })
                 .transition([TransitionProperty::BackgroundColor], timing);
+
+            row = feedback.attach(
+                row,
+                visual,
+                |v| v.feedback,
+                move |cx| Ok(*cx.read(pressed)?),
+                cx,
+            );
 
             if let Some(icon) = tab.icon {
                 let icon_fg = cx
-                    .derived(move |r| Ok(r.read(visual)?.icon_fg))
+                    .derived(move |r| Ok(r.read(visual)?.icon_color))
                     .expect("tab icon_fg");
                 let icon_cx = IconContext {
-                    size: Property::from_signal(visual, |v| v.icon_size),
+                    size: Property::from_signal(visual, |v| Length::from(v.icon_size)),
                     color: icon_fg,
                 };
                 row = row.child(icon.render(&icon_cx, cx));
             }
 
-            row = row.child(
-                text(tab.label.clone())
-                    .whitespace_nowrap()
-                    .text_color(Property::from_signal(visual, |v| v.fg))
-                    .text_size(Property::from_signal(visual, |v| v.font_size))
-                    .font_weight(Property::from_signal(visual, |v| v.font_weight)),
-            );
+            row = row.child(text(tab.label.clone()).whitespace_nowrap().bind_base_style(
+                visual,
+                true,
+                |v, s| {
+                    s.text_color(v.fg)
+                        .text_size(v.font_size)
+                        .font_weight(v.font_weight)
+                },
+            ));
 
             let indicator_bar = div()
                 .w_full()
-                .h(Property::from_signal(visual, |v| v.indicator_height))
-                .rounded(Property::from_signal(visual, |v| v.indicator_radius))
-                .bg(Property::from_signal(visual, |v| {
-                    Background::Fixed(v.indicator_bg.clone())
-                }))
+                .bind_base_style(visual, true, |v, s| {
+                    s.h(v.indicator_height)
+                        .rounded(v.indicator_radius)
+                        .bg(Background::Fixed(Fill::Solid(v.indicator_color)))
+                })
                 .transition([TransitionProperty::BackgroundColor], timing);
 
             let mut trigger = div()
@@ -802,12 +500,14 @@ impl Render for Tabs {
                 .flex_col()
                 .items_stretch()
                 .flex_shrink(0.0)
-                .opacity(Property::from_signal(visual, |v| v.opacity))
-                .outline_style(Property::from_signal(visual, |v| v.outline_style))
-                .outline_width(Property::from_signal(visual, |v| v.outline_width))
-                .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-                .outline_color(Property::from_signal(visual, |v| v.outline_color))
-                .cursor(Property::from_signal(visual, |v| v.cursor))
+                .bind_base_style(visual, false, |v, s| {
+                    s.opacity(v.opacity)
+                        .outline_style(v.focus_ring.style)
+                        .outline_width(v.focus_ring.width)
+                        .outline_offset(v.focus_ring.offset)
+                        .outline_color(v.focus_ring.color)
+                        .cursor(v.cursor)
+                })
                 .transition([TransitionProperty::Opacity], timing)
                 .role(Role::Tab)
                 .selected(Property::from_signal(is_selected, |s| *s))
@@ -818,6 +518,13 @@ impl Render for Tabs {
                     height: initial_touch,
                 })
                 .pressable(press_behavior)
+                .on_pointer_down(move |event, cx| {
+                    if event.is_primary_action() {
+                        let spec = cx.read(visual)?.feedback;
+                        feedback.begin(spec, Some(event.local_position()), cx)?;
+                    }
+                    Ok(())
+                })
                 .roving_item(&roving, roving_item)
                 .on_hover(move |entered, cx| cx.set(hovered, entered))
                 .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
@@ -839,16 +546,20 @@ impl Render for Tabs {
                     .display(Property::from_signal(is_selected, |&s| {
                         if s { Display::Flex } else { Display::None }
                     }))
-                    .p(Property::from_signal(chrome, |c| c.panel_padding))
-                    .rounded(Property::from_signal(chrome, |c| c.panel_radius))
-                    .bg(Property::from_signal(chrome, |c| {
-                        Background::Fixed(c.panel_bg.clone())
-                    }))
-                    .border(Property::from_signal(chrome, |c| c.panel_border_width))
-                    .border_style(Property::from_signal(chrome, |c| c.panel_border_style))
-                    .border_color(Property::from_signal(chrome, |c| c.panel_border_color))
-                    .text_color(Property::from_signal(chrome, |c| c.panel_fg))
-                    .text_size(Property::from_signal(chrome, |c| c.panel_font_size))
+                    .bind_base_style(chrome, true, |c, s| {
+                        s.p(c.panel_padding)
+                            .rounded(c.panel_radius)
+                            .bg(Background::Fixed(c.panel_bg.clone()))
+                            .border(c.panel_border_width)
+                            .border_style(if c.panel_border_width.get() > 0.0 {
+                                c.panel_border_style
+                            } else {
+                                BorderStyle::None
+                            })
+                            .border_color(c.panel_border_color)
+                            .text_color(c.panel_fg)
+                            .text_size(c.panel_font_size)
+                    })
                     .role(Role::TabPanel)
                     .track_semantics(p_sem)
                     .labelled_by(tab_sem)
@@ -863,13 +574,17 @@ impl Render for Tabs {
             .flex_col()
             .items_stretch()
             .key_context(key_context::TABS)
-            .gap(Property::from_signal(chrome, |c| c.root_gap))
+            .bind_base_style(chrome, true, |c, s| s.gap(c.root_gap))
             .child(list);
 
         for panel in panels {
             container = container.child(panel);
         }
 
+        if let Some(decorator) = self.decorator {
+            container = decorator(container, cx);
+        }
+        container.style().refine(&self.user_style);
         container
     }
 }

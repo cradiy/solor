@@ -277,11 +277,11 @@ impl Render for Card {
             let mut header = div().flex().flex_col().gap(px(2.0));
             if let Some(title) = self.title {
                 header = header
-                    .child(text(title).bind_base_style(visual, false, |v, s| v.apply_title(s)));
+                    .child(text(title).bind_base_style(visual, true, |v, s| v.apply_title(s)));
             }
             if let Some(subtitle) = self.subtitle {
                 header = header.child(
-                    text(subtitle).bind_base_style(visual, false, |v, s| v.apply_subtitle(s)),
+                    text(subtitle).bind_base_style(visual, true, |v, s| v.apply_subtitle(s)),
                 );
             }
             card = card.child(header);

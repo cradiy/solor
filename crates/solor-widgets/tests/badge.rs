@@ -18,8 +18,8 @@ use solor::{
     semantics::Role,
 };
 use solor_widgets::{
-    Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, Button, ResolveContext,
-    ThemeRuntime, ThemeStore, Token, WidgetStyled, default_styles, default_theme,
+    Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgeSpec, BadgeStyle, Badged, Button,
+    ControlSize, ThemeMode, ThemePalette, ThemeRuntime, ThemeStore, default_theme,
     format_badge_content, provide_theme,
 };
 
@@ -92,35 +92,22 @@ fn view_rect(ui: &Ui, view: ViewId, target: NodeId) -> Result<SurfaceRect> {
 
 #[test]
 fn badge_recipe_and_variants_resolve_in_light_and_dark_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    let badge_recipe = styles.recipe("badge")?;
-    assert!(badge_recipe.parts.contains("label"));
-
-    for mode in ["light", "dark"] {
-        let context = ResolveContext::new(&theme, mode, "neutral")?;
-
-        Badge::text("OK").validate(&context, &styles)?;
+    let palette = ThemePalette::default();
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
         for variant in ["success", "warning", "error", "info", "accent", "neutral"] {
-            Badge::text("V")
+            let style = BadgeStyle::from_palette(
+                palette,
+                mode,
+                BadgeSpec {
+                    variant: Some(variant),
+                    size: ControlSize::Md,
+                },
+            );
+            assert!(style.height.get() > 0.0);
+            let _badge = Badge::text("V")
                 .variant(variant)
-                .part(BadgePart::Label, |s| s.font_weight(700))
-                .validate(&context, &styles)?;
+                .style_with(|s| s.font_weight = 700);
         }
-
-        assert!(
-            Badge::text("BadVariant")
-                .variant("missing_variant")
-                .validate(&context, &styles)
-                .is_err()
-        );
-        assert!(
-            Badge::text("BadToken")
-                .part(BadgePart::Label, |s| s
-                    .text_color(Token::new("unknown_color")))
-                .validate(&context, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }

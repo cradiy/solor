@@ -17,9 +17,8 @@ use solor::{
     semantics::{Checked, Orientation, Role, SemanticAction},
 };
 use solor_widgets::{
-    BuiltinIcon, Checkbox, ControlSize, IconSource, RadioGroup, RadioOption, RadioPart,
-    ResolveContext, Switch, ThemeRuntime, ThemeStore, WidgetIcons, WidgetStyled, default_styles,
-    default_theme, provide_icons, provide_theme,
+    BuiltinIcon, Checkbox, ControlSize, IconSource, RadioGroup, RadioOption, Switch, ThemeRuntime,
+    ThemeStore, WidgetIcons, default_styles, default_theme, provide_icons, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -433,8 +432,6 @@ fn selection_recipes_validate_sizes_variants_and_theme_modes() -> Result<()> {
     let styles = default_styles();
     styles.validate(&theme)?;
 
-    let light_ctx = ResolveContext::new(&theme, "light", "neutral")?;
-
     let _cb = Checkbox::new(true).invalid(true).style_with(|s, _| {
         s.indicator_radius = px(4.0);
         s.mark_color = rgb(0xffffff);
@@ -446,13 +443,14 @@ fn selection_recipes_validate_sizes_variants_and_theme_modes() -> Result<()> {
         s.label_size = px(14.0);
     });
 
-    let rg = RadioGroup::new([RadioOption::new("a", "A")], "a")
-        .variant("invalid")
-        .part(RadioPart::Item, |s| s.gap(px(8.0)))
-        .part(RadioPart::Indicator, |s| s.w(px(20.0)).h(px(20.0)))
-        .part(RadioPart::Dot, |s| s.w(px(8.0)).h(px(8.0)))
-        .part(RadioPart::Label, |s| s.font_weight(500));
-    rg.validate(&light_ctx, &styles)?;
+    let _rg = RadioGroup::new([RadioOption::new("a", "A")], "a")
+        .invalid(true)
+        .style_with(|s, _| {
+            s.item_gap = px(8.0);
+            s.indicator_size = px(20.0);
+            s.dot_size = px(8.0);
+            s.label_weight = 500;
+        });
 
     // Horizontal layout and ControlSize presets produce expected layout differences.
     let mut ui = Ui::new();

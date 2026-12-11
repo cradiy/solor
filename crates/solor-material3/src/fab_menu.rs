@@ -1,4 +1,4 @@
-//! Expandable [`FabMenu`] widget styled through the `"fab_menu"` recipe.
+//! Expandable [`FabMenu`] widget styled for Material 3 Expressive.
 //!
 //! Uses damped spring physics to morph the trigger corner radius, rotate `+` 45 degrees into `×`,
 //! and cascade staggered action items upward above the trigger without shifting surrounding layout.
@@ -10,17 +10,18 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, IntoElement, Length, ReadContext, Render, Rgba, SharedString,
-    Signal, Styled, div, px, rgb,
+    Context, Fill, IntoElement, Length, Render, Rgba, SharedString, Signal, Styled, div, px,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, PointerEvents, Property, Transform},
+    style::{
+        Background, BorderStyle, BoxShadow, Cursor, PointerEvents, Property, StyleRefinement,
+        Transform,
+    },
     text,
 };
-
 use solor_widgets::{
-    FeedbackLayer, FeedbackSpec, IconContext, IconSource, Interactive, Pressable, Resolved, State,
-    StateSelector, StyleValue, ThemeRuntime, ThemeScope, Token, resolve_runtime,
-    resolve_scope_stack,
+    FeedbackSpec, FocusRingStyle, IconContext, IconSource, Interactive, LazyFeedback, Pressable,
+    RippleMode, ThemePalette, WidgetThemeRuntime, color_mix, color_with_alpha,
+    resolve_widget_theme,
 };
 
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
@@ -105,10 +106,7 @@ struct FabTriggerVisual {
     bg: Rgba,
     fg: Rgba,
     shadows: Rc<[BoxShadow]>,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
+    focus_ring: FocusRingStyle,
     feedback: FeedbackSpec,
     animations_enabled: bool,
 }
@@ -129,224 +127,55 @@ struct FabItemVisual {
     feedback: FeedbackSpec,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_trigger_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    scopes: &[ThemeScope],
-    is_open: bool,
-    progress: f32,
-    hovered: bool,
-    pressed: bool,
-    focus_visible: bool,
-) -> Result<FabTriggerVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let animations_enabled = !state.reduced_motion;
-    let p = if animations_enabled {
-        progress
-    } else if is_open {
-        1.0
+fn fab_shadows(shadow: Rgba, high: bool) -> Rc<[BoxShadow]> {
+    if high {
+        Rc::from([
+            BoxShadow {
+                x: px(0.0).into(),
+                y: px(4.0).into(),
+                blur: px(8.0).into(),
+                spread: px(3.0).into(),
+                color: color_with_alpha(shadow, 0.15),
+                inset: false,
+            },
+            BoxShadow {
+                x: px(0.0).into(),
+                y: px(1.0).into(),
+                blur: px(3.0).into(),
+                spread: px(0.0).into(),
+                color: color_with_alpha(shadow, 0.30),
+                inset: false,
+            },
+        ])
     } else {
-        0.0
-    };
-    let ctx = state.resolve_context(scopes, &[]).ok();
-    let tok = |name: &str, def: Rgba| -> Rgba {
-        ctx.as_ref()
-            .and_then(|c| c.resolve(&StyleValue::from(Token::<Rgba>::new(name))).ok())
-            .unwrap_or(def)
-    };
-    let fallback_bg = if pressed {
-        tok("primary_pressed", rgb(0x1b4f9c))
-    } else if hovered {
-        tok("primary_hover", rgb(0x2158ad))
-    } else {
-        tok("primary", rgb(0x2866c7))
-    };
-    let fallback_fg = tok("on_primary", rgb(0xffffff));
-    let (fb_style, fb_width, fb_offset, fb_color) = if focus_visible {
-        (
-            BorderStyle::Solid,
-            px(2.0).into(),
-            px(2.0).into(),
-            tok("focus", rgb(0x2866c7)),
-        )
-    } else {
-        (
-            BorderStyle::None,
-            px(0.0).into(),
-            px(0.0).into(),
-            Rgba::new(0, 0, 0, 0),
-        )
-    };
-    let fallback = FabTriggerVisual {
-        size: 48.0,
-        radius: 12.0 + 2.0 * p.clamp(0.0, 1.0),
-        angle: 45.0 * p,
-        bg: fallback_bg,
-        fg: fallback_fg,
-        shadows: Rc::from([]),
-        outline_style: fb_style,
-        outline_width: fb_width,
-        outline_offset: fb_offset,
-        outline_color: fb_color,
-        feedback: FeedbackSpec::default(),
-        animations_enabled,
-    };
-    let (Ok(recipe), Some(ctx)) = (state.styles.recipe("fab_menu"), ctx.as_ref()) else {
-        return Ok(fallback);
-    };
-    let mut open_sel = StateSelector::default();
-    open_sel.0.insert(State::Selected);
-    let mut active_sel = StateSelector::default();
-    if is_open {
-        active_sel.0.insert(State::Selected);
+        Rc::from([
+            BoxShadow {
+                x: px(0.0).into(),
+                y: px(2.0).into(),
+                blur: px(6.0).into(),
+                spread: px(2.0).into(),
+                color: color_with_alpha(shadow, 0.14),
+                inset: false,
+            },
+            BoxShadow {
+                x: px(0.0).into(),
+                y: px(1.0).into(),
+                blur: px(2.0).into(),
+                spread: px(0.0).into(),
+                color: color_with_alpha(shadow, 0.28),
+                inset: false,
+            },
+        ])
     }
-    if hovered {
-        active_sel.0.insert(State::Hovered);
-    }
-    if pressed {
-        active_sel.0.insert(State::Pressed);
-    }
-    if focus_visible {
-        active_sel.0.insert(State::FocusVisible);
-    }
-    let (Ok(rest), Ok(opened), Ok(active)) = (
-        recipe.resolve_layers(None, &[], ctx, &StateSelector::default(), Some("trigger")),
-        recipe.resolve_layers(None, &[], ctx, &open_sel, Some("trigger")),
-        recipe.resolve_layers(None, &[], ctx, &active_sel, Some("trigger")),
-    ) else {
-        return Ok(fallback);
-    };
-    let size = rest.width.px_or(56.0).get();
-    let rest_r = rest.radius.px_or(12.0).get();
-    let open_r = opened.radius.px_or(rest_r).get();
-    let base_r = rest_r + (open_r - rest_r) * p.clamp(0.0, 1.15);
-    let radius = if pressed && !is_open {
-        active.radius.px_or(rest_r).get()
-    } else {
-        base_r.clamp(8.0, size * 0.5)
-    };
-    let shadows = match &active.shadows {
-        Resolved::Value(s) => Rc::clone(s),
-        Resolved::Clear | Resolved::Unset => Rc::from([]),
-    };
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        active.focus_ring(focus_visible, false);
-    let state_opacity = match active.state_layer_opacity {
-        Resolved::Value(o) => o,
-        Resolved::Clear | Resolved::Unset => 0.0,
-    };
-    let feedback = FeedbackSpec {
-        color: active.state_layer_color.color_or(Rgba::new(0, 0, 0, 0)),
-        state_opacity,
-        ripple: active.ripple,
-        radius: px(radius).into(),
-        animations_enabled,
-    };
-    Ok(FabTriggerVisual {
-        size,
-        radius,
-        angle: 45.0 * p,
-        bg: active.background.color_or(fallback_bg),
-        fg: active.foreground.color_or(fallback_fg),
-        shadows,
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-        feedback,
-        animations_enabled,
-    })
 }
 
-fn compute_item_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    scopes: &[ThemeScope],
-    hovered: bool,
-    pressed: bool,
-) -> Result<FabItemVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let ctx = state.resolve_context(scopes, &[]).ok();
-    let tok = |name: &str, def: Rgba| -> Rgba {
-        ctx.as_ref()
-            .and_then(|c| c.resolve(&StyleValue::from(Token::<Rgba>::new(name))).ok())
-            .unwrap_or(def)
-    };
-    let fallback_bg = if pressed {
-        tok("fill_pressed", rgb(0xe5e7eb))
-    } else if hovered {
-        tok("fill_hover", rgb(0xf3f4f6))
-    } else {
-        tok("surface_raised", rgb(0xffffff))
-    };
-    let fallback_border = tok("edge", rgb(0xdadce0));
-    let fallback_fg = tok("foreground", rgb(0x1f2328));
-    let fallback = FabItemVisual {
-        height: 38.0,
-        pad_x: 14.0,
-        gap: 8.0,
-        radius: 8.0,
-        bg: fallback_bg,
-        border_width: 1.0,
-        border_color: fallback_border,
-        fg: fallback_fg,
-        font_size: 14.0,
-        font_weight: 500,
-        shadows: Rc::from([]),
-        feedback: FeedbackSpec::default(),
-    };
-    let (Ok(recipe), Some(ctx)) = (state.styles.recipe("fab_menu"), ctx.as_ref()) else {
-        return Ok(fallback);
-    };
-    let mut sel = StateSelector::default();
-    if hovered {
-        sel.0.insert(State::Hovered);
-    }
-    if pressed {
-        sel.0.insert(State::Pressed);
-    }
-    let Ok(item) = recipe.resolve_layers(None, &[], ctx, &sel, Some("item")) else {
-        return Ok(fallback);
-    };
-    let radius = item.radius.px_or(8.0).get();
-    let shadows = match &item.shadows {
-        Resolved::Value(s) => Rc::clone(s),
-        Resolved::Clear | Resolved::Unset => Rc::from([]),
-    };
-    let state_opacity = match item.state_layer_opacity {
-        Resolved::Value(o) => o,
-        Resolved::Clear | Resolved::Unset => 0.0,
-    };
-    let feedback = FeedbackSpec {
-        color: item.state_layer_color.color_or(Rgba::new(0, 0, 0, 0)),
-        state_opacity,
-        ripple: item.ripple,
-        radius: px(radius).into(),
-        animations_enabled: !state.reduced_motion,
-    };
-    Ok(FabItemVisual {
-        height: item.height.px_or(38.0).get(),
-        pad_x: item.padding_left.px_or(14.0).get(),
-        gap: item.gap.px_or(8.0).get(),
-        radius,
-        bg: item.background.color_or(fallback_bg),
-        border_width: item.border_width.px_or(0.0).get(),
-        border_color: item.border_color.color_or(Rgba::new(0, 0, 0, 0)),
-        fg: item.foreground.color_or(fallback_fg),
-        font_size: item.font_size.px_or(14.0).get(),
-        font_weight: item.font_weight.unwrap_or(500),
-        shadows,
-        feedback,
-    })
-}
-
-/// Expandable Floating Action Button menu adapting to the active design pack (`"fab_menu"` recipe).
+/// Expandable Floating Action Button menu styled for Material 3 Expressive.
 pub struct FabMenu {
     open: Signal<bool>,
     trigger_label: SharedString,
     items: Vec<FabMenuItem>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
 }
 
 impl FabMenu {
@@ -357,6 +186,7 @@ impl FabMenu {
             trigger_label: SharedString::from_static("+"),
             items: items.into_iter().collect(),
             theme: None,
+            user_style: StyleRefinement::default(),
         }
     }
 
@@ -366,17 +196,22 @@ impl FabMenu {
         self
     }
 
-    /// Binds this FAB menu to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Binds this FAB menu to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
 }
 
+impl Styled for FabMenu {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
+    }
+}
+
 impl Render for FabMenu {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let open_sig = self.open;
         let initial_open = *cx.read(open_sig).unwrap_or(&false);
         let initial_p = if initial_open { 1.0_f32 } else { 0.0_f32 };
@@ -390,22 +225,70 @@ impl Render for FabMenu {
         let fab_hovered = cx.signal(false);
         let fab_pressed = cx.signal(false);
         let fab_focus = cx.signal(false);
-        let scopes_trig = Rc::clone(&ancestor_scopes);
+
         let trigger_visual = cx
             .derived(move |r| {
-                compute_trigger_visual(
-                    r,
-                    runtime,
-                    &scopes_trig,
-                    *r.read(open_sig)?,
-                    *r.read(trigger_progress)?,
-                    *r.read(fab_hovered)?,
-                    *r.read(fab_pressed)?,
-                    *r.read(fab_focus)?,
-                )
+                let (palette, reduced_motion) = match theme_runtime {
+                    Some(rt) => {
+                        let st = r.read(rt.state_signal())?;
+                        (st.theme.palette(), st.reduced_motion)
+                    }
+                    None => (ThemePalette::default(), false),
+                };
+                let animations_enabled = !reduced_motion;
+                let is_open = *r.read(open_sig)?;
+                let progress = *r.read(trigger_progress)?;
+                let hovered = *r.read(fab_hovered)?;
+                let pressed = *r.read(fab_pressed)?;
+                let focused = *r.read(fab_focus)?;
+                let p = if animations_enabled {
+                    progress
+                } else if is_open {
+                    1.0
+                } else {
+                    0.0
+                };
+                let size = 56.0_f32;
+                let rest_r = 16.0_f32;
+                let open_r = 28.0_f32;
+                let base_r = rest_r + (open_r - rest_r) * p.clamp(0.0, 1.15);
+                let radius = if pressed && !is_open {
+                    12.0
+                } else {
+                    base_r.clamp(8.0, size * 0.5)
+                };
+                let bg = palette.primary;
+                let fg = palette.on_primary;
+                let state_opacity = if pressed {
+                    0.10
+                } else if hovered {
+                    0.08
+                } else {
+                    0.0
+                };
+                Ok(FabTriggerVisual {
+                    size,
+                    radius,
+                    angle: 45.0 * p,
+                    bg,
+                    fg,
+                    shadows: fab_shadows(palette.shadow, true),
+                    focus_ring: if focused {
+                        FocusRingStyle::solid(palette.focus_ring, px(3.0), px(2.0))
+                    } else {
+                        FocusRingStyle::NONE
+                    },
+                    feedback: FeedbackSpec {
+                        color: fg,
+                        state_opacity,
+                        ripple: Some(RippleMode::Bounded),
+                        radius: px(radius).into(),
+                        animations_enabled,
+                    },
+                    animations_enabled,
+                })
             })
             .expect("fab trigger visual");
-        let initial_trig = cx.read(trigger_visual).expect("trigger visual").clone();
 
         let anim_active = cx
             .derived(move |r| {
@@ -439,11 +322,8 @@ impl Render for FabMenu {
         }));
         let last_reduced_open = Rc::new(Cell::new(initial_open));
 
-        let fab_fb_spec = cx
-            .derived(move |r| Ok(r.read(trigger_visual)?.feedback))
-            .ok();
-        let fab_feedback =
-            fab_fb_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, fab_pressed).ok());
+        let fab_feedback = LazyFeedback::new(cx);
+        let fab_feedback_down = fab_feedback.clone();
 
         let trigger_press = Pressable::new(move |cx| {
             let next = !*cx.read(open_sig)?;
@@ -457,25 +337,17 @@ impl Render for FabMenu {
             .flex()
             .items_center()
             .justify_center()
-            .w(Property::from_signal(trigger_visual, |v| {
-                Length::from(px(v.size))
-            }))
-            .h(Property::from_signal(trigger_visual, |v| {
-                Length::from(px(v.size))
-            }))
-            .rounded(Property::from_signal(trigger_visual, |v| {
-                AbsoluteLength::from(px(v.radius))
-            }))
-            .bg(Property::from_signal(trigger_visual, |v| {
-                Background::Fixed(Fill::Solid(v.bg))
-            }))
-            .shadow(Property::from_signal(trigger_visual, |v| {
-                Rc::clone(&v.shadows)
-            }))
-            .outline_style(Property::from_signal(trigger_visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(trigger_visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(trigger_visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(trigger_visual, |v| v.outline_color))
+            .bind_base_style(trigger_visual, true, |v, s| {
+                s.w(px(v.size))
+                    .h(px(v.size))
+                    .rounded(px(v.radius))
+                    .bg(Background::Fixed(Fill::Solid(v.bg)))
+                    .shadow(Rc::clone(&v.shadows))
+                    .outline_style(v.focus_ring.style)
+                    .outline_width(v.focus_ring.width)
+                    .outline_offset(v.focus_ring.offset)
+                    .outline_color(v.focus_ring.color)
+            })
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(Property::from_signal(open_sig, |o| {
@@ -488,12 +360,22 @@ impl Render for FabMenu {
             .tab_stop(true)
             .on_hover(move |entered, cx| cx.set(fab_hovered, entered))
             .on_focus_visible(move |visible, cx| cx.set(fab_focus, visible))
+            .on_pointer_down(move |event, cx| {
+                if event.is_primary_action() {
+                    let spec = cx.read(trigger_visual)?.feedback;
+                    fab_feedback_down.begin(spec, Some(event.local_position()), cx)?;
+                }
+                Ok(())
+            })
             .pressable(trigger_press);
 
-        if let Some(layer) = fab_feedback {
-            trigger = layer.attach_pointer(trigger);
-            trigger = layer.attach_layers(trigger, initial_trig.animations_enabled);
-        }
+        trigger = fab_feedback.attach(
+            trigger,
+            trigger_visual,
+            |v| v.feedback,
+            move |cx| Ok(*cx.read(fab_pressed)?),
+            cx,
+        );
 
         trigger = trigger.child(
             div()
@@ -508,7 +390,7 @@ impl Render for FabMenu {
                         .whitespace_nowrap()
                         .text_size(px(22.0))
                         .font_weight(500)
-                        .text_color(Property::from_signal(trigger_visual, |v| v.fg)),
+                        .bind_base_style(trigger_visual, false, |v, s| s.text_color(v.fg)),
                 ),
         );
 
@@ -531,23 +413,60 @@ impl Render for FabMenu {
                 }
             }));
 
-        let anim_enabled = initial_trig.animations_enabled;
         for (idx, item) in self.items.into_iter().enumerate() {
             let p_sig = item_progresses[idx];
             let hovered = cx.signal(false);
             let pressed = cx.signal(false);
-            let scopes_item = Rc::clone(&ancestor_scopes);
             let item_visual = cx
                 .derived(move |r| {
-                    compute_item_visual(
-                        r,
-                        runtime,
-                        &scopes_item,
-                        *r.read(hovered)?,
-                        *r.read(pressed)?,
-                    )
+                    let (palette, reduced_motion) = match theme_runtime {
+                        Some(rt) => {
+                            let st = r.read(rt.state_signal())?;
+                            (st.theme.palette(), st.reduced_motion)
+                        }
+                        None => (ThemePalette::default(), false),
+                    };
+                    let hov = *r.read(hovered)?;
+                    let prs = *r.read(pressed)?;
+                    let base_bg = palette.primary_subtle;
+                    let fg = palette.foreground;
+                    let bg = if prs {
+                        color_mix(base_bg, fg, 0.10)
+                    } else if hov {
+                        color_mix(base_bg, fg, 0.06)
+                    } else {
+                        base_bg
+                    };
+                    let radius = 999.0_f32;
+                    Ok(FabItemVisual {
+                        height: 44.0,
+                        pad_x: 18.0,
+                        gap: 10.0,
+                        radius,
+                        bg,
+                        border_width: 0.0,
+                        border_color: Rgba::new(0, 0, 0, 0),
+                        fg,
+                        font_size: 14.0,
+                        font_weight: 500,
+                        shadows: fab_shadows(palette.shadow, false),
+                        feedback: FeedbackSpec {
+                            color: fg,
+                            state_opacity: if prs {
+                                0.10
+                            } else if hov {
+                                0.08
+                            } else {
+                                0.0
+                            },
+                            ripple: Some(RippleMode::Bounded),
+                            radius: px(radius).into(),
+                            animations_enabled: !reduced_motion,
+                        },
+                    })
                 })
                 .expect("fab item visual");
+
             let item_motion = cx
                 .derived(move |r| {
                     let enabled = r.read(trigger_visual)?.animations_enabled;
@@ -571,8 +490,8 @@ impl Render for FabMenu {
                 })
                 .expect("fab item motion");
 
-            let fb_spec = cx.derived(move |r| Ok(r.read(item_visual)?.feedback)).ok();
-            let fb = fb_spec.and_then(|s| FeedbackLayer::mount(cx, s, pressed).ok());
+            let fb = LazyFeedback::new(cx);
+            let fb_down = fb.clone();
 
             let on_press = item.on_press;
             let press = Pressable::new(move |cx| {
@@ -595,29 +514,21 @@ impl Render for FabMenu {
                 .flex_row()
                 .flex_shrink(0.0)
                 .items_center()
-                .h(Property::from_signal(item_visual, |v| {
-                    Length::from(px(v.height))
-                }))
-                .px(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.pad_x))
-                }))
-                .gap(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.gap))
-                }))
-                .rounded(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.radius))
-                }))
-                .bg(Property::from_signal(item_visual, |v| {
-                    Background::Fixed(Fill::Solid(v.bg))
-                }))
-                .border(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.border_width))
-                }))
-                .border_style(BorderStyle::Solid)
-                .border_color(Property::from_signal(item_visual, |v| v.border_color))
-                .shadow(Property::from_signal(item_visual, |v| {
-                    Rc::clone(&v.shadows)
-                }))
+                .bind_base_style(item_visual, true, |v, s| {
+                    s.h(px(v.height))
+                        .px(px(v.pad_x))
+                        .gap(px(v.gap))
+                        .rounded(px(v.radius))
+                        .bg(Background::Fixed(Fill::Solid(v.bg)))
+                        .border(px(v.border_width))
+                        .border_style(if v.border_width > 0.0 {
+                            BorderStyle::Solid
+                        } else {
+                            BorderStyle::None
+                        })
+                        .border_color(v.border_color)
+                        .shadow(Rc::clone(&v.shadows))
+                })
                 .opacity(Property::from_signal(item_motion, |m| m.0))
                 .transform(Property::from_signal(item_motion, |m| Rc::clone(&m.1)))
                 .pointer_events(Property::from_signal(item_motion, |m| {
@@ -632,12 +543,22 @@ impl Render for FabMenu {
                 .label(label.clone())
                 .tab_stop(Property::from_signal(open_sig, |o| *o))
                 .on_hover(move |entered, cx| cx.set(hovered, entered))
+                .on_pointer_down(move |event, cx| {
+                    if event.is_primary_action() {
+                        let spec = cx.read(item_visual)?.feedback;
+                        fb_down.begin(spec, Some(event.local_position()), cx)?;
+                    }
+                    Ok(())
+                })
                 .pressable(press);
 
-            if let Some(layer) = fb {
-                pill = layer.attach_pointer(pill);
-                pill = layer.attach_layers(pill, anim_enabled);
-            }
+            pill = fb.attach(
+                pill,
+                item_visual,
+                |v| v.feedback,
+                move |cx| Ok(*cx.read(pressed)?),
+                cx,
+            );
 
             if let Some(icon) = item.icon {
                 let icon_fg = cx
@@ -650,26 +571,21 @@ impl Render for FabMenu {
                 pill = pill.child(icon.render(&icon_ctx, cx));
             }
 
-            pill = pill.child(
-                text(label)
-                    .whitespace_nowrap()
-                    .text_size(Property::from_signal(item_visual, |v| {
-                        AbsoluteLength::from(px(v.font_size))
-                    }))
-                    .font_weight(Property::from_signal(item_visual, |v| v.font_weight))
-                    .text_color(Property::from_signal(item_visual, |v| v.fg)),
-            );
+            pill = pill.child(text(label).whitespace_nowrap().bind_base_style(
+                item_visual,
+                true,
+                |v, s| {
+                    s.text_size(px(v.font_size))
+                        .font_weight(v.font_weight)
+                        .text_color(v.fg)
+                },
+            ));
             stack = stack.child(pill);
         }
 
-        div()
+        let mut root = div()
             .relative()
-            .w(Property::from_signal(trigger_visual, |v| {
-                Length::from(px(v.size))
-            }))
-            .h(Property::from_signal(trigger_visual, |v| {
-                Length::from(px(v.size))
-            }))
+            .bind_base_style(trigger_visual, true, |v, s| s.w(px(v.size)).h(px(v.size)))
             .child(stack)
             .child(trigger)
             .on_frame_when(anim_active, move |now, cx| {
@@ -721,6 +637,9 @@ impl Render for FabMenu {
                     cx.set(settled_open, want_open)?;
                 }
                 Ok(())
-            })
+            });
+
+        root.style().refine(&self.user_style);
+        root
     }
 }

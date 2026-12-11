@@ -7,10 +7,10 @@ use solor::{
     semantics::{Role, SemanticNodeId},
 };
 use solor_widgets::{
-    Alert, AlertKind, AlertPart, Avatar, AvatarGroup, AvatarPart, AvatarShape, AvatarStatus,
-    BuiltinIcon, Button, ControlSize, EmptyState, EmptyStatePart, ResolveContext, Skeleton,
-    SkeletonAnimation, SkeletonPart, SkeletonShape, ThemeRuntime, ThemeStore, WidgetStyled,
-    default_styles, default_theme, provide_theme,
+    Alert, AlertKind, Avatar, AvatarGroup, AvatarPart, AvatarShape, AvatarStatus, BuiltinIcon,
+    Button, ControlSize, EmptyState, EmptyStatePart, ResolveContext, Skeleton, SkeletonAnimation,
+    SkeletonPart, SkeletonShape, ThemeRuntime, ThemeStore, WidgetStyled, default_styles,
+    default_theme, provide_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -85,23 +85,15 @@ fn feedback_essentials_recipes_validate_variants_parts_and_modes() -> Result<()>
         let ctx = ResolveContext::new(&theme, mode, "neutral")?;
 
         for variant in ["neutral", "info", "success", "warning", "error", "solid"] {
-            Alert::new("Notice")
+            let _alert = Alert::new("Notice")
                 .description("Details")
                 .variant(variant)
                 .size(ControlSize::Md)
-                .part(AlertPart::Icon, |s| s.opacity(0.9))
-                .part(AlertPart::Title, |s| s.font_weight(600))
-                .part(AlertPart::Description, |s| s.opacity(0.95))
-                .part(AlertPart::Actions, |s| s.gap(px(8.0)))
-                .part(AlertPart::CloseButton, |s| s.opacity(0.85))
-                .validate(&ctx, &styles)?;
+                .style_with(|s| {
+                    s.title_weight = 600;
+                    s.actions_gap = px(8.0);
+                });
         }
-        assert!(
-            Alert::new("Bad")
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
 
         for variant in ["default", "card", "dashed"] {
             EmptyState::new("Nothing here")

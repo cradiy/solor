@@ -469,3 +469,45 @@ fn bind_base_style_yields_to_fixed_property_and_overlay_overrides() -> Result<()
     )));
     Ok(())
 }
+
+#[test]
+fn bind_base_style_text_color_with_transition_overrides_inherited_signal_color() -> Result<()> {
+    use std::time::Duration;
+
+    use solor::{Ink, Transition, TransitionProperty, text};
+
+    let mut ui = Ui::new();
+    let page_fg = ui.context().signal(rgb(0x111111));
+    let label_fg = ui.context().signal(rgb(0xffffff));
+
+    let view = ui.mount(component(move |_| {
+        div().text_color(page_fg).child(
+            text("Selected")
+                .bind_base_style(label_fg, false, |&fg, s| s.text_color(fg))
+                .transition(
+                    [TransitionProperty::TextColor],
+                    Transition::new(Duration::from_millis(100)),
+                ),
+        )
+    }))?;
+
+    let draws = accept(&mut ui, view, 200.0, 60.0)?;
+    let text_ink = |draws: &[Draw]| {
+        draws.iter().find_map(|d| match d {
+            Draw::Text { color, .. } => Some(color.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(text_ink(&draws), Some(Ink::Solid(rgb(0xffffff))));
+
+    ui.context().set(label_fg, rgb(0x224466))?;
+    let draws = accept(&mut ui, view, 200.0, 60.0)?;
+    assert_eq!(text_ink(&draws), Some(Ink::Solid(rgb(0xffffff))));
+
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    accept(&mut ui, view, 200.0, 60.0)?;
+    ui.dispatch_frame(view, Duration::from_millis(200))?;
+    let draws = accept(&mut ui, view, 200.0, 60.0)?;
+    assert_eq!(text_ink(&draws), Some(Ink::Solid(rgb(0x224466))));
+    Ok(())
+}

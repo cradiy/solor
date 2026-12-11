@@ -11,31 +11,27 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, Instant, IntoElement, Length, Pixels, ReadContext,
-    Rgba, SharedString, Signal, Styled, component, div,
+    AnyElement, Context, Div, Instant, IntoElement, Length, Pixels, ReadContext, SharedString,
+    Signal, Styled, component, div,
     pointer::PointerId,
-    px, rgb,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, PointerEvents, Property, Transform},
+    style::{Background, BorderStyle, Cursor, PointerEvents, Property, StyleRefinement, Transform},
     text,
 };
 
 use motion::{DragState, Vec2};
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
-    resolved_color, resolved_px, validate_component_style,
-};
 use crate::{
-    style::{ControlSize, Part, StateSelector, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    appearance::{BadgeSpec, BadgeStyle, WidgetThemeRuntime, resolve_widget_theme},
+    style::ControlSize,
 };
 
 type DismissCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
+type BadgeStyleFn = Rc<dyn Fn(&mut BadgeStyle)>;
+type BadgeStyleCxFn = Rc<dyn Fn(&mut BadgeStyle, &ReadContext<'_>) -> Result<()>>;
+type BadgeDecoratorFn = Rc<dyn Fn(Div, Signal<BadgeStyle>) -> Div>;
 
-const BADGE_PARTS: &[&str] = &["label"];
 const DEFAULT_DISMISS_THRESHOLD: f32 = 72.0;
 
 /// Content displayed inside a [`Badge`].
@@ -47,21 +43,6 @@ pub enum BadgeContent {
     Dot,
     /// Short single-line status label.
     Text(SharedString),
-}
-
-/// Sub-part selectors exposed by [`Badge`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BadgePart {
-    /// Text or numeric counter rendered inside non-dot badges.
-    Label,
-}
-
-impl Part for BadgePart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Label => "label",
-        }
-    }
 }
 
 /// Anchor corner used by [`Badged`].
@@ -306,143 +287,9 @@ impl BadgeContentSource {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct BadgeVisual {
-    min_width: Length,
-    height: Pixels,
-    dot_size: Pixels,
-    padding_x: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    label_fg: Rgba,
-    font_size: Pixels,
-    font_weight: u16,
-    animations_enabled: bool,
-    error: Option<StyleError>,
-}
-
-impl BadgeVisual {
-    fn error_fallback(error: StyleError) -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            min_width: px(20.0).into(),
-            height: px(20.0),
-            dot_size: px(8.0),
-            padding_x: px(6.0),
-            radius: px(999.0).into(),
-            bg: Fill::Solid(err),
-            border_width: px(0.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            label_fg: rgb(0xffffff),
-            font_size: px(11.0),
-            font_weight: 600,
-            animations_enabled: false,
-            error: Some(error),
-        }
-    }
-}
-
-fn dot_extent_for_size(size: Option<ControlSize>) -> Pixels {
-    match size {
-        Some(ControlSize::Sm) => px(6.0),
-        None | Some(ControlSize::Md) => px(8.0),
-        Some(ControlSize::Lg) => px(10.0),
-    }
-}
-
-#[derive(Clone)]
-struct BadgeStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-fn compute_badge_visual(r: &ReadContext<'_>, style_cx: &BadgeStyleContext) -> Result<BadgeVisual> {
-    let state = r.read(style_cx.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
-
-    let build = || -> Result<BadgeVisual, StyleError> {
-        let recipe = state.styles.recipe("badge")?;
-        let context =
-            build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx.validation_cache.validate(
-            state.revision,
-            &style_cx.instance_patch,
-            &context,
-            BADGE_PARTS,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, BADGE_PARTS)?;
-        }
-
-        let size_layer = recipe.size(style_cx.size);
-        let variant = style_cx.variant.as_deref();
-        let states = StateSelector::default();
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &style_cx.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let label = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &style_cx.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("label"),
-        )?;
-
-        let label_fg = label
-            .foreground
-            .value()
-            .copied()
-            .unwrap_or_else(|| resolved_color(&root.foreground, rgb(0xffffff)));
-        let font_size = label
-            .font_size
-            .value()
-            .copied()
-            .unwrap_or_else(|| resolved_px(&root.font_size, 11.0));
-        let font_weight = label.font_weight.or(root.font_weight).unwrap_or(600);
-
-        Ok(BadgeVisual {
-            min_width: root
-                .min_width
-                .value()
-                .or_else(|| root.width.value())
-                .copied()
-                .map_or(px(20.0).into(), Length::from),
-            height: resolved_px(&root.height, 20.0),
-            dot_size: dot_extent_for_size(style_cx.size),
-            padding_x: resolved_px(&root.padding_left, 6.0),
-            radius: resolved_px(&root.radius, 999.0).into(),
-            bg: Fill::from(resolved_color(&root.background, rgb(0x1677ff))),
-            border_width: resolved_px(&root.border_width, 0.0),
-            border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-            border_fill: Fill::from(resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0))),
-            label_fg,
-            font_size,
-            font_weight,
-            animations_enabled: !state.reduced_motion,
-            error: None,
-        })
-    };
-
-    Ok(build().unwrap_or_else(BadgeVisual::error_fallback))
+struct PillVisual {
+    style: BadgeStyle,
+    is_dot: bool,
 }
 
 /// A count, dot, or short status label with optional drag-to-dismiss interaction.
@@ -456,12 +303,13 @@ pub struct Badge {
     on_dismiss: Option<DismissCallback>,
     handle: Option<BadgeHandle>,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     accessible_label: Option<Property<SharedString>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<BadgeStyleFn>,
+    style_cx_override: Option<BadgeStyleCxFn>,
+    decorator: Option<BadgeDecoratorFn>,
 }
 
 impl Badge {
@@ -477,12 +325,13 @@ impl Badge {
             on_dismiss: None,
             handle: None,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             accessible_label: None,
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -560,7 +409,7 @@ impl Badge {
         self
     }
 
-    /// Selects a named `"badge"` recipe variant (`"success"`, `"warning"`, `"error"`, `"info"`, `"accent"`, `"neutral"`).
+    /// Selects a named semantic variant (`"error"`, `"primary"`, `"accent"`, `"success"`, `"warning"`, `"info"`, `"neutral"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
@@ -568,7 +417,7 @@ impl Badge {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -578,71 +427,75 @@ impl Badge {
         self
     }
 
-    /// Attaches an additional [`ThemeScope`] to this badge instance.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Binds an explicit [`ThemeRuntime`] instead of reading from context.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Binds an explicit [`WidgetThemeRuntime`] instead of reading from context.
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] signal merged on top of instance overrides.
-    pub fn dynamic_style(mut self, style: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(style);
+    /// Customizes the resolved [`BadgeStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut BadgeStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this badge's variant, part overrides, and theme token references.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "badge",
-            BADGE_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`BadgeStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut BadgeStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the badge pill [`Div`].
+    pub fn decorate(mut self, f: impl Fn(Div, Signal<BadgeStyle>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Badge {
-    type Part = BadgePart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Badge {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl IntoElement for Badge {
     fn into_element(self) -> AnyElement {
         component(move |cx| {
-            let runtime = resolve_runtime(cx, self.theme);
-            let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-            let style_cx = Rc::new(BadgeStyleContext {
-                runtime,
-                ancestor_scopes,
-                instance_scopes: self.scopes,
-                variant: self.variant,
-                size: self.size,
-                instance_patch: self.style,
-                validation_cache: PatchValidationCache::default(),
-                dynamic_patch: self.dynamic_style,
-            });
+            let theme_runtime = resolve_widget_theme(cx, self.theme);
+            let variant = self.variant;
+            let size = self.size;
+            let custom_style = self.style_override;
+            let custom_style_cx = self.style_cx_override;
+
             let visual = cx
-                .derived({
-                    let style_cx = Rc::clone(&style_cx);
-                    move |r| compute_badge_visual(r, &style_cx)
+                .derived(move |r| {
+                    let spec = BadgeSpec {
+                        variant: variant.as_deref(),
+                        size,
+                    };
+                    let mut resolved = match theme_runtime {
+                        Some(rt) => r.read(rt.state_signal())?.theme.badge_style(spec),
+                        None => BadgeStyle::unstyled(spec),
+                    };
+                    if let Some(f) = &custom_style {
+                        f(&mut resolved);
+                    }
+                    if let Some(f) = &custom_style_cx {
+                        f(&mut resolved, r)?;
+                    }
+                    Ok(resolved)
                 })
                 .expect("badge visual");
+
+            let animations_enabled = cx
+                .derived(move |r| match theme_runtime {
+                    Some(rt) => Ok(!r.read(rt.state_signal())?.reduced_motion),
+                    None => Ok(true),
+                })
+                .expect("badge animations enabled");
 
             let handle = self.handle.unwrap_or_else(|| BadgeHandle::new(cx));
             let content_source = self.content;
@@ -681,6 +534,15 @@ impl IntoElement for Badge {
                     Ok(format_badge_content(content, limit, show_zero).is_some())
                 })
                 .expect("badge has_text");
+
+            let pill_visual = cx
+                .derived(move |r| {
+                    Ok(PillVisual {
+                        style: r.read(visual)?.clone(),
+                        is_dot: *r.read(is_dot)?,
+                    })
+                })
+                .expect("badge pill visual");
 
             // Reset drag/dismiss state whenever content becomes hidden (e.g. count hits 0).
             let _content_sub = cx
@@ -739,6 +601,8 @@ impl IntoElement for Badge {
             let dismissible = self.dismissible;
             let on_dismiss = self.on_dismiss;
             let a11y_label = self.accessible_label;
+            let user_style = self.user_style;
+            let decorator = self.decorator;
 
             let finish_if_needed = {
                 let handle = handle.clone();
@@ -761,47 +625,6 @@ impl IntoElement for Badge {
                 })
             };
 
-            let pill_w = cx
-                .derived(move |r| {
-                    let v = r.read(visual)?;
-                    Ok(if *r.read(is_dot)? {
-                        Length::from(v.dot_size)
-                    } else {
-                        Length::Auto
-                    })
-                })
-                .expect("pill_w");
-            let pill_min_w = cx
-                .derived(move |r| {
-                    let v = r.read(visual)?;
-                    Ok(if *r.read(is_dot)? {
-                        Length::from(v.dot_size)
-                    } else {
-                        v.min_width
-                    })
-                })
-                .expect("pill_min_w");
-            let pill_h = cx
-                .derived(move |r| {
-                    let v = r.read(visual)?;
-                    Ok(Length::from(if *r.read(is_dot)? {
-                        v.dot_size
-                    } else {
-                        v.height
-                    }))
-                })
-                .expect("pill_h");
-            let pill_px = cx
-                .derived(move |r| {
-                    let v = r.read(visual)?;
-                    Ok(AbsoluteLength::from(if *r.read(is_dot)? {
-                        px(0.0)
-                    } else {
-                        v.padding_x
-                    }))
-                })
-                .expect("pill_px");
-
             let build_body = {
                 let handle = handle.clone();
                 let finish_if_needed = Rc::clone(&finish_if_needed);
@@ -812,33 +635,46 @@ impl IntoElement for Badge {
                         .items_center()
                         .justify_center()
                         .flex_shrink(0.0)
-                        .rounded(Property::from_signal(visual, |v| v.radius))
-                        .bg(Property::from_signal(visual, |v| {
-                            Background::Fixed(v.bg.clone())
-                        }))
-                        .border(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(v.border_width)
-                        }))
-                        .border_style(Property::from_signal(visual, |v| v.border_style))
-                        .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-                        .role(Role::Status)
-                        .w(pill_w)
-                        .min_w(pill_min_w)
-                        .h(pill_h)
-                        .px(pill_px);
+                        .bind_base_style(pill_visual, true, |pv, s| {
+                            let v = &pv.style;
+                            let s = s
+                                .rounded(v.radius)
+                                .bg(Background::Fixed(v.bg.clone()))
+                                .border(v.border_width)
+                                .border_style(if v.border_width.get() > 0.0 {
+                                    v.border_style
+                                } else {
+                                    BorderStyle::None
+                                })
+                                .border_fill(v.border_fill.clone());
+                            if pv.is_dot {
+                                s.w(v.dot_size).min_w(v.dot_size).h(v.dot_size).px(px(0.0))
+                            } else {
+                                s.w(Length::Auto)
+                                    .min_w(v.min_width)
+                                    .h(v.height)
+                                    .px(v.padding_x)
+                            }
+                        })
+                        .role(Role::Status);
 
                     if let Some(a11y) = a11y_label.clone() {
                         pill = pill.label(a11y);
                     }
 
+                    let text_user_style = user_style.clone();
                     pill = pill.child_when(has_text, move || {
-                        text(label_sig)
-                            .whitespace_nowrap()
-                            .text_size(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(v.font_size)
-                            }))
-                            .font_weight(Property::from_signal(visual, |v| v.font_weight))
-                            .text_color(Property::from_signal(visual, |v| v.label_fg))
+                        let mut lbl = text(label_sig).whitespace_nowrap().bind_base_style(
+                            visual,
+                            true,
+                            |v, s| {
+                                s.text_size(v.font_size)
+                                    .font_weight(v.font_weight)
+                                    .text_color(v.label_color)
+                            },
+                        );
+                        lbl.style().refine_text(&text_user_style);
+                        lbl
                     });
 
                     if dismissible {
@@ -903,7 +739,7 @@ impl IntoElement for Badge {
                                         event.sample.position.x.get(),
                                         event.sample.position.y.get(),
                                     );
-                                    let anim = animated && cx.read(visual)?.animations_enabled;
+                                    let anim = animated && *cx.read(animations_enabled)?;
                                     inner.drag.release(pos, threshold, now, anim);
                                     inner.sync_signals(cx, now)?
                                 };
@@ -920,7 +756,7 @@ impl IntoElement for Badge {
                                     }
                                     inner.active_pointer = None;
                                     let now = inner.now();
-                                    let anim = animated && cx.read(visual)?.animations_enabled;
+                                    let anim = animated && *cx.read(animations_enabled)?;
                                     inner.drag.cancel(now, anim);
                                     inner.sync_signals(cx, now)?
                                 };
@@ -932,6 +768,11 @@ impl IntoElement for Badge {
                     } else {
                         pill = pill.pointer_events(PointerEvents::None);
                     }
+
+                    if let Some(dec) = &decorator {
+                        pill = dec(pill, visual);
+                    }
+                    pill.style().refine(&user_style);
 
                     let transform_prop = Property::from_signal(effective_frame, |frame| {
                         if frame.offset_x.abs() < 0.01 && frame.offset_y.abs() < 0.01 {

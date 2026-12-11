@@ -351,6 +351,10 @@ impl Bindings {
             .any(|b| b.field.batch != BatchKind::Overlay)
     }
 
+    pub(crate) fn has_batches(&self) -> bool {
+        self.entries().iter().any(Binding::is_batch)
+    }
+
     pub(crate) fn without_fixed_overrides(&self, style: &StyleRefinement) -> Self {
         let mut active = self.clone();
         active.retain(|b| b.is_batch() || !(b.field.specified)(style));

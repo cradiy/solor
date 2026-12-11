@@ -504,7 +504,7 @@ impl Render for Button {
             let mut label_node =
                 text(self.label)
                     .whitespace_nowrap()
-                    .bind_base_style(visual, false, |v, s| v.apply_label(s));
+                    .bind_base_style(visual, true, |v, s| v.apply_label(s));
             if let Some(ref user_style) = user_style {
                 label_node.style().refine_text(user_style);
             }

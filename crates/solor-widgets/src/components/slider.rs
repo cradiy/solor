@@ -10,28 +10,26 @@ use std::{
 use crate::{Adjustable, Interactive};
 use anyhow::Result;
 use solor::{
-    Context, Fill, FocusHandle, IntoElement, Length, Pixels, ReadContext, Render, Rgba,
-    SharedString, Signal, Styled, div,
+    Context, Div, Fill, FocusHandle, IntoElement, ReadContext, Render, Rgba, SharedString, Signal,
+    Styled, div,
     layout::{Origin, Size},
     pointer::PointerId,
-    px, rgb,
+    px,
     semantics::{Orientation, Role},
-    style::{BoxShadow, Corners, Cursor, Property},
+    style::{Corners, Property, StyleRefinement},
 };
 
-use super::shared::{
-    IntoValueBinding, PatchValidationCache, ValueBinding, ValueTransition, build_resolve_context,
-    build_state_selector, circle_points, read_dynamic_style, resolve_with_layers, resolved_color,
-    resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
-};
+use super::shared::{IntoValueBinding, ValueBinding, ValueTransition, circle_points};
 use crate::{
-    style::{ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    appearance::{SliderSpec, SliderState, SliderStyle, WidgetThemeRuntime, resolve_widget_theme},
+    style::ControlSize,
 };
 
 type ChangeCallback = Rc<dyn Fn(f64, &mut Context<'_>) -> Result<()>>;
+type SliderStyleFn = Rc<dyn Fn(&mut SliderStyle, SliderState)>;
+type SliderStyleCxFn = Rc<dyn Fn(&mut SliderStyle, SliderState, &ReadContext<'_>) -> Result<()>>;
+type SliderDecoratorFn =
+    Box<dyn FnOnce(Div, Signal<SliderState>, Signal<SliderStyle>, &mut Context<'_>) -> Div>;
 
 /// Finite minimum, maximum, and optional step increment anchored at [`Self::min`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,240 +132,12 @@ impl SliderRange {
     }
 }
 
-/// Sub-part selectors exposed by [`Slider`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SliderPart {
-    /// Background track bar spanning the slider travel range.
-    Track,
-    /// Active filled portion of the track from the minimum to the thumb.
-    Fill,
-    /// Draggable circular thumb handle positioned along the track.
-    Thumb,
-}
-
-impl Part for SliderPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Track => "track",
-            Self::Fill => "fill",
-            Self::Thumb => "thumb",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 struct SliderDrag {
     pointer_id: PointerId,
     track_origin_x: f32,
     travel: f32,
     grab_offset: f32,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SliderVisual {
-    width: Length,
-    height: Length,
-    opacity: f32,
-    track_height: f32,
-    track_radius: f32,
-    track_bg: Fill,
-    fill_bg: Fill,
-    thumb_width: f32,
-    thumb_height: f32,
-    thumb_radius: f32,
-    thumb_bg: Fill,
-    thumb_border_width: f32,
-    thumb_border_color: Rgba,
-    thumb_shadows: Rc<[BoxShadow]>,
-    focus_ring_color: Option<Rgba>,
-    cursor: Cursor,
-    touch_min_target: Pixels,
-    animations_enabled: bool,
-}
-
-impl SliderVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: Length::from(px(280.0)),
-            height: Length::from(px(36.0)),
-            opacity: 1.0,
-            track_height: 6.0,
-            track_radius: 999.0,
-            track_bg: Fill::Solid(rgb(0xd9d9d9)),
-            fill_bg: Fill::Solid(err),
-            thumb_width: 20.0,
-            thumb_height: 20.0,
-            thumb_radius: 999.0,
-            thumb_bg: Fill::Solid(rgb(0xffffff)),
-            thumb_border_width: 2.0,
-            thumb_border_color: err,
-            thumb_shadows: Rc::from([]),
-            focus_ring_color: None,
-            cursor: Cursor::Default,
-            touch_min_target: px(44.0),
-            animations_enabled: false,
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_slider_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    ancestor_scopes: &[ThemeScope],
-    instance_scopes: &[ThemeScope],
-    variant: Option<&str>,
-    size: Option<ControlSize>,
-    instance_patch: &StylePatch,
-    validation_cache: &PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    disabled_sig: Signal<bool>,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-    transition_duration: Duration,
-) -> Result<SliderVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let disabled = *r.read(disabled_sig)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_pressed = !disabled && *r.read(pressed)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
-
-    let build_visual = || -> std::result::Result<SliderVisual, StyleError> {
-        let recipe = state.styles.recipe("slider")?;
-        let part_names = ["track", "fill", "thumb"];
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !part_names.contains(&part.as_str()))
-        {
-            return Err(StyleError::new("slider.parts", "unsupported slider part"));
-        }
-
-        let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        validation_cache.validate(state.revision, instance_patch, &context, &part_names)?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, &part_names)?;
-        }
-
-        let states = build_state_selector(
-            disabled,
-            is_hovered,
-            is_pressed,
-            is_focus_visible,
-            false,
-            false,
-        );
-
-        let size_layer = recipe.size(size);
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let track = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("track"),
-        )?;
-        let fill = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("fill"),
-        )?;
-        let thumb = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("thumb"),
-        )?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let fill_from = |gradient: &Option<crate::style::ResolvedGradient>, bg, default| {
-            if let Some(grad) = gradient {
-                Fill::Gradient(grad.to_solor(0.0))
-            } else {
-                Fill::Solid(resolved_color(bg, default))
-            }
-        };
-
-        let thumb_w = resolved_px(&thumb.width, 20.0).get().max(2.0);
-        let thumb_h = resolved_px(&thumb.height, thumb_w).get().max(10.0);
-        let ring = if is_focus_visible && !disabled {
-            Some(resolved_color(
-                &thumb.focus_ring_color,
-                resolved_color(&root.focus_ring_color, Rgba::new(40, 102, 199, 255)),
-            ))
-        } else {
-            None
-        };
-
-        Ok(SliderVisual {
-            width: match root.width {
-                crate::style::Resolved::Value(v) => Length::from(v),
-                _ => Length::from(px(280.0)),
-            },
-            height: match root.height {
-                crate::style::Resolved::Value(v) => Length::from(v),
-                _ => Length::from(px(36.0)),
-            },
-            opacity: resolved_opacity(&root.opacity, 1.0),
-            track_height: resolved_px(&track.height, 6.0).get().max(2.0),
-            track_radius: resolved_px(&track.radius, 999.0).get().max(0.0),
-            track_bg: fill_from(&track.background_gradient, &track.background, transparent),
-            fill_bg: fill_from(&fill.background_gradient, &fill.background, transparent),
-            thumb_width: thumb_w,
-            thumb_height: thumb_h,
-            thumb_radius: resolved_px(&thumb.radius, thumb_h * 0.5).get().max(0.0),
-            thumb_bg: fill_from(
-                &thumb.background_gradient,
-                &thumb.background,
-                Rgba::new(255, 255, 255, 255),
-            ),
-            thumb_border_width: resolved_px(&thumb.border_width, 2.0).get().max(0.0),
-            thumb_border_color: resolved_color(&thumb.border_color, transparent),
-            thumb_shadows: resolved_shadows(&thumb.shadows),
-            focus_ring_color: ring,
-            cursor: if disabled {
-                Cursor::NotAllowed
-            } else {
-                Cursor::Pointer
-            },
-            touch_min_target: state.touch_min_target,
-            animations_enabled: !state.reduced_motion
-                && !transition_duration.is_zero()
-                && !disabled,
-        })
-    };
-
-    Ok(match build_visual() {
-        Ok(visual) => visual,
-        Err(error) => {
-            log::warn!("Slider style error: {error}");
-            SliderVisual::error_fallback()
-        }
-    })
 }
 
 /// Interactive, keyboard-adjustable, theme-aware horizontal numeric slider widget.
@@ -378,16 +148,18 @@ pub struct Slider {
     accessible_label: Option<Property<SharedString>>,
     on_change: Option<ChangeCallback>,
     disabled: Property<bool>,
+    invalid: Property<bool>,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     wavy: bool,
     wavy_animated: Property<bool>,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<SliderStyleFn>,
+    style_cx_override: Option<SliderStyleCxFn>,
+    decorator: Option<SliderDecoratorFn>,
 }
 
 impl Slider {
@@ -400,16 +172,18 @@ impl Slider {
             accessible_label: None,
             on_change: None,
             disabled: false.into(),
+            invalid: false.into(),
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             wavy: false,
             wavy_animated: true.into(),
             focus_handle: None,
             transition_duration: Duration::from_millis(140),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -446,7 +220,13 @@ impl Slider {
         self
     }
 
-    /// Selects a named recipe variant (such as `"invalid"`).
+    /// Marks the slider as invalid (for example after form validation fails).
+    pub fn invalid(mut self, invalid: impl Into<Property<bool>>) -> Self {
+        self.invalid = invalid.into();
+        self
+    }
+
+    /// Selects a named variant (such as `"invalid"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -454,7 +234,7 @@ impl Slider {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -485,54 +265,47 @@ impl Slider {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`SliderStyle`] based on live [`SliderState`].
+    pub fn style_with(mut self, f: impl Fn(&mut SliderStyle, SliderState) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this slider's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "slider",
-            &["track", "fill", "thumb"],
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`SliderStyle`] with live [`SliderState`] and [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut SliderStyle, SliderState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the slider's root [`Div`].
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, Signal<SliderState>, Signal<SliderStyle>, &mut Context<'_>) -> Div + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Slider {
-    type Part = SliderPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Slider {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Slider {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let hovered = cx.signal(false);
         let pressed = cx.signal(false);
         let focus_visible = cx.signal(false);
@@ -555,6 +328,11 @@ impl Render for Slider {
             })
             .expect("slider disabled signal");
 
+        let invalid_prop = self.invalid;
+        let is_invalid = cx
+            .derived(move |r| Ok(r.read_prop(&invalid_prop)?))
+            .expect("slider invalid signal");
+
         let initial_frac = cx
             .read(snapped_value)
             .map(|v| range.fraction(*v))
@@ -563,34 +341,60 @@ impl Render for Slider {
 
         let variant = self.variant;
         let size = self.size;
-        let instance_scopes = self.scopes;
-        let instance_patch = self.style;
-        let dynamic_patch = self.dynamic_style;
+        let wavy = self.wavy;
         let transition_duration = self.transition_duration;
-        let validation_cache = PatchValidationCache::default();
+        let custom_style = self.style_override;
+        let custom_style_cx = self.style_cx_override;
+
+        let state_sig = cx
+            .derived({
+                let is_variant_invalid = variant.as_deref() == Some("invalid");
+                move |r| {
+                    let disabled = *r.read(is_disabled)?;
+                    Ok(SliderState {
+                        hovered: !disabled && *r.read(hovered)?,
+                        pressed: !disabled && *r.read(pressed)?,
+                        focused: !disabled && *r.read(focus_visible)?,
+                        invalid: *r.read(is_invalid)? || is_variant_invalid,
+                        disabled,
+                    })
+                }
+            })
+            .expect("slider state signal");
 
         let visual = cx
             .derived(move |r| {
-                compute_slider_visual(
-                    r,
-                    runtime,
-                    &ancestor_scopes,
-                    &instance_scopes,
-                    variant.as_deref(),
+                let st = *r.read(state_sig)?;
+                let spec = SliderSpec {
+                    variant: variant.as_deref(),
                     size,
-                    &instance_patch,
-                    &validation_cache,
-                    dynamic_patch,
-                    is_disabled,
-                    hovered,
-                    pressed,
-                    focus_visible,
-                    transition_duration,
-                )
+                    wavy,
+                };
+                let mut resolved = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.slider_style(spec, st),
+                    None => SliderStyle::unstyled(spec, st),
+                };
+                if let Some(f) = &custom_style {
+                    f(&mut resolved, st);
+                }
+                if let Some(f) = &custom_style_cx {
+                    f(&mut resolved, st, r)?;
+                }
+                Ok(resolved)
             })
             .expect("slider derived visual signal");
 
-        let wavy = self.wavy;
+        let animations_enabled = cx
+            .derived(move |r| {
+                let disabled = *r.read(is_disabled)?;
+                let reduced = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.reduced_motion,
+                    None => false,
+                };
+                Ok(!reduced && !transition_duration.is_zero() && !disabled)
+            })
+            .expect("slider animations enabled");
+
         let wavy_animated = self.wavy_animated;
         let wavy_flowing = cx
             .derived(move |r| Ok(wavy && r.read_prop(&wavy_animated)?))
@@ -599,8 +403,7 @@ impl Render for Slider {
         let wave_start = Rc::new(Cell::new(None::<Duration>));
         let anim_needs_tick = cx
             .derived(move |r| {
-                let v = r.read(visual)?;
-                if !v.animations_enabled {
+                if !*r.read(animations_enabled)? {
                     return Ok(false);
                 }
                 let dragging = r.read(drag_frac)?;
@@ -619,14 +422,13 @@ impl Render for Slider {
             })
             .expect("slider anim tick signal");
 
-        let initial_touch = cx
-            .read(visual)
-            .map(|v| v.touch_min_target)
-            .unwrap_or_else(|_| px(44.0));
-        let initial_reduced_motion = cx
-            .read(runtime.state_signal())
-            .map(|s| s.reduced_motion)
-            .unwrap_or(false);
+        let (initial_reduced_motion, initial_touch) = theme_runtime
+            .and_then(|rt| {
+                cx.read(rt.state_signal())
+                    .ok()
+                    .map(|s| (s.reduced_motion, s.touch_min_target))
+            })
+            .unwrap_or((false, px(44.0)));
         let timing_duration = if initial_reduced_motion {
             Duration::ZERO
         } else {
@@ -666,10 +468,9 @@ impl Render for Slider {
 
         let mut node = div()
             .flex_shrink(0.0)
-            .w(Property::from_signal(visual, |v| v.width))
-            .h(Property::from_signal(visual, |v| v.height))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .cursor(Property::from_signal(visual, |v| v.cursor))
+            .bind_base_style(visual, true, |v, s| {
+                s.w(v.width).h(v.height).opacity(v.opacity).cursor(v.cursor)
+            })
             .role(Role::Slider)
             .touch_min_size(Size {
                 width: initial_touch,
@@ -691,7 +492,7 @@ impl Render for Slider {
                     cx.set(pressed, true)?;
 
                     let v = cx.read(visual)?;
-                    let thumb_w = v.thumb_width;
+                    let thumb_w = v.thumb_width.get().max(2.0);
                     let pad_x = thumb_w * 0.5;
                     let bounds = event.bounds();
                     let travel = (bounds.size.width.get() - thumb_w).max(0.0);
@@ -842,6 +643,7 @@ impl Render for Slider {
             })
             .paint(move |paint_cx| {
                 let v = paint_cx.read(visual)?.clone();
+                let anim_on = *paint_cx.read(animations_enabled)?;
                 let w = paint_cx.size.width.get();
                 let h = paint_cx.size.height.get();
                 if w <= 0.0 || h <= 0.0 {
@@ -849,20 +651,22 @@ impl Render for Slider {
                 }
                 let frac = match *paint_cx.read(drag_frac)? {
                     Some(p) => p.clamp(0.0, 1.0),
-                    None if v.animations_enabled => paint_cx.read(anim_frac)?.clamp(0.0, 1.0),
+                    None if anim_on => paint_cx.read(anim_frac)?.clamp(0.0, 1.0),
                     None => range.fraction(*paint_cx.read(snapped_value)?),
                 };
 
-                let thumb_w = v.thumb_width.min(w);
+                let thumb_w = v.thumb_width.get().max(2.0).min(w);
                 let thumb_h = if wavy {
-                    v.thumb_height.min(h).min(28.0)
+                    v.thumb_height.get().max(10.0).min(h).min(28.0)
                 } else {
-                    v.thumb_height.min(h)
+                    v.thumb_height.get().max(10.0).min(h)
                 };
                 let pad_x = thumb_w * 0.5;
                 let track_w = (w - thumb_w).max(0.0);
                 let center_y = h * 0.5;
-                let track_h = v.track_height.min(h);
+                let track_h = v.track_height.get().max(2.0).min(h);
+                let track_r = v.track_radius.get().max(0.0);
+                let thumb_r = v.thumb_radius.get().max(0.0);
                 let track_y = center_y - track_h * 0.5;
 
                 let thumb_cx = pad_x + track_w * frac;
@@ -878,7 +682,7 @@ impl Render for Slider {
                         let gap = 6.0_f32;
                         let amp = ((h - stroke) * 0.28).clamp(2.0, 3.6);
                         let wavelength = 28.0_f32;
-                        let cur_phase = if v.animations_enabled {
+                        let cur_phase = if anim_on {
                             *paint_cx.read(wave_phase)?
                         } else {
                             0.25
@@ -886,7 +690,7 @@ impl Render for Slider {
 
                         let active_start = pad_x + cap_r;
                         let active_end = (thumb_x - gap - cap_r).max(active_start);
-                        let is_flowing = *paint_cx.read(wavy_flowing)? && v.animations_enabled;
+                        let is_flowing = *paint_cx.read(wavy_flowing)? && anim_on;
                         if active_end > active_start + 1.0
                             && let Fill::Solid(fill_color) = v.fill_bg
                         {
@@ -950,7 +754,7 @@ impl Render for Slider {
                         }
                     } else if bar_handle {
                         let gap = 6.0_f32;
-                        let outer_r = (track_h * 0.5).min(v.track_radius);
+                        let outer_r = (track_h * 0.5).min(track_r);
                         let inner_r = 2.0_f32.min(outer_r);
                         let active_end = (thumb_x - gap).clamp(pad_x, pad_x + track_w);
                         let active_w = (active_end - pad_x).max(0.0);
@@ -1018,7 +822,7 @@ impl Render for Slider {
                                 width: px(track_w),
                                 height: px(track_h),
                             },
-                            Corners::all(px(v.track_radius)),
+                            Corners::all(px(track_r)),
                             v.track_bg.clone(),
                         )?;
                         let fill_w = track_w * frac;
@@ -1032,7 +836,7 @@ impl Render for Slider {
                                     width: px(fill_w),
                                     height: px(track_h),
                                 },
-                                Corners::all(px(v.track_radius)),
+                                Corners::all(px(track_r)),
                                 v.fill_bg.clone(),
                             )?;
                         }
@@ -1047,7 +851,7 @@ impl Render for Slider {
                     width: px(thumb_w),
                     height: px(thumb_h),
                 };
-                let thumb_radii = Corners::all(px(v.thumb_radius));
+                let thumb_radii = Corners::all(px(thumb_r));
 
                 if let Some(ring_color) = v.focus_ring_color {
                     if bar_handle {
@@ -1061,7 +865,7 @@ impl Render for Slider {
                                 width: px(thumb_w + expand * 2.0),
                                 height: px(thumb_h + expand * 2.0),
                             },
-                            Corners::all(px(v.thumb_radius + expand)),
+                            Corners::all(px(thumb_r + expand)),
                             Fill::Solid(Rgba::new(
                                 ring_color.red,
                                 ring_color.green,
@@ -1079,7 +883,7 @@ impl Render for Slider {
                     paint_cx.paint_shadow(thumb_origin, thumb_size, thumb_radii, *shadow)?;
                 }
 
-                let border_w = v.thumb_border_width.min(thumb_w * 0.45);
+                let border_w = v.thumb_border_width.get().max(0.0).min(thumb_w * 0.45);
                 if border_w > 0.0 {
                     paint_cx.fill_rounded_rect(
                         thumb_origin,
@@ -1099,7 +903,7 @@ impl Render for Slider {
                                 width: px(inner_w),
                                 height: px(inner_h),
                             },
-                            Corners::all(px((v.thumb_radius - border_w).max(0.0))),
+                            Corners::all(px((thumb_r - border_w).max(0.0))),
                             v.thumb_bg,
                         )?;
                     }
@@ -1127,6 +931,10 @@ impl Render for Slider {
             node = node.track_focus(handle);
         }
 
+        if let Some(decorator) = self.decorator {
+            node = decorator(node, state_sig, visual, cx);
+        }
+        node.style().refine(&self.user_style);
         node
     }
 }

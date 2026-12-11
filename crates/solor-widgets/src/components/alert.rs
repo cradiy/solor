@@ -5,56 +5,23 @@ use std::{rc::Rc, time::Duration};
 use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pixels, ReadContext, Render,
-    Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div, px, rgb,
+    AnyElement, Context, Div, Fill, IntoElement, Length, ReadContext, Render, SharedString, Signal,
+    Styled, Transition, TransitionProperty, div, px,
     semantics::{LiveRegion, Role},
-    style::{Background, BorderStyle, Cursor, Display, Property},
+    style::{Background, BorderStyle, Cursor, Display, Property, StyleRefinement},
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-    resolved_color, resolved_opacity, resolved_px, validate_component_style,
-};
 use crate::{
+    appearance::{AlertSpec, AlertStyle, FocusRingStyle, WidgetThemeRuntime, resolve_widget_theme},
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    style::ControlSize,
 };
 
 type VoidCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
-
-const ALERT_PARTS: &[&str] = &["icon", "title", "description", "actions", "close_button"];
-
-/// Sub-part selectors exposed by [`Alert`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AlertPart {
-    /// Leading semantic status icon.
-    Icon,
-    /// Primary alert heading line.
-    Title,
-    /// Optional supporting explanation text.
-    Description,
-    /// Optional trailing or stacked action row.
-    Actions,
-    /// Dismiss button rendered when [`Alert::closable`] or [`Alert::on_close`] is set.
-    CloseButton,
-}
-
-impl Part for AlertPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Icon => "icon",
-            Self::Title => "title",
-            Self::Description => "description",
-            Self::Actions => "actions",
-            Self::CloseButton => "close_button",
-        }
-    }
-}
+type AlertStyleFn = Rc<dyn Fn(&mut AlertStyle)>;
+type AlertStyleCxFn = Rc<dyn Fn(&mut AlertStyle, &ReadContext<'_>) -> Result<()>>;
+type AlertDecoratorFn = Box<dyn FnOnce(Div, Signal<AlertStyle>, &mut Context<'_>) -> Div>;
 
 /// Semantic tone of an [`Alert`] banner, controlling default icon, variant, and live region.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -73,16 +40,6 @@ pub enum AlertKind {
 }
 
 impl AlertKind {
-    fn variant_name(self) -> &'static str {
-        match self {
-            Self::Neutral => "neutral",
-            Self::Info => "info",
-            Self::Success => "success",
-            Self::Warning => "warning",
-            Self::Error => "error",
-        }
-    }
-
     fn default_icon(self) -> BuiltinIcon {
         match self {
             Self::Neutral | Self::Info => BuiltinIcon::Info,
@@ -101,227 +58,12 @@ impl AlertKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct AlertVisual {
-    width: Length,
-    padding_top: Pixels,
-    padding_right: Pixels,
-    padding_bottom: Pixels,
-    padding_left: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    icon_size: Pixels,
-    icon_fg: Rgba,
-    title_fg: Rgba,
-    title_size: Pixels,
-    title_weight: u16,
-    desc_fg: Rgba,
-    desc_size: Pixels,
-    desc_weight: u16,
-    actions_gap: Pixels,
-    animations_enabled: bool,
-}
-
-impl AlertVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: Length::Auto,
-            padding_top: px(12.0),
-            padding_right: px(14.0),
-            padding_bottom: px(12.0),
-            padding_left: px(14.0),
-            gap: px(12.0),
-            radius: px(10.0).into(),
-            bg: Fill::Solid(rgb(0xffeeee)),
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            opacity: 1.0,
-            icon_size: px(18.0),
-            icon_fg: err,
-            title_fg: err,
-            title_size: px(13.5),
-            title_weight: 600,
-            desc_fg: err,
-            desc_size: px(13.0),
-            desc_weight: 400,
-            actions_gap: px(8.0),
-            animations_enabled: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 struct CloseButtonVisual {
-    width: Pixels,
-    height: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-#[derive(Clone)]
-struct AlertConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-impl AlertConfig {
-    fn compute_visual(&self, r: &ReadContext<'_>) -> Result<AlertVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<AlertVisual, StyleError> {
-            let recipe = state.styles.recipe("alert")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !ALERT_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new("alert.parts", "unsupported alert part"));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                ALERT_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, ALERT_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let states = build_state_selector(false, false, false, false, false, false);
-            let resolve = |part: Option<&str>| {
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    part,
-                )
-            };
-
-            let root = resolve(None)?;
-            let icon = resolve(Some("icon"))?;
-            let title = resolve(Some("title"))?;
-            let desc = resolve(Some("description"))?;
-            let actions = resolve(Some("actions"))?;
-
-            let fg = resolved_color(&root.foreground, rgb(0x1f2329));
-            let width = match root.width {
-                Resolved::Value(w) => Length::from(w),
-                _ => Length::Auto,
-            };
-
-            Ok(AlertVisual {
-                width,
-                padding_top: resolved_px(&root.padding_top, 12.0),
-                padding_right: resolved_px(&root.padding_right, 14.0),
-                padding_bottom: resolved_px(&root.padding_bottom, 12.0),
-                padding_left: resolved_px(&root.padding_left, 14.0),
-                gap: resolved_px(&root.gap, 12.0),
-                radius: resolved_px(&root.radius, 10.0).into(),
-                bg: resolved_background(&root, rgb(0xf6f7f9)),
-                border_width: resolved_px(&root.border_width, 1.0),
-                border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-                border_fill: resolved_border_fill(&root, rgb(0xd9d9d9)),
-                opacity: resolved_opacity(&root.opacity, 1.0),
-                icon_size: resolved_px(&icon.width, 18.0),
-                icon_fg: resolved_color(&icon.foreground, fg),
-                title_fg: resolved_color(&title.foreground, fg),
-                title_size: resolved_px(&title.font_size, 13.5),
-                title_weight: title.font_weight.unwrap_or(600),
-                desc_fg: resolved_color(&desc.foreground, fg),
-                desc_size: resolved_px(&desc.font_size, 13.0),
-                desc_weight: desc.font_weight.unwrap_or(400),
-                actions_gap: resolved_px(&actions.gap, 8.0),
-                animations_enabled: !state.reduced_motion,
-            })
-        };
-
-        Ok(build().unwrap_or_else(|_| AlertVisual::error_fallback()))
-    }
-
-    fn compute_close_button(
-        &self,
-        r: &ReadContext<'_>,
-        hovered: bool,
-        pressed: bool,
-        focus_visible: bool,
-    ) -> Result<CloseButtonVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<CloseButtonVisual, StyleError> {
-            let recipe = state.styles.recipe("alert")?;
-            let size_layer = recipe.size(self.size);
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let states = build_state_selector(false, hovered, pressed, focus_visible, false, false);
-            let close = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some("close_button"),
-            )?;
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(focus_visible, false, &close.focus_ring_color);
-
-            Ok(CloseButtonVisual {
-                width: resolved_px(&close.width, 24.0),
-                height: resolved_px(&close.height, 24.0),
-                radius: resolved_px(&close.radius, 6.0).into(),
-                bg: resolved_background(&close, transparent),
-                fg: resolved_color(&close.foreground, rgb(0x667085)),
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-            })
-        };
-
-        Ok(build().unwrap_or_else(|_| {
-            let transparent = Rgba::new(0, 0, 0, 0);
-            CloseButtonVisual {
-                width: px(24.0),
-                height: px(24.0),
-                radius: px(6.0).into(),
-                bg: Fill::Solid(transparent),
-                fg: rgb(0xb91c1c),
-                outline_style: BorderStyle::None,
-                outline_width: px(0.0).into(),
-                outline_offset: px(0.0).into(),
-                outline_color: transparent,
-            }
-        }))
-    }
+    size: solor::Pixels,
+    radius: solor::Pixels,
+    bg: solor::Rgba,
+    fg: solor::Rgba,
+    focus_ring: FocusRingStyle,
 }
 
 /// Inline status banner displaying a semantic icon, title, optional description,
@@ -336,13 +78,14 @@ pub struct Alert {
     closable: bool,
     on_close: Option<VoidCallback>,
     open: Option<Property<bool>>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
     icons: WidgetIcons,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<AlertStyleFn>,
+    style_cx_override: Option<AlertStyleCxFn>,
+    decorator: Option<AlertDecoratorFn>,
 }
 
 impl Alert {
@@ -358,13 +101,14 @@ impl Alert {
             closable: false,
             on_close: None,
             open: None,
-            size: None,
+            size: ControlSize::Md,
             variant: None,
             icons: WidgetIcons::default(),
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -443,14 +187,13 @@ impl Alert {
         self
     }
 
-    /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
+    /// Applies a [`ControlSize`] density preset (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named `"alert"` recipe variant (`"neutral"`, `"info"`, `"success"`, `"warning"`,
-    /// `"error"`, or `"solid"`).
+    /// Selects a named variant (`"neutral"`, `"info"`, `"success"`, `"warning"`, `"error"`, or `"solid"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -462,80 +205,77 @@ impl Alert {
         self
     }
 
-    /// Appends a theme scope layer applied when resolving this component's recipe.
-    pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
-        self.scopes.push(scope.into());
-        self
-    }
-
-    /// Overrides the theme runtime used by this widget.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] used by this widget.
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] layered on top of static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`AlertStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut AlertStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates the recipe, parts, variant, and instance patches against `context` and `styles`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        let effective_variant = self
-            .variant
-            .as_deref()
-            .unwrap_or_else(|| self.kind.variant_name());
-        validate_component_style(
-            context,
-            styles,
-            "alert",
-            ALERT_PARTS,
-            &self.scopes,
-            &self.style,
-            Some(effective_variant),
-        )
+    /// Customizes the resolved [`AlertStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut AlertStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the alert's root [`Div`].
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, Signal<AlertStyle>, &mut Context<'_>) -> Div + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Alert {
-    type Part = AlertPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Alert {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Alert {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let resolved_icons = resolve_icons(cx, &self.icons);
-        let effective_variant = self
-            .variant
-            .unwrap_or_else(|| self.kind.variant_name().to_string());
-
-        let cfg = AlertConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: Some(effective_variant),
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        };
+        let kind = self.kind;
+        let size = self.size;
+        let variant = self.variant;
+        let custom_style = self.style_override;
+        let custom_style_cx = self.style_cx_override;
 
         let visual = cx
-            .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute_visual(r)
+            .derived(move |r| {
+                let spec = AlertSpec {
+                    kind,
+                    variant: variant.as_deref(),
+                    size,
+                };
+                let mut resolved = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.alert_style(spec),
+                    None => AlertStyle::unstyled(spec),
+                };
+                if let Some(f) = &custom_style {
+                    f(&mut resolved);
+                }
+                if let Some(f) = &custom_style_cx {
+                    f(&mut resolved, r)?;
+                }
+                Ok(resolved)
             })
             .expect("alert visual");
+
+        let reduced_motion = theme_runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
+            .unwrap_or(false);
 
         let dismissed = cx.signal(false);
         let open_prop = self.open;
@@ -548,7 +288,7 @@ impl Render for Alert {
             .expect("alert open state");
 
         let icon_fg = cx
-            .derived(move |r| Ok(r.read(visual)?.icon_fg))
+            .derived(move |r| Ok(r.read(visual)?.icon_color))
             .expect("alert icon fg");
 
         let leading_icon = self.show_icon.then(|| {
@@ -571,30 +311,27 @@ impl Render for Alert {
                 .child(el)
         });
 
+        let mut title_el = text(self.title.clone()).bind_base_style(visual, true, |v, s| {
+            s.text_color(v.title_color)
+                .text_size(v.title_size)
+                .font_weight(v.title_weight)
+        });
+        title_el.style().refine_text(&self.user_style);
+
         let mut text_col = div()
             .flex_1()
             .min_w(px(0.0))
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(
-                text(self.title.clone())
-                    .text_color(Property::from_signal(visual, |v| v.title_fg))
-                    .text_size(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.title_size)
-                    }))
-                    .font_weight(Property::from_signal(visual, |v| v.title_weight)),
-            );
+            .child(title_el);
 
         if let Some(desc_prop) = self.description {
-            text_col = text_col.child(
-                text(desc_prop)
-                    .text_color(Property::from_signal(visual, |v| v.desc_fg))
-                    .text_size(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.desc_size)
-                    }))
-                    .font_weight(Property::from_signal(visual, |v| v.desc_weight)),
-            );
+            text_col = text_col.child(text(desc_prop).bind_base_style(visual, true, |v, s| {
+                s.text_color(v.description_color)
+                    .text_size(v.description_size)
+                    .font_weight(v.description_weight)
+            }));
         }
 
         if !self.actions.is_empty() {
@@ -604,9 +341,7 @@ impl Render for Alert {
                 .flex_wrap()
                 .items_center()
                 .pt(px(4.0))
-                .gap(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(v.actions_gap)
-                }));
+                .bind_base_style(visual, true, |v, s| s.gap(v.actions_gap));
             for action in self.actions {
                 actions_row = actions_row.child(action);
             }
@@ -619,30 +354,37 @@ impl Render for Alert {
             let focus_visible = cx.signal(false);
 
             let btn_vis = cx
-                .derived({
-                    let cfg = cfg.clone();
-                    move |r| {
-                        cfg.compute_close_button(
-                            r,
-                            *r.read(hovered)?,
-                            *r.read(pressed)?,
-                            *r.read(focus_visible)?,
-                        )
-                    }
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    let h = *r.read(hovered)?;
+                    let p = *r.read(pressed)?;
+                    let fv = *r.read(focus_visible)?;
+                    Ok(CloseButtonVisual {
+                        size: v.close_size,
+                        radius: v.close_radius,
+                        bg: if p {
+                            v.close_press_bg
+                        } else if h {
+                            v.close_hover_bg
+                        } else {
+                            v.close_bg
+                        },
+                        fg: if h || p { v.close_hover_fg } else { v.close_fg },
+                        focus_ring: if fv {
+                            v.close_focus_ring
+                        } else {
+                            FocusRingStyle::NONE
+                        },
+                    })
                 })
                 .expect("alert close button visual");
 
-            let anim_duration = cx
-                .read(visual)
-                .map(|v| {
-                    if v.animations_enabled {
-                        Duration::from_millis(120)
-                    } else {
-                        Duration::ZERO
-                    }
-                })
-                .unwrap_or(Duration::ZERO);
-            let timing = Transition::new(anim_duration).ease_out();
+            let timing = Transition::new(if reduced_motion {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(120)
+            })
+            .ease_out();
 
             let fg_sig = cx
                 .derived(move |r| Ok(r.read(btn_vis)?.fg))
@@ -672,16 +414,16 @@ impl Render for Alert {
                 .flex_shrink(0.0)
                 .items_center()
                 .justify_center()
-                .w(Property::from_signal(btn_vis, |v| Length::from(v.width)))
-                .h(Property::from_signal(btn_vis, |v| Length::from(v.height)))
-                .rounded(Property::from_signal(btn_vis, |v| v.radius))
-                .bg(Property::from_signal(btn_vis, |v| {
-                    Background::Fixed(v.bg.clone())
-                }))
-                .outline_style(Property::from_signal(btn_vis, |v| v.outline_style))
-                .outline_width(Property::from_signal(btn_vis, |v| v.outline_width))
-                .outline_offset(Property::from_signal(btn_vis, |v| v.outline_offset))
-                .outline_color(Property::from_signal(btn_vis, |v| v.outline_color))
+                .bind_base_style(btn_vis, true, |v, s| {
+                    s.w(v.size)
+                        .h(v.size)
+                        .rounded(v.radius)
+                        .bg(Background::Fixed(Fill::Solid(v.bg)))
+                        .outline_style(v.focus_ring.style)
+                        .outline_width(v.focus_ring.width)
+                        .outline_offset(v.focus_ring.offset)
+                        .outline_color(v.focus_ring.color)
+                })
                 .transition(
                     [
                         TransitionProperty::BackgroundColor,
@@ -701,43 +443,41 @@ impl Render for Alert {
 
         let (role, live_region) = self.kind.semantics();
 
-        div()
+        let mut root = div()
             .display(Property::from_signal(is_open, |&open| {
                 if open { Display::Flex } else { Display::None }
             }))
             .flex_row()
             .items_start()
-            .w(Property::from_signal(visual, |v| v.width))
-            .pt(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_top)
-            }))
-            .pr(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_right)
-            }))
-            .pb(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_bottom)
-            }))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.gap)
-            }))
-            .rounded(Property::from_signal(visual, |v| v.radius))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
+            .bind_base_style(visual, true, |v, s| {
+                s.w(v.width)
+                    .pt(v.padding.top)
+                    .pr(v.padding.right)
+                    .pb(v.padding.bottom)
+                    .pl(v.padding.left)
+                    .gap(v.gap)
+                    .rounded(v.radius)
+                    .border(v.border_width)
+                    .border_style(if v.border_width.get() > 0.0 {
+                        v.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_fill(v.border_fill.clone())
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .opacity(v.opacity)
+            })
             .role(role)
             .live(live_region)
             .label(self.title)
             .when_some(leading_icon, |d, icon| d.child(icon))
             .child(text_col)
-            .when_some(close_btn, |d, btn| d.child(btn))
+            .when_some(close_btn, |d, btn| d.child(btn));
+
+        if let Some(decorator) = self.decorator {
+            root = decorator(root, visual, cx);
+        }
+        root.style().refine(&self.user_style);
+        root
     }
 }

@@ -4,55 +4,25 @@ use std::{rc::Rc, time::Duration};
 use crate::{Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, Pixels, ReadContext, Render,
-    Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
+    Context, Div, FocusHandle, IntoElement, ReadContext, Render, SharedString, Signal, Styled,
+    Transition, TransitionProperty, div,
     layout::Size,
-    px, rgb,
+    px,
     semantics::{Checked, Orientation, Role},
-    style::{Background, BorderStyle, BoxShadow, Cursor, Property},
+    style::{Background, BorderStyle, Property, StyleRefinement},
     text,
 };
 
-use super::{
-    interaction::{FeedbackLayer, FeedbackSpec},
-    shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring_from,
-        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-        resolved_shadows, validate_component_style,
-    },
-};
+use super::interaction::LazyFeedback;
 use crate::{
-    style::{ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    appearance::{RadioSpec, RadioState, RadioStyle, WidgetThemeRuntime, resolve_widget_theme},
+    style::ControlSize,
 };
 
 type ChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
-
-/// Sub-part selectors exposed by [`RadioGroup`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RadioPart {
-    /// Clickable row containing a radio indicator circle and its label.
-    Item,
-    /// Outer circular radio indicator ring.
-    Indicator,
-    /// Inner filled dot shown inside the active item's indicator.
-    Dot,
-    /// Text label displayed beside each radio indicator.
-    Label,
-}
-
-impl Part for RadioPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Item => "item",
-            Self::Indicator => "indicator",
-            Self::Dot => "dot",
-            Self::Label => "label",
-        }
-    }
-}
+type RadioStyleFn = Rc<dyn Fn(&mut RadioStyle, RadioState)>;
+type RadioStyleCxFn = Rc<dyn Fn(&mut RadioStyle, RadioState, &ReadContext<'_>) -> Result<()>>;
+type RadioDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 
 /// Option entry displayed within a [`RadioGroup`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,295 +165,6 @@ impl IntoRadioSelection for Property<SharedString> {
     }
 }
 
-#[derive(Clone)]
-struct RadioStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct RadioItemVisual {
-    item_gap: AbsoluteLength,
-    item_padding_y: AbsoluteLength,
-    item_opacity: f32,
-    indicator_width: Length,
-    indicator_height: Length,
-    indicator_radius: AbsoluteLength,
-    indicator_bg: Fill,
-    indicator_border_width: AbsoluteLength,
-    indicator_border_style: BorderStyle,
-    indicator_border_color: Rgba,
-    indicator_shadows: Rc<[BoxShadow]>,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    dot_width: Length,
-    dot_height: Length,
-    dot_radius: AbsoluteLength,
-    dot_bg: Fill,
-    label_fg: Rgba,
-    label_font_size: AbsoluteLength,
-    label_font_weight: u16,
-    cursor: Cursor,
-    touch_min_target: Pixels,
-    feedback: FeedbackSpec,
-}
-
-impl RadioItemVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            item_gap: px(8.0).into(),
-            item_padding_y: px(2.0).into(),
-            item_opacity: 1.0,
-            indicator_width: px(18.0).into(),
-            indicator_height: px(18.0).into(),
-            indicator_radius: px(999.0).into(),
-            indicator_bg: Fill::Solid(rgb(0xffffff)),
-            indicator_border_width: px(1.5).into(),
-            indicator_border_style: BorderStyle::Dashed,
-            indicator_border_color: err,
-            indicator_shadows: Rc::from([]),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            dot_width: px(7.0).into(),
-            dot_height: px(7.0).into(),
-            dot_radius: px(999.0).into(),
-            dot_bg: Fill::Solid(rgb(0xffffff)),
-            label_fg: err,
-            label_font_size: px(14.0).into(),
-            label_font_weight: 400,
-            cursor: Cursor::Default,
-            touch_min_target: px(44.0),
-            feedback: FeedbackSpec::default(),
-        }
-    }
-}
-
-fn compute_group_gap(
-    r: &ReadContext<'_>,
-    cfg: &RadioStyleConfig,
-    group_disabled: bool,
-) -> Result<AbsoluteLength> {
-    let state = r.read(cfg.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
-
-    let resolve_gap = || -> Result<AbsoluteLength, StyleError> {
-        let recipe = state.styles.recipe("radio")?;
-        let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        let states = build_state_selector(group_disabled, false, false, false, false, false);
-        let size_layer = recipe.size(cfg.size);
-        let root = resolve_with_layers(
-            recipe,
-            cfg.variant.as_deref(),
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        Ok(resolved_px(&root.gap, 8.0).into())
-    };
-
-    Ok(resolve_gap().unwrap_or_else(|_| px(8.0).into()))
-}
-
-fn compute_radio_item_visual(
-    r: &ReadContext<'_>,
-    cfg: &RadioStyleConfig,
-    disabled_sig: Signal<bool>,
-    selected_sig: Signal<bool>,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-) -> Result<RadioItemVisual> {
-    let state = r.read(cfg.runtime.state_signal())?;
-    let disabled = *r.read(disabled_sig)?;
-    let selected = *r.read(selected_sig)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_pressed = !disabled && *r.read(pressed)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
-
-    let build_visual = || -> Result<RadioItemVisual, StyleError> {
-        let recipe = state.styles.recipe("radio")?;
-        let part_names = ["item", "indicator", "dot", "label"];
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !part_names.contains(&part.as_str()))
-        {
-            return Err(StyleError::new("radio.parts", "unsupported radio part"));
-        }
-
-        let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        cfg.validation_cache.validate(
-            state.revision,
-            &cfg.instance_patch,
-            &context,
-            &part_names,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, &part_names)?;
-        }
-
-        let states = build_state_selector(
-            disabled,
-            is_hovered,
-            is_pressed,
-            is_focus_visible,
-            selected,
-            false,
-        );
-
-        let variant = cfg.variant.as_deref();
-        let size_layer = recipe.size(cfg.size);
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let item = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("item"),
-        )?;
-        let indicator = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("indicator"),
-        )?;
-        let dot = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("dot"),
-        )?;
-        let label = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("label"),
-        )?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let root_fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
-        let root_font_size = resolved_px(&root.font_size, 14.0);
-        let root_font_weight = root.font_weight.unwrap_or(400);
-        let item_fg = resolved_color(&item.foreground, root_fg);
-
-        let indicator_bg = if let Some(gradient) = &indicator.background_gradient {
-            Fill::Gradient(gradient.to_solor(0.0))
-        } else {
-            Fill::Solid(resolved_color(&indicator.background, transparent))
-        };
-
-        let dot_bg = if let Some(gradient) = &dot.background_gradient {
-            Fill::Gradient(gradient.to_solor(0.0))
-        } else {
-            Fill::Solid(resolved_color(
-                &dot.background,
-                Rgba::new(255, 255, 255, 255),
-            ))
-        };
-
-        let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring_from(is_focus_visible, disabled, &indicator);
-
-        let ind_w = resolved_px(&indicator.width, 18.0);
-        let ind_h = resolved_px(&indicator.height, 18.0);
-        let indicator_radius: AbsoluteLength =
-            resolved_px(&indicator.radius, ind_h.get() * 0.5).into();
-        let feedback = FeedbackSpec {
-            color: resolved_color(&indicator.state_layer_color, transparent),
-            state_opacity: if disabled {
-                0.0
-            } else {
-                match indicator.state_layer_opacity {
-                    crate::style::Resolved::Value(v) => v,
-                    crate::style::Resolved::Clear | crate::style::Resolved::Unset => 0.0,
-                }
-            },
-            ripple: if disabled { None } else { indicator.ripple },
-            radius: indicator_radius,
-            animations_enabled: !state.reduced_motion,
-        };
-
-        Ok(RadioItemVisual {
-            item_gap: resolved_px(&item.gap, 8.0).into(),
-            item_padding_y: resolved_px(&item.padding_top, 2.0).into(),
-            item_opacity: resolved_opacity(&item.opacity, 1.0),
-            indicator_width: Length::from(ind_w),
-            indicator_height: Length::from(ind_h),
-            indicator_radius,
-            indicator_bg,
-            indicator_border_width: resolved_px(&indicator.border_width, 1.5).into(),
-            indicator_border_style: indicator.border_style.unwrap_or(BorderStyle::Solid),
-            indicator_border_color: resolved_color(&indicator.border_color, transparent),
-            indicator_shadows: resolved_shadows(&indicator.shadows),
-            outline_style,
-            outline_width,
-            outline_offset,
-            outline_color,
-            dot_width: Length::from(resolved_px(&dot.width, 7.0)),
-            dot_height: Length::from(resolved_px(&dot.height, 7.0)),
-            dot_radius: resolved_px(&dot.radius, 999.0).into(),
-            dot_bg,
-            label_fg: resolved_color(&label.foreground, item_fg),
-            label_font_size: resolved_px(&label.font_size, root_font_size.get()).into(),
-            label_font_weight: label.font_weight.unwrap_or(root_font_weight),
-            cursor: if disabled {
-                Cursor::NotAllowed
-            } else {
-                Cursor::Pointer
-            },
-            touch_min_target: state.touch_min_target,
-            feedback,
-        })
-    };
-
-    Ok(match build_visual() {
-        Ok(visual) => visual,
-        Err(error) => {
-            log::warn!("RadioGroup style error: {error}");
-            RadioItemVisual::error_fallback()
-        }
-    })
-}
-
 /// Accessible mutually-exclusive selection group using single-Tab-stop roving keyboard focus.
 pub struct RadioGroup {
     options: Vec<RadioOption>,
@@ -491,15 +172,17 @@ pub struct RadioGroup {
     accessible_label: Option<Property<SharedString>>,
     horizontal: bool,
     disabled: Property<bool>,
+    invalid: Property<bool>,
     on_change: Option<ChangeCallback>,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     focus_handles: Vec<Option<FocusHandle>>,
     transition_duration: Duration,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<RadioStyleFn>,
+    style_cx_override: Option<RadioStyleCxFn>,
+    decorator: Option<RadioDecoratorFn>,
 }
 
 impl RadioGroup {
@@ -516,15 +199,17 @@ impl RadioGroup {
             accessible_label: None,
             horizontal: false,
             disabled: false.into(),
+            invalid: false.into(),
             on_change: None,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             focus_handles,
             transition_duration: Duration::from_millis(140),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -549,13 +234,19 @@ impl RadioGroup {
         self
     }
 
+    /// Marks the radio group as invalid (for example after form validation fails).
+    pub fn invalid(mut self, invalid: impl Into<Property<bool>>) -> Self {
+        self.invalid = invalid.into();
+        self
+    }
+
     /// Sets an accessible group label on the [`Role::Group`] container.
     pub fn accessible_label(mut self, label: impl Into<Property<SharedString>>) -> Self {
         self.accessible_label = Some(label.into());
         self
     }
 
-    /// Selects a named recipe variant (such as `"invalid"`).
+    /// Selects a named variant (such as `"invalid"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -563,7 +254,7 @@ impl RadioGroup {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -581,64 +272,48 @@ impl RadioGroup {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes each option's resolved [`RadioStyle`] based on its live [`RadioState`].
+    pub fn style_with(mut self, f: impl Fn(&mut RadioStyle, RadioState) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this radio group's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "radio",
-            &["item", "indicator", "dot", "label"],
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes each option's resolved [`RadioStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut RadioStyle, RadioState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the radio group's root [`Div`].
+    pub fn decorate(mut self, f: impl FnOnce(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for RadioGroup {
-    type Part = RadioPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for RadioGroup {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for RadioGroup {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let cfg = Rc::new(RadioStyleConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        });
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
+        let variant: Option<Rc<str>> = self.variant.map(Rc::from);
+        let size = self.size;
+        let custom_style = self.style_override;
+        let custom_style_cx = self.style_cx_override;
 
         let selected_prop = self.selected;
         let selected_writer = selected_prop.clone();
@@ -654,10 +329,38 @@ impl Render for RadioGroup {
             })
             .expect("radio group disabled signal");
 
+        let invalid_prop = self.invalid;
+        let is_invalid = cx
+            .derived(move |r| Ok(r.read_prop(&invalid_prop)?))
+            .expect("radio invalid signal");
+
         let group_gap = cx
             .derived({
-                let cfg = Rc::clone(&cfg);
-                move |r| compute_group_gap(r, &cfg, *r.read(group_disabled_sig)?)
+                let variant = variant.clone();
+                let custom_style = custom_style.clone();
+                let custom_style_cx = custom_style_cx.clone();
+                move |r| {
+                    let st = RadioState {
+                        disabled: *r.read(group_disabled_sig)?,
+                        invalid: *r.read(is_invalid)? || variant.as_deref() == Some("invalid"),
+                        ..RadioState::default()
+                    };
+                    let spec = RadioSpec {
+                        variant: variant.as_deref(),
+                        size,
+                    };
+                    let mut resolved = match theme_runtime {
+                        Some(rt) => r.read(rt.state_signal())?.theme.radio_style(spec, st),
+                        None => RadioStyle::unstyled(spec, st),
+                    };
+                    if let Some(f) = &custom_style {
+                        f(&mut resolved, st);
+                    }
+                    if let Some(f) = &custom_style_cx {
+                        f(&mut resolved, st, r)?;
+                    }
+                    Ok(resolved.group_gap)
+                }
             })
             .expect("radio group gap signal");
 
@@ -724,10 +427,13 @@ impl Render for RadioGroup {
         .loop_navigation(true)
         .home_end(true);
 
-        let initial_reduced_motion = cx
-            .read(runtime.state_signal())
-            .map(|s| s.reduced_motion)
-            .unwrap_or(false);
+        let (initial_reduced_motion, initial_touch) = theme_runtime
+            .and_then(|rt| {
+                cx.read(rt.state_signal())
+                    .ok()
+                    .map(|s| (s.reduced_motion, s.touch_min_target))
+            })
+            .unwrap_or((false, px(44.0)));
         let timing_duration = if initial_reduced_motion {
             Duration::ZERO
         } else {
@@ -739,7 +445,7 @@ impl Render for RadioGroup {
             .flex()
             .when(self.horizontal, |d| d.flex_row().items_center())
             .when(!self.horizontal, |d| d.flex_col().items_start())
-            .gap(Property::from_signal(group_gap, |g| *g))
+            .bind_base_style(group_gap, true, |&g, s| s.gap(g))
             .role(Role::Group)
             .orientation(if self.horizontal {
                 Orientation::Horizontal
@@ -779,52 +485,73 @@ impl Render for RadioGroup {
 
             let visual = cx
                 .derived({
-                    let cfg = Rc::clone(&cfg);
+                    let variant = variant.clone();
+                    let custom_style = custom_style.clone();
+                    let custom_style_cx = custom_style_cx.clone();
                     move |r| {
-                        compute_radio_item_visual(
-                            r,
-                            &cfg,
-                            item_disabled_sig,
-                            is_selected,
-                            hovered,
-                            pressed,
-                            focus_visible,
-                        )
+                        let disabled = *r.read(item_disabled_sig)?;
+                        let st = RadioState {
+                            selected: *r.read(is_selected)?,
+                            hovered: !disabled && *r.read(hovered)?,
+                            pressed: !disabled && *r.read(pressed)?,
+                            focused: !disabled && *r.read(focus_visible)?,
+                            invalid: *r.read(is_invalid)? || variant.as_deref() == Some("invalid"),
+                            disabled,
+                        };
+                        let spec = RadioSpec {
+                            variant: variant.as_deref(),
+                            size,
+                        };
+                        let (mut resolved, reduced) = match theme_runtime {
+                            Some(rt) => {
+                                let state = r.read(rt.state_signal())?;
+                                (state.theme.radio_style(spec, st), state.reduced_motion)
+                            }
+                            None => (RadioStyle::unstyled(spec, st), false),
+                        };
+                        if reduced {
+                            resolved.feedback.animations_enabled = false;
+                        }
+                        if disabled {
+                            resolved.feedback.state_opacity = 0.0;
+                            resolved.feedback.ripple = None;
+                        }
+                        if let Some(f) = &custom_style {
+                            f(&mut resolved, st);
+                        }
+                        if let Some(f) = &custom_style_cx {
+                            f(&mut resolved, st, r)?;
+                        }
+                        Ok(resolved)
                     }
                 })
                 .expect("radio item visual signal");
 
-            let initial_touch = cx
-                .read(visual)
-                .map(|v| v.touch_min_target)
-                .unwrap_or_else(|_| px(44.0));
+            let feedback = LazyFeedback::new(cx);
 
-            let feedback_spec = cx.derived(move |r| Ok(r.read(visual)?.feedback)).ok();
-            let feedback =
-                feedback_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, pressed).ok());
-            let trigger = feedback.as_ref().map(|layer| layer.trigger);
-
-            let mut indicator = div()
+            let indicator = div()
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink(0.0)
-                .w(Property::from_signal(visual, |v| v.indicator_width))
-                .h(Property::from_signal(visual, |v| v.indicator_height))
-                .rounded(Property::from_signal(visual, |v| v.indicator_radius))
-                .bg(Property::from_signal(visual, |v| {
-                    Background::Fixed(v.indicator_bg.clone())
-                }))
-                .border(Property::from_signal(visual, |v| v.indicator_border_width))
-                .border_style(Property::from_signal(visual, |v| v.indicator_border_style))
-                .border_color(Property::from_signal(visual, |v| v.indicator_border_color))
-                .shadow(Property::from_signal(visual, |v| {
-                    v.indicator_shadows.clone()
-                }))
-                .outline_style(Property::from_signal(visual, |v| v.outline_style))
-                .outline_width(Property::from_signal(visual, |v| v.outline_width))
-                .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-                .outline_color(Property::from_signal(visual, |v| v.outline_color))
+                .bind_base_style(visual, true, |v, s| {
+                    s.w(v.indicator_size)
+                        .h(v.indicator_size)
+                        .rounded(v.indicator_radius)
+                        .bg(Background::Fixed(v.indicator_bg.clone()))
+                        .border(v.indicator_border_width)
+                        .border_style(if v.indicator_border_width.get() > 0.0 {
+                            v.indicator_border_style
+                        } else {
+                            BorderStyle::None
+                        })
+                        .border_color(v.indicator_border_color)
+                        .shadow(v.indicator_shadows.clone())
+                        .outline_style(v.focus_ring.style)
+                        .outline_width(v.focus_ring.width)
+                        .outline_offset(v.focus_ring.offset)
+                        .outline_color(v.focus_ring.color)
+                })
                 .transition(
                     [
                         TransitionProperty::BackgroundColor,
@@ -833,21 +560,22 @@ impl Render for RadioGroup {
                     ],
                     timing,
                 );
-            if let Some(layer) = feedback {
-                indicator = layer.attach_layers(
+            let indicator = feedback
+                .attach(
                     indicator,
-                    !initial_reduced_motion && !timing_duration.is_zero(),
-                );
-            }
-            let indicator = indicator.child_when(is_selected, move || {
-                div()
-                    .w(Property::from_signal(visual, |v| v.dot_width))
-                    .h(Property::from_signal(visual, |v| v.dot_height))
-                    .rounded(Property::from_signal(visual, |v| v.dot_radius))
-                    .bg(Property::from_signal(visual, |v| {
-                        Background::Fixed(v.dot_bg.clone())
-                    }))
-            });
+                    visual,
+                    |v| v.feedback,
+                    move |cx| Ok(*cx.read(pressed)?),
+                    cx,
+                )
+                .child_when(is_selected, move || {
+                    div().bind_base_style(visual, true, |v, s| {
+                        s.w(v.dot_size)
+                            .h(v.dot_size)
+                            .rounded(px(999.0))
+                            .bg(Background::Fixed(v.dot_bg.clone()))
+                    })
+                });
 
             let press_behavior = Pressable::new({
                 let on_change = on_change.clone();
@@ -875,30 +603,37 @@ impl Render for RadioGroup {
                 roving_item = roving_item.handle(*handle);
             }
 
+            let mut label_el = text(option.label.clone()).bind_base_style(visual, true, |v, s| {
+                s.text_color(v.label_color)
+                    .text_size(v.label_size)
+                    .font_weight(v.label_weight)
+            });
+            label_el.style().refine_text(&self.user_style);
+
             let item_row = div()
                 .flex()
                 .flex_row()
                 .flex_shrink(0.0)
                 .items_center()
-                .gap(Property::from_signal(visual, |v| v.item_gap))
-                .pt(Property::from_signal(visual, |v| v.item_padding_y))
-                .pb(Property::from_signal(visual, |v| v.item_padding_y))
-                .opacity(Property::from_signal(visual, |v| v.item_opacity))
-                .cursor(Property::from_signal(visual, |v| v.cursor))
+                .bind_base_style(visual, true, |v, s| {
+                    s.gap(v.item_gap)
+                        .py(v.item_padding_y)
+                        .opacity(v.opacity)
+                        .cursor(v.cursor)
+                })
                 .transition([TransitionProperty::Opacity], timing)
                 .role(Role::Radio)
                 .checked(Property::from_signal(is_selected, |s| Checked::from(*s)))
-                .label(option.label.clone())
+                .label(option.label)
                 .touch_min_size(Size {
                     width: initial_touch,
                     height: initial_touch,
                 })
                 .pressable(press_behavior)
                 .on_pointer_down(move |event, cx| {
-                    if event.is_primary_action()
-                        && let Some(trigger) = trigger
-                    {
-                        trigger.begin(None, cx)?;
+                    if event.is_primary_action() {
+                        let spec = cx.read(visual)?.feedback;
+                        feedback.begin(spec, None, cx)?;
                     }
                     Ok(())
                 })
@@ -907,16 +642,15 @@ impl Render for RadioGroup {
                 .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
                 .on_blur(move |cx| cx.set(focus_visible, false))
                 .child(indicator)
-                .child(
-                    text(option.label)
-                        .text_color(Property::from_signal(visual, |v| v.label_fg))
-                        .text_size(Property::from_signal(visual, |v| v.label_font_size))
-                        .font_weight(Property::from_signal(visual, |v| v.label_font_weight)),
-                );
+                .child(label_el);
 
             container = container.child(item_row);
         }
 
+        if let Some(decorator) = self.decorator {
+            container = decorator(container, cx);
+        }
+        container.style().refine(&self.user_style);
         container
     }
 }

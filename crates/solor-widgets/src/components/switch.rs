@@ -782,7 +782,7 @@ impl Render for Switch {
             && let Some(label_prop) = self.label
         {
             let mut label_node =
-                text(label_prop).bind_base_style(resolved, false, |r, s| r.style.apply_label(s));
+                text(label_prop).bind_base_style(resolved, true, |r, s| r.style.apply_label(s));
             if let Some(ref user_style) = user_style {
                 label_node.style().refine_text(user_style);
             }

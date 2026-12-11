@@ -221,16 +221,16 @@ impl Render for ListItem {
         let mut text_col = div().flex().flex_col().flex_1().min_w(px(0.0)).gap(px(2.0));
         if let Some(overline) = self.overline {
             text_col = text_col
-                .child(text(overline).bind_base_style(visual, false, |v, s| v.apply_overline(s)));
+                .child(text(overline).bind_base_style(visual, true, |v, s| v.apply_overline(s)));
         }
         text_col = text_col.child(text(self.headline.clone()).bind_base_style(
             visual,
-            false,
+            true,
             |v, s| v.apply_headline(s),
         ));
         if let Some(supporting) = self.supporting {
             text_col = text_col.child(
-                text(supporting).bind_base_style(visual, false, |v, s| v.apply_supporting(s)),
+                text(supporting).bind_base_style(visual, true, |v, s| v.apply_supporting(s)),
             );
         }
 

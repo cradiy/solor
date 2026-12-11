@@ -1363,7 +1363,7 @@ impl Render for TextInput {
         let mut editable_text = text(state_sig)
             .w_full()
             .white_space(WhiteSpace::Pre)
-            .bind_base_style(visual, false, |v, s| v.apply_editable_text(s, false));
+            .bind_base_style(visual, true, |v, s| v.apply_editable_text(s, false));
         if let Some(ref user_style) = user_style {
             editable_text.style().refine_text(user_style);
         }
@@ -1423,7 +1423,7 @@ impl Render for TextInput {
                     }
                     ph.child(
                         text(placeholder.clone())
-                            .bind_base_style(visual, false, |v, s| v.apply_placeholder(s, false)),
+                            .bind_base_style(visual, true, |v, s| v.apply_placeholder(s, false)),
                     )
                 }
             });
@@ -1715,7 +1715,7 @@ impl Render for TextInput {
                     });
                 let mut label_el = text(floating_text).whitespace_nowrap().bind_base_style(
                     label_layout,
-                    false,
+                    true,
                     |&(_, _, _, _, font_size, fg), s| {
                         s.text_size(AbsoluteLength::from(font_size)).text_color(fg)
                     },
@@ -1748,7 +1748,7 @@ impl Render for TextInput {
                 .child_when(show_outside, move || {
                     text(field_label.clone())
                         .whitespace_nowrap()
-                        .bind_base_style(visual, false, |v, s| {
+                        .bind_base_style(visual, true, |v, s| {
                             s.text_size(AbsoluteLength::from(v.label_size))
                                 .font_weight(v.label_weight)
                                 .text_color(v.label_color)
@@ -1897,7 +1897,7 @@ impl Render for TextArea {
         let user_style = self.user_style;
         let mut editable_text = text(state_sig)
             .w_full()
-            .bind_base_style(visual, false, |v, s| v.apply_editable_text(s, true));
+            .bind_base_style(visual, true, |v, s| v.apply_editable_text(s, true));
         if let Some(ref user_style) = user_style {
             editable_text.style().refine_text(user_style);
         }
@@ -1973,9 +1973,8 @@ impl Render for TextArea {
                         .right(px(0.0))
                         .pointer_events(PointerEvents::None)
                         .child(
-                            text(placeholder.clone()).bind_base_style(visual, false, |v, s| {
-                                v.apply_placeholder(s, true)
-                            }),
+                            text(placeholder.clone())
+                                .bind_base_style(visual, true, |v, s| v.apply_placeholder(s, true)),
                         )
                 }
             });

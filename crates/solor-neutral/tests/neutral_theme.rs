@@ -1,11 +1,17 @@
 //! Integration tests for [`NeutralTheme`] across flagship widgets, light/dark modes, and
 //! custom palettes.
 use anyhow::Result;
-use solor::{Draw, Fill, Styled, Ui, component, div, layout::Size, px, rgb, text::TextInputState};
+use solor::{
+    Draw, Fill, SharedString, Styled, Ui, component, div, layout::Size, px, rgb,
+    text::TextInputState,
+};
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Button, Card, Checkbox, ListItem, SearchBar, Switch, TextArea, TextInput, ThemeMode,
-    WidgetTheme, WidgetThemeRuntime, provide_widget_theme,
+    Alert, AppBar, Badge, Button, ButtonGroup, ButtonGroupItem, Card, Checkbox, Divider,
+    FloatingToolbar, ListItem, NavigationBar, NavigationBarItem, NavigationRail,
+    NavigationRailItem, Progress, ProgressShape, RadioGroup, RadioOption, SearchBar, Segment,
+    Segmented, Slider, SplitButton, Switch, Tab, Tabs, Tag, TextArea, TextInput, ThemeMode,
+    ToolbarItem, WidgetTheme, WidgetThemeRuntime, provide_widget_theme,
 };
 
 #[test]
@@ -81,6 +87,114 @@ fn neutral_theme_light_dark_and_custom_palette_drive_flagship_widgets() -> Resul
     assert!(f_custom.draws().iter().any(|d| matches!(
         d,
         Draw::Fill { fill: Fill::Solid(c), .. } if *c == teal_primary
+    )));
+
+    Ok(())
+}
+
+#[test]
+fn neutral_theme_renders_all_m3a_controls_and_switches_live() -> Result<()> {
+    let mut ui = Ui::new();
+    let light = NeutralTheme::light();
+    let dark = NeutralTheme::dark();
+    let light_primary = light.palette().primary;
+    let dark_primary = dark.palette().primary;
+
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+
+    let radio_val = ui.context().signal(SharedString::from("a"));
+    let slider_val = ui.context().signal(50.0_f64);
+    let tab_val = ui.context().signal(SharedString::from("t1"));
+    let seg_val = ui.context().signal(SharedString::from("day"));
+    let group_val = ui.context().signal(SharedString::from("g1"));
+    let nav_val = ui.context().signal(SharedString::from("home"));
+    let rail_val = ui.context().signal(SharedString::from("inbox"));
+    let tool_val = ui.context().signal(SharedString::from("draw"));
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(480.0))
+                .p(px(12.0))
+                .flex_col()
+                .gap(px(8.0))
+                .child(AppBar::new("Workspace"))
+                .child(Divider::new().label("Controls"))
+                .child(Alert::info("Synced").description("All checks green."))
+                .child(Tag::new("Neutral").selectable(true).default_selected(true))
+                .child(Badge::count(12usize))
+                .child(RadioGroup::new(
+                    [
+                        RadioOption::new("a", "Alpha"),
+                        RadioOption::new("b", "Beta"),
+                    ],
+                    radio_val,
+                ))
+                .child(Slider::new(slider_val))
+                .child(Progress::new(0.65_f32).shape(ProgressShape::Bar))
+                .child(Tabs::new(
+                    [Tab::new("t1", "One"), Tab::new("t2", "Two")],
+                    tab_val,
+                ))
+                .child(Segmented::new(
+                    [Segment::new("day", "Day"), Segment::new("week", "Week")],
+                    seg_val,
+                ))
+                .child(ButtonGroup::new(
+                    group_val,
+                    [
+                        ButtonGroupItem::new(SharedString::from("g1"), "1x"),
+                        ButtonGroupItem::new(SharedString::from("g2"), "2x"),
+                    ],
+                ))
+                .child(SplitButton::new("Publish"))
+                .child(NavigationBar::new(
+                    nav_val,
+                    [
+                        NavigationBarItem::new(SharedString::from("home"), "Home"),
+                        NavigationBarItem::new(SharedString::from("explore"), "Explore"),
+                    ],
+                ))
+                .child(NavigationRail::new(
+                    rail_val,
+                    [
+                        NavigationRailItem::new(SharedString::from("inbox"), "Inbox"),
+                        NavigationRailItem::new(SharedString::from("sent"), "Sent"),
+                    ],
+                ))
+                .child(FloatingToolbar::new(
+                    tool_val,
+                    [
+                        ToolbarItem::new(SharedString::from("draw"), "Draw"),
+                        ToolbarItem::new(SharedString::from("crop"), "Crop"),
+                    ],
+                )),
+        )
+    }))?;
+
+    let viewport = Size {
+        width: px(500.0),
+        height: px(900.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        ui.record_frame(view)
+    };
+
+    let f_light = present(&mut ui)?;
+    assert!(f_light.draws().iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill: Fill::Solid(c), .. } if *c == light_primary
+    )));
+
+    runtime.set(&mut ui.context(), dark)?;
+    let f_dark = present(&mut ui)?;
+    assert!(f_dark.draws().iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill: Fill::Solid(c), .. } if *c == dark_primary
     )));
 
     Ok(())

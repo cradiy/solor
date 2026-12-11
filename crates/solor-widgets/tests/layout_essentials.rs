@@ -8,8 +8,8 @@ use solor::{
 };
 use solor_widgets::{
     Breadcrumb, BreadcrumbItem, BreadcrumbPart, BreadcrumbSeparator, BuiltinIcon, ControlSize,
-    Divider, DividerLabelAlign, DividerPart, ResolveContext, Tag, TagPart, ThemeRuntime,
-    ThemeStore, WidgetStyled, default_styles, default_theme, provide_theme,
+    Divider, DividerLabelAlign, ResolveContext, Tag, ThemeRuntime, ThemeStore, WidgetStyled,
+    default_styles, default_theme, provide_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -67,37 +67,26 @@ fn layout_essentials_recipes_validate_variants_parts_and_modes() -> Result<()> {
         let ctx = ResolveContext::new(&theme, mode, "neutral")?;
 
         for variant in ["default", "subtle", "strong", "dashed", "dotted"] {
-            Divider::new()
+            let _div = Divider::new()
                 .label("Section")
                 .variant(variant)
-                .part(DividerPart::Line, |s| s.h(px(2.0)))
-                .part(DividerPart::Label, |s| s.text_size(px(12.0)))
-                .validate(&ctx, &styles)?;
+                .style_with(|s| {
+                    s.line_thickness = px(2.0);
+                    s.label_size = px(12.0);
+                });
         }
-        assert!(
-            Divider::new()
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
 
         for variant in [
             "neutral", "outline", "primary", "accent", "success", "warning", "error", "info",
         ] {
-            Tag::new("Beta")
+            let _tag = Tag::new("Beta")
                 .variant(variant)
                 .size(ControlSize::Sm)
-                .part(TagPart::Label, |s| s.font_weight(600))
-                .part(TagPart::Icon, |s| s.w(px(12.0)))
-                .part(TagPart::CloseButton, |s| s.opacity(0.9))
-                .validate(&ctx, &styles)?;
+                .style_with(|s, _| {
+                    s.label_weight = 600;
+                    s.icon_size = px(12.0);
+                });
         }
-        assert!(
-            Tag::new("Bad")
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
 
         for variant in ["default", "subtle"] {
             Breadcrumb::new([BreadcrumbItem::new("root", "Home")])

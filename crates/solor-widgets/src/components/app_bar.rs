@@ -1,128 +1,44 @@
-//! Top [`AppBar`] widget styled through the `"app_bar"` recipe.
+//! Top [`AppBar`] widget styled through [`crate::WidgetTheme`].
 //!
 //! Provides a horizontal header bar with optional leading navigation slot, left- or center-aligned
-//! title, trailing action slots, and reactive `"scrolled"` surface elevation state.
+//! title, trailing action slots, and reactive `scrolled` surface elevation state.
 use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, ReadContext, Render, Rgba,
+    AbsoluteLength, AnyElement, Context, Div, IntoElement, Length, ReadContext, Render,
     SharedString, Signal, Styled, Transition, TransitionProperty, div,
     platform::WindowInsets,
-    px, rgb,
-    style::{Background, BorderStyle, BoxShadow, Property},
+    px,
+    style::{Background, BorderStyle, Property, StyleRefinement},
     text,
 };
 
-use super::shared::{build_resolve_context, resolve_with_layers, resolved_color, resolved_px};
 use crate::{
-    style::{Resolved, StateSelector, StylePatch},
-    theme::{
-        ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack, resolve_window_insets,
-    },
+    appearance::{AppBarSpec, AppBarState, AppBarStyle, WidgetThemeRuntime, resolve_widget_theme},
+    theme::resolve_window_insets,
 };
 
-#[derive(Clone, Debug, PartialEq)]
-struct AppBarVisual {
-    height: f32,
-    pad_x: f32,
-    gap: f32,
-    radius: f32,
-    bg: Rgba,
-    fg: Rgba,
-    border_width: f32,
-    border_color: Rgba,
-    shadows: Rc<[BoxShadow]>,
-    title_fg: Rgba,
-    title_size: f32,
-    title_weight: u16,
-    animations_enabled: bool,
-}
+type AppBarStyleFn = Rc<dyn Fn(&mut AppBarStyle, AppBarState)>;
+type AppBarStyleCxFn = Rc<dyn Fn(&mut AppBarStyle, AppBarState, &ReadContext<'_>) -> Result<()>>;
+type AppBarDecoratorFn =
+    Box<dyn FnOnce(Div, Signal<AppBarState>, Signal<AppBarStyle>, &mut Context<'_>) -> Div>;
 
-fn compute_app_bar_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    scopes: &[ThemeScope],
-    scrolled: bool,
-) -> Result<AppBarVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let fallback = AppBarVisual {
-        height: 52.0,
-        pad_x: 14.0,
-        gap: 12.0,
-        radius: 12.0,
-        bg: rgb(0xffffff),
-        fg: rgb(0x202126),
-        border_width: 1.0,
-        border_color: rgb(0xdadce0),
-        shadows: Rc::from([]),
-        title_fg: rgb(0x202126),
-        title_size: 16.0,
-        title_weight: 600,
-        animations_enabled: !state.reduced_motion,
-    };
-    let (Ok(recipe), Ok(ctx)) = (
-        state.styles.recipe("app_bar"),
-        build_resolve_context(state, scopes, &[]),
-    ) else {
-        return Ok(fallback);
-    };
-    let variant = scrolled.then_some("scrolled");
-    let (Ok(root), Ok(title)) = (
-        resolve_with_layers(
-            recipe,
-            variant,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &StateSelector::default(),
-            None,
-        ),
-        resolve_with_layers(
-            recipe,
-            variant,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &StateSelector::default(),
-            Some("title"),
-        ),
-    ) else {
-        return Ok(fallback);
-    };
-    let shadows = match &root.shadows {
-        Resolved::Value(s) => Rc::clone(s),
-        Resolved::Clear | Resolved::Unset => Rc::from([]),
-    };
-    Ok(AppBarVisual {
-        height: resolved_px(&root.height, 52.0).get(),
-        pad_x: resolved_px(&root.padding_left, 14.0).get(),
-        gap: resolved_px(&root.gap, 12.0).get(),
-        radius: resolved_px(&root.radius, 12.0).get(),
-        bg: resolved_color(&root.background, rgb(0xffffff)),
-        fg: resolved_color(&root.foreground, rgb(0x202126)),
-        border_width: resolved_px(&root.border_width, 0.0).get(),
-        border_color: resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0)),
-        shadows,
-        title_fg: resolved_color(&title.foreground, rgb(0x202126)),
-        title_size: resolved_px(&title.font_size, 16.0).get(),
-        title_weight: title.font_weight.unwrap_or(600),
-        animations_enabled: !state.reduced_motion,
-    })
-}
-
-/// Top application bar adapting to the active design pack (`"app_bar"` recipe).
+/// Top application bar adapting to the active [`crate::WidgetTheme`].
 pub struct AppBar {
     title: Property<SharedString>,
     center_title: bool,
     scrolled: Property<bool>,
     leading: Option<AnyElement>,
     actions: Vec<AnyElement>,
-    theme: Option<ThemeRuntime>,
+    variant: Option<String>,
+    theme: Option<WidgetThemeRuntime>,
     safe_area: bool,
     insets: Option<Signal<WindowInsets>>,
+    user_style: StyleRefinement,
+    style_override: Option<AppBarStyleFn>,
+    style_cx_override: Option<AppBarStyleCxFn>,
+    decorator: Option<AppBarDecoratorFn>,
 }
 
 impl AppBar {
@@ -134,9 +50,14 @@ impl AppBar {
             scrolled: Property::from(false),
             leading: None,
             actions: Vec::new(),
+            variant: None,
             theme: None,
             safe_area: false,
             insets: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -146,7 +67,7 @@ impl AppBar {
         self
     }
 
-    /// Toggles the `"scrolled"` elevated variant reactively.
+    /// Toggles the scrolled elevated state reactively.
     pub fn scrolled(mut self, scrolled: impl Into<Property<bool>>) -> Self {
         self.scrolled = scrolled.into();
         self
@@ -164,8 +85,14 @@ impl AppBar {
         self
     }
 
-    /// Binds this app bar to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Selects a named variant.
+    pub fn variant(mut self, variant: impl Into<String>) -> Self {
+        self.variant = Some(variant.into());
+        self
+    }
+
+    /// Binds this app bar to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
@@ -183,42 +110,94 @@ impl AppBar {
         self.insets = Some(insets);
         self
     }
+
+    /// Customizes the resolved [`AppBarStyle`] based on live [`AppBarState`].
+    pub fn style_with(mut self, f: impl Fn(&mut AppBarStyle, AppBarState) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`AppBarStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut AppBarStyle, AppBarState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the app bar's root [`Div`].
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, Signal<AppBarState>, Signal<AppBarStyle>, &mut Context<'_>) -> Div + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
+    }
+}
+
+impl Styled for AppBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
+    }
 }
 
 impl Render for AppBar {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let insets_sig = self
             .safe_area
             .then(|| resolve_window_insets(cx, self.insets));
         let scrolled_prop = self.scrolled;
+        let variant = self.variant;
+        let custom_style = self.style_override;
+        let custom_style_cx = self.style_cx_override;
+
+        let state_sig = cx
+            .derived(move |r| {
+                Ok(AppBarState {
+                    scrolled: r.read_prop(&scrolled_prop)?,
+                })
+            })
+            .expect("app bar state");
 
         let visual = cx
             .derived(move |r| {
-                compute_app_bar_visual(r, runtime, &ancestor_scopes, r.read_prop(&scrolled_prop)?)
+                let st = *r.read(state_sig)?;
+                let spec = AppBarSpec {
+                    variant: variant.as_deref(),
+                };
+                let mut resolved = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.app_bar_style(spec, st),
+                    None => AppBarStyle::unstyled(spec, st),
+                };
+                if let Some(f) = &custom_style {
+                    f(&mut resolved, st);
+                }
+                if let Some(f) = &custom_style_cx {
+                    f(&mut resolved, st, r)?;
+                }
+                Ok(resolved)
             })
             .expect("app bar visual");
-        let initial = cx.read(visual).expect("app bar visual").clone();
-        let timing = if initial.animations_enabled {
+
+        let reduced_motion = theme_runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
+            .unwrap_or(false);
+        let timing = if !reduced_motion {
             Transition::new(Duration::from_millis(160)).ease_out()
         } else {
             Transition::new(Duration::ZERO)
         };
 
-        let mut bar_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(Property::from_signal(visual, |v| {
-                Length::from(px(v.height))
-            }))
-            .px(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.pad_x))
-            }))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.gap))
-            }));
+        let mut bar_row =
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .bind_base_style(visual, true, |v, s| {
+                    s.h(v.height).px(v.padding_x).gap(v.gap)
+                });
 
         if let Some(leading) = self.leading {
             bar_row = bar_row.child(leading);
@@ -233,15 +212,16 @@ impl Render for AppBar {
         if self.center_title {
             title_slot = title_slot.justify_center();
         }
-        title_slot = title_slot.child(
+        let mut title_el =
             text(self.title)
                 .whitespace_nowrap()
-                .text_color(Property::from_signal(visual, |v| v.title_fg))
-                .text_size(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(px(v.title_size))
-                }))
-                .font_weight(Property::from_signal(visual, |v| v.title_weight)),
-        );
+                .bind_base_style(visual, true, |v, s| {
+                    s.text_color(v.title_color)
+                        .text_size(v.title_size)
+                        .font_weight(v.title_weight)
+                });
+        title_el.style().refine_text(&self.user_style);
+        title_slot = title_slot.child(title_el);
         bar_row = bar_row.child(title_slot);
 
         if !self.actions.is_empty() {
@@ -252,20 +232,20 @@ impl Render for AppBar {
             bar_row = bar_row.child(actions_row);
         }
 
-        let apply_chrome = |node: solor::Div| {
-            node.rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.radius))
-            }))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(Fill::Solid(v.bg))
-            }))
-            .text_color(Property::from_signal(visual, |v| v.fg))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.border_width))
-            }))
-            .border_style(BorderStyle::Solid)
-            .border_color(Property::from_signal(visual, |v| v.border_color))
-            .shadow(Property::from_signal(visual, |v| Rc::clone(&v.shadows)))
+        let apply_chrome = |node: Div| {
+            node.bind_base_style(visual, true, |v, s| {
+                s.rounded(v.radius)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .text_color(v.fg)
+                    .border(v.border_width)
+                    .border_style(if v.border_width.get() > 0.0 {
+                        BorderStyle::Solid
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(v.border_color)
+                    .shadow(Rc::clone(&v.shadows))
+            })
             .transition(
                 [
                     TransitionProperty::BackgroundColor,
@@ -275,10 +255,10 @@ impl Render for AppBar {
             )
         };
 
-        if let Some(insets) = insets_sig {
+        let mut root = if let Some(insets) = insets_sig {
             let total_height = cx
                 .derived(move |r| {
-                    let h = r.read(visual)?.height;
+                    let h = r.read(visual)?.height.get();
                     let i = r.read(insets)?;
                     let top = i.safe_area.top.saturating_sub(i.consumed.top).get();
                     Ok(Length::from(px(h + top)))
@@ -304,6 +284,12 @@ impl Render for AppBar {
             )
         } else {
             apply_chrome(bar_row)
+        };
+
+        if let Some(decorator) = self.decorator {
+            root = decorator(root, state_sig, visual, cx);
         }
+        root.style().refine(&self.user_style);
+        root
     }
 }

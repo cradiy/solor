@@ -1814,6 +1814,10 @@ impl MountedNode {
                 Background::Fixed(Fill::Solid(color)) => Some(*color),
                 _ => None,
             },
+            crate::TransitionProperty::TextColor => match self.text_color {
+                Foreground::Fixed(crate::Ink::Solid(color)) => Some(color),
+                _ => None,
+            },
             crate::TransitionProperty::OutlineColor => self.outline.as_ref()?.color(),
             edge => self.border.as_ref()?.solid_color(edge.border_edge()?),
         }
@@ -1829,6 +1833,15 @@ impl MountedNode {
                 let Some(Background::Fixed(Fill::Solid(current))) =
                     self.background.as_mut().map(|bg| &mut bg.source)
                 else {
+                    return false;
+                };
+                if *current == color {
+                    return false;
+                }
+                *current = color;
+            }
+            crate::TransitionProperty::TextColor => {
+                let Foreground::Fixed(crate::Ink::Solid(current)) = &mut self.text_color else {
                     return false;
                 };
                 if *current == color {

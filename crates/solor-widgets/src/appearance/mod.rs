@@ -5,6 +5,7 @@
 //! customize any widget directly via `solor::Styled`, `.style_with(...)`, `.style_with_cx(...)`,
 //! and `.decorate(...)`, or plug in a peer theme crate (such as `solor-neutral` or
 //! `solor-material3`) implementing [`WidgetTheme`].
+mod controls;
 mod widgets;
 
 use std::rc::Rc;
@@ -14,6 +15,16 @@ use solor::{
     Context, Div, IntoElement, Pixels, ProvideContext, Rgba, Signal, provide_context, px, rgb, rgba,
 };
 
+pub use controls::{
+    AlertSpec, AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle,
+    ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot, ButtonGroupSpec, ButtonGroupState,
+    DividerSpec, DividerStyle, FloatingToolbarItemStyle, FloatingToolbarStyle,
+    NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, NavigationRailItemStyle,
+    NavigationRailStyle, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState,
+    RadioStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SliderSpec,
+    SliderState, SliderStyle, TabItemState, TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState,
+    TagStyle,
+};
 pub use widgets::{
     ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState, CardStyle, CheckboxSpec,
     CheckboxState, CheckboxStyle, DEFAULT_TRANSITION_DURATION, FocusRingStyle, InputSpec,
@@ -276,6 +287,110 @@ pub trait WidgetTheme: 'static {
         _cx: &mut Context<'_>,
     ) -> Div {
         frame
+    }
+
+    /// Resolves typed styles for a [`crate::Divider`].
+    fn divider_style(&self, spec: DividerSpec<'_>) -> DividerStyle {
+        DividerStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for an [`crate::Alert`].
+    fn alert_style(&self, spec: AlertSpec<'_>) -> AlertStyle {
+        AlertStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::Tag`].
+    fn tag_style(&self, spec: TagSpec<'_>, state: TagState) -> TagStyle {
+        TagStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a [`crate::Badge`].
+    fn badge_style(&self, spec: BadgeSpec<'_>) -> BadgeStyle {
+        BadgeStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::RadioGroup`] option.
+    fn radio_style(&self, spec: RadioSpec<'_>, state: RadioState) -> RadioStyle {
+        RadioStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a [`crate::Slider`].
+    fn slider_style(&self, spec: SliderSpec<'_>, state: SliderState) -> SliderStyle {
+        SliderStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a [`crate::Progress`].
+    fn progress_style(&self, spec: ProgressSpec<'_>, state: ProgressState) -> ProgressStyle {
+        ProgressStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed container styles for [`crate::Tabs`].
+    fn tabs_style(&self, spec: TabsSpec<'_>) -> TabsStyle {
+        TabsStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed per-tab styles for [`crate::Tabs`].
+    fn tab_item_style(&self, spec: TabsSpec<'_>, state: TabItemState) -> TabItemStyle {
+        TabItemStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed container styles for [`crate::Segmented`].
+    fn segmented_style(&self, spec: SegmentedSpec<'_>, disabled: bool) -> SegmentedStyle {
+        SegmentedStyle::from_palette(self.palette(), self.mode(), spec, disabled)
+    }
+
+    /// Resolves typed per-segment styles for [`crate::Segmented`].
+    fn segment_item_style(&self, spec: SegmentedSpec<'_>, state: SegmentState) -> SegmentItemStyle {
+        SegmentItemStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves shared chrome metrics for [`crate::ButtonGroup`] and [`crate::SplitButton`].
+    fn button_group_chrome(&self) -> ButtonGroupChrome {
+        ButtonGroupChrome::from_palette(self.palette())
+    }
+
+    /// Resolves typed per-item styles for [`crate::ButtonGroup`] and [`crate::SplitButton`].
+    fn button_group_item_style(
+        &self,
+        spec: ButtonGroupSpec<'_>,
+        state: ButtonGroupState,
+    ) -> ButtonGroupItemStyle {
+        ButtonGroupItemStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for an [`crate::AppBar`].
+    fn app_bar_style(&self, spec: AppBarSpec<'_>, state: AppBarState) -> AppBarStyle {
+        AppBarStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed bar styles for a [`crate::NavigationBar`].
+    fn navigation_bar_style(&self) -> NavigationBarStyle {
+        NavigationBarStyle::from_palette(self.palette())
+    }
+
+    /// Resolves typed item styles for a [`crate::NavigationBar`].
+    fn navigation_bar_item_style(&self, state: NavigationItemState) -> NavigationBarItemStyle {
+        NavigationBarItemStyle::from_palette(self.palette(), state)
+    }
+
+    /// Resolves typed rail styles for a [`crate::NavigationRail`].
+    fn navigation_rail_style(&self) -> NavigationRailStyle {
+        NavigationRailStyle::from_palette(self.palette())
+    }
+
+    /// Resolves typed item styles for a [`crate::NavigationRail`].
+    fn navigation_rail_item_style(&self, state: NavigationItemState) -> NavigationRailItemStyle {
+        NavigationRailItemStyle::from_palette(self.palette(), state)
+    }
+
+    /// Resolves typed container styles for a [`crate::FloatingToolbar`].
+    fn floating_toolbar_style(&self) -> FloatingToolbarStyle {
+        FloatingToolbarStyle::from_palette(self.palette())
+    }
+
+    /// Resolves typed item styles for a [`crate::FloatingToolbar`].
+    fn floating_toolbar_item_style(&self, state: NavigationItemState) -> FloatingToolbarItemStyle {
+        FloatingToolbarItemStyle::from_palette(self.palette(), state)
     }
 }
 
