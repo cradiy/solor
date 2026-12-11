@@ -1,4 +1,4 @@
-use crate::{INK, LILAC, LINE, MUTED, activation_button, label, rule};
+use crate::{INK, LILAC, LINE, MUTED, activation_button, label, mode_color, rule, theme_color};
 use anyhow::Result;
 use solor::{
     AsyncContext, Div, IntoElement, ListScrollHandle, ScrollAlignment, SharedString, Signal,
@@ -77,6 +77,8 @@ fn app_storage() -> impl IntoElement {
     component(|cx| {
         let status = cx.signal(SharedString::from("Checking app storage…"));
         let busy = cx.signal(true);
+        let btn_bg = mode_color(cx, rgb(0xe9ede3), "muted_surface");
+        let muted = theme_color(cx, "foreground_secondary", MUTED);
         cx.spawn(move |cx| update_storage(StorageAction::Load, status, busy, cx));
         let button = move |title, action| {
             activation_button(
@@ -84,7 +86,7 @@ fn app_storage() -> impl IntoElement {
                     .px(px(12.))
                     .py(px(6.))
                     .rounded_md()
-                    .bg(rgb(0xe9ede3))
+                    .bg(btn_bg)
                     .child(label(title, 14., 20.)),
                 None,
                 move |cx| {
@@ -104,7 +106,7 @@ fn app_storage() -> impl IntoElement {
             .child(label("App storage", 17., 26.))
             .child(button("Save sample", StorageAction::Save))
             .child(button("Delete sample", StorageAction::Delete))
-            .child(text(status).text_size(px(13.)).text_color(MUTED))
+            .child(text(status).text_size(px(13.)).text_color(muted))
     })
 }
 
@@ -282,8 +284,8 @@ async fn directory_files(directory: &LocationHandle) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-pub(super) fn file_drop() -> impl IntoElement {
-    component(|cx| {
+pub(super) fn file_drop(compact: bool) -> impl IntoElement {
+    component(move |cx| {
         let selection = FileSelection {
             rows: cx.signal(Vec::new()),
             export_availability: cx.signal(ExportAvailability::Empty),
@@ -292,7 +294,24 @@ pub(super) fn file_drop() -> impl IntoElement {
             revision: Rc::new(Cell::new(0)),
         };
         let prompt = cx.signal(SharedString::from("Drop files here"));
-        let surface = cx.signal(rgb(0xe9ede3));
+        let drop_hover = cx.signal(false);
+        let rest_surface = mode_color(cx, rgb(0xe9ede3), "surface");
+        let hover_surface = mode_color(cx, LILAC, "primary_subtle");
+        let surface = cx
+            .derived(move |r| {
+                Ok(if *r.read(drop_hover)? {
+                    *r.read(hover_surface)?
+                } else {
+                    *r.read(rest_surface)?
+                })
+            })
+            .expect("drop surface");
+        let secondary_bg = mode_color(cx, rgb(0xe9ede3), "muted_surface");
+        let primary_bg = mode_color(cx, LILAC, "primary_subtle");
+        let primary_fg = theme_color(cx, "primary_foreground", INK);
+        let muted = theme_color(cx, "foreground_secondary", MUTED);
+        let row_line = theme_color(cx, "edge", LINE);
+        let icon_fg = theme_color(cx, "foreground", INK);
         let picker_selection = selection.clone();
         let folder_selection = selection.clone();
         let drop_selection = selection.clone();
@@ -304,7 +323,7 @@ pub(super) fn file_drop() -> impl IntoElement {
                 .px(px(12.))
                 .py(px(6.))
                 .rounded_md()
-                .bg(rgb(0xe9ede3))
+                .bg(secondary_bg)
                 .opacity(selection.export_availability)
                 .child(label("Export list", 14., 20.)),
             None,
@@ -333,7 +352,8 @@ pub(super) fn file_drop() -> impl IntoElement {
                 .px(px(12.))
                 .py(px(6.))
                 .rounded_md()
-                .bg(LILAC)
+                .bg(primary_bg)
+                .text_color(primary_fg)
                 .child(label("Choose images", 14., 20.)),
             None,
             move |cx| {
@@ -369,7 +389,8 @@ pub(super) fn file_drop() -> impl IntoElement {
                 .px(px(12.))
                 .py(px(6.))
                 .rounded_md()
-                .bg(LILAC)
+                .bg(primary_bg)
+                .text_color(primary_fg)
                 .child(label("Choose folder", 14., 20.)),
             None,
             move |cx| {
@@ -406,16 +427,16 @@ pub(super) fn file_drop() -> impl IntoElement {
         );
 
         let target = div()
-            .h(px(154.))
+            .h(px(if compact { 120. } else { 154. }))
             .items_center()
             .justify_center()
             .gap(px(10.))
             .rounded(px(16.))
             .bg(surface)
-            .child(tray_icon())
+            .child(tray_icon(icon_fg))
             .child(text(prompt).text_size(px(20.)).line_height(px(28.)))
             .on_file_drop_hover(move |over, cx| {
-                cx.set(surface, if over { LILAC } else { rgb(0xe9ede3) })?;
+                cx.set(drop_hover, over)?;
                 cx.set(
                     prompt,
                     if over {
@@ -436,7 +457,7 @@ pub(super) fn file_drop() -> impl IntoElement {
         div()
             .flex_1()
             .items_stretch()
-            .p(px(22.))
+            .p(px(if compact { 14. } else { 22. }))
             .gap(px(12.))
             .child(
                 div()
@@ -444,7 +465,15 @@ pub(super) fn file_drop() -> impl IntoElement {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .child(label("Files", 33., 44.).letter_spacing(px(-1.3)))
+                    .gap(px(8.))
+                    .child(
+                        label(
+                            "Files",
+                            if compact { 28. } else { 33. },
+                            if compact { 36. } else { 44. },
+                        )
+                        .letter_spacing(px(-1.3)),
+                    )
                     .child(
                         div()
                             .flex_row()
@@ -460,10 +489,12 @@ pub(super) fn file_drop() -> impl IntoElement {
             .child(
                 div()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.))
                     .child(label("Selected files", 17., 26.))
-                    .child(text(selection.summary).text_size(px(13.)).text_color(MUTED)),
+                    .child(text(selection.summary).text_size(px(13.)).text_color(muted)),
             )
             .child(rule())
             .child(
@@ -472,9 +503,11 @@ pub(super) fn file_drop() -> impl IntoElement {
                     .flex_row()
                     .items_stretch()
                     .child(
-                        uniform_list(selection.rows, px(52.), |(_, file)| file_row(&file))
-                            .scroll_handle(&selection.list)
-                            .flex_1(),
+                        uniform_list(selection.rows, px(52.), move |(_, file)| {
+                            file_row(&file, row_line, muted)
+                        })
+                        .scroll_handle(&selection.list)
+                        .flex_1(),
                     )
                     .child(scrollbar(&selection.list).ml(px(-12.))),
             )
@@ -485,7 +518,7 @@ fn file_count(n: usize) -> SharedString {
     format!("{n} {}", if n == 1 { "file" } else { "files" }).into()
 }
 
-fn file_row(file: &FileRow) -> Div {
+fn file_row(file: &FileRow, line: Signal<solor::Rgba>, muted: Signal<solor::Rgba>) -> Div {
     let name = file.name().to_string_lossy();
     let directory = file
         .path()
@@ -497,7 +530,7 @@ fn file_row(file: &FileRow) -> Div {
         .justify_center()
         .pr(px(14.))
         .border_b(px(1.))
-        .border_color(LINE)
+        .border_color(line)
         .child(
             text(name.into_owned())
                 .text_size(px(15.))
@@ -508,20 +541,21 @@ fn file_row(file: &FileRow) -> Div {
             text(directory.into_owned())
                 .text_size(px(12.))
                 .line_height(px(17.))
-                .text_color(MUTED)
+                .text_color(muted)
                 .truncate()
                 .text_ellipsis_middle(),
         )
 }
 
-fn tray_icon() -> Div {
-    div().size(px(30.)).paint(|cx| {
+fn tray_icon(ink: Signal<solor::Rgba>) -> Div {
+    div().size(px(30.)).paint(move |cx| {
+        let color = *cx.read(ink)?;
         let point = |x, y| Origin { x: px(x), y: px(y) };
-        cx.stroke_polyline([point(15., 3.), point(15., 17.)], px(2.), INK)?;
+        cx.stroke_polyline([point(15., 3.), point(15., 17.)], px(2.), color)?;
         cx.stroke_polyline(
             [point(9., 12.), point(15., 18.), point(21., 12.)],
             px(2.),
-            INK,
+            color,
         )?;
         cx.stroke_polyline(
             [
@@ -531,7 +565,7 @@ fn tray_icon() -> Div {
                 point(26., 19.),
             ],
             px(2.),
-            INK,
+            color,
         )
     })
 }

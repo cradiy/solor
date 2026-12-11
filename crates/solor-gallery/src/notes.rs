@@ -8,12 +8,17 @@ use solor::{
 };
 use solor_widgets::{Button, Checkbox, Segment, Segmented, TextArea, ThemeRuntime};
 
-use crate::{INK, LINE, MUTED, design, specimen_view};
+use crate::{INK, LINE, MUTED, design, specimen_view, theme_color};
 
 pub(super) const FIRST_NOTE: &str = "# Field recording session\nFriday morning at the harbor. Meet at the east pier before the first ferry.\n\n## Recording plan\n- Capture one minute of room tone before each take.\n- Record both the dock ambience and the ferry from the shore.\n\n## Equipment checklist\n- [x] Charge the recorder\n- [ ] Pack the windscreen\n- [ ] Format the spare memory card";
 
-pub(super) fn notebook(draft: Signal<TextInputState>, clipboard: Clipboard) -> impl IntoElement {
+pub(super) fn notebook(
+    draft: Signal<TextInputState>,
+    clipboard: Clipboard,
+    compact: bool,
+) -> impl IntoElement {
     component(move |cx| {
+        let muted = theme_color(cx, "foreground_secondary", MUTED);
         let mode = cx.signal(SharedString::from("Preview"));
         let editing = cx
             .derived(move |r| Ok(r.read(mode)?.as_str() == "Write"))
@@ -69,9 +74,13 @@ pub(super) fn notebook(draft: Signal<TextInputState>, clipboard: Clipboard) -> i
         specimen_view(
             div()
                 .items_stretch()
-                .p(px(20.))
+                .p(px(if compact { 14. } else { 20. }))
                 .gap(px(14.))
-                .child(text("Notebook").text_size(px(30.)).font_weight(650))
+                .child(
+                    text("Notebook")
+                        .text_size(px(if compact { 26. } else { 30. }))
+                        .font_weight(650),
+                )
                 .child(toolbar)
                 .child_when(editing, move || {
                     TextArea::new(draft)
@@ -82,7 +91,7 @@ pub(super) fn notebook(draft: Signal<TextInputState>, clipboard: Clipboard) -> i
                         .on_change(move |_, cx| cx.set(status, "".into()))
                 })
                 .child_when(previewing, move || {
-                    component(move |cx| preview(cx, draft, status))
+                    component(move |cx| preview(cx, draft, status, compact))
                 })
                 .child(
                     div()
@@ -90,7 +99,7 @@ pub(super) fn notebook(draft: Signal<TextInputState>, clipboard: Clipboard) -> i
                         .flex_wrap()
                         .justify_between()
                         .gap(px(8.))
-                        .text_color(MUTED)
+                        .text_color(muted)
                         .child(text(words))
                         .child(text(status)),
                 ),
@@ -102,10 +111,12 @@ fn preview(
     cx: &mut Context<'_>,
     draft: Signal<TextInputState>,
     status: Signal<SharedString>,
+    compact: bool,
 ) -> Div {
+    let muted = theme_color(cx, "foreground_secondary", MUTED);
     let mut page = div()
         .items_stretch()
-        .p(px(22.))
+        .p(px(if compact { 16. } else { 22. }))
         .gap(px(9.))
         .rounded(px(14.))
         .border(px(1.));
@@ -118,7 +129,7 @@ fn preview(
     };
     let source = cx.read(draft).expect("mounted notebook draft").text();
     if source.trim().is_empty() {
-        return page.child(text("Empty note").text_color(MUTED));
+        return page.child(text("Empty note").text_color(muted));
     }
     let mut start = 0;
     for raw in source.split_inclusive('\n') {
@@ -127,8 +138,8 @@ fn preview(
             page.child(
                 text(title.to_owned())
                     .font_family(solor::GenericFontFamily::Serif)
-                    .text_size(px(32.))
-                    .line_height(px(40.)),
+                    .text_size(px(if compact { 26. } else { 32. }))
+                    .line_height(px(if compact { 34. } else { 40. })),
             )
         } else if let Some(title) = line.strip_prefix("## ") {
             page.child(
@@ -163,7 +174,7 @@ fn preview(
                 div()
                     .flex_row()
                     .gap(px(9.))
-                    .child(text("•").text_color(MUTED))
+                    .child(text("•").text_color(muted))
                     .child(text(item.to_owned()).flex_1()),
             )
         } else if line.is_empty() {

@@ -1,5 +1,5 @@
 use super::button;
-use crate::{MUTED, label};
+use crate::{MUTED, label, theme_color};
 use solor::{Context, Div, SharedString, Styled, div, px, text, uniform_list};
 use solor_platform::{authorize_audio_outputs, observe_audio_outputs, request_audio_output};
 use std::io::{Error, ErrorKind};
@@ -80,6 +80,8 @@ pub(super) fn panel(cx: &mut Context<'_>) -> Option<Div> {
         Ok(())
     });
 
+    let muted = theme_color(cx, "foreground_secondary", MUTED);
+
     Some(
         div()
             .gap(px(8.))
@@ -117,8 +119,8 @@ pub(super) fn panel(cx: &mut Context<'_>) -> Option<Div> {
                 .h(px(108.))
             })
             .child_when(show_transfer_failure, move || {
-                text(transfer_failure).text_color(MUTED)
+                text(transfer_failure).text_color(muted)
             })
-            .child_when(show_message, move || text(message).text_color(MUTED)),
+            .child_when(show_message, move || text(message).text_color(muted)),
     )
 }

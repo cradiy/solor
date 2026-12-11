@@ -53,6 +53,40 @@ fn label(value: &'static str, size: f32, leading: f32) -> impl IntoElement + Sty
         .whitespace_nowrap()
 }
 
+fn theme_color(cx: &mut Context<'_>, token: &'static str, fallback: Rgba) -> Signal<Rgba> {
+    if let Some(&theme) = cx.use_context::<ThemeRuntime>() {
+        design::themed_color(cx, theme, token)
+    } else {
+        cx.signal(fallback)
+    }
+}
+
+fn mode_color(cx: &mut Context<'_>, light: Rgba, dark_token: &'static str) -> Signal<Rgba> {
+    if let Some(&theme) = cx.use_context::<ThemeRuntime>() {
+        let state = theme.state_signal();
+        cx.derived(move |r| {
+            let state = r.read(state)?;
+            if state.store.mode() == "dark" {
+                let context = solor_widgets::ResolveContext::new(
+                    state.store.theme(),
+                    state.store.mode(),
+                    &state.style_set,
+                )?;
+                Ok(context
+                    .resolve(&solor_widgets::StyleValue::from(
+                        solor_widgets::Token::<Rgba>::new(dark_token),
+                    ))
+                    .unwrap_or(light))
+            } else {
+                Ok(light)
+            }
+        })
+        .expect("mode color")
+    } else {
+        cx.signal(light)
+    }
+}
+
 fn viewport_focus_indicator(paint: &mut solor::PaintContext<'_>) -> anyhow::Result<()> {
     paint.fill_rect(
         Origin::default(),
@@ -78,26 +112,109 @@ struct Choice {
 #[derive(Clone, Copy)]
 struct Selection<const N: usize> {
     choices: [Choice; N],
-    colors: [(Rgba, Rgba); 2],
 }
 
 impl<const N: usize> Selection<N> {
-    fn new(cx: &mut Context<'_>, initial: usize, dark: bool) -> Self {
-        let colors = if dark {
+    fn new(cx: &mut Context<'_>, initial: usize, accent: bool) -> Self {
+        let theme = cx.use_context::<ThemeRuntime>().copied();
+        let fallback = if accent {
             [(rgb(0xf0eff7), MUTED), (rgb(0xded9fe), rgb(0x332a6a))]
         } else {
             [(rgb(0xefedf5), INK), (INK, PAPER)]
         };
         let choices = std::array::from_fn(|i| {
-            let selected = i == initial;
-            let (background, ink) = colors[usize::from(selected)];
+            let selected = cx.signal(i == initial);
+            let (background, ink) = if let Some(theme) = theme {
+                let state = theme.state_signal();
+                let colors = cx
+                    .derived(move |r| {
+                        let is_selected = *r.read(selected)?;
+                        let state = r.read(state)?;
+                        let context = solor_widgets::ResolveContext::new(
+                            state.store.theme(),
+                            state.store.mode(),
+                            &state.style_set,
+                        )?;
+                        let resolve =
+                            |name: &'static str, fb: Rgba| {
+                                context
+                                    .resolve(&solor_widgets::StyleValue::from(
+                                        solor_widgets::Token::<Rgba>::new(name),
+                                    ))
+                                    .unwrap_or(fb)
+                            };
+                        let pair = if accent {
+                            if is_selected {
+                                (
+                                    resolve("primary_subtle", fallback[1].0),
+                                    resolve("primary_foreground", fallback[1].1),
+                                )
+                            } else {
+                                (
+                                    Rgba::new(0, 0, 0, 0),
+                                    resolve("foreground_secondary", fallback[0].1),
+                                )
+                            }
+                        } else if is_selected {
+                            (
+                                resolve("surface_inverse", fallback[1].0),
+                                resolve("foreground_inverse", fallback[1].1),
+                            )
+                        } else {
+                            (
+                                resolve("muted_surface", fallback[0].0),
+                                resolve("foreground", fallback[0].1),
+                            )
+                        };
+                        Ok(pair)
+                    })
+                    .expect("selection colors");
+                let background = cx
+                    .derived(move |r| Ok(r.read(colors)?.0))
+                    .expect("selection bg");
+                let ink = cx
+                    .derived(move |r| Ok(r.read(colors)?.1))
+                    .expect("selection ink");
+                (background, ink)
+            } else {
+                let background = cx
+                    .derived(move |r| Ok(fallback[usize::from(*r.read(selected)?)].0))
+                    .expect("selection bg");
+                let ink = cx
+                    .derived(move |r| Ok(fallback[usize::from(*r.read(selected)?)].1))
+                    .expect("selection ink");
+                (background, ink)
+            };
             Choice {
-                selected: cx.signal(selected),
-                background: cx.signal(background),
-                ink: cx.signal(ink),
+                selected,
+                background,
+                ink,
             }
         });
-        Self { choices, colors }
+        Self { choices }
+    }
+
+    fn new_fixed(cx: &mut Context<'_>, initial: usize, accent: bool) -> Self {
+        let colors = if accent {
+            [(rgb(0xf0eff7), MUTED), (rgb(0xded9fe), rgb(0x332a6a))]
+        } else {
+            [(rgb(0xefedf5), INK), (INK, PAPER)]
+        };
+        let choices = std::array::from_fn(|i| {
+            let selected = cx.signal(i == initial);
+            let background = cx
+                .derived(move |r| Ok(colors[usize::from(*r.read(selected)?)].0))
+                .expect("fixed selection bg");
+            let ink = cx
+                .derived(move |r| Ok(colors[usize::from(*r.read(selected)?)].1))
+                .expect("fixed selection ink");
+            Choice {
+                selected,
+                background,
+                ink,
+            }
+        });
+        Self { choices }
     }
 
     fn flags(self) -> [Signal<bool>; N] {
@@ -105,24 +222,13 @@ impl<const N: usize> Selection<N> {
     }
 
     fn select(self, index: usize, cx: &mut Context<'_>) -> Result<()> {
-        for (choice, selected, (bg, ink)) in self.values(index) {
+        for (i, choice) in self.choices.into_iter().enumerate() {
+            let selected = i == index;
             if *cx.read(choice.selected)? != selected {
                 cx.set(choice.selected, selected)?;
-                cx.set(choice.background, bg)?;
-                cx.set(choice.ink, ink)?;
             }
         }
         Ok(())
-    }
-
-    fn values(self, index: usize) -> impl Iterator<Item = (Choice, bool, (Rgba, Rgba))> {
-        self.choices
-            .into_iter()
-            .enumerate()
-            .map(move |(i, choice)| {
-                let selected = i == index;
-                (choice, selected, self.colors[usize::from(selected)])
-            })
     }
 
     fn buttons(self, names: [&'static str; N]) -> Div {
@@ -431,6 +537,7 @@ fn uses_compact_shell(window: Option<&WindowHandle>) -> bool {
 
 fn page_navigation(
     cx: &mut Context<'_>,
+    theme: ThemeRuntime,
     window: Option<WindowHandle>,
 ) -> (Selection<{ PAGES.len() }>, Div) {
     let route = window.as_ref().and_then(|window| {
@@ -447,10 +554,8 @@ fn page_navigation(
         let title_window = window.clone();
         if let Err(error) = window.on_route_changed(cx, move |cx, route| {
             let index = page_index(route.as_deref());
-            for (choice, selected, (bg, ink)) in pages.values(index) {
-                cx.set(choice.selected, selected)?;
-                cx.set(choice.background, bg)?;
-                cx.set(choice.ink, ink)?;
+            for (i, choice) in pages.choices.into_iter().enumerate() {
+                cx.set(choice.selected, i == index)?;
             }
             cx.set(current, PAGES[index].0.into())?;
             set_page_title(&title_window, index);
@@ -483,6 +588,8 @@ fn page_navigation(
                 .on_change(move |id, cx| navigate(page_index(Some(id.as_ref())), cx)),
         )
     } else {
+        let rail_bg = design::themed_color(cx, theme, "surface");
+        let caption_fg = design::themed_color(cx, theme, "foreground_secondary");
         let mut rail = div()
             .w(px(164.))
             .flex_shrink(0.)
@@ -490,7 +597,7 @@ fn page_navigation(
             .px(px(12.))
             .pt(px(24.))
             .gap(px(4.))
-            .bg(rgb(0xf0eff7));
+            .bg(rail_bg);
         for (index, (_, title)) in PAGES.iter().enumerate() {
             if index == 0 || index == 4 {
                 rail = rail.child(
@@ -508,7 +615,7 @@ fn page_navigation(
                                 12.,
                                 18.,
                             )
-                            .text_color(MUTED),
+                            .text_color(caption_fg),
                         ),
                 );
             }
@@ -572,178 +679,194 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
         let compact = uses_compact_shell(window.as_ref());
         let insets = window.as_ref().map(|handle| bind_window_insets(cx, handle));
         let window_insets = insets.unwrap_or_else(|| cx.signal(WindowInsets::default()));
-        let (pages, page_buttons) = page_navigation(cx, window.clone());
-        let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
-        let note_clipboard = clipboard.clone();
-        let spacing = cx.signal(solor::SharedString::from("Natural"));
-        let sample_text = cx.signal(solor::text::TextInputState::new("Aa"));
-        let geometry = Selection::new(cx, 0, false);
-        let map = solor::GradientMap::from(ramp.clone());
-        let ramp = cx.signal(ramp);
-        let overlay = Selection::new(cx, 0, false);
-        let preview = Selection::new(cx, 0, false);
-        let alignment = Selection::new(cx, 1, false);
+        let clipboard = clipboard.clone();
+        let ramp = ramp.clone();
+        let patterns = patterns.clone();
+        #[cfg(feature = "media")]
+        let player = player.clone();
 
-        let root = if compact {
-            div()
-                .items_stretch()
-                .bg(design::themed_color(cx, theme, "canvas"))
-                .text_color(design::themed_color(cx, theme, "foreground"))
-        } else {
-            div().items_stretch().bg(PAPER).text_color(INK)
-        };
-        let controls = window.as_ref().map_or(
-            TitleBarControls::Application,
-            WindowHandle::title_bar_controls,
-        );
-        let mut rail = None;
-        let mut header = div()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .h(px(52.))
-            .px(px(16.))
-            .bg(if compact {
-                Property::from_signal(design::themed_color(cx, theme, "surface"), |&c| {
-                    solor::style::Background::Fixed(Fill::Solid(c))
-                })
-            } else {
-                Property::from(solor::style::Background::Fixed(Fill::Solid(rgb(0xffffff))))
-            });
-        let mut shell = root;
-        let header_wrap = if compact {
-            header = header.child(brand()).child(page_buttons);
-            let mut wrap = div()
-                .items_stretch()
-                .bg(design::themed_color(cx, theme, "surface"));
-            if let Some(insets) = insets {
-                wrap = wrap
-                    .pt(Property::from_signal(insets, |i| {
-                        AbsoluteLength::from(i.effective().top)
-                    }))
-                    .pl(Property::from_signal(insets, |i| {
-                        AbsoluteLength::from(i.effective().left)
-                    }))
-                    .pr(Property::from_signal(insets, |i| {
-                        AbsoluteLength::from(i.effective().right)
-                    }));
-            }
-            wrap.child(header)
-        } else {
-            rail = Some(page_buttons);
-            let mut leading = div().flex_row().items_center().gap(px(12.));
-            if let (Some(handle), TitleBarControls::NativeLeading { inset }) = (&window, controls) {
-                leading = leading.child_when(bind_native_controls_inset(cx, handle), move || {
-                    div().w(inset)
-                });
-            }
-            if controls != TitleBarControls::None {
-                header = header.window_drag_region();
-            }
-            header = header
-                .child(leading.child(brand()))
-                .child(solor_widgets::provide_scope(
-                    solor_widgets::ThemeScope::new()
-                        .color("m3_on_surface", rgb(0x1d1b20))
-                        .color("foreground", rgb(0x1f2328))
-                        .color("foreground_muted", rgb(0x525866))
-                        .color("muted_surface", rgb(0xe9ecf1))
-                        .color("surface_sunken", rgb(0xdde2ea))
-                        .color("surface_raised", rgb(0xffffff)),
-                    design.switch(),
-                ));
-            if controls == TitleBarControls::Application {
-                shell = shell.child(
-                    div()
-                        .flex_row()
-                        .items_stretch()
-                        .h(px(5.))
-                        .bg(rgb(0xffffff))
-                        .child(div().w(px(14.)).window_resize_region(ResizeEdge::TopLeft))
-                        .child(div().flex_1().window_resize_region(ResizeEdge::Top))
-                        .child(div().w(px(14.)).window_resize_region(ResizeEdge::TopRight)),
-                );
-            }
-            header
-        };
-        let divider_line = if compact {
-            div().h(px(1.)).bg(design::themed_color(cx, theme, "edge"))
-        } else {
-            div().h(px(1.)).bg(LINE)
-        };
-        let shell = shell.child(header_wrap).child(divider_line);
-        let root = div().flex_1().min_w(px(0.)).min_h(px(0.)).items_stretch();
-        #[cfg(feature = "media")]
-        let audio_clipboard = clipboard.clone();
-        #[cfg(feature = "media")]
-        let root = root.child_when(pages.choices[0].selected, move || {
-            let audio_clipboard = audio_clipboard.clone();
-            let player = player.clone();
-            component(move |cx| {
-                let sections = Selection::new(cx, 0, false);
-                div()
-                    .flex_1()
-                    .items_stretch()
-                    .child(
-                        div()
-                            .px(px(22.))
-                            .pt(px(12.))
-                            .child(sections.buttons(["Files", "Audio"])),
-                    )
-                    .child_when(sections.choices[0].selected, files::file_drop)
-                    .child_when(sections.choices[1].selected, move || {
-                        audio::page(player.clone(), audio_clipboard.clone())
-                    })
-            })
-        });
-        #[cfg(not(feature = "media"))]
-        let root = root.child_when(pages.choices[0].selected, files::file_drop);
-        let root = root
-            .child_when(pages.choices[1].selected, lists::palette)
-            .child_when(pages.choices[2].selected, move || {
-                markets::market(controls == TitleBarControls::None)
-            })
-            .child_when(pages.choices[3].selected, move || {
-                notes::notebook(draft, note_clipboard.clone())
-            })
-            .child_when(pages.choices[4].selected, move || {
-                specimen_view(specimens::typography(spacing, sample_text, &clipboard))
-            })
-            .child_when(pages.choices[5].selected, move || {
-                specimen_view(specimens::paint(
-                    geometry,
-                    overlay,
-                    preview,
-                    ramp,
-                    &patterns,
-                    map.clone(),
-                ))
-            })
-            .child_when(pages.choices[6].selected, move || {
-                specimen_view(specimens::layout(alignment))
-            })
-            .child_when(pages.choices[7].selected, move || {
-                specimen_view(design::page(design.clone(), compact))
-            });
-        let mut body = div().flex_row().flex_1().min_h(px(0.)).items_stretch();
-        if compact && let Some(insets) = insets {
-            body = body
-                .pl(Property::from_signal(insets, |i| {
-                    AbsoluteLength::from(i.effective().left)
-                }))
-                .pr(Property::from_signal(insets, |i| {
-                    AbsoluteLength::from(i.effective().right)
-                }))
-                .pb(Property::from_signal(insets, |i| {
-                    AbsoluteLength::from(i.effective().bottom)
-                }));
-        }
-        if let Some(rail) = rail {
-            body = body.child(rail);
-        }
         provide_theme(
             theme,
-            solor_widgets::provide_window_insets(window_insets, shell.child(body.child(root))),
+            solor_widgets::provide_window_insets(
+                window_insets,
+                component(move |cx| {
+                    let (pages, page_buttons) = page_navigation(cx, theme, window.clone());
+                    let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
+                    let note_clipboard = clipboard.clone();
+                    let spacing = cx.signal(solor::SharedString::from("Natural"));
+                    let sample_text = cx.signal(solor::text::TextInputState::new("Aa"));
+                    let geometry = Selection::new(cx, 0, false);
+                    let map = solor::GradientMap::from(ramp.clone());
+                    let ramp_sig = cx.signal(ramp.clone());
+                    let overlay = Selection::new(cx, 0, false);
+                    let preview = Selection::new(cx, 0, false);
+                    let alignment = Selection::new(cx, 1, false);
+
+                    let surface_bg = design::themed_color(cx, theme, "surface");
+                    let canvas_bg = design::themed_color(cx, theme, "canvas");
+                    let fg = design::themed_color(cx, theme, "foreground");
+                    let edge = design::themed_color(cx, theme, "edge");
+
+                    let root = div().items_stretch().bg(canvas_bg).text_color(fg);
+                    let controls = window.as_ref().map_or(
+                        TitleBarControls::Application,
+                        WindowHandle::title_bar_controls,
+                    );
+                    let mut rail = None;
+                    let mut header = div()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .h(px(52.))
+                        .px(px(16.))
+                        .bg(surface_bg);
+                    let mut shell = root;
+                    let header_wrap = if compact {
+                        header = header.child(brand()).child(page_buttons);
+                        let mut wrap = div().items_stretch().bg(surface_bg);
+                        if let Some(insets) = insets {
+                            wrap = wrap
+                                .pt(Property::from_signal(insets, |i| {
+                                    AbsoluteLength::from(i.effective().top)
+                                }))
+                                .pl(Property::from_signal(insets, |i| {
+                                    AbsoluteLength::from(i.effective().left)
+                                }))
+                                .pr(Property::from_signal(insets, |i| {
+                                    AbsoluteLength::from(i.effective().right)
+                                }));
+                        }
+                        wrap.child(header)
+                    } else {
+                        rail = Some(page_buttons);
+                        let mut leading = div().flex_row().items_center().gap(px(12.));
+                        if let (Some(handle), TitleBarControls::NativeLeading { inset }) =
+                            (&window, controls)
+                        {
+                            leading = leading
+                                .child_when(bind_native_controls_inset(cx, handle), move || {
+                                    div().w(inset)
+                                });
+                        }
+                        if controls != TitleBarControls::None {
+                            header = header.window_drag_region();
+                        }
+                        header = header.child(leading.child(brand())).child(design.switch());
+                        if controls == TitleBarControls::Application {
+                            shell = shell.child(
+                                div()
+                                    .flex_row()
+                                    .items_stretch()
+                                    .h(px(5.))
+                                    .bg(surface_bg)
+                                    .child(
+                                        div().w(px(14.)).window_resize_region(ResizeEdge::TopLeft),
+                                    )
+                                    .child(div().flex_1().window_resize_region(ResizeEdge::Top))
+                                    .child(
+                                        div().w(px(14.)).window_resize_region(ResizeEdge::TopRight),
+                                    ),
+                            );
+                        }
+                        header
+                    };
+                    let divider_line = div().h(px(1.)).bg(edge);
+                    let shell = shell.child(header_wrap).child(divider_line);
+                    let root = div().flex_1().min_w(px(0.)).min_h(px(0.)).items_stretch();
+                    #[cfg(feature = "media")]
+                    let audio_clipboard = clipboard.clone();
+                    #[cfg(feature = "media")]
+                    let root = root.child_when(pages.choices[0].selected, {
+                        let player = player.clone();
+                        move || {
+                            let audio_clipboard = audio_clipboard.clone();
+                            let player = player.clone();
+                            component(move |cx| {
+                                let sections = Selection::new(cx, 0, false);
+                                div()
+                                    .flex_1()
+                                    .items_stretch()
+                                    .child(
+                                        div()
+                                            .px(px(if compact { 14. } else { 22. }))
+                                            .pt(px(12.))
+                                            .child(sections.buttons(["Files", "Audio"])),
+                                    )
+                                    .child_when(sections.choices[0].selected, move || {
+                                        files::file_drop(compact)
+                                    })
+                                    .child_when(sections.choices[1].selected, move || {
+                                        audio::page(
+                                            player.clone(),
+                                            audio_clipboard.clone(),
+                                            compact,
+                                        )
+                                    })
+                            })
+                        }
+                    });
+                    #[cfg(not(feature = "media"))]
+                    let root = root
+                        .child_when(pages.choices[0].selected, move || files::file_drop(compact));
+                    let root = root
+                        .child_when(pages.choices[1].selected, move || lists::palette(compact))
+                        .child_when(pages.choices[2].selected, move || {
+                            markets::market(controls == TitleBarControls::None)
+                        })
+                        .child_when(pages.choices[3].selected, move || {
+                            notes::notebook(draft, note_clipboard.clone(), compact)
+                        })
+                        .child_when(pages.choices[4].selected, {
+                            let clipboard = clipboard.clone();
+                            move || {
+                                specimen_view(specimens::typography(
+                                    spacing,
+                                    sample_text,
+                                    clipboard.clone(),
+                                    compact,
+                                ))
+                            }
+                        })
+                        .child_when(pages.choices[5].selected, {
+                            let patterns = patterns.clone();
+                            move || {
+                                specimen_view(specimens::paint(
+                                    geometry,
+                                    overlay,
+                                    preview,
+                                    ramp_sig,
+                                    patterns.clone(),
+                                    map.clone(),
+                                    compact,
+                                ))
+                            }
+                        })
+                        .child_when(pages.choices[6].selected, move || {
+                            specimen_view(specimens::layout(alignment, compact))
+                        })
+                        .child_when(pages.choices[7].selected, {
+                            let design = design.clone();
+                            move || specimen_view(design::page(design.clone(), compact))
+                        });
+                    let mut body = div().flex_row().flex_1().min_h(px(0.)).items_stretch();
+                    if compact && let Some(insets) = insets {
+                        body = body
+                            .pl(Property::from_signal(insets, |i| {
+                                AbsoluteLength::from(i.effective().left)
+                            }))
+                            .pr(Property::from_signal(insets, |i| {
+                                AbsoluteLength::from(i.effective().right)
+                            }))
+                            .pb(Property::from_signal(insets, |i| {
+                                AbsoluteLength::from(i.effective().bottom)
+                            }));
+                    }
+                    if let Some(rail) = rail {
+                        body = body.child(rail);
+                    }
+                    shell.child(body.child(root))
+                }),
+            ),
         )
     })
 }
@@ -763,12 +886,25 @@ fn specimen_view(content: impl IntoElement) -> ScrollArea {
     .visibility(ScrollbarVisibility::Hover)
 }
 
-fn page(title: &'static str, control: Div, sample: impl IntoElement, details: Div) -> Div {
+fn page(
+    title: &'static str,
+    control: Div,
+    sample: impl IntoElement,
+    details: Div,
+    compact: bool,
+) -> Div {
     div()
         .items_stretch()
-        .p(px(22.0))
+        .p(px(if compact { 14.0 } else { 22.0 }))
         .gap(px(14.0))
-        .child(label(title, 33.0, 44.0).letter_spacing(px(-1.3)))
+        .child(
+            label(
+                title,
+                if compact { 28.0 } else { 33.0 },
+                if compact { 36.0 } else { 44.0 },
+            )
+            .letter_spacing(px(-1.3)),
+        )
         .child(control)
         .child(sample)
         .child(details)
@@ -780,7 +916,9 @@ fn control(caption: &'static str, buttons: Div) -> Div {
         .items_center()
         .flex_wrap()
         .gap(px(12.0))
-        .child(label(caption, 13.0, 20.0).text_color(MUTED))
+        .child(component(move |cx| {
+            label(caption, 13.0, 20.0).text_color(theme_color(cx, "foreground_secondary", MUTED))
+        }))
         .child(buttons)
 }
 

@@ -1732,6 +1732,139 @@ fn design_page_switches_between_neutral_and_material_packs() -> Result<()> {
 }
 
 #[test]
+fn phone_dark_mode_keeps_all_pages_visible_within_narrow_width() -> Result<()> {
+    use solor::platform::{ColorScheme, PlatformWindow, WindowHandle};
+    use solor_render_cpu::pixels::{DeviceSize, Surface};
+
+    struct DarkPhone;
+    impl PlatformWindow for DarkPhone {
+        fn set_close_guard(&self, _: Rc<dyn Fn() -> bool>) {}
+        fn close(&self) {}
+        fn is_open(&self) -> bool {
+            true
+        }
+        fn color_scheme(&self) -> Option<ColorScheme> {
+            Some(ColorScheme::Dark)
+        }
+    }
+
+    let host: Rc<dyn PlatformWindow> = Rc::new(DarkPhone);
+    let font = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
+    let (mut ui, gallery) = solor_gallery::Gallery::prepare(solor::Ui::with_font(font.to_vec())?)?;
+    let view = ui.mount(gallery.into_root(Some(WindowHandle::new(Rc::downgrade(&host)))))?;
+    let size = Size {
+        width: px(360.),
+        height: px(640.),
+    };
+    let present = |ui: &mut solor::Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        let (draws, pointer) = frame.into_parts();
+        ui.accept_pointer_frame(pointer)?;
+        let _ = draws;
+        ui.record_frame(view)
+    };
+    let pick_section = |ui: &mut solor::Ui, current: &str, target: &str| -> Result<()> {
+        present(ui)?;
+        click_label(ui, view, current)?;
+        present(ui)?;
+        let tree = ui.semantic_tree(view)?;
+        let option = tree
+            .nodes
+            .values()
+            .find(|node| {
+                node.role == solor::semantics::Role::ListBoxOption
+                    && node.label.as_deref() == Some(target)
+            })
+            .and_then(|node| node.bounds)
+            .unwrap_or_else(|| panic!("missing section option {target}"));
+        let point = mouse_at(
+            (option.origin.x + option.size.width / 2.).get(),
+            (option.origin.y + option.size.height / 2.).get(),
+        );
+        for input in [
+            PointerInput::Down(point, PointerButton::Primary),
+            PointerInput::Up(point, PointerButton::Primary),
+        ] {
+            ui.dispatch_pointer(view, input)?;
+        }
+        present(ui)?;
+        Ok(())
+    };
+    let assert_visible_in_width = |frame: &solor::ViewFrame, text: &str| {
+        let target = label_target(frame, text)
+            .unwrap_or_else(|| panic!("expected visible label `{text}` on 360px phone"));
+        assert!(
+            target.position.x < size.width,
+            "label `{text}` overflowed 360px phone width at x={}",
+            target.position.x.get()
+        );
+    };
+
+    // Initial dark Notebook: verify dark surface pixels (not white light header).
+    let notebook_frame = present(&mut ui)?;
+    let surface = Surface::draw_view(
+        &notebook_frame,
+        DeviceSize {
+            width: 360,
+            height: 640,
+        },
+        RasterScale::ONE,
+    )?;
+    let header_px = &surface.rgba[(10 * 360 + 180) * 4..(10 * 360 + 180) * 4 + 3];
+    assert!(
+        header_px.iter().all(|&c| c < 80),
+        "expected dark header surface in dark mode, got {header_px:?}"
+    );
+    assert_visible_in_width(&notebook_frame, "Copy Markdown");
+
+    // Files
+    pick_section(&mut ui, "Notebook", "Files")?;
+    let files_frame = present(&mut ui)?;
+    assert_visible_in_width(&files_frame, "Choose folder");
+    assert_visible_in_width(&files_frame, "Drop files here");
+
+    // Lists + Tone sheet ("Show selection" must remain inside 360px viewport!)
+    pick_section(&mut ui, "Files", "Lists")?;
+    let lists_frame = present(&mut ui)?;
+    assert_visible_in_width(&lists_frame, "Tone sheet");
+    click_label(&mut ui, view, "Tone sheet")?;
+    let sheet_frame = present(&mut ui)?;
+    assert_visible_in_width(&sheet_frame, "Show selection");
+
+    // Markets
+    pick_section(&mut ui, "Lists", "Markets")?;
+    let markets_frame = present(&mut ui)?;
+    assert_visible_in_width(&markets_frame, "Price history");
+
+    // Typography
+    pick_section(&mut ui, "Markets", "Typography")?;
+    let typo_frame = present(&mut ui)?;
+    assert_visible_in_width(&typo_frame, "Typography");
+
+    // Paint
+    pick_section(&mut ui, "Typography", "Paint")?;
+    let paint_frame = present(&mut ui)?;
+    assert_visible_in_width(&paint_frame, "Paint");
+
+    // Layout + Transitions (stacked vertically on compact phone)
+    pick_section(&mut ui, "Paint", "Layout")?;
+    let layout_frame = present(&mut ui)?;
+    assert_visible_in_width(&layout_frame, "Transitions");
+    click_label(&mut ui, view, "Transitions")?;
+    let transitions_frame = present(&mut ui)?;
+    assert_visible_in_width(&transitions_frame, "Size & radius");
+    assert_visible_in_width(&transitions_frame, "Spacing");
+
+    // Design systems
+    pick_section(&mut ui, "Layout", "Design systems")?;
+    let design_frame = present(&mut ui)?;
+    assert_visible_in_width(&design_frame, "Design systems");
+    Ok(())
+}
+
+#[test]
 #[ignore = "debug/release frame cost measurement for Design systems page"]
 fn design_systems_frame_cost() -> Result<()> {
     use std::{hint::black_box, time::Instant};

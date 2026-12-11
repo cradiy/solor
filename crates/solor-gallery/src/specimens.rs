@@ -1,4 +1,7 @@
-use crate::{INK, LILAC, MUTED, Selection, control, details, label, page, stage};
+use crate::{
+    INK, LILAC, LINE, MUTED, Selection, control, details, label, mode_color, page, stage,
+    theme_color,
+};
 use solor::{
     Div, Fill, FillRule, Gradient, GradientKind, GradientMap, PaintContext, Rgba, Signal, Styled,
     Transition, TransitionProperty,
@@ -15,241 +18,268 @@ use solor::{
 pub(super) fn typography(
     spacing: Signal<solor::SharedString>,
     input: Signal<TextInputState>,
-    clipboard: &Clipboard,
-) -> Div {
-    let tracking: solor::style::Property<solor::AbsoluteLength> =
-        solor::style::Property::from_signal(spacing, |value| {
-            px(match value.as_str() {
-                "Tight" => -1.5,
-                "Wide" => 3.,
-                _ => 0.,
-            })
-            .into()
-        });
-    let clipboard = clipboard.clone();
-    let field = div()
-        .items_stretch()
-        .px(px(12.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .bg(rgb(0x302c50))
-        .text_color(rgb(0xffede2))
-        .overflow_hidden()
-        .multiline_text_input(input)
-        .selection_color(rgb(0x625581))
-        .cursor_text()
-        .focus_indicator(crate::viewport_focus_indicator)
-        .on_key_down(move |key, cx| {
-            let mods = key.modifiers;
-            if cx.read(input)?.preedit().is_some() {
-                return Ok(());
-            }
-            let primary_shortcut = mods.is_secondary_shortcut();
-            let word_jump = mods.is_word_modifier();
-            let line_jump = mods.is_line_modifier();
-
-            if primary_shortcut && !matches!(key.key, Key::ArrowLeft | Key::ArrowRight) {
-                if mods.shift {
+    clipboard: Clipboard,
+    compact: bool,
+) -> impl solor::Render {
+    component(move |cx| {
+        let muted = theme_color(cx, "foreground_secondary", MUTED);
+        let edge = theme_color(cx, "edge", LINE);
+        let liga_bg = mode_color(cx, rgb(0xece9f8), "surface");
+        let revision_bg = mode_color(cx, rgb(0xf7e9e4), "surface");
+        let final_bg = mode_color(cx, LILAC, "primary_subtle");
+        let final_deco = mode_color(cx, rgb(0x695a9a), "primary");
+        let tracking: solor::style::Property<solor::AbsoluteLength> =
+            solor::style::Property::from_signal(spacing, |value| {
+                px(match value.as_str() {
+                    "Tight" => -1.5,
+                    "Wide" => 3.,
+                    _ => 0.,
+                })
+                .into()
+            });
+        let clipboard = clipboard.clone();
+        let field = div()
+            .items_stretch()
+            .px(px(12.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(rgb(0x302c50))
+            .text_color(rgb(0xffede2))
+            .overflow_hidden()
+            .multiline_text_input(input)
+            .selection_color(rgb(0x625581))
+            .cursor_text()
+            .focus_indicator(crate::viewport_focus_indicator)
+            .on_key_down(move |key, cx| {
+                let mods = key.modifiers;
+                if cx.read(input)?.preedit().is_some() {
                     return Ok(());
                 }
-                match key.key {
-                    Key::Character('a') => cx.update_in_place(input, TextInputState::select_all)?,
-                    Key::Character(ch @ ('c' | 'x')) => {
-                        let selected = cx.read(input)?.selected_text();
-                        if !selected.is_empty() {
-                            match clipboard.write_text(selected) {
-                                Ok(()) if ch == 'x' => {
-                                    cx.update_in_place(input, |s| s.commit(""))?
+                let primary_shortcut = mods.is_secondary_shortcut();
+                let word_jump = mods.is_word_modifier();
+                let line_jump = mods.is_line_modifier();
+
+                if primary_shortcut && !matches!(key.key, Key::ArrowLeft | Key::ArrowRight) {
+                    if mods.shift {
+                        return Ok(());
+                    }
+                    match key.key {
+                        Key::Character('a') => {
+                            cx.update_in_place(input, TextInputState::select_all)?
+                        }
+                        Key::Character(ch @ ('c' | 'x')) => {
+                            let selected = cx.read(input)?.selected_text();
+                            if !selected.is_empty() {
+                                match clipboard.write_text(selected) {
+                                    Ok(()) if ch == 'x' => {
+                                        cx.update_in_place(input, |s| s.commit(""))?
+                                    }
+                                    Err(e) => log::warn!("Could not copy selection: {e}"),
+                                    _ => {}
                                 }
-                                Err(e) => log::warn!("Could not copy selection: {e}"),
-                                _ => {}
                             }
                         }
+                        Key::Character('v') => cx.paste_text(move |text, cx| {
+                            if cx.read(input)?.preedit().is_none() {
+                                cx.update_in_place(input, |s| s.commit(&text))?;
+                            }
+                            Ok(())
+                        })?,
+                        _ => return Ok(()),
                     }
-                    Key::Character('v') => cx.paste_text(move |text, cx| {
-                        if cx.read(input)?.preedit().is_none() {
-                            cx.update_in_place(input, |s| s.commit(&text))?;
-                        }
-                        Ok(())
-                    })?,
+                    cx.prevent_default();
+                    return Ok(());
+                }
+                match &key.key {
+                    Key::Character(ch)
+                        if !mods.control && !mods.meta && !mods.alt && !ch.is_control() =>
+                    {
+                        cx.update_in_place(input, |state| {
+                            state.commit(ch.encode_utf8(&mut [0; 4]))
+                        })?;
+                    }
+                    Key::Text(value)
+                        if !mods.control
+                            && !mods.meta
+                            && !mods.alt
+                            && !value.chars().any(char::is_control) =>
+                    {
+                        cx.update_in_place(input, |state| state.commit(value))?;
+                    }
+                    &Key::ArrowLeft | &Key::ArrowRight | &Key::Home | &Key::End => {
+                        let movement = match key.key {
+                            Key::ArrowLeft if line_jump => CaretMove::Start,
+                            Key::ArrowRight if line_jump => CaretMove::End,
+                            Key::ArrowLeft if word_jump => CaretMove::PreviousWord,
+                            Key::ArrowRight if word_jump => CaretMove::NextWord,
+                            Key::ArrowLeft => CaretMove::Previous,
+                            Key::ArrowRight => CaretMove::Next,
+                            Key::Home => CaretMove::Start,
+                            _ => CaretMove::End,
+                        };
+                        cx.update_in_place(input, |state| {
+                            if mods.shift {
+                                state.extend_selection(movement);
+                            } else {
+                                state.move_caret(movement);
+                            }
+                        })?;
+                    }
+                    &Key::Delete => cx.update_in_place(input, TextInputState::delete_forward)?,
+                    &Key::Backspace => cx.update_in_place(input, TextInputState::backspace)?,
                     _ => return Ok(()),
                 }
                 cx.prevent_default();
-                return Ok(());
-            }
-            match &key.key {
-                Key::Character(ch)
-                    if !mods.control && !mods.meta && !mods.alt && !ch.is_control() =>
-                {
-                    cx.update_in_place(input, |state| state.commit(ch.encode_utf8(&mut [0; 4])))?;
-                }
-                Key::Text(value)
-                    if !mods.control
-                        && !mods.meta
-                        && !mods.alt
-                        && !value.chars().any(char::is_control) =>
-                {
-                    cx.update_in_place(input, |state| state.commit(value))?;
-                }
-                &Key::ArrowLeft | &Key::ArrowRight | &Key::Home | &Key::End => {
-                    let movement = match key.key {
-                        Key::ArrowLeft if line_jump => CaretMove::Start,
-                        Key::ArrowRight if line_jump => CaretMove::End,
-                        Key::ArrowLeft if word_jump => CaretMove::PreviousWord,
-                        Key::ArrowRight if word_jump => CaretMove::NextWord,
-                        Key::ArrowLeft => CaretMove::Previous,
-                        Key::ArrowRight => CaretMove::Next,
-                        Key::Home => CaretMove::Start,
-                        _ => CaretMove::End,
-                    };
-                    cx.update_in_place(input, |state| {
-                        if mods.shift {
-                            state.extend_selection(movement);
-                        } else {
-                            state.move_caret(movement);
-                        }
-                    })?;
-                }
-                &Key::Delete => cx.update_in_place(input, TextInputState::delete_forward)?,
-                &Key::Backspace => cx.update_in_place(input, TextInputState::backspace)?,
-                _ => return Ok(()),
-            }
-            cx.prevent_default();
-            Ok(())
-        })
-        .child(
-            text(input)
-                .font_family(solor::GenericFontFamily::Serif)
-                .text_size(px(74.))
-                .white_space(solor::style::WhiteSpace::Pre)
-                .letter_spacing(tracking.clone()),
-        );
-    let latin = div()
-        .flex_grow(2.0)
-        .flex_basis(px(0.))
-        .min_w(px(0.))
-        .items_stretch()
-        .justify_center()
-        .px(px(12.))
-        .gap(px(6.))
-        .child(label("Latin · Serif", 14., 20.).text_color(LILAC))
-        .child(field)
-        .child(div().mx(px(12.)).h(px(1.)).bg(rgb(0x625d7c)))
-        .child(
-            label("0123456789", 15., 22.)
-                .px(px(12.))
-                .text_color(LILAC)
-                .font_family(solor::GenericFontFamily::Serif)
-                .letter_spacing(tracking.clone()),
-        );
-    let cjk = div()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .bg(rgb(0xf4bcaa))
-        .text_color(rgb(0x382741))
-        .overflow_hidden()
-        .child(label("中文", 46.0, 66.0).letter_spacing(tracking.clone()))
-        .child(label("CJK  /  46 px", 11.0, 20.0));
-    let specimen = stage(rgb(0x302c50))
-        .flex_row()
-        .gap(px(0.0))
-        .child(latin)
-        .child(cjk);
-    let comparison = div().flex_row().flex_wrap().gap(px(12.0)).children(
-        [("Ligatures on", 1), ("Ligatures off", 0)].map(|(name, value)| {
-            div()
-                .flex_1()
-                .flex_basis(px(140.))
-                .rounded(px(10.0))
-                .bg(rgb(0xece9f8))
-                .px(px(14.0))
-                .py(px(8.0))
-                .child(label(name, 12.0, 20.0).text_color(MUTED))
-                .child(
-                    label("office  fi  fl", 25.0, 36.0).font_features([FontFeature {
-                        tag: *b"liga",
-                        value,
-                    }]),
+                Ok(())
+            })
+            .child(
+                text(input)
+                    .font_family(solor::GenericFontFamily::Serif)
+                    .text_size(px(if compact { 56. } else { 74. }))
+                    .white_space(solor::style::WhiteSpace::Pre)
+                    .letter_spacing(tracking.clone()),
+            );
+        let latin = div()
+            .flex_grow(2.0)
+            .flex_basis(px(0.))
+            .min_w(px(0.))
+            .items_stretch()
+            .justify_center()
+            .px(px(12.))
+            .gap(px(6.))
+            .child(label("Latin · Serif", 14., 20.).text_color(LILAC))
+            .child(field)
+            .child(div().mx(px(12.)).h(px(1.)).bg(rgb(0x625d7c)))
+            .child(
+                label("0123456789", 15., 22.)
+                    .px(px(12.))
+                    .text_color(LILAC)
+                    .font_family(solor::GenericFontFamily::Serif)
+                    .letter_spacing(tracking.clone()),
+            );
+        let cjk = div()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0xf4bcaa))
+            .text_color(rgb(0x382741))
+            .overflow_hidden()
+            .child(
+                label(
+                    "中文",
+                    if compact { 36.0 } else { 46.0 },
+                    if compact { 52.0 } else { 66.0 },
                 )
-        }),
-    );
-    let revision = div()
-        .flex_1()
-        .flex_basis(px(140.))
-        .rounded(px(10.0))
-        .bg(rgb(0xf7e9e4))
-        .px(px(14.0))
-        .py(px(8.0))
-        .child(label("Revision", 12.0, 20.0).text_color(MUTED))
-        .child(
-            div().flex_row().gap(px(9.0)).children([
-                label("Draft", 17.0, 32.0).line_through().text_color(MUTED),
-                label("Final", 17.0, 32.0)
-                    .text_bg(LILAC)
-                    .underline()
-                    .decoration_color(rgb(0x695a9a))
-                    .decoration_thickness(px(1.5)),
-            ]),
+                .letter_spacing(tracking.clone()),
+            )
+            .child(label("CJK  /  46 px", 11.0, 20.0));
+        let specimen = stage(rgb(0x302c50))
+            .flex_row()
+            .gap(px(0.0))
+            .child(latin)
+            .child(cjk);
+        let comparison = div().flex_row().flex_wrap().gap(px(12.0)).children(
+            [("Ligatures on", 1), ("Ligatures off", 0)].map(|(name, value)| {
+                div()
+                    .flex_1()
+                    .flex_basis(px(140.))
+                    .rounded(px(10.0))
+                    .bg(liga_bg)
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .child(label(name, 12.0, 20.0).text_color(muted))
+                    .child(
+                        label("office  fi  fl", 25.0, 36.0).font_features([FontFeature {
+                            tag: *b"liga",
+                            value,
+                        }]),
+                    )
+            }),
         );
-    div()
-        .items_stretch()
-        .p(px(22.))
-        .gap(px(14.))
-        .child(label("Typography", 40., 52.).letter_spacing(px(-1.6)))
-        .child(specimen)
-        .child(control(
-            "Letter spacing",
-            div().w(px(212.)).child(
-                solor_widgets::Segmented::new(
-                    ["Tight", "Natural", "Wide"]
-                        .map(|name| solor_widgets::Segment::new(name, name)),
-                    spacing,
+        let revision = div()
+            .flex_1()
+            .flex_basis(px(140.))
+            .rounded(px(10.0))
+            .bg(revision_bg)
+            .px(px(14.0))
+            .py(px(8.0))
+            .child(label("Revision", 12.0, 20.0).text_color(muted))
+            .child(
+                div().flex_row().gap(px(9.0)).children([
+                    label("Draft", 17.0, 32.0).line_through().text_color(muted),
+                    label("Final", 17.0, 32.0)
+                        .text_bg(final_bg)
+                        .underline()
+                        .decoration_color(final_deco)
+                        .decoration_thickness(px(1.5)),
+                ]),
+            );
+        div()
+            .items_stretch()
+            .p(px(if compact { 14. } else { 22. }))
+            .gap(px(14.))
+            .child(
+                label(
+                    "Typography",
+                    if compact { 32. } else { 40. },
+                    if compact { 42. } else { 52. },
                 )
-                .full_width(true)
-                .on_change(move |value, cx| cx.set(spacing, value)),
-            ),
-        ))
-        .child(details("Text features", comparison.child(revision)))
-        .child(details(
-            "Font families",
-            div().items_stretch().children(
-                [
-                    (
-                        "Serif",
-                        solor::GenericFontFamily::Serif,
-                        "Letters in motion",
-                    ),
-                    (
-                        "Sans serif",
-                        solor::GenericFontFamily::SansSerif,
-                        "Shape and rhythm",
-                    ),
-                    (
-                        "Monospace",
-                        solor::GenericFontFamily::Monospace,
-                        "0123456789",
-                    ),
-                ]
-                .map(|(name, family, sample)| {
-                    div()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .py(px(12.))
-                        .gap(px(12.))
-                        .border_b(px(1.))
-                        .border_color(crate::LINE)
-                        .child(label(name, 13., 20.).w(px(92.)).text_color(MUTED))
-                        .child(
-                            text(sample)
-                                .font_family(family)
-                                .text_size(px(26.))
-                                .line_height(px(36.)),
-                        )
-                }),
-            ),
-        ))
+                .letter_spacing(px(-1.6)),
+            )
+            .child(specimen)
+            .child(control(
+                "Letter spacing",
+                div().w(px(212.)).child(
+                    solor_widgets::Segmented::new(
+                        ["Tight", "Natural", "Wide"]
+                            .map(|name| solor_widgets::Segment::new(name, name)),
+                        spacing,
+                    )
+                    .full_width(true)
+                    .on_change(move |value, cx| cx.set(spacing, value)),
+                ),
+            ))
+            .child(details("Text features", comparison.child(revision)))
+            .child(details(
+                "Font families",
+                div().items_stretch().children(
+                    [
+                        (
+                            "Serif",
+                            solor::GenericFontFamily::Serif,
+                            "Letters in motion",
+                        ),
+                        (
+                            "Sans serif",
+                            solor::GenericFontFamily::SansSerif,
+                            "Shape and rhythm",
+                        ),
+                        (
+                            "Monospace",
+                            solor::GenericFontFamily::Monospace,
+                            "0123456789",
+                        ),
+                    ]
+                    .map(|(name, family, sample)| {
+                        div()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .py(px(12.))
+                            .gap(px(12.))
+                            .border_b(px(1.))
+                            .border_color(edge)
+                            .child(label(name, 13., 20.).w(px(92.)).text_color(muted))
+                            .child(
+                                text(sample)
+                                    .font_family(family)
+                                    .text_size(px(if compact { 22. } else { 26. }))
+                                    .line_height(px(if compact { 30. } else { 36. })),
+                            )
+                    }),
+                ),
+            ))
+    })
 }
 
 pub(super) const STOPS: [(f32, Rgba, &str); 4] = [
@@ -264,105 +294,113 @@ pub(super) fn paint(
     overlay: Selection<3>,
     preview: Selection<7>,
     ramp: Signal<Gradient>,
-    patterns: &[Fill; 2],
+    patterns: [Fill; 2],
     map: GradientMap,
-) -> Div {
-    let palette = map.palette().clone();
-    let mut specimen = stage(rgb(0x262336))
-        .h_full()
-        .child_when(preview.flags()[0], move || {
-            div().absolute().inset(px(0.)).rounded(px(16.)).bg(ramp)
-        });
-    for (active, rule) in preview
-        .flags()
-        .into_iter()
-        .skip(1)
-        .zip([FillRule::EvenOdd, FillRule::NonZero])
-    {
-        specimen = specimen.child_when(active, move || {
+    compact: bool,
+) -> impl solor::Render {
+    component(move |cx| {
+        let muted = theme_color(cx, "foreground_secondary", MUTED);
+        let palette = map.palette().clone();
+        let mut specimen = stage(rgb(0x262336))
+            .h_full()
+            .child_when(preview.flags()[0], move || {
+                div().absolute().inset(px(0.)).rounded(px(16.)).bg(ramp)
+            });
+        for (active, rule) in preview
+            .flags()
+            .into_iter()
+            .skip(1)
+            .zip([FillRule::EvenOdd, FillRule::NonZero])
+        {
+            specimen = specimen.child_when(active, move || {
+                div()
+                    .absolute()
+                    .inset(px(0.))
+                    .paint(move |cx| paint_contours(cx, ramp, rule))
+            });
+        }
+        let map_clone = map.clone();
+        specimen = specimen.child_when(preview.flags()[3], move || {
             div()
                 .absolute()
                 .inset(px(0.))
-                .paint(move |cx| paint_contours(cx, ramp, rule))
-        });
-    }
-    specimen = specimen.child_when(preview.flags()[3], move || {
-        div()
-            .absolute()
-            .inset(px(0.))
-            .flex_row()
-            .items_stretch()
-            .p(px(12.))
-            .gap(px(12.))
-            .child(landscape_preview("Original", ramp, None))
-            .child(landscape_preview("Mapped", ramp, Some(map.clone())))
-    });
-    specimen = specimen
-        .child_when(preview.flags()[4], color_change)
-        .child_when(preview.flags()[5], move || color_path(palette.clone()))
-        .child_when(preview.flags()[6], move || frosted_panel(ramp));
-    for (active, fill) in overlay
-        .flags()
-        .into_iter()
-        .skip(1)
-        .zip(patterns.iter().cloned())
-    {
-        specimen = specimen.child_when(active, move || {
-            stage(fill.clone()).absolute().inset(px(0.0))
-        });
-    }
-    let stops = div()
-        .flex_row()
-        .gap(px(8.0))
-        .children(STOPS.map(|(_, color, hex)| {
-            div()
-                .flex_1()
+                .flex_row()
                 .items_stretch()
-                .gap(px(5.0))
-                .child(div().h(px(21.0)).rounded(px(6.0)).bg(color))
-                .child(label(hex, 11.0, 18.0).text_color(MUTED))
-        }));
-    page(
-        "Paint",
-        div()
-            .gap(px(6.0))
-            .child(control(
-                "Gradient",
-                geometry.buttons_with(["Linear", "Radial", "Diamond"], move |i, cx| {
-                    let kind = [
-                        GradientKind::Linear,
-                        GradientKind::Radial,
-                        GradientKind::Diamond,
-                    ][i];
-                    let next = cx.read(ramp)?.clone().gradient_kind(kind);
-                    cx.set(ramp, next)
-                }),
-            ))
-            .child(control(
-                "Overlay",
-                overlay.buttons(["None", "Checkerboard", "Stripes"]),
-            ))
-            .child(control(
-                "Preview",
-                preview.buttons([
-                    "Swatch",
-                    "Even-odd",
-                    "Nonzero",
-                    "Gradient map",
-                    "Color change",
-                    "Palette",
-                    "Blur",
-                ]),
-            )),
-        opacity_preview(specimen),
-        details("Color stops", stops),
-    )
+                .p(px(12.))
+                .gap(px(12.))
+                .child(landscape_preview("Original", ramp, None))
+                .child(landscape_preview("Mapped", ramp, Some(map_clone.clone())))
+        });
+        specimen = specimen
+            .child_when(preview.flags()[4], color_change)
+            .child_when(preview.flags()[5], move || color_path(palette.clone()))
+            .child_when(preview.flags()[6], move || frosted_panel(ramp));
+        for (active, fill) in overlay
+            .flags()
+            .into_iter()
+            .skip(1)
+            .zip(patterns.iter().cloned())
+        {
+            specimen = specimen.child_when(active, move || {
+                stage(fill.clone()).absolute().inset(px(0.0))
+            });
+        }
+        let stops = div()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(8.0))
+            .children(STOPS.map(|(_, color, hex)| {
+                div()
+                    .flex_1()
+                    .min_w(px(64.0))
+                    .items_stretch()
+                    .gap(px(5.0))
+                    .child(div().h(px(21.0)).rounded(px(6.0)).bg(color))
+                    .child(label(hex, 11.0, 18.0).text_color(muted))
+            }));
+        page(
+            "Paint",
+            div()
+                .gap(px(6.0))
+                .child(control(
+                    "Gradient",
+                    geometry.buttons_with(["Linear", "Radial", "Diamond"], move |i, cx| {
+                        let kind = [
+                            GradientKind::Linear,
+                            GradientKind::Radial,
+                            GradientKind::Diamond,
+                        ][i];
+                        let next = cx.read(ramp)?.clone().gradient_kind(kind);
+                        cx.set(ramp, next)
+                    }),
+                ))
+                .child(control(
+                    "Overlay",
+                    overlay.buttons(["None", "Checkerboard", "Stripes"]),
+                ))
+                .child(control(
+                    "Preview",
+                    preview.buttons([
+                        "Swatch",
+                        "Even-odd",
+                        "Nonzero",
+                        "Gradient map",
+                        "Color change",
+                        "Palette",
+                        "Blur",
+                    ]),
+                )),
+            opacity_preview(specimen),
+            details("Color stops", stops),
+            compact,
+        )
+    })
 }
 
 fn frosted_panel(ramp: Signal<Gradient>) -> impl solor::Render {
     component(move |cx| {
         let radius = cx.signal(px(6.));
-        let levels = Selection::new(cx, 1, true)
+        let levels = Selection::new_fixed(cx, 1, true)
             .buttons_with(["Clear", "6 px", "16 px"], move |i, cx| {
                 cx.set(radius, px([0., 6., 16.][i]))
             });
@@ -399,11 +437,13 @@ fn color_change() -> impl solor::Render {
         let indigo = rgb(0x393664);
         let accent = cx.signal(indigo);
         let lettering = cx.signal(indigo);
-        let choices =
-            Selection::new(cx, 0, true).buttons_with(["Indigo", "Peach", "Teal"], move |i, cx| {
+        let choices = Selection::new_fixed(cx, 0, true).buttons_with(
+            ["Indigo", "Peach", "Teal"],
+            move |i, cx| {
                 cx.set(accent, [indigo, rgb(0xf1a891), rgb(0x458e88)][i])?;
                 cx.set(lettering, [indigo, rgb(0x934931), rgb(0x18665d)][i])
-            });
+            },
+        );
         let timing = Transition::new(std::time::Duration::from_millis(650));
         div()
             .absolute()
@@ -415,8 +455,9 @@ fn color_change() -> impl solor::Render {
             .child(
                 div()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(10.))
                     .p(px(8.))
                     .rounded(px(8.))
                     .bg(crate::PAPER)
@@ -439,7 +480,7 @@ fn color_change() -> impl solor::Render {
 fn color_path(palette: Gradient) -> impl solor::Render {
     component(move |cx| {
         let position = cx.signal(0.0_f32);
-        let stops = Selection::new(cx, 0, true)
+        let stops = Selection::new_fixed(cx, 0, true)
             .buttons_with(["Indigo", "Mauve", "Peach", "Sand"], move |i, cx| {
                 cx.set(position, STOPS[i].0)
             });
@@ -461,6 +502,7 @@ fn opacity_preview(specimen: Div) -> impl solor::Render {
     component(move |cx| {
         let alpha = cx.signal(1.0_f32);
         let choices = Selection::new(cx, 1, false);
+        let stage_bg = mode_color(cx, rgb(0xe5e3df), "surface");
         let buttons = choices.buttons_with(["Fade out", "Fade in"], move |index, cx| {
             cx.set(alpha, if index == 0 { 0.0 } else { 1.0 })
         });
@@ -468,7 +510,7 @@ fn opacity_preview(specimen: Div) -> impl solor::Render {
             .items_stretch()
             .gap(px(8.))
             .child(
-                stage(rgb(0xe5e3df))
+                stage(stage_bg)
                     .h(px(192.))
                     .child(specimen.opacity(alpha).transition(
                         TransitionProperty::Opacity,
@@ -580,69 +622,81 @@ fn paint_contours(
     })
 }
 
-pub(super) fn layout(alignment: Selection<3>) -> impl solor::Render {
+pub(super) fn layout(alignment: Selection<3>, compact: bool) -> impl solor::Render {
     component(move |cx| {
         let sections = Selection::new(cx, 0, false);
         let [flex, transitions] = sections.flags();
         div()
             .items_stretch()
-            .p(px(22.))
+            .p(px(if compact { 14. } else { 22. }))
             .gap(px(14.))
             .child(
                 div()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .child(label("Layout", 33., 44.).letter_spacing(px(-1.3)))
+                    .gap(px(8.))
+                    .child(
+                        label(
+                            "Layout",
+                            if compact { 28. } else { 33. },
+                            if compact { 36. } else { 44. },
+                        )
+                        .letter_spacing(px(-1.3)),
+                    )
                     .child(sections.buttons(["Flex", "Transitions"])),
             )
             .child_when(flex, move || flex_layout(alignment))
-            .child_when(transitions, crate::transitions::specimens)
+            .child_when(transitions, move || crate::transitions::specimens(compact))
     })
 }
 
-fn flex_layout(alignment: Selection<3>) -> Div {
-    let mut specimen = stage(rgb(0xe3e2f1)).px(px(18.0));
-    for (active, distribution) in alignment.flags().into_iter().zip([
-        Distribution::Start,
-        Distribution::Center,
-        Distribution::SpaceBetween,
-    ]) {
-        specimen = specimen.child_when(active, move || {
-            div()
-                .flex_row()
-                .items_end()
-                .justify_content(distribution)
-                .gap(px(5.0))
-                .children(
-                    [
-                        (48.0, 64.0, 0xc6b9ea, INK, "48"),
-                        (64.0, 98.0, 0xb5a5d8, INK, "64"),
-                        (80.0, 132.0, 0x655791, crate::PAPER, "80"),
-                    ]
-                    .map(|(width, height, tint, ink, width_label)| {
-                        div()
-                            .w(px(width))
-                            .h(px(height))
-                            .items_center()
-                            .justify_end()
-                            .pb(px(6.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(tint))
-                            .child(label(width_label, 14.0, 22.0).text_color(ink))
-                    }),
-                )
-        });
-    }
-    div()
-        .items_stretch()
-        .gap(px(14.))
-        .child(control(
-            "Justify",
-            alignment.buttons(["Start", "Center", "Between"]),
-        ))
-        .child(specimen)
-        .child(component(flex_allocation))
+fn flex_layout(alignment: Selection<3>) -> impl solor::Render {
+    component(move |cx| {
+        let stage_bg = mode_color(cx, rgb(0xe3e2f1), "surface");
+        let mut specimen = stage(stage_bg).px(px(18.0));
+        for (active, distribution) in alignment.flags().into_iter().zip([
+            Distribution::Start,
+            Distribution::Center,
+            Distribution::SpaceBetween,
+        ]) {
+            specimen = specimen.child_when(active, move || {
+                div()
+                    .flex_row()
+                    .items_end()
+                    .justify_content(distribution)
+                    .gap(px(5.0))
+                    .children(
+                        [
+                            (48.0, 64.0, 0xc6b9ea, INK, "48"),
+                            (64.0, 98.0, 0xb5a5d8, INK, "64"),
+                            (80.0, 132.0, 0x655791, crate::PAPER, "80"),
+                        ]
+                        .map(|(width, height, tint, ink, width_label)| {
+                            div()
+                                .w(px(width))
+                                .h(px(height))
+                                .items_center()
+                                .justify_end()
+                                .pb(px(6.0))
+                                .rounded(px(8.0))
+                                .bg(rgb(tint))
+                                .child(label(width_label, 14.0, 22.0).text_color(ink))
+                        }),
+                    )
+            });
+        }
+        div()
+            .items_stretch()
+            .gap(px(14.))
+            .child(control(
+                "Justify",
+                alignment.buttons(["Start", "Center", "Between"]),
+            ))
+            .child(specimen)
+            .child(component(flex_allocation))
+    })
 }
 
 fn flex_allocation(cx: &mut solor::Context<'_>) -> Div {
