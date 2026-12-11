@@ -3,7 +3,8 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use solor::{
-    Context, IntoElement, Pixels, ProvideContext, Rgba, Signal, component, provide_context, px,
+    Context, IntoElement, Pixels, ProvideContext, Rgba, Signal, component, platform::WindowInsets,
+    provide_context, px,
 };
 
 use crate::{
@@ -366,4 +367,26 @@ pub fn resolve_runtime(cx: &mut Context<'_>, explicit: Option<ThemeRuntime>) -> 
 pub fn resolve_scope_stack(cx: &Context<'_>) -> Option<Rc<[ThemeScope]>> {
     cx.use_context::<ScopedThemeStack>()
         .map(|stack| stack.scopes.clone())
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WindowInsetsContext(Signal<WindowInsets>);
+
+/// Provides reactive [`WindowInsets`] (safe areas and IME keyboard occlusion) to descendant
+/// widgets and overlays such as [`crate::BottomSheet`].
+pub fn provide_window_insets(
+    insets: Signal<WindowInsets>,
+    child: impl IntoElement,
+) -> ProvideContext {
+    provide_context(WindowInsetsContext(insets), child)
+}
+
+/// Resolves reactive [`WindowInsets`] from an explicit override, scoped context, or a default zero signal.
+pub fn resolve_window_insets(
+    cx: &mut Context<'_>,
+    explicit: Option<Signal<WindowInsets>>,
+) -> Signal<WindowInsets> {
+    explicit
+        .or_else(|| cx.use_context::<WindowInsetsContext>().map(|ctx| ctx.0))
+        .unwrap_or_else(|| cx.signal(WindowInsets::default()))
 }

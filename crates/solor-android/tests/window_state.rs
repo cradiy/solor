@@ -4,12 +4,13 @@
 mod window_state;
 
 use solor::{
+    Rgba,
     layout::Edges,
     platform::{AppLifecycle, ColorScheme},
     px,
 };
 use std::{cell::RefCell, rc::Rc};
-use window_state::{LifecycleState, PresentationState, from_android_insets};
+use window_state::{LifecycleState, PresentationState, from_android_argb, from_android_insets};
 
 #[test]
 fn color_scheme_is_readable_at_mount_and_updates_without_a_frame() {
@@ -251,4 +252,30 @@ fn reduced_motion_is_readable_at_mount_and_observers_receive_only_new_values() {
     state.clear();
     state.publish();
     assert_eq!(*seen.borrow(), [false]);
+}
+
+#[test]
+fn accent_color_decodes_android_argb_and_notifies_observers() {
+    assert_eq!(from_android_argb(0), None);
+    let purple = from_android_argb(0xff6750a4_u32 as i32);
+    assert_eq!(purple, Some(Rgba::new(0x67, 0x50, 0xa4, 0xff)));
+
+    let state = PresentationState::default();
+    state.update_accent_color(purple);
+    assert_eq!(state.accent_color(), purple);
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let recorded = seen.clone();
+    let _sub = state.observe_accent_color(Box::new(move |color| recorded.borrow_mut().push(color)));
+
+    // Identical updates are deduplicated.
+    state.update_accent_color(purple);
+    assert!(seen.borrow().is_empty());
+
+    let teal = Some(Rgba::new(0x00, 0x6a, 0x6a, 0xff));
+    state.update_accent_color(teal);
+    state.update_accent_color(None);
+    state.clear();
+    state.update_accent_color(purple);
+    assert_eq!(*seen.borrow(), [teal, None]);
 }

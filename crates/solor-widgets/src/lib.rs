@@ -48,6 +48,7 @@ pub use components::{
     ValueBinding, Weekday, YearCalendar, YearCalendarPart, YearMonth, ZoomSnapshot, ZoomState,
     ZoomView, ZoomViewPart, apply_reorder, apply_tree_drop, format_badge_content, format_hex_color,
     format_hsl_color, format_hsv_color, format_rgb_color, key_context, parse_hex_color,
+    sheet_gesture_exclusion,
 };
 pub use design::DesignPack;
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
@@ -62,7 +63,8 @@ pub use style::{
 pub use theme::{
     ModeValues, ResolveContext, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime,
     ThemeRuntimeState, ThemeScope, ThemeStore, TokenDefinition, default_theme, provide_scope,
-    provide_theme, resolve_runtime, resolve_scope_stack,
+    provide_theme, provide_window_insets, resolve_runtime, resolve_scope_stack,
+    resolve_window_insets,
 };
 
 /// Convenient imports for building themed and customizable widgets.
@@ -109,7 +111,7 @@ pub mod prelude {
         TreeSelectionMode, TreeView, TreeViewAction, TreeViewPart, ValueBinding, Weekday,
         YearCalendar, YearCalendarPart, YearMonth, ZoomSnapshot, ZoomState, ZoomView, ZoomViewPart,
         apply_reorder, apply_tree_drop, format_badge_content, format_hex_color, format_hsl_color,
-        format_hsv_color, format_rgb_color, key_context, parse_hex_color,
+        format_hsv_color, format_rgb_color, key_context, parse_hex_color, sheet_gesture_exclusion,
     };
     pub use crate::design::DesignPack;
     pub use crate::icon::{
@@ -122,7 +124,7 @@ pub mod prelude {
     };
     pub use crate::theme::{
         ModeValues, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope, ThemeStore,
-        TokenDefinition, default_theme, provide_scope, provide_theme,
+        TokenDefinition, default_theme, provide_scope, provide_theme, provide_window_insets,
     };
     pub use solor::Checked;
 }

@@ -11,5 +11,5 @@ pub use model::{
 };
 pub use runtime::{
     ScopedThemeStack, ThemeRuntime, ThemeRuntimeState, provide_scope, provide_theme,
-    resolve_runtime, resolve_scope_stack,
+    provide_window_insets, resolve_runtime, resolve_scope_stack, resolve_window_insets,
 };

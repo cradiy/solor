@@ -18,6 +18,45 @@ pub(crate) use frame::GroupEvent;
 pub use frame::PointerFrame;
 pub(crate) use routing::PointerRouter;
 
+/// Lifecycle phase delivered to an ancestor [`Node::on_touch_pan`] coordinator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPanPhase {
+    /// Initial primary touch contact started inside this subtree.
+    Start,
+    /// Touch contact moved since the previous sample.
+    Move,
+    /// Touch contact lifted normally.
+    End,
+    /// Touch contact was cancelled, interrupted by a second contact, or lost on deactivation.
+    Cancel,
+}
+
+/// Touch gesture sample delivered to an ancestor [`Node::on_touch_pan`] coordinator.
+#[derive(Clone, Copy, Debug)]
+pub struct TouchPanEvent {
+    /// Current view-local pointer sample.
+    pub sample: PointerSample,
+    /// Current gesture phase.
+    pub phase: TouchPanPhase,
+    /// View-local origin where this touch contact started.
+    pub start: Origin,
+    /// Logical-pixel movement since the previous sample (`current - previous`).
+    pub delta: ScrollDelta,
+}
+
+/// Decision returned by an ancestor [`Node::on_touch_pan`] coordinator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPanResponse {
+    /// Yield this contact to children and built-in touch scrolling.
+    Ignore,
+    /// Keep observing this contact without cancelling presses or blocking taps yet.
+    Pending,
+    /// Exclusively claim this contact, cancelling active uncaptured presses and suppressing built-in touch scroll.
+    Claim,
+}
+
+type TouchPanHandler = Box<dyn Fn(&TouchPanEvent, &mut Context<'_>) -> Result<TouchPanResponse>>;
+
 /// Identity supplied by the host, unique among simultaneous pointers in a view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PointerId(pub u64);
@@ -290,6 +329,8 @@ pub(crate) struct Handlers {
     pub(crate) context_menu: Option<PositionHandler>,
     moved: Option<PositionHandler>,
     scroll: Option<ScrollHandler>,
+    pub(crate) touch_pan: Option<TouchPanHandler>,
+    pub(crate) touch_pan_exclude: bool,
     file_drop: Option<FileDropHandler>,
     file_handle_drop: Option<FileHandleDropHandler>,
     file_drop_hover: Option<HoverHandler>,
@@ -375,6 +416,28 @@ impl<E: crate::Element> crate::Node<E> {
         let tooltip = tooltip.into();
         self.handlers.get_or_insert_with(Default::default).tooltip =
             (!tooltip.text.is_empty()).then(|| Box::new(tooltip));
+        self
+    }
+
+    /// Registers an ancestor touch-pan coordinator for uncaptured single-finger touch gestures
+    /// starting within this subtree.
+    ///
+    /// Return [`TouchPanResponse::Pending`] while awaiting a slop threshold so taps on buttons
+    /// keep working, [`TouchPanResponse::Claim`] to take exclusive ownership and cancel active
+    /// uncaptured presses, or [`TouchPanResponse::Ignore`] to yield to built-in touch scrolling.
+    pub fn on_touch_pan(
+        mut self,
+        handler: impl Fn(&TouchPanEvent, &mut Context<'_>) -> Result<TouchPanResponse> + 'static,
+    ) -> Self {
+        self.handlers.get_or_insert_with(Default::default).touch_pan = Some(Box::new(handler));
+        self
+    }
+
+    /// Excludes this subtree from ancestor [`Self::on_touch_pan`] gesture interception when `excluded` is `true`.
+    pub fn touch_pan_exclude(mut self, excluded: bool) -> Self {
+        self.handlers
+            .get_or_insert_with(Default::default)
+            .touch_pan_exclude = excluded;
         self
     }
 

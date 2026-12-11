@@ -64,7 +64,7 @@ pub use badge::{
     Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, IntoBadgeContent,
     IntoBadgeCount, format_badge_content,
 };
-pub use bottom_sheet::BottomSheet;
+pub use bottom_sheet::{BottomSheet, sheet_gesture_exclusion};
 pub use breadcrumb::{
     Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbPart, BreadcrumbSeparator,
     IntoBreadcrumbItems,

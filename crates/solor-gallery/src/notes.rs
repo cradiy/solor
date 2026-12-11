@@ -6,9 +6,9 @@ use solor::{
     text,
     text::{TextInputState, TextSelection},
 };
-use solor_widgets::{Button, Checkbox, Segment, Segmented, TextArea};
+use solor_widgets::{Button, Checkbox, Segment, Segmented, TextArea, ThemeRuntime};
 
-use crate::{INK, LINE, MUTED, specimen_view};
+use crate::{INK, LINE, MUTED, design, specimen_view};
 
 pub(super) const FIRST_NOTE: &str = "# Field recording session\nFriday morning at the harbor. Meet at the east pier before the first ferry.\n\n## Recording plan\n- Capture one minute of room tone before each take.\n- Record both the dock ambience and the ferry from the shore.\n\n## Equipment checklist\n- [x] Charge the recorder\n- [ ] Pack the windscreen\n- [ ] Format the spare memory card";
 
@@ -108,10 +108,14 @@ fn preview(
         .p(px(22.))
         .gap(px(9.))
         .rounded(px(14.))
-        .border(px(1.))
-        .border_color(LINE)
-        .bg(rgb(0xffffff))
-        .text_color(INK);
+        .border(px(1.));
+    page = if let Some(&theme) = cx.use_context::<ThemeRuntime>() {
+        page.border_color(design::themed_color(cx, theme, "edge"))
+            .bg(design::themed_color(cx, theme, "surface"))
+            .text_color(design::themed_color(cx, theme, "foreground"))
+    } else {
+        page.border_color(LINE).bg(rgb(0xffffff)).text_color(INK)
+    };
     let source = cx.read(draft).expect("mounted notebook draft").text();
     if source.trim().is_empty() {
         return page.child(text("Empty note").text_color(MUTED));

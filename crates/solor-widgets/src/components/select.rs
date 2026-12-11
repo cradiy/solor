@@ -828,7 +828,7 @@ impl Select {
             full_width: false,
             max_popup_height: px(280.0),
             placement: OverlayPlacement::Below,
-            match_trigger_width: true,
+            match_trigger_width: false,
             variant: None,
             icons: WidgetIcons::default(),
             accessible_label: None,
@@ -908,7 +908,9 @@ impl Select {
         self
     }
 
-    /// Controls whether the popup width matches the trigger's laid-out width (`true` by default).
+    /// Locks the popup width strictly to the trigger's laid-out width (`false` by default, so
+    /// the popup is at least as wide as the trigger and expands to fit longer options up to
+    /// the viewport bounds).
     pub fn match_trigger_width(mut self, match_width: bool) -> Self {
         self.match_trigger_width = match_width;
         self
@@ -1346,8 +1348,7 @@ impl Render for Select {
                         EntranceMotion::new(cx, pv.animations_enabled, cfg.transition_duration);
                     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
 
-                    let popup_shell = div()
-                        .w_full()
+                    let mut popup_shell = div()
                         .min_w(px(140.0))
                         .max_h(max_popup_height)
                         .relative()
@@ -1370,9 +1371,11 @@ impl Render for Select {
                             let entrance = entrance.clone();
                             move |now, cx| entrance.step(now, cx)
                         });
+                    if overlay_match_width {
+                        popup_shell = popup_shell.w_full();
+                    }
 
                     let mut list = div()
-                        .w_full()
                         .flex_1()
                         .min_h(px(0.0))
                         .overflow_y_scroll()
@@ -1468,7 +1471,8 @@ impl Render for Select {
                             );
 
                         let mut label_col = div()
-                            .flex_1()
+                            .flex_grow(1.0)
+                            .flex_shrink(1.0)
                             .min_w(px(0.0))
                             .flex()
                             .flex_col()
@@ -1495,7 +1499,6 @@ impl Render for Select {
                         }
 
                         let mut row = div()
-                            .w_full()
                             .min_h(Property::from_signal(opt_visual, |v| v.min_height))
                             .px(Property::from_signal(opt_visual, |v| v.padding_x))
                             .py(Property::from_signal(opt_visual, |v| v.padding_y))
@@ -1568,7 +1571,8 @@ impl Render for Select {
                 .gap(px(4.0))
                 .flip(true)
                 .clamp(true)
-                .match_anchor_width(overlay_match_width),
+                .match_anchor_width(overlay_match_width)
+                .min_anchor_width(!overlay_match_width),
         )
         .dismiss_on_escape(true)
         .dismiss_on_outside_pointer(true)

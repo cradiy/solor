@@ -14,6 +14,8 @@ fn main() -> anyhow::Result<()> {
         .without_decorations()
         .app_id("solor.gallery")
         .size(px(800.0), px(560.0));
+    #[cfg(target_os = "android")]
+    let window = window.inset_handling(solor::platform::InsetHandling::Application);
     let (ui, gallery) = solor_gallery::Gallery::prepare(solor::Ui::new())?;
     let root = |handle| gallery.into_root(Some(handle));
     #[cfg(any(target_os = "linux", target_os = "macos"))]

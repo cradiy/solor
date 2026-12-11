@@ -30,6 +30,7 @@ pub(super) struct Recipients<T = Option<NodeId>> {
     pub pointer: T,
     pub context_menu: T,
     pub scroll: T,
+    pub touch_pan: T,
     pub file_drop: T,
     pub file_handle_drop: T,
     pub(super) hover: T,
@@ -43,6 +44,7 @@ impl<T> Recipients<T> {
             pointer: map(self.pointer),
             context_menu: map(self.context_menu),
             scroll: map(self.scroll),
+            touch_pan: map(self.touch_pan),
             file_drop: map(self.file_drop),
             file_handle_drop: map(self.file_handle_drop),
             hover: map(self.hover),
@@ -973,6 +975,11 @@ impl HitGeometry {
                 if !body.disabled {
                     if handlers.context_menu.is_some() {
                         recipients.context_menu = Some(key);
+                    }
+                    if handlers.touch_pan_exclude {
+                        recipients.touch_pan = None;
+                    } else if handlers.touch_pan.is_some() {
+                        recipients.touch_pan = Some(key);
                     }
                     if handlers.file_drop.is_some() || handlers.file_handle_drop.is_some() {
                         recipients.file_drop = Some(key);

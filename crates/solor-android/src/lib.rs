@@ -211,6 +211,15 @@ impl PlatformWindow for WindowLife {
     ) -> WindowSubscription {
         self.state.observe_color_scheme(listener)
     }
+    fn accent_color(&self) -> Option<solor::Rgba> {
+        self.state.accent_color()
+    }
+    fn observe_accent_color(
+        &self,
+        listener: Box<dyn FnMut(Option<solor::Rgba>)>,
+    ) -> WindowSubscription {
+        self.state.observe_accent_color(listener)
+    }
     fn set_title(&self, title: &str) -> std::io::Result<()> {
         *self.pending_a11y_title.borrow_mut() = Some(title.to_owned());
         self.wake.title(title).map_err(std::io::Error::other)

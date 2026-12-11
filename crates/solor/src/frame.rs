@@ -485,6 +485,7 @@ impl Ui {
         if self.has_pending_bindings() {
             self.flush()?;
         }
+        self.advance_touch_fling(view, now)?;
         let instance = self
             .instances
             .get_mut(&view)
@@ -701,7 +702,8 @@ impl Ui {
         let cache = &instance.fixed_draws;
         let mut state = self.state.try_borrow_mut()?;
         let mut caret = pointer.focused_caret(instance, &state);
-        let mut next_frame = instance.transitions.is_active();
+        let mut next_frame =
+            instance.transitions.is_active() || instance.pointer.has_active_fling();
         for id in pointer.frame_listeners() {
             if instance.frame_handlers[id].is_enabled(&state)? {
                 next_frame = true;

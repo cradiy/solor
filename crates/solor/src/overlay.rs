@@ -80,6 +80,9 @@ pub struct AnchorOptions {
     pub clamp: bool,
     /// Match overlay width to the anchor's laid-out width (capped by padded viewport width).
     pub match_anchor_width: bool,
+    /// Ensure overlay width is at least the anchor's laid-out width while allowing wider content
+    /// up to the padded viewport width (ignored when `match_anchor_width` is true).
+    pub min_anchor_width: bool,
 }
 
 impl Default for AnchorOptions {
@@ -92,6 +95,7 @@ impl Default for AnchorOptions {
             flip: true,
             clamp: true,
             match_anchor_width: false,
+            min_anchor_width: false,
         }
     }
 }
@@ -141,6 +145,13 @@ impl AnchorOptions {
     /// Matches the overlay width to the anchor's laid-out width (capped by viewport bounds).
     pub fn match_anchor_width(mut self, match_width: bool) -> Self {
         self.match_anchor_width = match_width;
+        self
+    }
+
+    /// Ensures the overlay is at least as wide as its anchor while letting wider content expand
+    /// up to the padded viewport width.
+    pub fn min_anchor_width(mut self, min_width: bool) -> Self {
+        self.min_anchor_width = min_width;
         self
     }
 }
@@ -286,6 +297,7 @@ pub(crate) enum OverlaySlotLayout {
         max_width: Pixels,
         max_height: Pixels,
         match_width: Option<Pixels>,
+        min_width: Option<Pixels>,
     },
 }
 
@@ -299,6 +311,7 @@ impl From<OverlayPosition> for OverlaySlotLayout {
                 max_width: px(0.0),
                 max_height: px(0.0),
                 match_width: None,
+                min_width: None,
             },
         }
     }
@@ -370,11 +383,18 @@ impl LayoutNode for ViewportHost {
                     max_width,
                     max_height,
                     match_width,
+                    min_width,
                 } => {
                     let query = match_width.map_or(Query::AtMost(max_width), Query::Exact);
                     let measured = cx.measure_child(flow_idx, query)?;
                     let size = Size {
-                        width: match_width.unwrap_or(measured.size.width.min(max_width)),
+                        width: match_width.unwrap_or_else(|| {
+                            measured
+                                .size
+                                .width
+                                .max(min_width.unwrap_or(px(0.0)))
+                                .min(max_width)
+                        }),
                         height: measured.size.height.min(max_height),
                     };
                     cx.layout_child(flow_idx, size)?;
@@ -436,8 +456,12 @@ pub(crate) fn resolve_anchor_layout(
     let match_width = options
         .match_anchor_width
         .then_some(anchor.size.width.min(max_width));
+    let min_width = (!options.match_anchor_width && options.min_anchor_width)
+        .then_some(anchor.size.width.min(max_width));
 
-    let eff_w = match_width.unwrap_or(overlay_size.width).min(max_width);
+    let eff_w = match_width
+        .unwrap_or_else(|| overlay_size.width.max(min_width.unwrap_or(px(0.0))))
+        .min(max_width);
     let eff_h = overlay_size.height.min(max_height);
 
     let align_coord = |start: Pixels, span: Pixels, extent: Pixels| match options.alignment {
@@ -508,5 +532,6 @@ pub(crate) fn resolve_anchor_layout(
         max_width,
         max_height,
         match_width,
+        min_width,
     }
 }

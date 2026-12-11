@@ -1,8 +1,11 @@
 pub use jni;
 
 use super::{
-    SESSION, Session, WindowLife, cursor::PointerIcon, documents, elapsed, file_drop, mouse,
-    permissions, services, surface::Surface, window_state::from_android_insets,
+    SESSION, Session, WindowLife,
+    cursor::PointerIcon,
+    documents, elapsed, file_drop, mouse, permissions, services,
+    surface::Surface,
+    window_state::{from_android_argb, from_android_insets},
 };
 use anyhow::{Context, Result, ensure};
 use jni::{
@@ -307,6 +310,11 @@ pub fn initialize(vm: JavaVM, entry: fn() -> ExitCode) -> Result<()> {
             color_scheme_changed as *mut c_void,
         ),
         method(
+            "accentColorChanged",
+            "(I)V",
+            accent_color_changed as *mut c_void,
+        ),
+        method(
             "windowInsetsChanged",
             "(F[I)V",
             window_insets_changed as *mut c_void,
@@ -466,6 +474,10 @@ extern "system" fn attach(
                 .call_method(&view, "colorSchemePreference", "()I", &[])?
                 .i()?;
             life.state.update_color_scheme(color_scheme(scheme));
+            let accent = env
+                .call_method(&view, "systemAccentColor", "()I", &[])?
+                .i()?;
+            life.state.update_accent_color(from_android_argb(accent));
             let thermal = env.call_method(&view, "thermalStatus", "()I", &[])?.i()?;
             life.resources.update_thermal(thermal);
             #[cfg(feature = "audio")]
@@ -535,6 +547,15 @@ extern "system" fn color_scheme_changed(mut env: JNIEnv<'_>, _: JClass<'_>, sche
     call(&mut env, |_| {
         if let Ok(life) = services::current_window() {
             life.state.update_color_scheme(color_scheme(scheme));
+        }
+        Ok(())
+    });
+}
+
+extern "system" fn accent_color_changed(mut env: JNIEnv<'_>, _: JClass<'_>, argb: jint) {
+    call(&mut env, |_| {
+        if let Ok(life) = services::current_window() {
+            life.state.update_accent_color(from_android_argb(argb));
         }
         Ok(())
     });

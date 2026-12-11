@@ -1,19 +1,33 @@
 //! Animated, draggable modal [`BottomSheet`] styled through the `"bottom_sheet"` recipe.
 //!
-//! Modal sheet interaction and presentation:
-//! - Smooth damped-spring slide-up on open and slide-down before unmount on close;
-//! - Interactive drag handle with 1:1 downward tracking, elastic upward resistance, velocity /
-//!   distance dismiss threshold (`72px`), and spring snap-back when released early;
-//! - Viewport-anchored modal [`Overlay`] with focus restoration, backdrop dismissal, `Escape`
-//!   dismissal, header title/description/close button, clamped body, and optional footer slot.
-use std::{cell::RefCell, rc::Rc, time::Duration};
+//! Features:
+//! - Two-pass [`SheetFrame`] layout that measures intrinsic content height, fits a collapsed
+//!   detent (capped at `72%` of the safe viewport when [`BottomSheet::expandable`] is enabled,
+//!   or `90%` otherwise), and slides by the sheet's true rendered height;
+//! - Safe-area and IME keyboard avoidance ([`BottomSheet::avoid_safe_area`]): top/side safe areas
+//!   and keyboard bottom lift apply to the overlay container, while the bottom safe area sits
+//!   inside the sheet panel so its surface flows edge-to-edge behind system gesture bars;
+//! - Generous `36px` drag handle, blank-surface mouse dragging, and three-route touch-scroll
+//!   coordination (`Continuous`, `List`, `Sheet`) with velocity snapping, reversal-safe dismissal,
+//!   coordinated list inertia, and elastic rubber-band overscroll at list edges;
+//! - Closing input shield, focus restoration, backdrop/Escape dismissal, and opt-out exclusions
+//!   via [`sheet_gesture_exclusion`].
+mod gesture;
+mod sheet_frame;
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Overlay, OverlayPosition,
-    ParentElement, Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal,
-    Styled, component, div, percent,
-    pointer::PointerId,
+    AbsoluteLength, AnyElement, Context, Div, Fill, Instant, IntoElement, Length, Overlay,
+    OverlayPosition, ParentElement, Pressable, ReadContext, Render, Rgba, ScrollHandle,
+    SharedString, Signal, Styled, component, div, element,
+    platform::WindowInsets,
+    pointer::PointerKind,
     px, rgb,
     semantics::Role,
     style::{
@@ -22,6 +36,10 @@ use solor::{
     text,
 };
 
+use self::{
+    gesture::{DEFAULT_ANIMATION_DURATION, SheetController},
+    sheet_frame::{SheetFrame, SheetMetrics, SheetPose},
+};
 use super::{
     ThemedScrollbar,
     shared::{build_resolve_context, resolve_with_layers, resolved_color, resolved_px},
@@ -29,49 +47,21 @@ use super::{
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
     style::{Resolved, State, StateSelector, StylePatch},
-    theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
+    theme::{
+        ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack, resolve_window_insets,
+    },
 };
 
 type CloseCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type SlotBuilder = Rc<dyn Fn(&mut Context<'_>) -> AnyElement>;
 
-const SHEET_SLIDE_DISTANCE: f32 = 360.0;
-const DISMISS_DRAG_THRESHOLD: f32 = 72.0;
-const SPRING_STIFFNESS: f32 = 380.0;
-const SPRING_DAMPING_RATIO: f32 = 0.88;
+const SHEET_HANDLE_HIT_HEIGHT: f32 = 36.0;
 
-#[derive(Clone, Copy, Debug)]
-struct SheetDrag {
-    pointer_id: PointerId,
-    start_y: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct SheetSpring {
-    pos: f32, // 0.0 = open at rest, 1.0 = slid completely off-screen bottom
-    vel: f32,
-    last_time: Option<Duration>,
-}
-
-impl SheetSpring {
-    fn step(&mut self, target: f32, dt: f32) -> bool {
-        let damping = 2.0 * SPRING_DAMPING_RATIO * SPRING_STIFFNESS.sqrt();
-        let substeps = ((dt / 0.008).ceil() as usize).clamp(1, 8);
-        let h = dt / substeps as f32;
-        for _ in 0..substeps {
-            let accel = -SPRING_STIFFNESS * (self.pos - target) - damping * self.vel;
-            self.vel += accel * h;
-            self.pos += self.vel * h;
-        }
-        if (self.pos - target).abs() < 0.002 && self.vel.abs() < 0.005 {
-            self.pos = target;
-            self.vel = 0.0;
-            false
-        } else {
-            true
-        }
-    }
+/// Wraps `child` so touch drags starting inside it keep their own scrolling or dragging
+/// without triggering an enclosing [`BottomSheet`]'s surface drag or detent gesture.
+pub fn sheet_gesture_exclusion(child: impl IntoElement) -> Div {
+    div().touch_pan_exclude(true).child(child)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,7 +108,7 @@ fn compute_bottom_sheet_visual(
         border_color: rgb(0xdadce0),
         shadows: Rc::from([]),
         backdrop_bg: Rgba::new(0, 0, 0, 96),
-        handle_w: 32.0,
+        handle_w: 36.0,
         handle_h: 4.0,
         handle_radius: 999.0,
         handle_bg: Rgba::new(120, 120, 130, 120),
@@ -181,7 +171,7 @@ fn compute_bottom_sheet_visual(
         border_color: resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0)),
         shadows,
         backdrop_bg: resolved_color(&backdrop.background, Rgba::new(0, 0, 0, 96)),
-        handle_w: resolved_px(&handle.width, 32.0).get(),
+        handle_w: resolved_px(&handle.width, 36.0).get(),
         handle_h: resolved_px(&handle.height, 4.0).get(),
         handle_radius: resolved_px(&handle.radius, 999.0).get(),
         handle_bg: resolved_color(&handle.background, Rgba::new(120, 120, 130, 120)),
@@ -208,12 +198,18 @@ pub struct BottomSheet {
     show_close_button: bool,
     close_on_backdrop: bool,
     close_on_escape: bool,
+    avoid_safe_area: bool,
+    drag_to_dismiss: bool,
+    expandable: bool,
+    initial_expanded: bool,
+    animation_duration: Duration,
     max_width: f32,
     body: Option<SlotBuilder>,
     footer: Option<SlotBuilder>,
     on_close: Option<CloseCallback>,
     on_open_change: Option<OpenChangeCallback>,
     icons: WidgetIcons,
+    insets: Option<Signal<WindowInsets>>,
     theme: Option<ThemeRuntime>,
 }
 
@@ -228,12 +224,18 @@ impl BottomSheet {
             show_close_button: true,
             close_on_backdrop: true,
             close_on_escape: true,
+            avoid_safe_area: true,
+            drag_to_dismiss: true,
+            expandable: false,
+            initial_expanded: false,
+            animation_duration: DEFAULT_ANIMATION_DURATION,
             max_width: 640.0,
             body: None,
             footer: None,
             on_close: None,
             on_open_change: None,
             icons: WidgetIcons::default(),
+            insets: None,
             theme: None,
         }
     }
@@ -284,6 +286,44 @@ impl BottomSheet {
         self.close_on_escape(dismiss)
     }
 
+    /// Avoids system bars and display cutouts (`true` by default). Keyboard avoidance stays active.
+    ///
+    /// Bottom safe-area clearance is placed inside the sheet panel so the sheet surface flows
+    /// seamlessly edge-to-edge behind system gesture bars while interactive content sits above them.
+    pub fn avoid_safe_area(mut self, enabled: bool) -> Self {
+        self.avoid_safe_area = enabled;
+        self
+    }
+
+    /// Allows downward dragging from the handle or sheet surface to dismiss (`true` by default).
+    pub fn drag_to_dismiss(mut self, enabled: bool) -> Self {
+        self.drag_to_dismiss = enabled;
+        self
+    }
+
+    /// Enables two-detent expansion (`false` by default).
+    ///
+    /// Fits intrinsic content (capped at `72%` of the safe viewport) on presentation; dragging
+    /// upward expands smoothly to fill the safe viewport, and dragging downward returns to the
+    /// content detent before dismissing.
+    pub fn expandable(mut self, enabled: bool) -> Self {
+        self.expandable = enabled;
+        self
+    }
+
+    /// Starts an [`Self::expandable`] sheet in its expanded full-viewport detent (`false` by default).
+    pub fn initial_expanded(mut self, expanded: bool) -> Self {
+        self.initial_expanded = expanded;
+        self
+    }
+
+    /// Configures presentation, dismissal, and detent transition duration (`260ms` by default).
+    /// Passing [`Duration::ZERO`] makes transitions immediate.
+    pub fn animation_duration(mut self, duration: Duration) -> Self {
+        self.animation_duration = duration;
+        self
+    }
+
     /// Sets the maximum width of the sheet surface in logical pixels (defaults to `640.0`).
     pub fn max_width(mut self, width: f32) -> Self {
         self.max_width = width.max(240.0);
@@ -317,6 +357,12 @@ impl BottomSheet {
         self
     }
 
+    /// Binds this bottom sheet to an explicit [`WindowInsets`] signal instead of scoped context.
+    pub fn insets(mut self, insets: Signal<WindowInsets>) -> Self {
+        self.insets = Some(insets);
+        self
+    }
+
     /// Binds this bottom sheet to an explicit [`ThemeRuntime`].
     pub fn theme(mut self, theme: ThemeRuntime) -> Self {
         self.theme = Some(theme);
@@ -324,9 +370,40 @@ impl BottomSheet {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SheetSignals {
+    pose: Signal<SheetPose>,
+    edge: Signal<f32>,
+    backdrop_alpha: Signal<f32>,
+    anim_active: Signal<bool>,
+    closing: Signal<bool>,
+    exit_settled: Signal<bool>,
+}
+
+fn sync_controller(
+    ctrl: &SheetController,
+    pose_cell: &Cell<SheetPose>,
+    signals: SheetSignals,
+    animations_enabled: bool,
+    cx: &mut Context<'_>,
+) -> Result<()> {
+    let pose = ctrl.current_pose();
+    pose_cell.set(pose);
+    cx.set(signals.pose, pose)?;
+    cx.set(signals.edge, ctrl.edge_visual())?;
+    cx.set(signals.backdrop_alpha, ctrl.backdrop_alpha_factor())?;
+    cx.set(signals.closing, ctrl.closing)?;
+    cx.set(
+        signals.anim_active,
+        ctrl.needs_animation_frame(animations_enabled),
+    )?;
+    Ok(())
+}
+
 impl Render for BottomSheet {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
         let runtime = resolve_runtime(cx, self.theme);
+        let insets_sig = resolve_window_insets(cx, self.insets);
         let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
         let open_sig = self.open;
@@ -336,7 +413,7 @@ impl Render for BottomSheet {
 
         let on_close = self.on_close;
         let on_open_change = self.on_open_change;
-        let close_sheet: CloseCallback = Rc::new(move |cx| {
+        let notify_closed: CloseCallback = Rc::new(move |cx| {
             if *cx.read(open_sig)? {
                 cx.set(open_sig, false)?;
                 if let Some(cb) = &on_open_change {
@@ -349,7 +426,7 @@ impl Render for BottomSheet {
             Ok(())
         });
 
-        // Keep the overlay mounted while the slide-down exit animation finishes.
+        let anim_duration = self.animation_duration;
         let initial_open = *cx.read(open_sig).unwrap_or(&false);
         let exit_settled = cx.signal(!initial_open);
         let mounted = cx
@@ -358,7 +435,7 @@ impl Render for BottomSheet {
                 if is_open {
                     return Ok(true);
                 }
-                if !r.read(visual)?.animations_enabled {
+                if !r.read(visual)?.animations_enabled || anim_duration.is_zero() {
                     return Ok(false);
                 }
                 Ok(!*r.read(exit_settled)?)
@@ -369,6 +446,10 @@ impl Render for BottomSheet {
         let show_close = self.show_close_button;
         let dismiss_backdrop = self.close_on_backdrop;
         let dismiss_escape = self.close_on_escape;
+        let avoid_safe_area = self.avoid_safe_area;
+        let drag_to_dismiss = self.drag_to_dismiss;
+        let expandable = self.expandable;
+        let initial_expanded = self.initial_expanded;
         let max_width = self.max_width;
         let title = self.title;
         let description = self.description;
@@ -380,10 +461,10 @@ impl Render for BottomSheet {
 
         let overlay = Overlay::new(Property::from_signal(mounted, |&v| v), {
             let resolved_icons = Rc::clone(&resolved_icons);
-            let close_sheet = Rc::clone(&close_sheet);
+            let notify_closed = Rc::clone(&notify_closed);
             move || {
                 let resolved_icons = Rc::clone(&resolved_icons);
-                let close_sheet = Rc::clone(&close_sheet);
+                let notify_closed = Rc::clone(&notify_closed);
                 let title = title.clone();
                 let description = description.clone();
                 let body = body.clone();
@@ -392,81 +473,143 @@ impl Render for BottomSheet {
 
                 component(move |cx| {
                     let initial_vis = cx.read(visual).expect("bottom sheet visual").clone();
-                    let start_pos = if initial_vis.animations_enabled {
-                        1.0_f32
-                    } else {
-                        0.0_f32
-                    };
                     let _ = cx.set(exit_settled, false);
 
-                    let slide_pos = cx.signal(start_pos);
-                    let drag_offset = cx.signal(0.0_f32);
-                    let dragging = cx.signal(false);
-                    let drag_state: Rc<RefCell<Option<SheetDrag>>> = Rc::new(RefCell::new(None));
-                    let spring = Rc::new(RefCell::new(SheetSpring {
-                        pos: start_pos,
-                        vel: 0.0,
-                        last_time: None,
-                    }));
+                    let metrics = Rc::new(Cell::new(SheetMetrics::default()));
+                    let body_scroll = body.as_ref().map(|_| ScrollHandle::new());
+
+                    let controller = Rc::new(RefCell::new(SheetController::new(
+                        expandable,
+                        drag_to_dismiss,
+                        initial_expanded,
+                        anim_duration,
+                        initial_vis.animations_enabled,
+                        Rc::clone(&metrics),
+                        body_scroll.clone(),
+                    )));
+
+                    let initial_pose = controller.borrow().current_pose();
+                    let pose_cell = Rc::new(Cell::new(initial_pose));
+                    let signals = SheetSignals {
+                        pose: cx.signal(initial_pose),
+                        edge: cx.signal(0.0_f32),
+                        backdrop_alpha: cx.signal(controller.borrow().backdrop_alpha_factor()),
+                        anim_active: cx.signal(
+                            controller
+                                .borrow()
+                                .needs_animation_frame(initial_vis.animations_enabled),
+                        ),
+                        closing: cx.signal(false),
+                        exit_settled,
+                    };
+
+                    let begin_dismiss: CloseCallback = {
+                        let controller = Rc::clone(&controller);
+                        let pose_cell = Rc::clone(&pose_cell);
+                        let notify_closed = Rc::clone(&notify_closed);
+                        Rc::new(move |cx| {
+                            let animations_enabled = cx.read(visual)?.animations_enabled;
+                            let settled = {
+                                let mut ctrl = controller.borrow_mut();
+                                if ctrl.closing {
+                                    false
+                                } else {
+                                    ctrl.begin_close(animations_enabled)
+                                }
+                            };
+                            sync_controller(
+                                &controller.borrow(),
+                                &pose_cell,
+                                signals,
+                                animations_enabled,
+                                cx,
+                            )?;
+                            if settled {
+                                cx.set(signals.exit_settled, true)?;
+                            }
+                            notify_closed(cx)
+                        })
+                    };
 
                     let needs_tick = cx
                         .derived(move |r| {
-                            let anim = r.read(visual)?.animations_enabled;
-                            if !anim || *r.read(dragging)? {
-                                return Ok(false);
-                            }
                             let is_open = *r.read(open_sig)?;
-                            if !is_open && !*r.read(exit_settled)? {
+                            let is_closing = *r.read(signals.closing)?;
+                            if is_open == is_closing {
+                                // open_sig changed externally (or reopened mid-close).
                                 return Ok(true);
                             }
-                            let target = if is_open { 0.0_f32 } else { 1.0_f32 };
-                            Ok((*r.read(slide_pos)? - target).abs() > 0.002)
+                            if !is_open && !*r.read(signals.exit_settled)? {
+                                return Ok(true);
+                            }
+                            Ok(*r.read(signals.anim_active)?)
                         })
                         .expect("bottom sheet needs tick");
-
-                    let sheet_transform = cx
-                        .derived(move |r| {
-                            let p = *r.read(slide_pos)?;
-                            let drag = *r.read(drag_offset)?;
-                            let y = p * SHEET_SLIDE_DISTANCE + drag;
-                            Ok(Rc::from([Transform::Translate(
-                                Length::from(px(0.0)),
-                                Length::from(px(y)),
-                            )]) as Rc<[Transform]>)
-                        })
-                        .expect("sheet transform");
 
                     let backdrop_color = cx
                         .derived(move |r| {
                             let base = r.read(visual)?.backdrop_bg;
-                            let p = *r.read(slide_pos)?;
-                            let drag =
-                                (*r.read(drag_offset)? / SHEET_SLIDE_DISTANCE).clamp(0.0, 1.0);
-                            let alpha_factor = (1.0 - p - drag * 0.6).clamp(0.0, 1.0);
+                            let factor = *r.read(signals.backdrop_alpha)?;
                             Ok(Rgba::new(
                                 base.red,
                                 base.green,
                                 base.blue,
-                                (f32::from(base.alpha) * alpha_factor).round() as u8,
+                                (f32::from(base.alpha) * factor).round() as u8,
                             ))
                         })
                         .expect("sheet backdrop color");
 
-                    let mut sheet = div()
+                    let ime_bottom = Property::from_signal(insets_sig, |insets| {
+                        AbsoluteLength::from(
+                            insets.ime.bottom.saturating_sub(insets.consumed.bottom),
+                        )
+                    });
+                    let safe_top = Property::from_signal(insets_sig, move |insets| {
+                        AbsoluteLength::from(if avoid_safe_area {
+                            insets.effective().top
+                        } else {
+                            px(0.0)
+                        })
+                    });
+                    let safe_left = Property::from_signal(insets_sig, move |insets| {
+                        AbsoluteLength::from(if avoid_safe_area {
+                            insets.effective().left
+                        } else {
+                            px(0.0)
+                        })
+                    });
+                    let safe_right = Property::from_signal(insets_sig, move |insets| {
+                        AbsoluteLength::from(if avoid_safe_area {
+                            insets.effective().right
+                        } else {
+                            px(0.0)
+                        })
+                    });
+                    let safe_bottom_height = Property::from_signal(insets_sig, move |insets| {
+                        let ime = insets.ime.bottom.saturating_sub(insets.consumed.bottom);
+                        let bottom = if avoid_safe_area {
+                            insets
+                                .safe_area
+                                .bottom
+                                .saturating_sub(insets.consumed.bottom)
+                                .saturating_sub(ime)
+                        } else {
+                            px(0.0)
+                        };
+                        Length::from(bottom)
+                    });
+
+                    let dragging_cursor = cx.signal(false);
+
+                    let mut panel = div()
                         .flex()
                         .flex_col()
                         .items_stretch()
                         .w_full()
-                        .max_w(px(max_width))
-                        .max_h(percent(82.0))
                         .overflow_hidden()
                         .pointer_events(PointerEvents::Auto)
                         .pt(Property::from_signal(visual, move |v| {
-                            AbsoluteLength::from(px(if show_handle {
-                                (v.padding * 0.5).max(10.0)
-                            } else {
-                                v.padding
-                            }))
+                            AbsoluteLength::from(px(if show_handle { 0.0 } else { v.padding }))
                         }))
                         .px(Property::from_signal(visual, |v| {
                             AbsoluteLength::from(px(v.padding))
@@ -502,34 +645,140 @@ impl Render for BottomSheet {
                         .border_style(BorderStyle::Solid)
                         .border_color(Property::from_signal(visual, |v| v.border_color))
                         .shadow(Property::from_signal(visual, |v| Rc::clone(&v.shadows)))
-                        .transform(Property::from_signal(sheet_transform, Rc::clone))
                         .role(Role::Dialog)
                         .label(surface_label)
                         .focusable()
                         .auto_focus()
-                        .on_pointer_down(|_, _| Ok(()))
-                        .on_frame_when(needs_tick, {
-                            let spring = Rc::clone(&spring);
-                            move |now, cx| {
-                                let is_open = *cx.read(open_sig)?;
-                                let target = if is_open { 0.0_f32 } else { 1.0_f32 };
-                                let mut s = spring.borrow_mut();
-                                let dt = s
-                                    .last_time
-                                    .map(|prev| {
-                                        now.saturating_sub(prev).as_secs_f32().clamp(0.001, 0.05)
-                                    })
-                                    .unwrap_or(1.0 / 60.0);
-                                s.last_time = Some(now);
-                                let moving = s.step(target, dt);
-                                cx.set(slide_pos, s.pos)?;
-                                if !moving {
-                                    s.last_time = None;
-                                    if !is_open {
-                                        cx.set(exit_settled, true)?;
+                        // Blank surface mouse drag (when expandable) + stop backdrop clicks.
+                        .on_pointer_down({
+                            let controller = Rc::clone(&controller);
+                            let pose_cell = Rc::clone(&pose_cell);
+                            move |event, cx| {
+                                if expandable
+                                    && event.is_primary_action()
+                                    && event.sample.kind != PointerKind::Touch
+                                {
+                                    let animations_enabled = cx.read(visual)?.animations_enabled;
+                                    let started = controller.borrow_mut().begin_handle_drag(
+                                        event.pointer_id(),
+                                        event.sample.position.y.get(),
+                                        Instant::now(),
+                                    );
+                                    if started {
+                                        cx.capture_pointer();
+                                        cx.set(dragging_cursor, true)?;
+                                        sync_controller(
+                                            &controller.borrow(),
+                                            &pose_cell,
+                                            signals,
+                                            animations_enabled,
+                                            cx,
+                                        )?;
                                     }
                                 }
                                 Ok(())
+                            }
+                        })
+                        .on_pointer_move({
+                            let controller = Rc::clone(&controller);
+                            let pose_cell = Rc::clone(&pose_cell);
+                            move |event, cx| {
+                                let animations_enabled = cx.read(visual)?.animations_enabled;
+                                let updated = controller.borrow_mut().update_handle_drag(
+                                    event.pointer_id(),
+                                    event.sample.position.y.get(),
+                                    Instant::now(),
+                                );
+                                if updated {
+                                    sync_controller(
+                                        &controller.borrow(),
+                                        &pose_cell,
+                                        signals,
+                                        animations_enabled,
+                                        cx,
+                                    )?;
+                                }
+                                Ok(())
+                            }
+                        })
+                        .on_pointer_up({
+                            let controller = Rc::clone(&controller);
+                            let pose_cell = Rc::clone(&pose_cell);
+                            let begin_dismiss = Rc::clone(&begin_dismiss);
+                            move |event, cx| {
+                                let animations_enabled = cx.read(visual)?.animations_enabled;
+                                let (handled, should_dismiss) =
+                                    controller.borrow_mut().finish_handle_drag(
+                                        event.pointer_id(),
+                                        Some(event.sample.position.y.get()),
+                                        false,
+                                        animations_enabled,
+                                        Instant::now(),
+                                    );
+                                if handled {
+                                    cx.set(dragging_cursor, false)?;
+                                    if should_dismiss {
+                                        begin_dismiss(cx)?;
+                                    } else {
+                                        sync_controller(
+                                            &controller.borrow(),
+                                            &pose_cell,
+                                            signals,
+                                            animations_enabled,
+                                            cx,
+                                        )?;
+                                    }
+                                }
+                                Ok(())
+                            }
+                        })
+                        .on_pointer_cancel({
+                            let controller = Rc::clone(&controller);
+                            let pose_cell = Rc::clone(&pose_cell);
+                            move |id, cx| {
+                                let animations_enabled = cx.read(visual)?.animations_enabled;
+                                let (handled, _) = controller.borrow_mut().finish_handle_drag(
+                                    id,
+                                    None,
+                                    true,
+                                    animations_enabled,
+                                    Instant::now(),
+                                );
+                                if handled {
+                                    cx.set(dragging_cursor, false)?;
+                                    sync_controller(
+                                        &controller.borrow(),
+                                        &pose_cell,
+                                        signals,
+                                        animations_enabled,
+                                        cx,
+                                    )?;
+                                }
+                                Ok(())
+                            }
+                        })
+                        // Coordinated single-finger touch pan across surface and scrollable body.
+                        .on_touch_pan({
+                            let controller = Rc::clone(&controller);
+                            let pose_cell = Rc::clone(&pose_cell);
+                            let begin_dismiss = Rc::clone(&begin_dismiss);
+                            move |event, cx| {
+                                let animations_enabled = cx.read(visual)?.animations_enabled;
+                                let (response, should_dismiss) = controller
+                                    .borrow_mut()
+                                    .on_touch_pan(event, animations_enabled, Instant::now());
+                                if should_dismiss {
+                                    begin_dismiss(cx)?;
+                                } else {
+                                    sync_controller(
+                                        &controller.borrow(),
+                                        &pose_cell,
+                                        signals,
+                                        animations_enabled,
+                                        cx,
+                                    )?;
+                                }
+                                Ok(response)
                             }
                         });
 
@@ -538,117 +787,157 @@ impl Render for BottomSheet {
                         .flex()
                         .flex_col()
                         .items_stretch()
-                        .gap(px(8.0))
+                        .gap(px(4.0))
                         .flex_shrink(0.0);
 
                     if show_handle {
                         let handle_hovered = cx.signal(false);
-                        let drag_down = Rc::clone(&drag_state);
-                        let drag_move = Rc::clone(&drag_state);
-                        let drag_up = Rc::clone(&drag_state);
-                        let spring_up = Rc::clone(&spring);
-                        let close_on_drag = Rc::clone(&close_sheet);
+                        let handle_draggable = expandable || drag_to_dismiss;
+                        let mut handle_box = div()
+                            .w_full()
+                            .h(px(SHEET_HANDLE_HIT_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink(0.0)
+                            .on_hover(move |entered, cx| cx.set(handle_hovered, entered));
 
-                        top_section = top_section.child(
-                            div()
-                                .w_full()
-                                .h(px(20.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .flex_shrink(0.0)
-                                .cursor(Property::from_signal(dragging, |&d| {
+                        if handle_draggable {
+                            handle_box = handle_box
+                                .cursor(Property::from_signal(dragging_cursor, |&d| {
                                     if d { Cursor::Grabbing } else { Cursor::Grab }
                                 }))
-                                .on_hover(move |entered, cx| cx.set(handle_hovered, entered))
-                                .on_pointer_down(move |event, cx| {
-                                    if !event.is_primary_action() {
-                                        return Ok(());
-                                    }
-                                    cx.capture_pointer();
-                                    *drag_down.borrow_mut() = Some(SheetDrag {
-                                        pointer_id: event.pointer_id(),
-                                        start_y: event.sample.position.y.get(),
-                                    });
-                                    cx.set(dragging, true)
-                                })
-                                .on_pointer_move(move |event, cx| {
-                                    let Some(d) = *drag_move.borrow() else {
-                                        return Ok(());
-                                    };
-                                    if d.pointer_id != event.pointer_id() {
-                                        return Ok(());
-                                    }
-                                    let raw_dy = event.sample.position.y.get() - d.start_y;
-                                    // 1:1 tracking downward; soft rubber-band resistance upward.
-                                    let offset = if raw_dy >= 0.0 {
-                                        raw_dy
-                                    } else {
-                                        -(-raw_dy).sqrt() * 2.5
-                                    };
-                                    cx.set(drag_offset, offset)
-                                })
-                                .on_pointer_up(move |event, cx| {
-                                    let Some(d) = *drag_up.borrow() else {
-                                        return Ok(());
-                                    };
-                                    if d.pointer_id != event.pointer_id() {
-                                        return Ok(());
-                                    }
-                                    *drag_up.borrow_mut() = None;
-                                    let released_y = *cx.read(drag_offset)?;
-                                    cx.set(dragging, false)?;
-                                    cx.set(drag_offset, 0.0)?;
-                                    // Transfer dragged offset seamlessly into spring position.
-                                    let animations_enabled = cx.read(visual)?.animations_enabled;
-                                    if released_y >= DISMISS_DRAG_THRESHOLD {
-                                        let norm =
-                                            (released_y / SHEET_SLIDE_DISTANCE).clamp(0.0, 1.0);
-                                        {
-                                            let mut s = spring_up.borrow_mut();
-                                            s.pos = norm;
-                                            s.vel = 0.0;
-                                            s.last_time = None;
+                                .on_pointer_down({
+                                    let controller = Rc::clone(&controller);
+                                    let pose_cell = Rc::clone(&pose_cell);
+                                    move |event, cx| {
+                                        if !event.is_primary_action() {
+                                            return Ok(());
                                         }
-                                        cx.set(slide_pos, norm)?;
-                                        if norm >= 0.998 || !animations_enabled {
-                                            cx.set(exit_settled, true)?;
+                                        let animations_enabled =
+                                            cx.read(visual)?.animations_enabled;
+                                        let started = controller.borrow_mut().begin_handle_drag(
+                                            event.pointer_id(),
+                                            event.sample.position.y.get(),
+                                            Instant::now(),
+                                        );
+                                        if started {
+                                            cx.capture_pointer();
+                                            cx.set(dragging_cursor, true)?;
+                                            sync_controller(
+                                                &controller.borrow(),
+                                                &pose_cell,
+                                                signals,
+                                                animations_enabled,
+                                                cx,
+                                            )?;
                                         }
-                                        close_on_drag(cx)?;
-                                    } else {
-                                        let norm = if animations_enabled {
-                                            (released_y / SHEET_SLIDE_DISTANCE).clamp(-0.15, 1.0)
-                                        } else {
-                                            0.0
-                                        };
-                                        {
-                                            let mut s = spring_up.borrow_mut();
-                                            s.pos = norm;
-                                            s.vel = 0.0;
-                                            s.last_time = None;
-                                        }
-                                        cx.set(slide_pos, norm)?;
+                                        Ok(())
                                     }
-                                    Ok(())
                                 })
-                                .child(
-                                    div()
-                                        .w(Property::from_signal(visual, |v| {
-                                            Length::from(px(v.handle_w))
-                                        }))
-                                        .h(Property::from_signal(visual, |v| {
-                                            Length::from(px(v.handle_h))
-                                        }))
-                                        .rounded(Property::from_signal(visual, |v| {
-                                            AbsoluteLength::from(px(v.handle_radius))
-                                        }))
-                                        .bg(Property::from_signal(visual, |v| {
-                                            Background::Fixed(Fill::Solid(v.handle_bg))
-                                        }))
-                                        .opacity(Property::from_signal(handle_hovered, |&h| {
-                                            if h { 1.0 } else { 0.85 }
-                                        })),
-                                ),
+                                .on_pointer_move({
+                                    let controller = Rc::clone(&controller);
+                                    let pose_cell = Rc::clone(&pose_cell);
+                                    move |event, cx| {
+                                        let animations_enabled =
+                                            cx.read(visual)?.animations_enabled;
+                                        let updated = controller.borrow_mut().update_handle_drag(
+                                            event.pointer_id(),
+                                            event.sample.position.y.get(),
+                                            Instant::now(),
+                                        );
+                                        if updated {
+                                            sync_controller(
+                                                &controller.borrow(),
+                                                &pose_cell,
+                                                signals,
+                                                animations_enabled,
+                                                cx,
+                                            )?;
+                                        }
+                                        Ok(())
+                                    }
+                                })
+                                .on_pointer_up({
+                                    let controller = Rc::clone(&controller);
+                                    let pose_cell = Rc::clone(&pose_cell);
+                                    let begin_dismiss = Rc::clone(&begin_dismiss);
+                                    move |event, cx| {
+                                        let animations_enabled =
+                                            cx.read(visual)?.animations_enabled;
+                                        let (handled, should_dismiss) =
+                                            controller.borrow_mut().finish_handle_drag(
+                                                event.pointer_id(),
+                                                Some(event.sample.position.y.get()),
+                                                false,
+                                                animations_enabled,
+                                                Instant::now(),
+                                            );
+                                        if handled {
+                                            cx.set(dragging_cursor, false)?;
+                                            if should_dismiss {
+                                                begin_dismiss(cx)?;
+                                            } else {
+                                                sync_controller(
+                                                    &controller.borrow(),
+                                                    &pose_cell,
+                                                    signals,
+                                                    animations_enabled,
+                                                    cx,
+                                                )?;
+                                            }
+                                        }
+                                        Ok(())
+                                    }
+                                })
+                                .on_pointer_cancel({
+                                    let controller = Rc::clone(&controller);
+                                    let pose_cell = Rc::clone(&pose_cell);
+                                    move |id, cx| {
+                                        let animations_enabled =
+                                            cx.read(visual)?.animations_enabled;
+                                        let (handled, _) =
+                                            controller.borrow_mut().finish_handle_drag(
+                                                id,
+                                                None,
+                                                true,
+                                                animations_enabled,
+                                                Instant::now(),
+                                            );
+                                        if handled {
+                                            cx.set(dragging_cursor, false)?;
+                                            sync_controller(
+                                                &controller.borrow(),
+                                                &pose_cell,
+                                                signals,
+                                                animations_enabled,
+                                                cx,
+                                            )?;
+                                        }
+                                        Ok(())
+                                    }
+                                });
+                        }
+
+                        top_section = top_section.child(
+                            handle_box.child(
+                                div()
+                                    .w(Property::from_signal(visual, |v| {
+                                        Length::from(px(v.handle_w))
+                                    }))
+                                    .h(Property::from_signal(visual, |v| {
+                                        Length::from(px(v.handle_h))
+                                    }))
+                                    .rounded(Property::from_signal(visual, |v| {
+                                        AbsoluteLength::from(px(v.handle_radius))
+                                    }))
+                                    .bg(Property::from_signal(visual, |v| {
+                                        Background::Fixed(Fill::Solid(v.handle_bg))
+                                    }))
+                                    .opacity(Property::from_signal(handle_hovered, |&h| {
+                                        if h { 1.0 } else { 0.85 }
+                                    })),
+                            ),
                         );
                     }
 
@@ -713,8 +1002,8 @@ impl Render for BottomSheet {
                                 color: close_fg,
                             };
                             let close_press = Pressable::new({
-                                let close_sheet = Rc::clone(&close_sheet);
-                                move |cx| close_sheet(cx)
+                                let begin_dismiss = Rc::clone(&begin_dismiss);
+                                move |cx| begin_dismiss(cx)
                             });
                             header_row = header_row.child(
                                 div()
@@ -742,28 +1031,40 @@ impl Render for BottomSheet {
                         top_section = top_section.child(header_row);
                     }
                     if show_handle || has_header {
-                        sheet = sheet.child(top_section);
+                        panel = panel.child(top_section);
                     }
 
-                    if let Some(body) = body {
-                        let body_scroll = ScrollHandle::new();
+                    if let (Some(body), Some(body_scroll)) = (body, body_scroll) {
+                        let edge_transform = cx
+                            .derived(move |r| {
+                                let y = *r.read(signals.edge)?;
+                                Ok(Rc::from([Transform::Translate(
+                                    Length::from(px(0.0)),
+                                    Length::from(px(y)),
+                                )]) as Rc<[Transform]>)
+                            })
+                            .expect("sheet edge transform");
                         let body_viewport = div()
                             .flex()
                             .flex_col()
+                            .flex_grow(1.0)
                             .flex_shrink(1.0)
                             .min_h(px(0.0))
                             .items_stretch()
                             .overflow_y_scroll()
                             .track_scroll(&body_scroll)
+                            .transform(Property::from_signal(edge_transform, Rc::clone))
                             .child(component(move |cx| body(cx)));
-                        sheet = sheet.child(
+                        panel = panel.child(
                             div()
                                 .relative()
                                 .flex()
                                 .flex_col()
+                                .flex_grow(1.0)
                                 .flex_shrink(1.0)
                                 .min_h(px(0.0))
                                 .items_stretch()
+                                .overflow_hidden()
                                 .child(body_viewport)
                                 .child(
                                     ThemedScrollbar::vertical(&body_scroll)
@@ -775,7 +1076,7 @@ impl Render for BottomSheet {
                     }
 
                     if let Some(footer) = footer {
-                        sheet = sheet.child(
+                        panel = panel.child(
                             div()
                                 .flex()
                                 .flex_row()
@@ -788,27 +1089,100 @@ impl Render for BottomSheet {
                         );
                     }
 
+                    // Bottom safe-area clearance lives inside the sheet so its surface fills
+                    // edge-to-edge behind system gesture bars while content clears them.
+                    panel = panel.child(div().flex_shrink(0.0).h(safe_bottom_height));
+
+                    let framed_sheet = element(SheetFrame {
+                        pose_signal: signals.pose,
+                        pose: Rc::clone(&pose_cell),
+                        metrics: Rc::clone(&metrics),
+                        max_width,
+                        expandable,
+                    })
+                    .w_full()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(panel);
+
+                    let closing_shield = div()
+                        .absolute()
+                        .top(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .left(px(0.0))
+                        .display(Property::from_signal(signals.closing, |&is_closing| {
+                            if is_closing {
+                                Display::Flex
+                            } else {
+                                Display::None
+                            }
+                        }))
+                        .pointer_events(PointerEvents::Auto)
+                        .on_pointer_down(|_, _| Ok(()));
+
                     div()
+                        .relative()
                         .w_full()
                         .h_full()
                         .flex()
                         .flex_col()
-                        .items_center()
-                        .justify_end()
+                        .items_stretch()
+                        .overflow_hidden()
+                        .pt(safe_top)
+                        .pl(safe_left)
+                        .pr(safe_right)
+                        .pb(ime_bottom)
                         .bg(Property::from_signal(backdrop_color, |&c| {
                             Background::from(c)
                         }))
                         .pointer_events(PointerEvents::Auto)
                         .on_pointer_down({
-                            let close_sheet = Rc::clone(&close_sheet);
+                            let begin_dismiss = Rc::clone(&begin_dismiss);
                             move |event, cx| {
                                 if dismiss_backdrop && event.is_primary_action() {
-                                    close_sheet(cx)?;
+                                    begin_dismiss(cx)?;
                                 }
                                 Ok(())
                             }
                         })
-                        .child(sheet)
+                        .on_frame_when(needs_tick, {
+                            let controller = Rc::clone(&controller);
+                            let pose_cell = Rc::clone(&pose_cell);
+                            move |now, cx| {
+                                let is_open = *cx.read(open_sig)?;
+                                let animations_enabled = cx.read(visual)?.animations_enabled;
+                                let (settled, still_animating) = {
+                                    let mut ctrl = controller.borrow_mut();
+                                    if !is_open && !ctrl.closing {
+                                        let done = ctrl.begin_close(animations_enabled);
+                                        (done, !done)
+                                    } else {
+                                        if is_open && ctrl.closing {
+                                            ctrl.cancel_close(animations_enabled);
+                                        }
+                                        let (moving, exit_done) =
+                                            ctrl.tick(now, animations_enabled);
+                                        (exit_done, moving)
+                                    }
+                                };
+                                sync_controller(
+                                    &controller.borrow(),
+                                    &pose_cell,
+                                    signals,
+                                    animations_enabled,
+                                    cx,
+                                )?;
+                                if settled && !is_open {
+                                    cx.set(signals.exit_settled, true)?;
+                                } else if !still_animating && is_open {
+                                    cx.set(signals.anim_active, false)?;
+                                }
+                                Ok(())
+                            }
+                        })
+                        .child(framed_sheet)
+                        .child(closing_shield)
                 })
             }
         })
@@ -817,7 +1191,7 @@ impl Render for BottomSheet {
         .restore_focus(true)
         .dismiss_on_escape(dismiss_escape)
         .consume_outside_pointer(true)
-        .on_dismiss(move |cx| close_sheet(cx));
+        .on_dismiss(move |cx| notify_closed(cx));
 
         div().display(Display::None).overlay(overlay)
     }

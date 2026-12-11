@@ -12,15 +12,17 @@ mod transitions;
 
 use anyhow::Result;
 use solor::{
-    Context, Div, Fill, Gradient, IntoElement, Render, ResizeEdge, Rgba, Signal, Styled,
-    TooltipStyle, Ui, checkerboard,
+    AbsoluteLength, Context, Div, Fill, Gradient, IntoElement, Render, ResizeEdge, Rgba, Signal,
+    Styled, TooltipStyle, Ui, checkerboard,
     clipboard::Clipboard,
     color_stop, component, diagonal_stripes, div,
     keyboard::{Key, KeyBinding},
     layout::{Origin, Size},
     linear_gradient,
-    platform::{TitleBarControls, WindowHandle},
-    px, rgb, rgba, text,
+    platform::{TitleBarControls, WindowHandle, WindowInsets},
+    px, rgb, rgba,
+    style::Property,
+    text,
 };
 use solor_widgets::{
     Divider, ScrollArea, ScrollbarMode, ScrollbarVisibility, Select, SelectOption, ThemeRuntime,
@@ -217,7 +219,7 @@ fn brand() -> Div {
             .items_center()
             .tooltip("Open the Solor repository")
             .child(mark)
-            .child(label("Solor Gallery", 17.0, 24.0).text_color(INK)),
+            .child(label("Solor Gallery", 17.0, 24.0)),
         Some(LILAC),
         |cx| {
             cx.spawn(|_| async {
@@ -356,6 +358,59 @@ fn bind_native_controls_inset(cx: &mut Context<'_>, window: &WindowHandle) -> Si
     traffic_light_inset
 }
 
+fn bind_window_insets(cx: &mut Context<'_>, window: &WindowHandle) -> Signal<WindowInsets> {
+    #[derive(Default)]
+    struct InsetSync {
+        insets: WindowInsets,
+        dirty: bool,
+        waker: Option<Waker>,
+    }
+
+    let initial = window.insets().unwrap_or_default();
+    let signal = cx.signal(initial);
+    let sync = Rc::new(RefCell::new(InsetSync {
+        insets: initial,
+        dirty: false,
+        waker: None,
+    }));
+    let observed = Rc::clone(&sync);
+    window
+        .observe_insets(move |insets| {
+            let mut state = observed.borrow_mut();
+            if state.insets != insets {
+                state.insets = insets;
+                state.dirty = true;
+                if let Some(waker) = state.waker.take() {
+                    waker.wake();
+                }
+            }
+        })
+        .bind_to(cx);
+
+    cx.spawn(move |async_cx| async move {
+        let mut current = initial;
+        loop {
+            let next = std::future::poll_fn(|task_cx| {
+                let mut state = sync.borrow_mut();
+                if state.dirty {
+                    state.dirty = false;
+                    std::task::Poll::Ready(state.insets)
+                } else {
+                    state.waker = Some(task_cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            if next != current {
+                current = next;
+                async_cx.set(signal, current)?;
+            }
+        }
+    });
+
+    signal
+}
+
 fn page_index(route: Option<&str>) -> usize {
     PAGES
         .iter()
@@ -421,7 +476,7 @@ fn page_navigation(
             .iter()
             .map(|&(id, label)| SelectOption::new(id, label))
             .collect();
-        div().w(px(160.)).child(
+        div().w(px(184.)).child(
             Select::new(current, choices)
                 .full_width()
                 .aria_label("Gallery section")
@@ -510,10 +565,13 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
             });
         }
         let theme = ThemeRuntime::default_in(cx);
-        let design = design::DesignControls::new(cx, theme);
+        let design = design::DesignControls::new(cx, theme, window.clone());
         if let Some(handle) = &window {
             design.bind_window(cx, handle);
         }
+        let compact = uses_compact_shell(window.as_ref());
+        let insets = window.as_ref().map(|handle| bind_window_insets(cx, handle));
+        let window_insets = insets.unwrap_or_else(|| cx.signal(WindowInsets::default()));
         let (pages, page_buttons) = page_navigation(cx, window.clone());
         let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
         let note_clipboard = clipboard.clone();
@@ -526,7 +584,14 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
         let preview = Selection::new(cx, 0, false);
         let alignment = Selection::new(cx, 1, false);
 
-        let root = div().items_stretch().bg(PAPER).text_color(INK);
+        let root = if compact {
+            div()
+                .items_stretch()
+                .bg(design::themed_color(cx, theme, "canvas"))
+                .text_color(design::themed_color(cx, theme, "foreground"))
+        } else {
+            div().items_stretch().bg(PAPER).text_color(INK)
+        };
         let controls = window.as_ref().map_or(
             TitleBarControls::Application,
             WindowHandle::title_bar_controls,
@@ -537,11 +602,33 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
             .items_center()
             .justify_between()
             .h(px(52.))
-            .px(px(18.))
-            .bg(rgb(0xffffff));
+            .px(px(16.))
+            .bg(if compact {
+                Property::from_signal(design::themed_color(cx, theme, "surface"), |&c| {
+                    solor::style::Background::Fixed(Fill::Solid(c))
+                })
+            } else {
+                Property::from(solor::style::Background::Fixed(Fill::Solid(rgb(0xffffff))))
+            });
         let mut shell = root;
-        if uses_compact_shell(window.as_ref()) {
+        let header_wrap = if compact {
             header = header.child(brand()).child(page_buttons);
+            let mut wrap = div()
+                .items_stretch()
+                .bg(design::themed_color(cx, theme, "surface"));
+            if let Some(insets) = insets {
+                wrap = wrap
+                    .pt(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.effective().top)
+                    }))
+                    .pl(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.effective().left)
+                    }))
+                    .pr(Property::from_signal(insets, |i| {
+                        AbsoluteLength::from(i.effective().right)
+                    }));
+            }
+            wrap.child(header)
         } else {
             rail = Some(page_buttons);
             let mut leading = div().flex_row().items_center().gap(px(12.));
@@ -577,8 +664,14 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                         .child(div().w(px(14.)).window_resize_region(ResizeEdge::TopRight)),
                 );
             }
-        }
-        let shell = shell.child(header).child(div().h(px(1.)).bg(LINE));
+            header
+        };
+        let divider_line = if compact {
+            div().h(px(1.)).bg(design::themed_color(cx, theme, "edge"))
+        } else {
+            div().h(px(1.)).bg(LINE)
+        };
+        let shell = shell.child(header_wrap).child(divider_line);
         let root = div().flex_1().min_w(px(0.)).min_h(px(0.)).items_stretch();
         #[cfg(feature = "media")]
         let audio_clipboard = clipboard.clone();
@@ -630,13 +723,28 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                 specimen_view(specimens::layout(alignment))
             })
             .child_when(pages.choices[7].selected, move || {
-                specimen_view(design::page(design))
+                specimen_view(design::page(design.clone(), compact))
             });
         let mut body = div().flex_row().flex_1().min_h(px(0.)).items_stretch();
+        if compact && let Some(insets) = insets {
+            body = body
+                .pl(Property::from_signal(insets, |i| {
+                    AbsoluteLength::from(i.effective().left)
+                }))
+                .pr(Property::from_signal(insets, |i| {
+                    AbsoluteLength::from(i.effective().right)
+                }))
+                .pb(Property::from_signal(insets, |i| {
+                    AbsoluteLength::from(i.effective().bottom)
+                }));
+        }
         if let Some(rail) = rail {
             body = body.child(rail);
         }
-        provide_theme(theme, shell.child(body.child(root)))
+        provide_theme(
+            theme,
+            solor_widgets::provide_window_insets(window_insets, shell.child(body.child(root))),
+        )
     })
 }
 

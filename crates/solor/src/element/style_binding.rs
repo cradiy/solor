@@ -31,9 +31,12 @@ pub(super) fn prepare<E: Element>(
     let mut child_bindings = inherited_bindings.clone();
     child_bindings.extend(&node.style.bindings.inherited());
 
+    let mut layout_sources = Vec::new();
+    node.body.layout_sources(&mut layout_sources);
     let mut sources: Vec<_> = inherited_bindings
         .sources()
         .chain(node.style.bindings.sources())
+        .chain(layout_sources.into_iter().map(|id| (id, true)))
         .collect();
     let fixed = sources.is_empty();
     let bound_visibility = node.style.bindings.contains("appearance_mut.visibility")

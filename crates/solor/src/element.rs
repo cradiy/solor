@@ -79,6 +79,9 @@ pub trait Element: LayoutNode {
         false
     }
 
+    /// Appends signals read by [`LayoutNode::measure`] or [`LayoutNode::layout`] so updates invalidate layout.
+    fn layout_sources(&self, _sources: &mut Vec<SignalId>) {}
+
     /// Appends signals read by [`Element::semantics`] so updates invalidate the semantic tree.
     fn semantic_sources(&self, _sources: &mut Vec<SignalId>) {}
 
