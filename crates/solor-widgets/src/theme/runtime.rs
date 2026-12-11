@@ -1,5 +1,5 @@
 //! Reactive theme runtime and scoped providers.
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
 use anyhow::Result;
 use solor::{
@@ -9,9 +9,27 @@ use solor::{
 
 use crate::{
     design::DesignPack,
-    style::{ComponentStyles, StyleValue, Token, default_styles},
+    style::{ComponentStyles, StyleValue, Token},
     theme::{ResolveContext, StyleError, ThemeConfig, ThemeScope, ThemeStore},
 };
+
+thread_local! {
+    static DEFAULT_NEUTRAL: OnceCell<(Rc<ThemeStore>, Rc<ComponentStyles>)> = const { OnceCell::new() };
+}
+
+fn default_neutral_parts() -> (Rc<ThemeStore>, Rc<ComponentStyles>) {
+    DEFAULT_NEUTRAL.with(|cell| {
+        let (store, styles) = cell.get_or_init(|| {
+            let pack = DesignPack::neutral();
+            pack.validate()
+                .expect("built-in neutral design pack must validate");
+            let store = ThemeStore::new(pack.theme, "light")
+                .expect("built-in neutral light mode must validate");
+            (Rc::new(store), Rc::new(pack.styles))
+        });
+        (Rc::clone(store), Rc::clone(styles))
+    })
+}
 
 /// Snapshot of validated theme, component recipes, motion, and touch settings.
 #[derive(Clone, Debug)]
@@ -64,13 +82,14 @@ pub struct ThemeRuntime {
 }
 
 impl ThemeRuntime {
-    /// Creates a theme runtime using `store`, `style_set`, and [`default_styles()`].
+    /// Creates a theme runtime using `store`, `style_set`, and shared [`crate::style::default_styles()`].
     pub fn new(
         cx: &mut Context<'_>,
         store: ThemeStore,
         style_set: impl Into<String>,
     ) -> Result<Self, StyleError> {
-        Self::with_styles(cx, store, style_set, default_styles())
+        let (_, styles) = default_neutral_parts();
+        Self::with_shared_styles(cx, store, style_set, styles)
     }
 
     /// Creates a theme runtime with custom validated [`ComponentStyles`].
@@ -80,12 +99,21 @@ impl ThemeRuntime {
         style_set: impl Into<String>,
         styles: ComponentStyles,
     ) -> Result<Self, StyleError> {
+        Self::with_shared_styles(cx, store, style_set, Rc::new(styles))
+    }
+
+    fn with_shared_styles(
+        cx: &mut Context<'_>,
+        store: ThemeStore,
+        style_set: impl Into<String>,
+        styles: Rc<ComponentStyles>,
+    ) -> Result<Self, StyleError> {
         let style_set = style_set.into();
         ResolveContext::new(store.theme(), store.mode(), &style_set)?;
         styles.validate(store.theme())?;
         let state = cx.signal(ThemeRuntimeState {
             store: Rc::new(store),
-            styles: Rc::new(styles),
+            styles,
             style_set,
             revision: 0,
             reduced_motion: false,
@@ -111,10 +139,18 @@ impl ThemeRuntime {
         Self::with_styles(cx, store, pack.style_set, pack.styles)
     }
 
-    /// Creates a runtime initialized with [`DesignPack::neutral`] in `"light"` mode.
+    /// Creates a runtime initialized with shared [`DesignPack::neutral`] tables in `"light"` mode.
     pub fn default_in(cx: &mut Context<'_>) -> Self {
-        Self::from_design(cx, DesignPack::neutral(), "light")
-            .expect("built-in neutral design pack must validate")
+        let (store, styles) = default_neutral_parts();
+        let state = cx.signal(ThemeRuntimeState {
+            store,
+            styles,
+            style_set: "neutral".into(),
+            revision: 0,
+            reduced_motion: false,
+            touch_min_target: px(44.0),
+        });
+        Self { state }
     }
 
     /// Signal carrying validated theme, mode, style set, and component recipes.

@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
+    sync::Arc,
 };
 
 use smallvec::SmallVec;
@@ -644,7 +645,7 @@ fn resolve_error<T: StyleType>(pending: &[ResolveStep<'_, T>], error: StyleError
 /// Validated theme state with atomic replacement and monotonic revision tracking.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeStore {
-    theme: Theme,
+    theme: Arc<Theme>,
     mode: String,
     revision: u64,
 }
@@ -658,7 +659,7 @@ impl ThemeStore {
             return Err(StyleError::new(mode, "unknown mode"));
         }
         Ok(Self {
-            theme,
+            theme: Arc::new(theme),
             mode,
             revision: 0,
         })
@@ -699,7 +700,7 @@ impl ThemeStore {
         if !theme.modes.contains(&self.mode) {
             return Err(StyleError::new(&self.mode, "replacement omits active mode"));
         }
-        self.theme = theme;
+        self.theme = Arc::new(theme);
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }

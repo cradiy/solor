@@ -244,3 +244,44 @@ fn neutral_input_renders_outside_static_label_and_keeps_resting_placeholder() ->
     );
     Ok(())
 }
+
+#[test]
+fn default_runtimes_share_neutral_tables_while_staying_isolated_on_mutation() -> Result<()> {
+    use std::rc::Rc;
+
+    use solor_widgets::{ThemeStore, default_theme};
+
+    let mut ui = Ui::new();
+    let rt_a = ThemeRuntime::default_in(&mut ui.context());
+    let rt_b = ThemeRuntime::default_in(&mut ui.context());
+    let custom_store = ThemeStore::new(default_theme(), "light")?;
+    let rt_c = ThemeRuntime::new(&mut ui.context(), custom_store, "neutral")?;
+
+    {
+        let cx = ui.context();
+        let state_a = cx.read(rt_a.state_signal())?;
+        let state_b = cx.read(rt_b.state_signal())?;
+        let state_c = cx.read(rt_c.state_signal())?;
+        assert!(Rc::ptr_eq(&state_a.store, &state_b.store));
+        assert!(Rc::ptr_eq(&state_a.styles, &state_b.styles));
+        assert!(Rc::ptr_eq(&state_a.styles, &state_c.styles));
+    }
+
+    // Mutating rt_a mode or design pack must not affect rt_b or future defaults.
+    rt_a.set_mode(&mut ui.context(), "dark")?;
+    assert_eq!(rt_a.mode(&ui.context())?, "dark");
+    assert_eq!(rt_b.mode(&ui.context())?, "light");
+
+    rt_a.apply_design(&mut ui.context(), compact_pack())?;
+    let rt_d = ThemeRuntime::default_in(&mut ui.context());
+    {
+        let cx = ui.context();
+        let state_a = cx.read(rt_a.state_signal())?;
+        let state_b = cx.read(rt_b.state_signal())?;
+        let state_d = cx.read(rt_d.state_signal())?;
+        assert!(!Rc::ptr_eq(&state_a.styles, &state_b.styles));
+        assert!(Rc::ptr_eq(&state_b.styles, &state_d.styles));
+        assert!(Rc::ptr_eq(&state_b.store, &state_d.store));
+    }
+    Ok(())
+}
