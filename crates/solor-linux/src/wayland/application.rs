@@ -361,6 +361,7 @@ pub(super) struct WindowLife {
     preferences: Cell<super::settings::Preferences>,
     motion_listeners: WindowListeners<bool>,
     color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
+    accent_color_listeners: WindowListeners<Option<solor::Rgba>>,
     client_decorations: Cell<bool>,
     decoration_listeners: WindowListeners<bool>,
     app_menu_update: RefCell<Option<Option<AppMenu>>>,
@@ -401,6 +402,7 @@ impl WindowLife {
             preferences: Default::default(),
             motion_listeners: Default::default(),
             color_scheme_listeners: Default::default(),
+            accent_color_listeners: Default::default(),
             client_decorations: Cell::new(false),
             decoration_listeners: Default::default(),
             app_menu_update: Default::default(),
@@ -441,6 +443,9 @@ impl WindowLife {
             }
             if previous.color_scheme != preferences.color_scheme {
                 self.color_scheme_listeners.notify(preferences.color_scheme);
+            }
+            if previous.accent_color != preferences.accent_color {
+                self.accent_color_listeners.notify(preferences.accent_color);
             }
         }
     }
@@ -620,6 +625,17 @@ impl PlatformWindow for WindowLife {
         self.color_scheme_listeners.observe(listener)
     }
 
+    fn accent_color(&self) -> Option<solor::Rgba> {
+        self.preferences.get().accent_color
+    }
+
+    fn observe_accent_color(
+        &self,
+        listener: Box<dyn FnMut(Option<solor::Rgba>)>,
+    ) -> WindowSubscription {
+        self.accent_color_listeners.observe(listener)
+    }
+
     fn is_open(&self) -> bool {
         self.open.get()
     }
@@ -696,6 +712,7 @@ impl PlatformWindow for WindowLife {
             self.decoration_listeners.clear();
             self.motion_listeners.clear();
             self.color_scheme_listeners.clear();
+            self.accent_color_listeners.clear();
             self.app_menu_presentation_listeners.clear();
             self.app_menu_action_listeners.clear();
             *self.system_drag_handler.borrow_mut() = None;

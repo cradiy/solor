@@ -1,13 +1,19 @@
 //! Window lifecycle, modal hierarchy, and host-state listeners.
-use crate::motion::MotionObserver;
+use crate::motion::{AccentObserver, MotionObserver};
+use block2::StackBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSWorkspace,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor,
+    NSColorSpace, NSWorkspace,
 };
+use objc2_core_foundation::CGFloat;
 use objc2_foundation::NSArray;
-use solor::platform::{
-    ColorScheme, PlatformWindow, SurfaceRect, TitleBarControls, WindowHandle, WindowListeners,
-    WindowState, WindowSubscription,
+use solor::{
+    Rgba,
+    platform::{
+        ColorScheme, PlatformWindow, SurfaceRect, TitleBarControls, WindowHandle, WindowListeners,
+        WindowState, WindowSubscription,
+    },
 };
 use std::{
     cell::{Cell, RefCell},
@@ -23,8 +29,11 @@ pub struct WindowLife {
     reduced_motion: Cell<bool>,
     motion_listeners: WindowListeners<bool>,
     motion_observer: Cell<Option<MotionObserver>>,
+    accent_observer: Cell<Option<AccentObserver>>,
     color_scheme: Cell<Option<ColorScheme>>,
     color_scheme_listeners: WindowListeners<Option<ColorScheme>>,
+    accent_color: Cell<Option<Rgba>>,
+    accent_color_listeners: WindowListeners<Option<Rgba>>,
     client_decorations: Cell<bool>,
     decoration_listeners: WindowListeners<bool>,
     modal_parent: Weak<Self>,
@@ -53,8 +62,11 @@ impl WindowLife {
             reduced_motion: Cell::default(),
             motion_listeners: WindowListeners::default(),
             motion_observer: Cell::default(),
+            accent_observer: Cell::default(),
             color_scheme: Cell::default(),
             color_scheme_listeners: WindowListeners::default(),
+            accent_color: Cell::default(),
+            accent_color_listeners: WindowListeners::default(),
             client_decorations: Cell::new(client_decorations),
             decoration_listeners: WindowListeners::default(),
             modal_parent,
@@ -79,7 +91,10 @@ impl WindowLife {
             .set(NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion());
         self.motion_observer
             .set(Some(MotionObserver::new(self, main)));
-        self.update_color_scheme(&NSApplication::sharedApplication(main).effectiveAppearance());
+        self.accent_observer
+            .set(Some(AccentObserver::new(self, main)));
+        let appearance = NSApplication::sharedApplication(main).effectiveAppearance();
+        self.update_color_scheme(&appearance);
     }
 
     pub(crate) fn refresh_reduced_motion(&self) {
@@ -88,6 +103,13 @@ impl WindowLife {
             if self.reduced_motion.replace(reduced) != reduced {
                 self.motion_listeners.notify(reduced);
             }
+        }
+    }
+
+    pub(crate) fn refresh_accent_color(&self, main: MainThreadMarker) {
+        if self.is_open() {
+            let appearance = NSApplication::sharedApplication(main).effectiveAppearance();
+            self.update_accent_color(&appearance);
         }
     }
 
@@ -109,6 +131,21 @@ impl WindowLife {
             });
         if self.color_scheme.replace(scheme) != scheme {
             self.color_scheme_listeners.notify(scheme);
+        }
+        self.update_accent_color(appearance);
+    }
+
+    fn update_accent_color(&self, appearance: &NSAppearance) {
+        if !self.is_open() {
+            return;
+        }
+        let accent = resolve_control_accent_color(appearance);
+        self.set_accent_color(accent);
+    }
+
+    fn set_accent_color(&self, accent: Option<Rgba>) {
+        if self.is_open() && self.accent_color.replace(accent) != accent {
+            self.accent_color_listeners.notify(accent);
         }
     }
 
@@ -278,6 +315,14 @@ impl PlatformWindow for WindowLife {
         self.color_scheme_listeners.observe(listener)
     }
 
+    fn accent_color(&self) -> Option<Rgba> {
+        self.accent_color.get()
+    }
+
+    fn observe_accent_color(&self, listener: Box<dyn FnMut(Option<Rgba>)>) -> WindowSubscription {
+        self.accent_color_listeners.observe(listener)
+    }
+
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.should_close.replace(Some(handler));
     }
@@ -288,7 +333,9 @@ impl PlatformWindow for WindowLife {
             self.decoration_listeners.clear();
             self.motion_listeners.clear();
             self.color_scheme_listeners.clear();
+            self.accent_color_listeners.clear();
             self.motion_observer.take();
+            self.accent_observer.take();
             if let Some(parent) = self.modal_parent.upgrade() {
                 parent
                     .modal_children
@@ -308,6 +355,37 @@ impl Drop for WindowLife {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+fn resolve_control_accent_color(appearance: &NSAppearance) -> Option<Rgba> {
+    let resolved = Cell::new(None);
+    let block = StackBlock::new(|| {
+        let color =
+            NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace());
+        resolved.set(color.and_then(|c| {
+            srgb_components_to_rgba(
+                c.redComponent(),
+                c.greenComponent(),
+                c.blueComponent(),
+                c.alphaComponent(),
+            )
+        }));
+    });
+    appearance.performAsCurrentDrawingAppearance(&block);
+    resolved.get()
+}
+
+fn srgb_components_to_rgba(r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) -> Option<Rgba> {
+    let channel = |v: CGFloat| -> Option<u8> {
+        v.is_finite()
+            .then(|| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    };
+    Some(Rgba::new(
+        channel(r)?,
+        channel(g)?,
+        channel(b)?,
+        channel(a)?,
+    ))
 }
 
 #[cfg(test)]

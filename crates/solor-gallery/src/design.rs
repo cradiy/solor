@@ -17,11 +17,12 @@ use solor_material3::{
 };
 use solor_widgets::{
     Alert, AlertKind, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button, ButtonGroup,
-    ButtonGroupItem, Card, Checkbox, DesignPack, Drawer, DrawerSide, FloatingToolbar, IconSource,
-    ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, Progress,
-    ProgressShape, RadioGroup, RadioOption, ResolveContext, SearchBar, Segment, Segmented, Select,
-    SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag, TextInput, ThemeRuntime,
-    ThemeStore, Token, ToolbarItem,
+    ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
+    CalendarState, Card, Checkbox, DatePicker, DesignPack, Drawer, DrawerSide, FloatingToolbar,
+    IconSource, ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem,
+    Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, SearchBar, Segment,
+    Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag,
+    TextInput, ThemeRuntime, ThemeStore, Token, ToolbarItem, YearMonth,
 };
 
 use crate::{LINE, label};
@@ -534,6 +535,19 @@ fn sampler(
     let name = cx.signal(solor::text::TextInputState::new(""));
     let email = cx.signal(solor::text::TextInputState::new(""));
     let fruit = cx.signal(Some(SharedString::from("apple")));
+    let sample_today = CalendarDate::from_ymd(2026, 6, 18).expect("sample today");
+    let picker_date = CalendarState::for_date(
+        cx,
+        CalendarDate::from_ymd(2026, 6, 15).expect("sample date"),
+    );
+    let schedule_calendar = CalendarState::new(cx, YearMonth::new(2026, 6).expect("sample month"));
+    let _ = schedule_calendar.set_selection(
+        cx,
+        CalendarSelection::Range {
+            start: CalendarDate::from_ymd(2026, 6, 10).expect("range start"),
+            end: Some(CalendarDate::from_ymd(2026, 6, 14).expect("range end")),
+        },
+    );
     let group_mode = cx.signal(SharedString::from("week"));
     let split_open = cx.signal(false);
     let checked = cx.signal(true);
@@ -598,18 +612,35 @@ fn sampler(
                 SelectOption::new("plum", "Plum"),
             ],
         );
+        let picker = DatePicker::new(picker_date)
+            .today(sample_today)
+            .placeholder("Release date")
+            .show_today_button(true);
         if compact {
             row = row
                 .child(ws.full_width(true))
                 .child(em.full_width(true))
-                .child(sel.full_width());
+                .child(sel.full_width())
+                .child(picker);
         } else {
             row = row
                 .child(div().w(px(220.)).child(ws))
                 .child(div().w(px(220.)).child(em))
-                .child(div().w(px(180.)).child(sel));
+                .child(div().w(px(180.)).child(sel))
+                .child(div().w(px(220.)).child(picker));
         }
         row
+    };
+    let schedule = {
+        let mut cal = Calendar::new(schedule_calendar)
+            .selection_mode(CalendarSelectionMode::Range)
+            .today(sample_today)
+            .show_today_button(true)
+            .show_clear_button(true);
+        if compact {
+            cal = cal.variant("compact");
+        }
+        div().self_start().child(cal)
     };
     let selection = div()
         .flex_row()
@@ -1240,6 +1271,7 @@ fn sampler(
         .child(row("Buttons", caption_color, buttons, compact))
         .child(row("Button groups", caption_color, button_groups, compact))
         .child(row("Inputs", caption_color, inputs, compact))
+        .child(row("Calendar", caption_color, schedule, compact))
         .child(row("Selection", caption_color, selection, compact))
         .child(row("Ranges", caption_color, ranges, compact))
         .child(row("Navigation", caption_color, navigation, compact))

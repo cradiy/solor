@@ -3675,9 +3675,12 @@ fn calendar_recipe() -> Recipe {
         (
             "compact".into(),
             StylePatch::default()
+                .w(px(288.0))
                 .p(px(8.0))
                 .gap(px(6.0))
-                .part(PartName("root".into()), |s| s.p(px(8.0)).gap(px(6.0))),
+                .part(PartName("root".into()), |s| {
+                    s.w(px(288.0)).p(px(8.0)).gap(px(6.0))
+                }),
         ),
     ]);
 

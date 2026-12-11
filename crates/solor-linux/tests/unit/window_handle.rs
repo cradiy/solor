@@ -14,21 +14,32 @@ fn desktop_preferences_notify_independently_and_stop_at_close() {
     let recorded = schemes.clone();
     let scheme_subscription =
         handle.observe_color_scheme(move |value| recorded.borrow_mut().push(value));
+    let accents = Rc::new(RefCell::new(Vec::new()));
+    let recorded = accents.clone();
+    let accent_subscription =
+        handle.observe_accent_color(move |value| recorded.borrow_mut().push(value));
     assert!(!handle.prefers_reduced_motion());
     assert_eq!(handle.color_scheme(), None);
+    assert_eq!(handle.accent_color(), None);
+    let purple = solor::rgb(0x6750a4);
+    let teal = solor::rgb(0x006a6a);
     let reduced = Preferences {
         reduced_motion: true,
         color_scheme: Some(ColorScheme::Dark),
+        accent_color: Some(purple),
     };
     window.update_preferences(reduced);
     window.update_preferences(reduced);
     assert!(handle.prefers_reduced_motion());
     assert_eq!(handle.color_scheme(), Some(ColorScheme::Dark));
+    assert_eq!(handle.accent_color(), Some(purple));
     window.update_preferences(Preferences {
         color_scheme: Some(ColorScheme::Light),
+        accent_color: Some(teal),
         ..reduced
     });
     drop(scheme_subscription);
+    drop(accent_subscription);
     window.update_preferences(Preferences::default());
     handle.close();
     window.update_preferences(reduced);
@@ -38,6 +49,7 @@ fn desktop_preferences_notify_independently_and_stop_at_close() {
         *schemes.borrow(),
         [Some(ColorScheme::Dark), Some(ColorScheme::Light)]
     );
+    assert_eq!(*accents.borrow(), [Some(purple), Some(teal)]);
 }
 
 #[test]

@@ -104,3 +104,37 @@ fn blur_region_updates_mark_revisit_and_drain_once() {
     handle.set_background_blur_region(&[]).unwrap();
     assert_eq!(life.take_blur_region(), Some(Vec::new()));
 }
+
+#[test]
+fn accent_color_converts_srgb_and_notifies_until_close() {
+    assert_eq!(
+        srgb_components_to_rgba(0.0, 0.5, 1.0, 1.0),
+        Some(Rgba::new(0, 128, 255, 255))
+    );
+    assert_eq!(
+        srgb_components_to_rgba(1.2, -0.1, 0.25, 1.0),
+        Some(Rgba::new(255, 0, 64, 255))
+    );
+    assert_eq!(srgb_components_to_rgba(f64::NAN, 0.5, 0.5, 1.0), None);
+
+    let revisit = Rc::new(Cell::new(false));
+    let life = make_life(revisit, Weak::new());
+    let handle = life.handle();
+
+    let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = observed.clone();
+    let _sub = handle.observe_accent_color(move |accent| {
+        recorded.borrow_mut().push(accent);
+    });
+
+    let blue = solor::rgb(0x007aff);
+    let purple = solor::rgb(0xaf52de);
+    assert_eq!(handle.accent_color(), None);
+    life.set_accent_color(Some(blue));
+    life.set_accent_color(Some(blue));
+    assert_eq!(handle.accent_color(), Some(blue));
+    life.set_accent_color(Some(purple));
+    handle.close();
+    life.set_accent_color(None);
+    assert_eq!(*observed.borrow(), [Some(blue), Some(purple)]);
+}

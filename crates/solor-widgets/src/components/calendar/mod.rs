@@ -15,7 +15,7 @@ use solor::{
     keyboard::{Key, KeyState, NamedKey},
     px, rgb,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property},
+    style::{Background, BorderStyle, BoxShadow, Cursor, Property},
     text,
 };
 use state::SelectionModeSource;
@@ -28,7 +28,7 @@ pub use year::{YearCalendar, YearCalendarPart};
 use super::shared::{
     PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
     read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-    resolved_color, resolved_px, validate_component_style,
+    resolved_color, resolved_px, resolved_shadows, validate_component_style,
 };
 use crate::{
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
@@ -98,6 +98,7 @@ struct CalendarConfig {
 
 #[derive(Clone, PartialEq)]
 struct CalendarChromeVisual {
+    root_width: Pixels,
     root_bg: Fill,
     root_border_width: Pixels,
     root_border_style: BorderStyle,
@@ -105,8 +106,10 @@ struct CalendarChromeVisual {
     root_radius: Pixels,
     root_padding: Pixels,
     root_gap: Pixels,
+    root_shadows: Rc<[BoxShadow]>,
     header_fg: Rgba,
     header_gap: Pixels,
+    nav_size: Pixels,
     nav_radius: Pixels,
     nav_bg: Fill,
     nav_hover_bg: Fill,
@@ -114,6 +117,7 @@ struct CalendarChromeVisual {
     nav_fg: Rgba,
     nav_hover_fg: Rgba,
     weekday_fg: Rgba,
+    cell_height: Pixels,
     cell_radius: Pixels,
     cell_bg: Fill,
     cell_fg: Rgba,
@@ -140,6 +144,7 @@ impl CalendarChromeVisual {
     fn error_fallback() -> Self {
         let transparent = Rgba::new(0, 0, 0, 0);
         Self {
+            root_width: px(322.0),
             root_bg: Fill::from(rgb(0xffffff)),
             root_border_width: px(1.0),
             root_border_style: BorderStyle::Solid,
@@ -147,8 +152,10 @@ impl CalendarChromeVisual {
             root_radius: px(12.0),
             root_padding: px(12.0),
             root_gap: px(8.0),
+            root_shadows: Rc::from([]),
             header_fg: rgb(0x1f2937),
             header_gap: px(4.0),
+            nav_size: px(28.0),
             nav_radius: px(8.0),
             nav_bg: Fill::from(transparent),
             nav_hover_bg: Fill::from(rgb(0xf3f4f6)),
@@ -156,6 +163,7 @@ impl CalendarChromeVisual {
             nav_fg: rgb(0x6b7280),
             nav_hover_fg: rgb(0x1f2937),
             weekday_fg: rgb(0x6b7280),
+            cell_height: px(34.0),
             cell_radius: px(8.0),
             cell_bg: Fill::from(transparent),
             cell_fg: rgb(0x1f2937),
@@ -262,6 +270,7 @@ impl CalendarConfig {
             let focus_outline = focus_ring(true, false, &cell_rest.focus_ring_color);
 
             Ok(CalendarChromeVisual {
+                root_width: resolved_px(&root.width, 322.0),
                 root_bg: resolved_background(&root, rgb(0xffffff)),
                 root_border_width: resolved_px(&root.border_width, 1.0),
                 root_border_style: root.border_style.unwrap_or(BorderStyle::Solid),
@@ -269,8 +278,10 @@ impl CalendarConfig {
                 root_radius: resolved_px(&root.radius, 12.0),
                 root_padding: resolved_px(&root.padding_left, 12.0),
                 root_gap: resolved_px(&root.gap, 8.0),
+                root_shadows: resolved_shadows(&root.shadows),
                 header_fg: resolved_color(&header.foreground, rgb(0x1f2937)),
                 header_gap: resolved_px(&header.gap, 4.0),
+                nav_size: resolved_px(&nav_rest.height, 28.0),
                 nav_radius: resolved_px(&nav_rest.radius, 8.0),
                 nav_bg: resolved_background(&nav_rest, transparent),
                 nav_hover_bg: resolved_background(&nav_hover, rgb(0xf3f4f6)),
@@ -278,6 +289,7 @@ impl CalendarConfig {
                 nav_fg: resolved_color(&nav_rest.foreground, rgb(0x6b7280)),
                 nav_hover_fg: resolved_color(&nav_hover.foreground, rgb(0x1f2937)),
                 weekday_fg: resolved_color(&weekday.foreground, rgb(0x6b7280)),
+                cell_height: resolved_px(&cell_rest.height, 34.0),
                 cell_radius: resolved_px(&cell_rest.radius, 8.0),
                 cell_bg: resolved_background(&cell_rest, transparent),
                 cell_fg: resolved_color(&cell_rest.foreground, rgb(0x1f2937)),
@@ -576,8 +588,12 @@ fn nav_icon_button(
         );
 
         div()
-            .w(px(28.0))
-            .h(px(28.0))
+            .w(Property::from_signal(visual, |v| {
+                solor::Length::from(v.nav_size)
+            }))
+            .h(Property::from_signal(visual, |v| {
+                solor::Length::from(v.nav_size)
+            }))
             .flex()
             .items_center()
             .justify_center()
@@ -1091,7 +1107,9 @@ impl Render for Calendar {
             });
 
         let mut root = div()
-            .w(px(322.0))
+            .w(Property::from_signal(visual, |v| {
+                solor::Length::from(v.root_width)
+            }))
             .flex()
             .flex_col()
             .p(Property::from_signal(visual, |v| {
@@ -1113,6 +1131,7 @@ impl Render for Calendar {
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.root_bg.clone())
             }))
+            .shadow(Property::from_signal(visual, |v| v.root_shadows.clone()))
             .focusable()
             .tab_stop(false)
             .on_focus_within({
@@ -1236,7 +1255,6 @@ fn build_days_grid(
     }
 
     let has_labels = day_label_provider.is_some();
-    let cell_height = if has_labels { px(44.0) } else { px(34.0) };
 
     let mut grid = div()
         .w_full()
@@ -1423,7 +1441,14 @@ fn build_days_grid(
 
                 let mut cell = div()
                     .flex_1()
-                    .h(cell_height)
+                    .h(Property::from_signal(visual, move |v| {
+                        let h = if has_labels {
+                            v.cell_height.max(px(44.0))
+                        } else {
+                            v.cell_height
+                        };
+                        solor::Length::from(h)
+                    }))
                     .flex()
                     .flex_col()
                     .items_center()

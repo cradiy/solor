@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use solor::{Rgba, px};
 
 use solor_widgets::{
-    ComponentStyles, PartName, Recipe, RippleMode, State, StylePatch, StyleValue, Token,
-    WidgetStyled,
+    ComponentStyles, ControlSize, PartName, Recipe, RippleMode, State, StylePatch, StyleValue,
+    Token, WidgetStyled,
 };
 
 use crate::{Elevation, ROLE_PREFIX, ShapeScale, TypeRole};
@@ -72,6 +72,17 @@ pub(super) fn apply(styles: &mut ComponentStyles) {
         styles
             .recipe_mut("bottom_sheet")
             .expect("bottom_sheet recipe"),
+    );
+    adapt_calendar(styles.recipe_mut("calendar").expect("calendar recipe"));
+    adapt_date_picker(
+        styles
+            .recipe_mut("date_picker")
+            .expect("date_picker recipe"),
+    );
+    adapt_year_calendar(
+        styles
+            .recipe_mut("year_calendar")
+            .expect("year_calendar recipe"),
     );
 }
 
@@ -1314,4 +1325,316 @@ fn adapt_bottom_sheet(recipe: &mut Recipe) {
                         .text_color(role("on_surface"))
                 })
         });
+}
+
+/// M3 Docked Calendar: 328dp container on surface_container_high, 28dp ExtraLarge corners,
+/// 40dp full-circle day cells, primary selection & today ring, secondary_container range tint.
+fn adapt_calendar(recipe: &mut Recipe) {
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    let root_style = StylePatch::default()
+        .w(px(328.0))
+        .p(px(16.0))
+        .gap(px(10.0))
+        .rounded(ShapeScale::ExtraLarge.radius())
+        .bg(role("surface_container_high"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .text_color(role("on_surface"))
+        .clear_shadow()
+        .focus_visible(|f| f.focus_ring_color(role("secondary")));
+
+    recipe.base = root_style
+        .clone()
+        .part(part("root"), move |_| root_style)
+        .part(part("header"), |s| {
+            s.gap(px(4.0)).text_color(role("on_surface_variant"))
+        })
+        .part(part("nav_button"), |s| {
+            s.h(px(36.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .hover(|h| {
+                    h.bg(mix("surface_container_high", "on_surface", 0.08))
+                        .text_color(role("on_surface"))
+                })
+                .pressed(|p| {
+                    p.bg(mix("surface_container_high", "on_surface", 0.10))
+                        .text_color(role("on_surface"))
+                })
+                .focus_visible(|f| f.focus_ring_color(role("secondary")))
+        })
+        .part(part("weekday_header"), |s| {
+            s.text_color(role("on_surface_variant"))
+        })
+        .part(part("day_cell"), |s| {
+            s.h(px(40.0))
+                .rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface"))
+                .border_color(role("primary"))
+                .hover(|h| h.bg(mix("surface_container_high", "on_surface", 0.08)))
+                .selected_style(|sel| sel.bg(role("primary")).text_color(role("on_primary")))
+                .indeterminate_style(|rng| {
+                    rng.bg(role("secondary_container"))
+                        .text_color(role("on_secondary_container"))
+                })
+                .disabled_style(|d| d.text_color(disabled_ink.clone()).opacity(1.0))
+                .focus_visible(|f| f.focus_ring_color(role("secondary")))
+        })
+        .part(part("day_label"), |s| {
+            s.text_color(role("on_surface_variant"))
+        })
+        .part(part("footer"), |s| {
+            s.border_color(role("outline_variant")).gap(px(8.0))
+        });
+
+    recipe.variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default()
+                .w(px(296.0))
+                .bg(transparent)
+                .border(px(0.0))
+                .border_color(transparent)
+                .rounded(px(0.0))
+                .p(px(0.0))
+                .clear_shadow()
+                .part(part("root"), |s| {
+                    s.w(px(296.0))
+                        .bg(transparent)
+                        .border(px(0.0))
+                        .border_color(transparent)
+                        .rounded(px(0.0))
+                        .p(px(0.0))
+                        .clear_shadow()
+                }),
+        ),
+        (
+            "compact".into(),
+            StylePatch::default()
+                .w(px(288.0))
+                .p(px(12.0))
+                .gap(px(6.0))
+                .rounded(ShapeScale::Large.radius())
+                .part(part("root"), |s| {
+                    s.w(px(288.0))
+                        .p(px(12.0))
+                        .gap(px(6.0))
+                        .rounded(ShapeScale::Large.radius())
+                })
+                .part(part("day_cell"), |s| s.h(px(36.0))),
+        ),
+    ]);
+}
+
+/// M3 Docked Date Picker: Outlined/Filled 48dp trigger + surface_container_high Level 3 popup.
+fn adapt_date_picker(recipe: &mut Recipe) {
+    let body = TypeRole::BodyLarge.style();
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+    let disabled_border = StyleValue::from(role("on_surface")).opacity(0.12);
+
+    let trigger_style = StylePatch::default()
+        .min_w(px(120.0))
+        .h(px(48.0))
+        .px(px(16.0))
+        .gap(px(8.0))
+        .rounded(ShapeScale::ExtraSmall.radius())
+        .border(px(1.0))
+        .border_solid()
+        .border_color(role("outline"))
+        .bg(transparent)
+        .text_color(role("on_surface"))
+        .hover(|h| h.border_color(role("on_surface")))
+        .selected_style(|sel| sel.border(px(2.0)).border_color(role("primary")))
+        .focus_visible(|f| {
+            f.border(px(2.0))
+                .border_color(role("primary"))
+                .focus_ring_color(role("secondary"))
+        })
+        .disabled_style(|d| {
+            d.bg(transparent)
+                .border_color(disabled_border.clone())
+                .text_color(disabled_ink.clone())
+                .opacity(1.0)
+        });
+
+    recipe.base = trigger_style
+        .clone()
+        .part(part("trigger"), move |_| trigger_style)
+        .part(part("value"), |s| {
+            s.text_size(body.size)
+                .text_color(role("on_surface"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("placeholder"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("icon"), |s| {
+            s.text_color(role("on_surface_variant"))
+                .disabled_style(|d| d.text_color(disabled_ink.clone()))
+        })
+        .part(part("clear_button"), |s| {
+            s.rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .hover(|h| {
+                    h.bg(mix("surface", "on_surface", 0.08))
+                        .text_color(role("on_surface"))
+                })
+        })
+        .part(part("popup"), |s| {
+            s.p(px(16.0))
+                .rounded(ShapeScale::ExtraLarge.radius())
+                .border(px(0.0))
+                .border_color(transparent)
+                .bg(role("surface_container_high"))
+                .shadow(Elevation::Level3.shadows())
+        });
+
+    let filled_trigger = StylePatch::default()
+        .bg(role("surface_container_highest"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .hover(|h| {
+            h.bg(mix("surface_container_highest", "on_surface", 0.08))
+                .border_color(transparent)
+        });
+    let filled_variant = filled_trigger
+        .clone()
+        .part(part("trigger"), move |_| filled_trigger);
+
+    let ghost_trigger = StylePatch::default()
+        .bg(transparent)
+        .border(px(0.0))
+        .border_color(transparent)
+        .hover(|h| {
+            h.bg(mix("surface", "on_surface", 0.08))
+                .border_color(transparent)
+        });
+    let ghost_variant = ghost_trigger
+        .clone()
+        .part(part("trigger"), move |_| ghost_trigger);
+
+    recipe.variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        ("outlined".into(), StylePatch::default()),
+        ("filled".into(), filled_variant.clone()),
+        ("subtle".into(), filled_variant),
+        ("ghost".into(), ghost_variant),
+    ]);
+
+    recipe.sizes = BTreeMap::from([
+        (
+            ControlSize::Sm,
+            StylePatch::default()
+                .h(px(40.0))
+                .px(px(12.0))
+                .part(part("trigger"), |s| s.h(px(40.0)).px(px(12.0))),
+        ),
+        (ControlSize::Md, StylePatch::default()),
+        (
+            ControlSize::Lg,
+            StylePatch::default()
+                .h(px(56.0))
+                .px(px(16.0))
+                .part(part("trigger"), |s| s.h(px(56.0)).px(px(16.0))),
+        ),
+    ]);
+}
+
+/// M3 Year Calendar: tonal surface_container_low host, surface_container 16dp month cards,
+/// full-circle day cells and nav buttons, secondary_container range highlights.
+fn adapt_year_calendar(recipe: &mut Recipe) {
+    let transparent = Rgba::new(0, 0, 0, 0);
+    let disabled_ink = StyleValue::from(role("on_surface")).opacity(0.38);
+
+    let root_style = StylePatch::default()
+        .bg(role("surface_container_low"))
+        .border(px(0.0))
+        .border_color(transparent)
+        .rounded(ShapeScale::ExtraLarge.radius())
+        .p(px(20.0))
+        .gap(px(16.0))
+        .text_color(role("on_surface"));
+
+    recipe.base = root_style
+        .clone()
+        .part(part("root"), move |_| root_style)
+        .part(part("header"), |s| {
+            s.gap(px(8.0)).text_color(role("on_surface"))
+        })
+        .part(part("nav_button"), |s| {
+            s.rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface_variant"))
+                .hover(|h| {
+                    h.bg(mix("surface_container_low", "on_surface", 0.08))
+                        .text_color(role("on_surface"))
+                })
+                .pressed(|p| {
+                    p.bg(mix("surface_container_low", "on_surface", 0.10))
+                        .text_color(role("on_surface"))
+                })
+                .focus_visible(|f| f.focus_ring_color(role("secondary")))
+        })
+        .part(part("month_card"), |s| {
+            s.rounded(ShapeScale::Large.radius())
+                .border(px(0.0))
+                .border_color(transparent)
+                .bg(role("surface_container"))
+                .p(px(12.0))
+                .hover(|h| {
+                    h.border_color(transparent)
+                        .bg(role("surface_container_high"))
+                })
+        })
+        .part(part("month_header"), |s| {
+            s.text_color(role("on_surface"))
+                .hover(|h| h.text_color(role("primary")))
+                .focus_visible(|f| f.focus_ring_color(role("secondary")))
+        })
+        .part(part("weekday_header"), |s| {
+            s.text_color(role("on_surface_variant"))
+        })
+        .part(part("day_cell"), |s| {
+            s.rounded(ShapeScale::Full.radius())
+                .bg(transparent)
+                .text_color(role("on_surface"))
+                .border_color(role("primary"))
+                .hover(|h| h.bg(mix("surface_container", "on_surface", 0.08)))
+                .selected_style(|sel| sel.bg(role("primary")).text_color(role("on_primary")))
+                .indeterminate_style(|rng| {
+                    rng.bg(role("secondary_container"))
+                        .text_color(role("on_secondary_container"))
+                })
+                .disabled_style(|d| d.text_color(disabled_ink.clone()).opacity(1.0))
+                .focus_visible(|f| f.focus_ring_color(role("secondary")))
+        })
+        .part(part("event_dot"), |s| s.bg(role("primary")));
+
+    recipe.variants = BTreeMap::from([
+        ("default".into(), StylePatch::default()),
+        (
+            "plain".into(),
+            StylePatch::default()
+                .bg(transparent)
+                .border(px(0.0))
+                .border_color(transparent)
+                .rounded(px(0.0))
+                .p(px(0.0))
+                .part(part("root"), |s| {
+                    s.bg(transparent)
+                        .border(px(0.0))
+                        .border_color(transparent)
+                        .rounded(px(0.0))
+                        .p(px(0.0))
+                }),
+        ),
+    ]);
 }
