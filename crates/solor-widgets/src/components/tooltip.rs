@@ -205,9 +205,7 @@ impl TooltipState {
         match action {
             Transition::None => {}
             Transition::Immediate(next) => {
-                if *cx.read(visible_sig)? != next {
-                    cx.set(visible_sig, next)?;
-                }
+                cx.set(visible_sig, next)?;
             }
             Transition::Delayed {
                 wanted,

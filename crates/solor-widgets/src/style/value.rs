@@ -1,7 +1,7 @@
 //! Symbolic style values, typed token references, and transformations.
 use std::{fmt::Debug, marker::PhantomData};
 
-use solor::{Pixels, Rgba, px};
+use solor::{Pixels, Rgba, SharedString, px};
 
 use crate::theme::{ModeValues, ResolveContext, StyleError, TokenDefinition};
 
@@ -9,15 +9,15 @@ use crate::theme::{ModeValues, ResolveContext, StyleError, TokenDefinition};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Token<T> {
     /// Token identifier within the resolved style set or local scope.
-    pub name: String,
+    pub name: SharedString,
     /// Optional explicit style-set qualifier bypassing local scope overrides.
-    pub style_set: Option<String>,
+    pub style_set: Option<Box<SharedString>>,
     marker: PhantomData<T>,
 }
 
 impl<T> Token<T> {
     /// Creates an unqualified reference to the semantic token `name`.
-    pub fn new(name: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
             style_set: None,
@@ -25,10 +25,24 @@ impl<T> Token<T> {
         }
     }
 
+    /// Creates an unqualified reference from a static token identifier without allocating.
+    pub const fn from_static(name: &'static str) -> Self {
+        Self {
+            name: SharedString::from_static(name),
+            style_set: None,
+            marker: PhantomData,
+        }
+    }
+
     /// Qualifies this token reference to read directly from `style_set`, bypassing local scopes.
-    pub fn in_style_set(mut self, style_set: impl Into<String>) -> Self {
-        self.style_set = Some(style_set.into());
+    pub fn in_style_set(mut self, style_set: impl Into<SharedString>) -> Self {
+        self.style_set = Some(Box::new(style_set.into()));
         self
+    }
+
+    /// Returns the explicit style-set qualifier, if present.
+    pub fn style_set_name(&self) -> Option<&str> {
+        self.style_set.as_deref().map(SharedString::as_str)
     }
 }
 

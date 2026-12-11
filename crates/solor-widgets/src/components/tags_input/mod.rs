@@ -1002,9 +1002,7 @@ impl PopupController {
     }
 
     fn set_open(&self, next: bool, cx: &mut Context<'_>) -> Result<()> {
-        if *cx.read(self.open_sig)? != next {
-            cx.set(self.open_sig, next)?;
-        }
+        cx.set(self.open_sig, next)?;
         if !next {
             cx.set(self.active_value, None)?;
         }
@@ -1874,7 +1872,7 @@ impl TagsInput {
 
     /// Overrides the icon used for chip remove and clear-all buttons.
     pub fn clear_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icons.clear = Some(icon.into());
+        self.icons.set(BuiltinIcon::Clear, icon);
         self
     }
 

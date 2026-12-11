@@ -1241,7 +1241,7 @@ macro_rules! impl_common_input_methods {
 
             /// Overrides the built-in clear button icon for this field.
             pub fn clear_icon(mut self, icon: impl Into<IconSource>) -> Self {
-                self.icons.clear = Some(icon.into());
+                self.icons.set(BuiltinIcon::Clear, icon);
                 self
             }
 
@@ -1446,13 +1446,13 @@ impl TextInput {
 
     /// Overrides the icon shown when password text is masked (click to show).
     pub fn show_password_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icons.password_show = Some(icon.into());
+        self.icons.set(BuiltinIcon::Eye, icon);
         self
     }
 
     /// Overrides the icon shown when password text is revealed (click to hide).
     pub fn hide_password_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icons.password_hide = Some(icon.into());
+        self.icons.set(BuiltinIcon::EyeOff, icon);
         self
     }
 
@@ -1462,8 +1462,8 @@ impl TextInput {
         show: impl Into<IconSource>,
         hide: impl Into<IconSource>,
     ) -> Self {
-        self.icons.password_show = Some(show.into());
-        self.icons.password_hide = Some(hide.into());
+        self.icons.set(BuiltinIcon::Eye, show);
+        self.icons.set(BuiltinIcon::EyeOff, hide);
         self
     }
 
@@ -1593,7 +1593,7 @@ impl TextArea {
 
     /// Overrides the bottom-right drag resize handle icon for this text area.
     pub fn resize_handle_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icons.resize_handle = Some(icon.into());
+        self.icons.set(BuiltinIcon::ResizeGrip, icon);
         self
     }
 

@@ -98,32 +98,60 @@ impl<T> Resolved<T> {
 }
 
 macro_rules! declarations {
-    ($($field:ident: $ty:ty),* $(,)?) => {
-        /// Symbolic property declarations belonging to a single layer or state rule.
+    ($($variant:ident => $field:ident, $setter:ident: $ty:ty),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        enum PropKey {
+            BackgroundGradient = 0,
+            BorderGradient,
+            BorderMotion,
+            BorderStyle,
+            FieldChrome,
+            LabelPlacement,
+            Ripple,
+            FontWeight,
+            Shadows,
+            $($variant,)*
+        }
+
+        #[derive(Clone, Debug, PartialEq)]
+        enum Declaration {
+            BackgroundGradient(Box<StyleGradient>),
+            BorderGradient(Box<StyleGradient>),
+            BorderMotion(BorderMotion),
+            BorderStyle(BorderStyle),
+            FieldChrome(FieldChrome),
+            LabelPlacement(LabelPlacement),
+            Ripple(RippleMode),
+            FontWeight(u16),
+            Shadows(ShadowOverride),
+            $($variant(Option<StyleValue<$ty>>),)*
+        }
+
+        impl Declaration {
+            fn key(&self) -> u8 {
+                match self {
+                    Self::BackgroundGradient(_) => PropKey::BackgroundGradient as u8,
+                    Self::BorderGradient(_) => PropKey::BorderGradient as u8,
+                    Self::BorderMotion(_) => PropKey::BorderMotion as u8,
+                    Self::BorderStyle(_) => PropKey::BorderStyle as u8,
+                    Self::FieldChrome(_) => PropKey::FieldChrome as u8,
+                    Self::LabelPlacement(_) => PropKey::LabelPlacement as u8,
+                    Self::Ripple(_) => PropKey::Ripple as u8,
+                    Self::FontWeight(_) => PropKey::FontWeight as u8,
+                    Self::Shadows(_) => PropKey::Shadows as u8,
+                    $(Self::$variant(_) => PropKey::$variant as u8,)*
+                }
+            }
+        }
+
+        /// Sparse symbolic property declarations belonging to a single layer or state rule.
+        ///
+        /// Stores only explicitly declared entries in canonical property order so empty or
+        /// sparse patches avoid allocating unused property slots.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Declarations {
-            /// Optional theme-aware multi-stop background gradient.
-            pub background_gradient: Option<StyleGradient>,
-            /// Optional theme-aware multi-stop border gradient.
-            pub border_gradient: Option<StyleGradient>,
-            /// Optional border animation mode.
-            pub border_motion: Option<BorderMotion>,
-            /// Optional border stroke style (`Solid`, `Dashed`, `Dotted`, `None`).
-            pub border_style: Option<BorderStyle>,
-            /// Optional text field structural chrome (`Outlined` or `Filled`).
-            pub field_chrome: Option<FieldChrome>,
-            /// Optional field label placement (`Outside` above box or `Floating` inside box).
-            pub label_placement: Option<LabelPlacement>,
-            /// Optional ink ripple feedback mode.
-            pub ripple: Option<RippleMode>,
-            /// Optional font weight (100..=900).
-            pub font_weight: Option<u16>,
-            /// Optional box shadow override.
-            pub shadows: ShadowOverride,
-            $(
-                #[doc = concat!("Symbolic `", stringify!($field), "` declaration.")]
-                pub $field: StyleProperty<$ty>,
-            )*
+            entries: Vec<Declaration>,
         }
 
         /// Concrete resolved properties computed from a [`crate::style::Recipe`] and overrides.
@@ -154,118 +182,268 @@ macro_rules! declarations {
         }
 
         impl Declarations {
+            /// Empty declarations constant with zero heap allocations.
+            pub const EMPTY: Self = Self {
+                entries: Vec::new(),
+            };
+
+            /// Returns `true` when every declaration on this layer is unset.
+            pub fn is_empty(&self) -> bool {
+                self.entries.is_empty()
+            }
+
+            /// Returns the number of explicitly declared properties on this layer.
+            pub fn len(&self) -> usize {
+                self.entries.len()
+            }
+
+            /// Releases spare capacity in the sparse declaration vector.
+            pub fn shrink_to_fit(&mut self) {
+                self.entries.shrink_to_fit();
+            }
+
+            fn upsert(&mut self, entry: Declaration) {
+                let key = entry.key();
+                match self.entries.binary_search_by_key(&key, Declaration::key) {
+                    Ok(index) => self.entries[index] = entry,
+                    Err(index) => self.entries.insert(index, entry),
+                }
+            }
+
+            fn remove_key(&mut self, key: PropKey) {
+                let target = key as u8;
+                if let Ok(index) = self.entries.binary_search_by_key(&target, Declaration::key) {
+                    self.entries.remove(index);
+                }
+            }
+
+            fn has_key(&self, key: PropKey) -> bool {
+                let target = key as u8;
+                self.entries
+                    .binary_search_by_key(&target, Declaration::key)
+                    .is_ok()
+            }
+
+            pub(crate) fn set_background_gradient(&mut self, gradient: Option<StyleGradient>) {
+                match gradient {
+                    Some(gradient) => {
+                        self.remove_key(PropKey::Background);
+                        self.upsert(Declaration::BackgroundGradient(Box::new(gradient)));
+                    }
+                    None => self.remove_key(PropKey::BackgroundGradient),
+                }
+            }
+
+            pub(crate) fn set_border_gradient(&mut self, gradient: Option<StyleGradient>) {
+                match gradient {
+                    Some(gradient) => {
+                        self.remove_key(PropKey::BorderColor);
+                        self.upsert(Declaration::BorderGradient(Box::new(gradient)));
+                    }
+                    None => self.remove_key(PropKey::BorderGradient),
+                }
+            }
+
+            pub(crate) fn set_border_motion(&mut self, motion: Option<BorderMotion>) {
+                match motion {
+                    Some(motion) => self.upsert(Declaration::BorderMotion(motion)),
+                    None => self.remove_key(PropKey::BorderMotion),
+                }
+            }
+
+            /// Returns the border animation mode declared directly on this layer, if any.
+            pub fn border_motion(&self) -> Option<BorderMotion> {
+                let target = PropKey::BorderMotion as u8;
+                let index = self
+                    .entries
+                    .binary_search_by_key(&target, Declaration::key)
+                    .ok()?;
+                match self.entries[index] {
+                    Declaration::BorderMotion(motion) => Some(motion),
+                    _ => None,
+                }
+            }
+
+            pub(crate) fn set_border_style(&mut self, style: Option<BorderStyle>) {
+                match style {
+                    Some(style) => self.upsert(Declaration::BorderStyle(style)),
+                    None => self.remove_key(PropKey::BorderStyle),
+                }
+            }
+
+            pub(crate) fn set_field_chrome(&mut self, chrome: Option<FieldChrome>) {
+                match chrome {
+                    Some(chrome) => self.upsert(Declaration::FieldChrome(chrome)),
+                    None => self.remove_key(PropKey::FieldChrome),
+                }
+            }
+
+            pub(crate) fn set_label_placement(&mut self, placement: Option<LabelPlacement>) {
+                match placement {
+                    Some(placement) => self.upsert(Declaration::LabelPlacement(placement)),
+                    None => self.remove_key(PropKey::LabelPlacement),
+                }
+            }
+
+            pub(crate) fn set_ripple(&mut self, mode: Option<RippleMode>) {
+                match mode {
+                    Some(mode) => self.upsert(Declaration::Ripple(mode)),
+                    None => self.remove_key(PropKey::Ripple),
+                }
+            }
+
+            pub(crate) fn set_font_weight(&mut self, weight: Option<u16>) {
+                match weight {
+                    Some(weight) => self.upsert(Declaration::FontWeight(weight)),
+                    None => self.remove_key(PropKey::FontWeight),
+                }
+            }
+
+            pub(crate) fn set_shadows(&mut self, shadows: ShadowOverride) {
+                match shadows {
+                    ShadowOverride::Unset => self.remove_key(PropKey::Shadows),
+                    other => self.upsert(Declaration::Shadows(other)),
+                }
+            }
+
+            /// Returns `true` when `height` is explicitly declared or cleared on this layer.
+            pub fn has_height(&self) -> bool {
+                self.has_key(PropKey::Height)
+            }
+
+            /// Returns `true` when `padding_right` is explicitly declared or cleared on this layer.
+            pub fn has_padding_right(&self) -> bool {
+                self.has_key(PropKey::PaddingRight)
+            }
+
+            $(
+                pub(crate) fn $setter(&mut self, value: StyleProperty<$ty>) {
+                    match value {
+                        StyleProperty::Unset => self.remove_key(PropKey::$variant),
+                        StyleProperty::Clear => {
+                            if PropKey::$variant == PropKey::Background {
+                                self.remove_key(PropKey::BackgroundGradient);
+                            } else if PropKey::$variant == PropKey::BorderColor {
+                                self.remove_key(PropKey::BorderGradient);
+                            }
+                            self.upsert(Declaration::$variant(None));
+                        }
+                        StyleProperty::Set(value) => {
+                            if PropKey::$variant == PropKey::Background {
+                                self.remove_key(PropKey::BackgroundGradient);
+                            } else if PropKey::$variant == PropKey::BorderColor {
+                                self.remove_key(PropKey::BorderGradient);
+                            }
+                            self.upsert(Declaration::$variant(Some(value)));
+                        }
+                    }
+                }
+            )*
+
             pub(super) fn apply(
                 &self,
                 context: &ResolveContext<'_>,
                 target: &mut ComputedStyle,
             ) -> Result<(), StyleError> {
-                $(match &self.$field {
-                    StyleProperty::Unset => {}
-                    StyleProperty::Clear => target.$field = Resolved::Clear,
-                    StyleProperty::Set(value) => {
-                        target.$field = Resolved::Value(
-                            value
-                                .resolve(context)
-                                .map_err(|e| StyleError::new(stringify!($field), e.to_string()))?,
-                        );
-                    }
-                })*
-                if !self.background.is_unset() {
-                    target.background_gradient = None;
-                }
-                if !self.border_color.is_unset() {
-                    target.border_gradient = None;
-                }
-                if let Some(gradient) = &self.background_gradient {
-                    target.background_gradient = Some(gradient.resolve(context)?);
-                }
-                if let Some(gradient) = &self.border_gradient {
-                    target.border_gradient = Some(gradient.resolve(context)?);
-                }
-                if let Some(motion) = self.border_motion {
-                    if let BorderMotion::Flow { seconds_per_cycle } = motion {
-                        if !seconds_per_cycle.is_finite() || seconds_per_cycle <= 0.0 {
-                            return Err(StyleError::new(
-                                "border_motion",
-                                "cycle duration must be finite and positive",
-                            ));
+                for entry in &self.entries {
+                    match entry {
+                        Declaration::BackgroundGradient(gradient) => {
+                            target.background_gradient = Some(gradient.resolve(context)?);
                         }
-                    }
-                    target.border_motion = Some(motion);
-                }
-                if let Some(chrome) = self.field_chrome {
-                    target.field_chrome = Some(chrome);
-                }
-                if let Some(placement) = self.label_placement {
-                    target.label_placement = Some(placement);
-                }
-                if let Some(ripple) = self.ripple {
-                    target.ripple = match ripple {
-                        RippleMode::None => None,
-                        mode => Some(mode),
-                    };
-                }
-                if let Some(border_style) = self.border_style {
-                    target.border_style = Some(border_style);
-                }
-                if let Some(weight) = self.font_weight {
-                    target.font_weight = Some(weight);
-                }
-                match &self.shadows {
-                    ShadowOverride::Unset => {}
-                    ShadowOverride::Clear => target.shadows = Resolved::Clear,
-                    ShadowOverride::Set(shadows) => target.shadows = Resolved::Value(shadows.clone()),
-                    ShadowOverride::SetSymbolic(shadows) => {
-                        let mut resolved = Vec::with_capacity(shadows.len());
-                        for shadow in shadows.iter() {
-                            resolved.push(shadow.resolve(context)?);
+                        Declaration::BorderGradient(gradient) => {
+                            target.border_gradient = Some(gradient.resolve(context)?);
                         }
-                        target.shadows = Resolved::Value(Rc::from(resolved));
+                        Declaration::BorderMotion(motion) => {
+                            if let BorderMotion::Flow { seconds_per_cycle } = *motion
+                                && (!seconds_per_cycle.is_finite() || seconds_per_cycle <= 0.0)
+                            {
+                                return Err(StyleError::new(
+                                    "border_motion",
+                                    "cycle duration must be finite and positive",
+                                ));
+                            }
+                            target.border_motion = Some(*motion);
+                        }
+                        Declaration::BorderStyle(border_style) => {
+                            target.border_style = Some(*border_style);
+                        }
+                        Declaration::FieldChrome(chrome) => {
+                            target.field_chrome = Some(*chrome);
+                        }
+                        Declaration::LabelPlacement(placement) => {
+                            target.label_placement = Some(*placement);
+                        }
+                        Declaration::Ripple(ripple) => {
+                            target.ripple = match *ripple {
+                                RippleMode::None => None,
+                                mode => Some(mode),
+                            };
+                        }
+                        Declaration::FontWeight(weight) => {
+                            target.font_weight = Some(*weight);
+                        }
+                        Declaration::Shadows(shadows) => match shadows {
+                            ShadowOverride::Unset => {}
+                            ShadowOverride::Clear => target.shadows = Resolved::Clear,
+                            ShadowOverride::Set(shadows) => {
+                                target.shadows = Resolved::Value(shadows.clone())
+                            }
+                            ShadowOverride::SetSymbolic(shadows) => {
+                                let mut resolved = Vec::with_capacity(shadows.len());
+                                for shadow in shadows.iter() {
+                                    resolved.push(shadow.resolve(context)?);
+                                }
+                                target.shadows = Resolved::Value(Rc::from(resolved));
+                            }
+                        },
+                        $(
+                            Declaration::$variant(value) => {
+                                target.$field = match value {
+                                    None => Resolved::Clear,
+                                    Some(value) => Resolved::Value(
+                                        value.resolve(context).map_err(|e| {
+                                            StyleError::new(stringify!($field), e.to_string())
+                                        })?,
+                                    ),
+                                };
+                                if PropKey::$variant == PropKey::Background {
+                                    target.background_gradient = None;
+                                } else if PropKey::$variant == PropKey::BorderColor {
+                                    target.border_gradient = None;
+                                }
+                            }
+                        )*
                     }
                 }
                 Ok(())
-            }
-
-            /// Returns `true` when every declaration on this layer is unset.
-            pub fn is_empty(&self) -> bool {
-                self.background_gradient.is_none()
-                    && self.border_gradient.is_none()
-                    && self.border_motion.is_none()
-                    && self.border_style.is_none()
-                    && self.field_chrome.is_none()
-                    && self.label_placement.is_none()
-                    && self.ripple.is_none()
-                    && self.font_weight.is_none()
-                    && matches!(self.shadows, ShadowOverride::Unset)
-                    $(&& self.$field.is_unset())*
             }
         }
     };
 }
 
 declarations! {
-    width: Pixels,
-    height: Pixels,
-    min_width: Pixels,
-    min_height: Pixels,
-    font_size: Pixels,
-    padding_top: Pixels,
-    padding_right: Pixels,
-    padding_bottom: Pixels,
-    padding_left: Pixels,
-    gap: Pixels,
-    radius: Pixels,
-    border_width: Pixels,
-    background: Rgba,
-    foreground: Rgba,
-    border_color: Rgba,
-    focus_ring_color: Rgba,
-    focus_ring_width: Pixels,
-    focus_ring_offset: Pixels,
-    state_layer_color: Rgba,
-    state_layer_opacity: f32,
-    opacity: f32,
-    scale: f32,
+    Width => width, set_width: Pixels,
+    Height => height, set_height: Pixels,
+    MinWidth => min_width, set_min_width: Pixels,
+    MinHeight => min_height, set_min_height: Pixels,
+    FontSize => font_size, set_font_size: Pixels,
+    PaddingTop => padding_top, set_padding_top: Pixels,
+    PaddingRight => padding_right, set_padding_right: Pixels,
+    PaddingBottom => padding_bottom, set_padding_bottom: Pixels,
+    PaddingLeft => padding_left, set_padding_left: Pixels,
+    Gap => gap, set_gap: Pixels,
+    Radius => radius, set_radius: Pixels,
+    BorderWidth => border_width, set_border_width: Pixels,
+    Background => background, set_background: Rgba,
+    Foreground => foreground, set_foreground: Rgba,
+    BorderColor => border_color, set_border_color: Rgba,
+    FocusRingColor => focus_ring_color, set_focus_ring_color: Rgba,
+    FocusRingWidth => focus_ring_width, set_focus_ring_width: Pixels,
+    FocusRingOffset => focus_ring_offset, set_focus_ring_offset: Pixels,
+    StateLayerColor => state_layer_color, set_state_layer_color: Rgba,
+    StateLayerOpacity => state_layer_opacity, set_state_layer_opacity: f32,
+    Opacity => opacity, set_opacity: f32,
+    Scale => scale, set_scale: f32,
 }
 
 impl Resolved<Pixels> {

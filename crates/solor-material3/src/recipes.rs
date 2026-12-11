@@ -32,6 +32,7 @@ pub(super) fn styles() -> ComponentStyles {
     styles.insert("switch", switch_recipe());
     styles.insert("slider", slider_recipe());
     super::surfaces::apply(&mut styles);
+    styles.shrink_to_fit();
     styles
 }
 

@@ -152,15 +152,9 @@ impl HandleInner {
             active: visual.active,
             dismissed,
         };
-        if *cx.read(self.dragging_sig)? != dragging {
-            cx.set(self.dragging_sig, dragging)?;
-        }
-        if *cx.read(self.dismissed_sig)? != dismissed {
-            cx.set(self.dismissed_sig, dismissed)?;
-        }
-        if *cx.read(self.frame_sig)? != frame {
-            cx.set(self.frame_sig, frame)?;
-        }
+        cx.set(self.dragging_sig, dragging)?;
+        cx.set(self.dismissed_sig, dismissed)?;
+        cx.set(self.frame_sig, frame)?;
         Ok(completion)
     }
 

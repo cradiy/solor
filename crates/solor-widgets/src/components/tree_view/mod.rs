@@ -2271,9 +2271,7 @@ impl Render for TreeView {
                                         content_y,
                                         controller_mv.row_height_px,
                                     );
-                                    if *cx.read(controller_mv.active_drop)? != target {
-                                        cx.set(controller_mv.active_drop, target)?;
-                                    }
+                                    cx.set(controller_mv.active_drop, target)?;
                                     Ok(())
                                 });
 

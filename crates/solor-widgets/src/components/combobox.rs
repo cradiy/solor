@@ -1280,9 +1280,7 @@ impl Render for Combobox {
                             restore_display_text(cx)?;
                         }
                     }
-                    if *cx.read(open_sig)? != next_open {
-                        cx.set(open_sig, next_open)?;
-                    }
+                    cx.set(open_sig, next_open)?;
                     if currently_open != next_open
                         && let Some(cb) = &on_open_change
                     {

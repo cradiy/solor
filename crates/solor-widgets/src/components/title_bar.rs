@@ -311,9 +311,8 @@ fn w_full_win_button(patch: StylePatch) -> StylePatch {
 
 fn has_part_height_override(patch: Option<&StylePatch>, part_key: &str) -> bool {
     patch.is_some_and(|p| {
-        p.parts
-            .get(part_key)
-            .is_some_and(|sub| !sub.properties.height.is_unset())
+        p.part_patch(part_key)
+            .is_some_and(|sub| sub.properties().is_some_and(|d| d.has_height()))
     })
 }
 
@@ -426,10 +425,13 @@ fn compute_title_bar_visual(
         } else {
             BorderStyle::None
         });
-        let padding_right_custom = !style_cx.instance_patch.properties.padding_right.is_unset()
+        let padding_right_custom = style_cx
+            .instance_patch
+            .properties()
+            .is_some_and(|d| d.has_padding_right())
             || dynamic_style
                 .as_ref()
-                .is_some_and(|d| !d.properties.padding_right.is_unset());
+                .is_some_and(|d| d.properties().is_some_and(|p| p.has_padding_right()));
 
         Ok(TitleBarVisual {
             height: root_height_px.into(),

@@ -519,11 +519,11 @@ impl<'a> ResolveContext<'a> {
                     continue;
                 }
                 StyleValue::Token { token } => {
-                    style = token.style_set.as_deref().unwrap_or(style);
+                    style = token.style_set_name().unwrap_or(style);
                     qualified |= token.style_set.is_some();
                     let frame = ResolveFrame {
                         style,
-                        token: &token.name,
+                        token: token.name.as_str(),
                         mode: self.mode,
                         qualified,
                     };

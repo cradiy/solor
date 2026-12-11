@@ -159,12 +159,15 @@ fn resolved_color(prop: &Resolved<Rgba>, default: Rgba) -> Rgba {
 
 fn has_flow_border(patch: &StylePatch) -> bool {
     if matches!(
-        patch.properties.border_motion,
+        patch.properties().and_then(|p| p.border_motion()),
         Some(BorderMotion::Flow { .. })
     ) {
         return true;
     }
-    patch.states.iter().any(|rule| has_flow_border(&rule.style))
+    patch
+        .states()
+        .iter()
+        .any(|rule| has_flow_border(&rule.style))
 }
 
 #[allow(clippy::too_many_arguments)]

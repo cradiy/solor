@@ -675,3 +675,78 @@ fn symbolic_shadows_adapt_across_modes_validate_errors_and_preserve_literal_comp
         );
     }
 }
+
+#[test]
+fn sparse_style_patch_preserves_canonical_equality_gradient_exclusivity_and_shrink() {
+    use solor_widgets::{
+        BuiltinIcon, IconSource, WidgetIcons,
+        style::{PartName, StyleGradient},
+    };
+
+    // Order-independent canonical equality on sparse declarations and parts.
+    let a = StylePatch::default()
+        .w(px(40.0))
+        .bg(Token::from_static("surface"))
+        .part(PartName("label".into()), |p| p.font_weight(600))
+        .part(PartName("icon".into()), |p| p.w(px(16.0)));
+    let b = StylePatch::default()
+        .bg(Token::new("surface"))
+        .w(px(40.0))
+        .part(PartName("icon".into()), |p| p.w(px(16.0)))
+        .part(PartName("label".into()), |p| p.font_weight(600));
+    assert_eq!(a, b);
+
+    // Gradient <-> solid fill mutual exclusivity across declaration edits and layer resolution.
+    let theme = default_theme();
+    let ctx = ResolveContext::new(&theme, "light", "neutral").unwrap();
+    let grad = StyleGradient::linear(
+        90.0,
+        [
+            (0.0, StyleValue::from(Token::from_static("primary"))),
+            (1.0, StyleValue::from(Token::from_static("surface"))),
+        ],
+    );
+    let grad_layer = StylePatch::default().bg_gradient(grad.clone());
+    let clear_layer = StylePatch::default().clear_bg();
+    let solid_after_grad = StylePatch::default().bg_gradient(grad).bg(rgb(0x112233));
+
+    let cleared = resolve_style(
+        &[&grad_layer, &clear_layer],
+        &ctx,
+        &StateSelector::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(cleared.background, Resolved::Clear);
+    assert!(cleared.background_gradient.is_none());
+
+    let solid = resolve_style(&[&solid_after_grad], &ctx, &StateSelector::default(), None).unwrap();
+    assert_eq!(solid.background, Resolved::Value(rgb(0x112233)));
+    assert!(solid.background_gradient.is_none());
+
+    // Empty part edits prune back to empty and remain equal to StylePatch::EMPTY.
+    let mut pruned = StylePatch::default().part(PartName("label".into()), |p| p);
+    assert!(pruned.is_empty());
+    assert_eq!(pruned, StylePatch::EMPTY);
+    pruned.shrink_to_fit();
+    assert!(pruned.is_empty());
+
+    // Compact WidgetIcons sparse override and merge semantics.
+    let empty_icons = WidgetIcons::default();
+    assert!(empty_icons.is_empty());
+    let parent = WidgetIcons::default().check(BuiltinIcon::Plus);
+    let child = WidgetIcons::default().clear(BuiltinIcon::Minus);
+    let merged = parent.merge(&child);
+    assert!(matches!(
+        merged.resolve(BuiltinIcon::Check),
+        IconSource::Builtin(BuiltinIcon::Plus)
+    ));
+    assert!(matches!(
+        merged.resolve(BuiltinIcon::Clear),
+        IconSource::Builtin(BuiltinIcon::Minus)
+    ));
+    assert!(matches!(
+        merged.resolve(BuiltinIcon::Search),
+        IconSource::Builtin(BuiltinIcon::Search)
+    ));
+}

@@ -267,6 +267,7 @@ pub fn default_styles() -> ComponentStyles {
     styles.insert("search_bar", search_bar_recipe());
     styles.insert("bottom_sheet", bottom_sheet_recipe());
     super::default_sizes::insert_sizes(&mut styles);
+    styles.shrink_to_fit();
     styles
 }
 

@@ -1066,8 +1066,10 @@ impl Render for NumberInput {
                 }
             });
 
-        text_input.style_mut().properties.padding_top =
-            crate::style::StyleProperty::Set(px(0.0).into());
+        text_input
+            .style_mut()
+            .properties_mut()
+            .set_padding_top(crate::style::StyleProperty::Set(px(0.0).into()));
 
         let input_area = div()
             .relative()

@@ -215,43 +215,7 @@ pub(crate) struct StyleLayers<'a> {
 }
 
 impl<'a> StyleLayers<'a> {
-    const EMPTY: &'a StylePatch = &StylePatch {
-        properties: crate::style::Declarations {
-            background_gradient: None,
-            border_gradient: None,
-            border_motion: None,
-            border_style: None,
-            field_chrome: None,
-            label_placement: None,
-            ripple: None,
-            font_weight: None,
-            shadows: crate::style::ShadowOverride::Unset,
-            width: crate::style::StyleProperty::Unset,
-            height: crate::style::StyleProperty::Unset,
-            min_width: crate::style::StyleProperty::Unset,
-            min_height: crate::style::StyleProperty::Unset,
-            font_size: crate::style::StyleProperty::Unset,
-            padding_top: crate::style::StyleProperty::Unset,
-            padding_right: crate::style::StyleProperty::Unset,
-            padding_bottom: crate::style::StyleProperty::Unset,
-            padding_left: crate::style::StyleProperty::Unset,
-            gap: crate::style::StyleProperty::Unset,
-            radius: crate::style::StyleProperty::Unset,
-            border_width: crate::style::StyleProperty::Unset,
-            background: crate::style::StyleProperty::Unset,
-            foreground: crate::style::StyleProperty::Unset,
-            border_color: crate::style::StyleProperty::Unset,
-            focus_ring_color: crate::style::StyleProperty::Unset,
-            focus_ring_width: crate::style::StyleProperty::Unset,
-            focus_ring_offset: crate::style::StyleProperty::Unset,
-            state_layer_color: crate::style::StyleProperty::Unset,
-            state_layer_opacity: crate::style::StyleProperty::Unset,
-            opacity: crate::style::StyleProperty::Unset,
-            scale: crate::style::StyleProperty::Unset,
-        },
-        states: Vec::new(),
-        parts: std::collections::BTreeMap::new(),
-    };
+    const EMPTY: &'a StylePatch = &StylePatch::EMPTY;
 
     pub(crate) fn from_parts(
         size: Option<&'a StylePatch>,

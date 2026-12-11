@@ -223,10 +223,7 @@ impl<const N: usize> Selection<N> {
 
     fn select(self, index: usize, cx: &mut Context<'_>) -> Result<()> {
         for (i, choice) in self.choices.into_iter().enumerate() {
-            let selected = i == index;
-            if *cx.read(choice.selected)? != selected {
-                cx.set(choice.selected, selected)?;
-            }
+            cx.set(choice.selected, i == index)?;
         }
         Ok(())
     }

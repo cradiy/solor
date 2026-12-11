@@ -487,13 +487,13 @@ impl Checkbox {
 
     /// Overrides the checkmark icon displayed when checked.
     pub fn check_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icons.check = Some(icon.into());
+        self.icons.set(BuiltinIcon::Check, icon);
         self
     }
 
     /// Overrides the dash icon displayed when indeterminate (`Mixed`).
     pub fn indeterminate_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icons.indeterminate = Some(icon.into());
+        self.icons.set(BuiltinIcon::Minus, icon);
         self
     }
 

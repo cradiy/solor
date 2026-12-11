@@ -52,6 +52,6 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-A component factory runs once per attachment. In this example, the click changes the mounted component's signal. `child_when` attaches or removes the details at the next flush. Use `.when(...)` for a condition already known when building a declaration. Keep state that must outlive a conditional child in its parent. Pass signal handles to live consumers such as a bound label, style property or paint closure.
+A component factory runs once per attachment. In this example, the click changes the mounted component's signal. `child_when` attaches or removes the details at the next flush. Use `.when(...)` for a condition already known when building a declaration. Keep state that must outlive a conditional child in its parent. Pass signal handles to live consumers such as a bound label, style property or paint closure. Call `cx.set(signal, next)?` directly without a manual `if *cx.read(signal)? != next` guard — `set` already checks `PartialEq` and skips queuing subscribers when the value is unchanged (only pre-check with `cx.read` when gating side effects, calling `update_in_place`, or avoiding an expensive value construction).
 
 To verify a control, mount it and dispatch the relevant input before calling `ui.flush()`. Check the affected state or children. Layout and frame recording verify geometry and drawing. Verify system input, presentation and platform services on the target host. [Composition tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/composition.rs)

@@ -452,6 +452,13 @@ impl ComponentStyles {
             .ok_or_else(|| StyleError::new(name, "unknown component recipe"))
     }
 
+    /// Releases spare allocation capacity across all registered component recipes.
+    pub fn shrink_to_fit(&mut self) {
+        for recipe in self.recipes.values_mut() {
+            recipe.shrink_to_fit();
+        }
+    }
+
     /// Validates that every contract in `contracts` exists and only declares supported parts.
     pub fn validate_contracts(&self, contracts: &[RecipeContract]) -> Result<(), StyleError> {
         for contract in contracts {
