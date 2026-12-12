@@ -11,8 +11,8 @@ use objc2_foundation::NSArray;
 use solor::{
     Rgba,
     platform::{
-        ColorScheme, PlatformWindow, SurfaceRect, TitleBarControls, WindowHandle, WindowListeners,
-        WindowState, WindowSubscription,
+        AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, TitleBarControls,
+        WindowHandle, WindowListeners, WindowState, WindowSubscription,
     },
 };
 use std::{
@@ -41,7 +41,13 @@ pub struct WindowLife {
     cancel_pointer: Cell<bool>,
     activate_requested: Cell<bool>,
     pending_title: Cell<Option<String>>,
+    pending_fullscreen: Cell<Option<bool>>,
     blur_region: RefCell<Option<Vec<SurfaceRect>>>,
+    app_menu: RefCell<Option<AppMenu>>,
+    app_menu_generation: Cell<u64>,
+    app_menu_presentation: Cell<AppMenuPresentation>,
+    app_menu_presentation_listeners: WindowListeners<AppMenuPresentation>,
+    app_menu_action_listeners: WindowListeners<String>,
     revisit: Rc<Cell<bool>>,
     on_wake: Rc<dyn Fn()>,
 }
@@ -74,7 +80,13 @@ impl WindowLife {
             cancel_pointer: Cell::default(),
             activate_requested: Cell::default(),
             pending_title: Cell::default(),
+            pending_fullscreen: Cell::default(),
             blur_region: RefCell::default(),
+            app_menu: RefCell::default(),
+            app_menu_generation: Cell::default(),
+            app_menu_presentation: Cell::default(),
+            app_menu_presentation_listeners: WindowListeners::default(),
+            app_menu_action_listeners: WindowListeners::default(),
             revisit,
             on_wake,
         })
@@ -232,6 +244,29 @@ impl WindowLife {
         self.pending_title.take()
     }
 
+    pub(crate) fn take_fullscreen_request(&self) -> Option<bool> {
+        self.pending_fullscreen.take()
+    }
+
+    pub(crate) fn app_menu(&self) -> Option<AppMenu> {
+        self.app_menu.borrow().clone()
+    }
+
+    pub(crate) fn has_app_menu(&self) -> bool {
+        self.app_menu.borrow().is_some()
+    }
+
+    pub(crate) fn app_menu_generation(&self) -> u64 {
+        self.app_menu_generation.get()
+    }
+
+    pub(crate) fn notify_app_menu_action(&self, action_id: String) {
+        if self.is_open() && !self.blocked() {
+            self.app_menu_action_listeners.notify(action_id);
+            self.mark_revisit();
+        }
+    }
+
     /// Consumes pending background blur rectangles requested for this window.
     pub fn take_blur_region(&self) -> Option<Vec<SurfaceRect>> {
         self.blur_region.borrow_mut().take()
@@ -255,7 +290,25 @@ impl PlatformWindow for WindowLife {
     }
 
     fn set_title(&self, title: &str) -> std::io::Result<()> {
+        if !self.is_open() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "window closed",
+            ));
+        }
         self.pending_title.set(Some(title.to_owned()));
+        self.mark_revisit();
+        Ok(())
+    }
+
+    fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
+        if !self.is_open() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "window closed",
+            ));
+        }
+        self.pending_fullscreen.set(Some(fullscreen));
         self.mark_revisit();
         Ok(())
     }
@@ -323,17 +376,59 @@ impl PlatformWindow for WindowLife {
         self.accent_color_listeners.observe(listener)
     }
 
+    fn set_app_menu(&self, menu: Option<AppMenu>) -> std::io::Result<()> {
+        if !self.is_open() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "window closed",
+            ));
+        }
+        let presentation = if menu.is_some() {
+            AppMenuPresentation::Global
+        } else {
+            AppMenuPresentation::Local
+        };
+        *self.app_menu.borrow_mut() = menu;
+        self.app_menu_generation
+            .set(self.app_menu_generation.get().wrapping_add(1).max(1));
+        if self.app_menu_presentation.replace(presentation) != presentation {
+            self.app_menu_presentation_listeners.notify(presentation);
+        }
+        self.mark_revisit();
+        Ok(())
+    }
+
+    fn app_menu_presentation(&self) -> AppMenuPresentation {
+        self.app_menu_presentation.get()
+    }
+
+    fn observe_app_menu_presentation(
+        &self,
+        listener: Box<dyn FnMut(AppMenuPresentation)>,
+    ) -> WindowSubscription {
+        self.app_menu_presentation_listeners.observe(listener)
+    }
+
+    fn observe_app_menu_actions(&self, listener: Box<dyn FnMut(String)>) -> WindowSubscription {
+        self.app_menu_action_listeners.observe(listener)
+    }
+
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.should_close.replace(Some(handler));
     }
 
     fn close(&self) {
         if self.open.replace(false) {
+            self.pending_fullscreen.set(None);
+            *self.app_menu.borrow_mut() = None;
+            self.app_menu_presentation.set(AppMenuPresentation::Local);
             self.state_listeners.clear();
             self.decoration_listeners.clear();
             self.motion_listeners.clear();
             self.color_scheme_listeners.clear();
             self.accent_color_listeners.clear();
+            self.app_menu_presentation_listeners.clear();
+            self.app_menu_action_listeners.clear();
             self.motion_observer.take();
             self.accent_observer.take();
             if let Some(parent) = self.modal_parent.upgrade() {

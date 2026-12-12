@@ -1,18 +1,20 @@
 //! `NSApplication` lifecycle, main run-loop integration, and window orchestration.
 use crate::{
+    life::WindowLife,
+    menu::{MenuController, install_prepared_menu_bar},
     wake::{MacWake, RedrawTimer, TickGuard, invoke_main_tick},
     window::WindowRecord,
 };
 use anyhow::{Context as _, Result, ensure};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
-    runtime::ProtocolObject, sel,
+    runtime::ProtocolObject,
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
+    NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSString};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint};
 use solor::{
     platform::{
         ApplicationSender, Platform, PlatformWindow, WindowHandle, WindowHandler, WindowOptions,
@@ -44,6 +46,7 @@ pub(crate) struct AppState {
     revisit: Rc<Cell<bool>>,
     wake: Arc<MacWake>,
     redraw_timer: RedrawTimer,
+    menu_controller: MenuController,
     stopping: bool,
     ticking: bool,
 }
@@ -212,6 +215,7 @@ impl AppState {
                     continue;
                 }
                 WindowRecord::handle_activation(record);
+                WindowRecord::apply_fullscreen_request(record);
                 WindowRecord::present_if_dirty(record);
                 let failure = record.borrow_mut().take_failure();
                 if let Some(error) = failure {
@@ -254,6 +258,8 @@ impl AppState {
             }
             windows.clear();
 
+            Self::sync_app_menu(state);
+
             let should_continue = {
                 let st = state.borrow();
                 st.revisit.get() || !st.pending.is_empty()
@@ -271,6 +277,19 @@ impl AppState {
                 }
                 break;
             }
+        }
+    }
+
+    fn sync_app_menu(state: &Rc<RefCell<Self>>) {
+        let (app, prepared) = {
+            let mut st = state.borrow_mut();
+            let candidate = active_menu_window(&st.windows);
+            let mtm = st.mtm;
+            let prepared = st.menu_controller.prepare_sync(candidate.as_ref(), mtm);
+            (st.app.clone(), prepared)
+        };
+        if let Some(prepared) = prepared {
+            install_prepared_menu_bar(&app, prepared);
         }
     }
 
@@ -464,7 +483,7 @@ impl MacOs {
             MainThreadMarker::new().context("Solor macOS windows must run on the main thread")?;
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-        install_minimal_menu_bar(&app, mtm);
+        MenuController::install_default_menu_bar(&app, mtm);
 
         let state = Rc::new(RefCell::new(AppState {
             mtm,
@@ -483,9 +502,26 @@ impl MacOs {
             revisit: Rc::new(Cell::new(false)),
             wake: MacWake::new(),
             redraw_timer: RedrawTimer::default(),
+            menu_controller: MenuController::new(mtm),
             stopping: false,
             ticking: false,
         }));
+        {
+            let weak_state = Rc::downgrade(&state);
+            state
+                .borrow()
+                .menu_controller
+                .set_handler(Rc::new(move |tag| {
+                    let Some(state) = weak_state.upgrade() else {
+                        return;
+                    };
+                    let resolved = state.borrow().menu_controller.resolve_action(tag);
+                    if let Some((life, action_id)) = resolved {
+                        life.notify_app_menu_action(action_id);
+                        invoke_main_tick();
+                    }
+                }));
+        }
 
         let tick_state = Rc::downgrade(&state);
         let _tick_guard = TickGuard::install(
@@ -531,6 +567,7 @@ impl MacOs {
 
         delegate.ivars().setup.set(std::ptr::null_mut());
         app.setDelegate(None);
+        state.borrow().menu_controller.clear_handler();
 
         let remaining_windows = std::mem::take(&mut state.borrow_mut().windows);
         for rec in remaining_windows {
@@ -554,71 +591,18 @@ impl MacOs {
     }
 }
 
-fn install_minimal_menu_bar(app: &NSApplication, mtm: MainThreadMarker) {
-    if app.mainMenu().is_some() {
-        return;
+fn active_menu_window(windows: &[Rc<RefCell<WindowRecord>>]) -> Option<Rc<WindowLife>> {
+    if let Some(key_window) = windows.iter().find(|rec| {
+        let rec = rec.borrow();
+        rec.life.is_open() && rec.is_key_window()
+    }) {
+        return Some(key_window.borrow().life.clone());
     }
-    let menu_bar = NSMenu::new(mtm);
-    let app_menu_item = NSMenuItem::new(mtm);
-    let app_menu = NSMenu::new(mtm);
-
-    #[allow(unsafe_code)]
-    // SAFETY: Standard AppKit menu selectors (`hide:` and `terminate:`) on `NSApplication`.
-    unsafe {
-        let hide_item = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str("Hide"),
-            Some(sel!(hide:)),
-            &NSString::from_str("h"),
-        );
-        app_menu.addItem(&hide_item);
-
-        let quit_item = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str("Quit"),
-            Some(sel!(terminate:)),
-            &NSString::from_str("q"),
-        );
-        app_menu.addItem(&quit_item);
-    }
-
-    app_menu_item.setSubmenu(Some(&app_menu));
-    menu_bar.addItem(&app_menu_item);
-
-    let window_menu_item = NSMenuItem::new(mtm);
-    let window_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Window"));
-    #[allow(unsafe_code)]
-    // SAFETY: Standard AppKit `NSWindow` action selectors (`performClose:`, `performMiniaturize:`, `performZoom:`).
-    unsafe {
-        let close_item = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str("Close Window"),
-            Some(sel!(performClose:)),
-            &NSString::from_str("w"),
-        );
-        window_menu.addItem(&close_item);
-
-        let minimize_item = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str("Minimize"),
-            Some(sel!(performMiniaturize:)),
-            &NSString::from_str("m"),
-        );
-        window_menu.addItem(&minimize_item);
-
-        let zoom_item = NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str("Zoom"),
-            Some(sel!(performZoom:)),
-            &NSString::from_str(""),
-        );
-        window_menu.addItem(&zoom_item);
-    }
-    window_menu_item.setSubmenu(Some(&window_menu));
-    menu_bar.addItem(&window_menu_item);
-    app.setWindowsMenu(Some(&window_menu));
-
-    app.setMainMenu(Some(&menu_bar));
+    windows.iter().find_map(|rec| {
+        let rec = rec.borrow();
+        (rec.life.is_open() && !rec.life.blocked() && rec.life.has_app_menu())
+            .then(|| rec.life.clone())
+    })
 }
 
 fn stop_application(app: &NSApplication, _mtm: MainThreadMarker) {

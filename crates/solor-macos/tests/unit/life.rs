@@ -1,5 +1,5 @@
 use super::*;
-use solor::platform::{PlatformWindow, WindowState};
+use solor::platform::{AppMenu, AppMenuItem, AppMenuPresentation, PlatformWindow, WindowState};
 
 fn make_life(revisit: Rc<Cell<bool>>, parent: Weak<WindowLife>) -> Rc<WindowLife> {
     WindowLife::new(revisit, parent, false, Rc::new(|| {}))
@@ -137,4 +137,94 @@ fn accent_color_converts_srgb_and_notifies_until_close() {
     handle.close();
     life.set_accent_color(None);
     assert_eq!(*observed.borrow(), [Some(blue), Some(purple)]);
+}
+
+#[test]
+fn fullscreen_requests_mark_revisit_drain_once_and_fail_after_close() {
+    let revisit = Rc::new(Cell::new(false));
+    let life = make_life(revisit.clone(), Weak::new());
+    let handle = life.handle();
+
+    assert_eq!(life.take_fullscreen_request(), None);
+    handle.set_fullscreen(true).unwrap();
+    assert!(revisit.get());
+    assert_eq!(life.take_fullscreen_request(), Some(true));
+    assert_eq!(life.take_fullscreen_request(), None);
+
+    revisit.set(false);
+    handle.set_fullscreen(false).unwrap();
+    assert!(revisit.get());
+    assert_eq!(life.take_fullscreen_request(), Some(false));
+
+    handle.close();
+    let err = handle.set_fullscreen(true).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(life.take_fullscreen_request(), None);
+}
+
+#[test]
+fn app_menu_presentation_actions_and_close_cleanup() {
+    let revisit = Rc::new(Cell::new(false));
+    let parent = make_life(revisit.clone(), Weak::new());
+    let parent_handle = parent.handle();
+
+    let presentations = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let presentations_ref = presentations.clone();
+    let _pres_sub = parent_handle.observe_app_menu_presentation(move |mode| {
+        presentations_ref.borrow_mut().push(mode);
+    });
+
+    let actions = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let actions_ref = actions.clone();
+    let _act_sub = parent_handle.observe_app_menu_actions(move |id| {
+        actions_ref.borrow_mut().push(id);
+    });
+
+    assert_eq!(
+        parent_handle.app_menu_presentation(),
+        AppMenuPresentation::Local
+    );
+    let menu = AppMenu::new(vec![AppMenuItem::submenu(
+        "_File",
+        vec![AppMenuItem::action("file.new", "_New")],
+    )]);
+    parent_handle.set_app_menu(Some(menu)).unwrap();
+    assert_eq!(
+        parent_handle.app_menu_presentation(),
+        AppMenuPresentation::Global
+    );
+    let gen1 = parent.app_menu_generation();
+    assert!(gen1 > 0);
+    assert_eq!(*presentations.borrow(), [AppMenuPresentation::Global]);
+
+    parent.notify_app_menu_action("file.new".to_owned());
+    assert_eq!(*actions.borrow(), ["file.new"]);
+
+    let modal = make_life(revisit.clone(), Rc::downgrade(&parent));
+    modal.attach_modal(&parent);
+    parent.notify_app_menu_action("file.blocked".to_owned());
+    assert_eq!(actions.borrow().len(), 1);
+    modal.close();
+
+    parent.notify_app_menu_action("file.after".to_owned());
+    assert_eq!(*actions.borrow(), ["file.new", "file.after"]);
+
+    parent_handle.set_app_menu(None).unwrap();
+    assert_eq!(
+        parent_handle.app_menu_presentation(),
+        AppMenuPresentation::Local
+    );
+    assert!(parent.app_menu_generation() > gen1);
+    assert_eq!(
+        *presentations.borrow(),
+        [AppMenuPresentation::Global, AppMenuPresentation::Local]
+    );
+
+    parent_handle.close();
+    parent.notify_app_menu_action("file.closed".to_owned());
+    assert_eq!(actions.borrow().len(), 2);
+    assert_eq!(
+        parent_handle.set_app_menu(None).unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
 }

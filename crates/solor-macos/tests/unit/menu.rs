@@ -1,0 +1,210 @@
+use super::*;
+use solor::{
+    keyboard::{Key, Modifier, NamedKey, Shortcut, with_command_modifier},
+    platform::{AppMenu, AppMenuAction, AppMenuItem, AppMenuSubmenu},
+};
+
+#[test]
+fn strip_mnemonic_removes_markers_and_unescapes_double_underscores() {
+    assert_eq!(strip_mnemonic("_File"), "File");
+    assert_eq!(strip_mnemonic("Save _As..."), "Save As...");
+    assert_eq!(strip_mnemonic("A__B"), "A_B");
+    assert_eq!(strip_mnemonic("__Start"), "_Start");
+    assert_eq!(strip_mnemonic("Plain"), "Plain");
+    assert_eq!(strip_mnemonic("Trailing_"), "Trailing_");
+}
+
+#[test]
+fn shortcut_to_key_equivalent_maps_modifiers_and_keys() {
+    with_command_modifier(true, || {
+        let eq = shortcut_to_key_equivalent(
+            &Shortcut::from(Key::Character('n')).with(Modifier::Secondary),
+        )
+        .unwrap();
+        assert_eq!(eq.key, "n");
+        assert_eq!(eq.modifiers, NSEventModifierFlags::Command);
+
+        let shifted = shortcut_to_key_equivalent(
+            &Shortcut::from(Key::Character('S'))
+                .with(Modifier::Secondary)
+                .with(Modifier::Shift)
+                .with(Modifier::Alt)
+                .with(Modifier::Ctrl),
+        )
+        .unwrap();
+        assert_eq!(shifted.key, "s");
+        assert_eq!(
+            shifted.modifiers,
+            NSEventModifierFlags::Command
+                | NSEventModifierFlags::Shift
+                | NSEventModifierFlags::Option
+                | NSEventModifierFlags::Control
+        );
+    });
+
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::Enter)))
+            .unwrap()
+            .key,
+        "\r"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::Backspace)))
+            .unwrap()
+            .key,
+        "\u{0008}"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::Delete)))
+            .unwrap()
+            .key,
+        "\u{F728}"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::Escape)))
+            .unwrap()
+            .key,
+        "\u{001B}"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::Tab)))
+            .unwrap()
+            .key,
+        "\t"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::ArrowUp)))
+            .unwrap()
+            .key,
+        "\u{F700}"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::F1)))
+            .unwrap()
+            .key,
+        "\u{F704}"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::F12)))
+            .unwrap()
+            .key,
+        "\u{F70F}"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Named(NamedKey::F24)))
+            .unwrap()
+            .key,
+        "\u{F71B}"
+    );
+    assert_eq!(
+        shortcut_to_key_equivalent(&Shortcut::from(Key::Text("abc".into()))),
+        None
+    );
+}
+
+#[test]
+fn plan_app_menu_filters_visibility_collapses_separators_and_tags_actions() {
+    let menu = AppMenu::new(vec![
+        AppMenuItem::separator(),
+        AppMenuItem::action("loose.one", "_Quick"),
+        AppMenuItem::Submenu(AppMenuSubmenu::new(
+            "_File",
+            vec![
+                AppMenuItem::separator(),
+                AppMenuItem::Action(
+                    AppMenuAction::new("file.new", "_New")
+                        .shortcut(Shortcut::from(Key::Character('n')).with(Modifier::Meta)),
+                ),
+                AppMenuItem::Action(AppMenuAction::new("file.hidden", "Hidden").visible(false)),
+                AppMenuItem::separator(),
+                AppMenuItem::separator(),
+                AppMenuItem::Action(AppMenuAction::new("file.wrap", "_Wrap").checkbox(true)),
+                AppMenuItem::Action(
+                    AppMenuAction::new("file.mode", "_Compact")
+                        .radio(false)
+                        .enabled(false),
+                ),
+                AppMenuItem::Submenu(AppMenuSubmenu::new(
+                    "_Export",
+                    vec![AppMenuItem::Action(
+                        AppMenuAction::new("file.export_pdf", "_PDF").radio(true),
+                    )],
+                )),
+                AppMenuItem::separator(),
+            ],
+        )),
+        AppMenuItem::Submenu(
+            AppMenuSubmenu::new("_Debug", vec![AppMenuItem::action("dbg.run", "Run")])
+                .visible(false),
+        ),
+    ]);
+
+    let plan = plan_app_menu(&menu);
+    assert_eq!(
+        plan.actions,
+        vec![
+            "loose.one",
+            "file.new",
+            "file.wrap",
+            "file.mode",
+            "file.export_pdf",
+        ]
+    );
+    assert_eq!(plan.top_level.len(), 2);
+    assert_eq!(plan.top_level[0].title, "Menu");
+    assert_eq!(
+        plan.top_level[0].items,
+        vec![PlannedItem::Action {
+            tag: 0,
+            title: "Quick".to_owned(),
+            enabled: true,
+            checked: false,
+            shortcut: None,
+        }]
+    );
+
+    let file = &plan.top_level[1];
+    assert_eq!(file.title, "File");
+    assert!(file.enabled);
+    assert_eq!(
+        file.items,
+        vec![
+            PlannedItem::Action {
+                tag: 1,
+                title: "New".to_owned(),
+                enabled: true,
+                checked: false,
+                shortcut: Some(KeyEquivalent {
+                    key: "n".to_owned(),
+                    modifiers: NSEventModifierFlags::Command,
+                }),
+            },
+            PlannedItem::Separator,
+            PlannedItem::Action {
+                tag: 2,
+                title: "Wrap".to_owned(),
+                enabled: true,
+                checked: true,
+                shortcut: None,
+            },
+            PlannedItem::Action {
+                tag: 3,
+                title: "Compact".to_owned(),
+                enabled: false,
+                checked: false,
+                shortcut: None,
+            },
+            PlannedItem::Submenu(PlannedSubmenu {
+                title: "Export".to_owned(),
+                enabled: true,
+                items: vec![PlannedItem::Action {
+                    tag: 4,
+                    title: "PDF".to_owned(),
+                    enabled: true,
+                    checked: true,
+                    shortcut: None,
+                }],
+            }),
+        ]
+    );
+}

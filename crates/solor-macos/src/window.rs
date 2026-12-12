@@ -137,6 +137,14 @@ impl WindowView {
         dispatch_view_ref!(self, h => h.text_input_session())
     }
 
+    fn text_input_mode(&self) -> solor::text::TextInputMode {
+        dispatch_view_ref!(self, h => h.text_input_mode())
+    }
+
+    fn text_input_ime_enabled(&self) -> bool {
+        dispatch_view_ref!(self, h => h.text_input_ime_enabled())
+    }
+
     fn poll_tasks(&mut self, waker: &Waker) -> Result<()> {
         dispatch_view_mut!(self, h => h.poll_tasks(waker))
     }
@@ -673,6 +681,15 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            let ime_enabled = record
+                .borrow()
+                .view
+                .as_ref()
+                .is_some_and(WindowView::text_input_ime_enabled);
+            if !ime_enabled {
+                record.borrow_mut().marked_input = None;
+                return;
+            }
             let text = extract_ns_text(string);
             {
                 let mut rec = record.borrow_mut();
@@ -695,6 +712,15 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            let ime_enabled = record
+                .borrow()
+                .view
+                .as_ref()
+                .is_some_and(WindowView::text_input_ime_enabled);
+            if !ime_enabled {
+                record.borrow_mut().marked_input = None;
+                return;
+            }
             let text = extract_ns_text(string);
             let selection = utf16_range_to_bytes(&text, selected_range).map(|(anchor, head)| {
                 TextSelection { anchor, head }
@@ -896,27 +922,31 @@ impl SolorView {
             return false;
         }
 
-        let (has_text_session, has_marked) = {
+        let (has_text_session, ime_enabled, has_marked) = {
             let mut rec = record.borrow_mut();
-            (
-                rec.view
-                    .as_ref()
-                    .and_then(WindowView::text_input_session)
-                    .is_some(),
-                rec.has_marked_text(),
-            )
+            let has_text_session = rec
+                .view
+                .as_ref()
+                .and_then(WindowView::text_input_session)
+                .is_some();
+            let ime_enabled = rec
+                .view
+                .as_ref()
+                .is_some_and(WindowView::text_input_ime_enabled);
+            let has_marked = rec.has_marked_text();
+            (has_text_session, ime_enabled, has_marked)
         };
-        let printable_for_ime = !key_event.modifiers.control
-            && !key_event.modifiers.meta
-            && matches!(
-                key_event.key,
-                solor::keyboard::Key::Character(_) | solor::keyboard::Key::Text(_)
-            );
+        if !ime_enabled && let Some(input_context) = self.inputContext() {
+            input_context.discardMarkedText();
+        }
 
-        if has_text_session
-            && (has_marked || printable_for_ime)
-            && !key_equivalent
-            && let Some(input_context) = self.inputContext()
+        if should_route_key_to_ime(
+            has_text_session,
+            ime_enabled,
+            has_marked,
+            &key_event,
+            key_equivalent,
+        ) && let Some(input_context) = self.inputContext()
         {
             {
                 let mut rec = record.borrow_mut();
@@ -1337,6 +1367,24 @@ impl WindowRecord {
             (rec.ns_window.clone(), ns_title)
         };
         ns_window.setTitle(&title);
+    }
+
+    pub(crate) fn apply_fullscreen_request(record: &Rc<RefCell<Self>>) {
+        let ns_window = {
+            let rec = record.borrow();
+            let Some(requested) = rec.life.take_fullscreen_request() else {
+                return;
+            };
+            if !rec.life.is_open() || rec.is_fullscreen() == requested {
+                return;
+            }
+            rec.ns_window.clone()
+        };
+        ns_window.toggleFullScreen(None);
+    }
+
+    pub(crate) fn is_key_window(&self) -> bool {
+        self.ns_window.isKeyWindow()
     }
 
     pub(crate) fn next_redraw(&self) -> Option<Instant> {
@@ -1849,19 +1897,31 @@ impl WindowRecord {
         let Some(view) = self.view.as_mut() else {
             return false;
         };
-        dispatch_view_mut!(view, handler => {
-            if let Some(input) = handler.input_method_state() {
-                input.preedit().is_some()
+        let (ime_enabled, has_marked) = dispatch_view_mut!(view, handler => {
+            if !handler.text_input_ime_enabled() {
+                (false, false)
+            } else if let Some(input) = handler.input_method_state() {
+                (true, input.preedit().is_some())
             } else {
-                self.marked_input.as_ref().is_some_and(|(session, _)| {
+                let marked = self.marked_input.as_ref().is_some_and(|(session, _)| {
                     handler.text_input_session() == Some(*session)
-                })
+                });
+                (true, marked)
             }
-        })
+        });
+        if !ime_enabled {
+            self.marked_input = None;
+        }
+        has_marked
     }
 
     fn with_ime_document<T>(&mut self, read: impl FnOnce(Document<'_>) -> T) -> Option<T> {
         let view = self.view.as_mut()?;
+        if view.text_input_mode() == solor::text::TextInputMode::Password
+            || !view.text_input_ime_enabled()
+        {
+            return None;
+        }
         dispatch_view_mut!(view, handler => {
             if let Some(input) = handler.input_method_state() {
                 let parts = input.display_segments();
@@ -2264,6 +2324,26 @@ fn dropped_file_paths(dragging_info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec
     paths
 }
 
+fn should_route_key_to_ime(
+    has_text_session: bool,
+    ime_enabled: bool,
+    has_marked: bool,
+    key_event: &solor::keyboard::KeyEvent,
+    key_equivalent: bool,
+) -> bool {
+    let printable_for_ime = !key_event.modifiers.control
+        && !key_event.modifiers.meta
+        && matches!(
+            key_event.key,
+            solor::keyboard::Key::Character(_) | solor::keyboard::Key::Text(_)
+        );
+    !key_equivalent && has_text_session && ime_enabled && (has_marked || printable_for_ime)
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/titlebar.rs"]
 mod titlebar_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/ime.rs"]
+mod ime_tests;

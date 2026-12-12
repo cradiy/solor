@@ -14,6 +14,7 @@ pub use file_picker::{select_directories, select_files, select_save_path};
 mod gpu;
 mod ime;
 mod life;
+mod menu;
 mod motion;
 mod wake;
 mod window;
