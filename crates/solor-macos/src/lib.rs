@@ -3,6 +3,10 @@
 
 mod accessibility;
 mod app;
+mod audio_outputs;
+pub use audio_outputs::{
+    AudioOutputUpdates, authorize_audio_outputs, observe_audio_outputs, request_audio_output,
+};
 mod buffer;
 mod clipboard;
 mod cursor;
@@ -19,11 +23,13 @@ mod life;
 mod menu;
 mod motion;
 mod popup;
+mod sharing;
 mod wake;
 mod window;
 
 pub use app::{MacApplication, MacOs};
 pub use font::system_ui_font;
+pub use sharing::share;
 pub use solor::platform::ApplicationSender;
 
 /// Opens a URL with the default application through AppKit.
