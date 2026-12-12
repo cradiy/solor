@@ -65,6 +65,24 @@ fn bgra_rows_to_rgba_swizzles_padded_rows_and_validates_bounds() {
 }
 
 #[test]
+fn bgra_rows_to_rgba_swizzles_tight_wide_rows() {
+    let width = 16;
+    let height = 3;
+    let mut src = Vec::with_capacity(width * height * 4);
+    let mut expected = Vec::with_capacity(width * height * 4);
+    for i in 0..(width * height) {
+        let b = (i % 251) as u8;
+        let g = ((i * 3) % 251) as u8;
+        let r = ((i * 7) % 251) as u8;
+        let a = if i % 5 == 0 { 255 } else { 180 };
+        src.extend_from_slice(&[b, g, r, a]);
+        expected.extend_from_slice(&[r, g, b, a]);
+    }
+    let rgba = bgra_rows_to_rgba(&src, width, height, width * 4).expect("tight BGRA converts");
+    assert_eq!(rgba.as_ref(), expected.as_slice());
+}
+
+#[test]
 fn unpremultiply_rgba_in_place_restores_straight_alpha() {
     let mut pixels = [
         64, 32, 0, 128, // ~50% alpha premultiplied (128, 64, 0)

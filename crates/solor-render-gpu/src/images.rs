@@ -222,7 +222,7 @@ impl Images {
         }
         let mut groups = Vec::with_capacity(frame.assets.len());
         for asset in frame.assets {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let TextureSource::Bitmap(DisplayImage::Surface(surface)) = &asset
                 && let Some(image) = (surface.as_ref() as &dyn std::any::Any)
                     .downcast_ref::<crate::video::WindowTexture>()

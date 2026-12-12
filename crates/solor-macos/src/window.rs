@@ -1427,6 +1427,7 @@ impl WindowRecord {
             options.background,
             trace_submissions,
         )?;
+        life.set_video_output(presenter.video_output());
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
         let mut view = WindowView::Gpu {
@@ -1551,6 +1552,7 @@ impl WindowRecord {
             options.background,
             trace_submissions,
         )?;
+        life.set_video_output(presenter.video_output());
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
         let mut view = WindowView::Gpu {
@@ -2164,14 +2166,14 @@ impl WindowRecord {
                 if force_upload {
                     frame.damage = Damage::from_rect(Clip::canvas(physical));
                 }
-                let rec = record.borrow();
+                let mut rec = record.borrow_mut();
                 let layer = rec
                     .ns_view
                     .layer()
                     .context("SolorView backing CALayer missing")?;
                 let presenter = rec
                     .presenter
-                    .as_ref()
+                    .as_mut()
                     .context("CPU presenter missing on CPU window")?;
                 presenter.present(
                     &layer,

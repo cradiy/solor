@@ -104,7 +104,7 @@ impl VideoPlayback {
 }
 
 struct Status {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
     source: Option<Arc<MediaSource>>,
     preparing: Option<Arc<VideoOpenCancellation>>,
@@ -314,7 +314,7 @@ impl Shared {
 struct Opening {
     cancel: Arc<VideoOpenCancellation>,
     source: Arc<MediaSource>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     output: Option<Arc<dyn solor::platform::VideoOutput>>,
 }
 
@@ -413,7 +413,7 @@ impl VideoPlayer {
     fn initial_state() -> Arc<Shared> {
         Arc::new(Shared {
             status: Mutex::new(Status {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 output: None,
                 source: None,
                 preparing: None,
@@ -450,11 +450,11 @@ impl VideoPlayer {
 
     /// Selects the rendering device used when opening or reloading a source.
     pub fn set_output_window(&self, window: &solor::platform::WindowHandle) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             self.0.shared.status.lock().unwrap().output = window.video_output();
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = window;
     }
 
@@ -536,7 +536,7 @@ impl VideoPlayer {
         let opening = Opening {
             cancel: cancel.clone(),
             source: source.clone(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             output: status.output.clone(),
         };
         self.send(&mut status, id, Command::Open(opening))?;
@@ -798,6 +798,22 @@ fn open_session(
             notify,
             &opening.cancel,
             output.modifiers(),
+            Arc::new(move |frame| {
+                let timestamp = frame.timestamp;
+                let image = sink.import(frame)?;
+                target.present(id, image, timestamp);
+                Ok(())
+            }),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(output) = opening.output {
+        let sink = output.clone();
+        let target = shared.clone();
+        return backend.open_with_iosurface(
+            &opening.source,
+            notify,
+            &opening.cancel,
             Arc::new(move |frame| {
                 let timestamp = frame.timestamp;
                 let image = sink.import(frame)?;

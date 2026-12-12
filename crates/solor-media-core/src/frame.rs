@@ -128,3 +128,47 @@ impl DmaBufVideoFrame {
         self.image
     }
 }
+
+/// A decoder allocation holding a retained macOS `IOSurfaceRef` for zero-copy GPU import.
+#[cfg(target_os = "macos")]
+pub trait IoSurfaceLease: Send + Sync {
+    /// Returns the retained `IOSurfaceRef` pointer, valid while this lease is alive.
+    fn iosurface_ptr(&self) -> std::ptr::NonNull<std::ffi::c_void>;
+}
+
+/// A macOS `IOSurface`-backed BGRA8 frame exported by AVFoundation / VideoToolbox.
+#[cfg(target_os = "macos")]
+pub struct IoSurfaceVideoFrame {
+    lease: std::sync::Arc<dyn IoSurfaceLease>,
+    /// Decoded extent in pixels (`[width, height]`).
+    pub size: [u32; 2],
+    /// Presentation timestamp in the source timeline.
+    pub timestamp: Option<std::time::Duration>,
+}
+
+#[cfg(target_os = "macos")]
+impl IoSurfaceVideoFrame {
+    /// Adopts an `IOSurface`-backed BGRA8 allocation exported by a native decoder.
+    ///
+    /// # Safety
+    ///
+    /// `lease.iosurface_ptr()` must point to a valid `IOSurfaceRef` backed by plane-0 `BGRA8`
+    /// pixels matching `size` that remains immutable and pinned for the lifetime of `lease`.
+    #[allow(unsafe_code)]
+    pub unsafe fn from_decoder(
+        lease: std::sync::Arc<dyn IoSurfaceLease>,
+        size: [u32; 2],
+        timestamp: Option<std::time::Duration>,
+    ) -> Self {
+        Self {
+            lease,
+            size,
+            timestamp,
+        }
+    }
+
+    /// Transfers ownership of the underlying `IOSurface` lease.
+    pub fn into_lease(self) -> std::sync::Arc<dyn IoSurfaceLease> {
+        self.lease
+    }
+}

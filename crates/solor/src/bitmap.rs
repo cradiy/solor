@@ -57,6 +57,21 @@ impl PixelStorage {
     }
 }
 
+fn is_opaque_rgba8(bytes: &[u8]) -> bool {
+    const ALPHA_MASK: u64 = 0xFF00_0000_FF00_0000;
+    let (blocks, rem) = bytes.as_chunks::<32>();
+    for block in blocks {
+        let w0 = u64::from_le_bytes(block[0..8].try_into().unwrap());
+        let w1 = u64::from_le_bytes(block[8..16].try_into().unwrap());
+        let w2 = u64::from_le_bytes(block[16..24].try_into().unwrap());
+        let w3 = u64::from_le_bytes(block[24..32].try_into().unwrap());
+        if (w0 & w1 & w2 & w3) & ALPHA_MASK != ALPHA_MASK {
+            return false;
+        }
+    }
+    rem.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+}
+
 #[cfg(feature = "image")]
 mod decode;
 #[cfg(feature = "image")]
@@ -80,7 +95,7 @@ impl ImageAsset {
     /// straight-alpha pixels are premultiplied into owned storage.
     pub fn from_shared_rgba8(width: u32, height: u32, bytes: Bytes) -> Result<Self> {
         Self::check_size(width, height, bytes.len())?;
-        if bytes.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+        if !is_opaque_rgba8(&bytes) {
             return Self::from_rgba8(width, height, bytes.into());
         }
         Ok(Self::with_pixels(

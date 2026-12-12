@@ -72,7 +72,18 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
     "CFBase",
     "CFCGTypes",
     "CFData",
+    "CFDictionary",
+    "CFNumber",
+    "CFPropertyList",
     "CFString",
+] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "IOSurfaceRef",
+    "IOSurfaceTypes",
+    "libc",
+    "objc2",
+    "objc2-core-foundation",
 ] }
 objc2-core-audio = { version = "0.3.2", default-features = false, features = [
     "std",

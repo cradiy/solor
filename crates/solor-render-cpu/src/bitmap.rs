@@ -97,7 +97,11 @@ impl HorizontalRow {
 enum RowSampling {
     Scalar,
     Native(Clip),
-    Filtered { first: i64, columns: Vec<Column> },
+    Filtered {
+        first: i64,
+        columns: Vec<Column>,
+        all_covered: bool,
+    },
 }
 
 pub(super) struct ImageSampler<'a> {
@@ -187,15 +191,14 @@ impl<'a> ImageSampler<'a> {
                 }
             })
             .collect();
-        if self.sampling == ImageSampling::Linear
-            && self.y.density < scale.0
-            && columns.iter().all(|c| c.coverage == 1.)
-        {
+        let all_covered = columns.iter().all(|c| c.coverage == 1.);
+        if self.sampling == ImageSampling::Linear && self.y.density < scale.0 && all_covered {
             self.upscale = Some(Box::default());
         }
         self.rows = RowSampling::Filtered {
             first: clip.left,
             columns,
+            all_covered,
         };
     }
 
@@ -220,7 +223,11 @@ impl<'a> ImageSampler<'a> {
                     );
                 }
             }
-            RowSampling::Filtered { first, columns } => {
+            RowSampling::Filtered {
+                first,
+                columns,
+                all_covered,
+            } => {
                 let y_coverage = self.y.coverage(center_y, self.half_pixel);
                 if y_coverage == 0.0 {
                     return;
@@ -260,6 +267,18 @@ impl<'a> ImageSampler<'a> {
                     return;
                 }
                 let (upper, lower) = self.source_rows(top, bottom);
+                if y_coverage == 1.0 && *all_covered {
+                    for (pixel, column) in dst.iter_mut().zip(&columns[(x - first) as usize..]) {
+                        let src =
+                            bilinear(upper, lower, column.left, column.right, column.weight, wy);
+                        if src[3] == 255 {
+                            *pixel = src;
+                        } else {
+                            crate::pixels::blend_premultiplied(pixel, src);
+                        }
+                    }
+                    return;
+                }
                 for (pixel, column) in dst.iter_mut().zip(&columns[(x - first) as usize..]) {
                     let coverage = (255.0 * column.coverage * y_coverage).round() as u8;
                     if coverage != 0 {
@@ -295,7 +314,11 @@ impl<'a> ImageSampler<'a> {
             .iter_mut()
             .zip(&self.image.pixels()[source..source + count])
         {
-            crate::pixels::blend_premultiplied(pixel, texel);
+            if texel[3] == 255 {
+                *pixel = texel;
+            } else {
+                crate::pixels::blend_premultiplied(pixel, texel);
+            }
         }
     }
 

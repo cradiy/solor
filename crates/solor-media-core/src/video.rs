@@ -156,6 +156,19 @@ pub trait VideoBackend {
         self.open(source, notify, cancel)
     }
 
+    /// Offers decoder-native `IOSurface` BGRA8 output to a compatible Metal destination.
+    /// Backends without `IOSurface` support deliver standard RGBA frames to the observer.
+    #[cfg(target_os = "macos")]
+    fn open_with_iosurface(
+        &mut self,
+        source: &MediaSource,
+        notify: VideoObserver,
+        cancel: &VideoOpenCancellation,
+        _present: Arc<dyn Fn(crate::frame::IoSurfaceVideoFrame) -> Result<()> + Send + Sync>,
+    ) -> Result<Box<dyn VideoSession>> {
+        self.open(source, notify, cancel)
+    }
+
     /// Prepares the source and delivers its first displayable frame while paused.
     fn open(
         &mut self,

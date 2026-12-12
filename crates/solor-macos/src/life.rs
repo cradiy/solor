@@ -54,6 +54,7 @@ pub struct WindowLife {
     app_menu_action_listeners: WindowListeners<String>,
     system_drag_handler: Rc<RefCell<Option<(u64, DragEventHandler)>>>,
     next_drag_handler_token: Cell<u64>,
+    video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     revisit: Rc<Cell<bool>>,
     on_wake: Rc<dyn Fn()>,
 }
@@ -110,9 +111,18 @@ impl WindowLife {
             app_menu_action_listeners: WindowListeners::default(),
             system_drag_handler: Rc::default(),
             next_drag_handler_token: Cell::new(1),
+            video_output: std::cell::OnceCell::default(),
             revisit,
             on_wake,
         })
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn set_video_output(
+        &self,
+        output: std::sync::Arc<dyn solor::platform::VideoOutput>,
+    ) {
+        let _ = self.video_output.set(output);
     }
 
     /// Returns a weak handle referencing this window.
@@ -336,6 +346,10 @@ impl PlatformWindow for WindowLife {
 
     fn is_open(&self) -> bool {
         self.open.get()
+    }
+
+    fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
+        self.video_output.get().cloned()
     }
 
     fn set_title(&self, title: &str) -> std::io::Result<()> {

@@ -11,10 +11,14 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSString, NSURL};
-use solor_media_core::{MediaSource, VideoFrame};
+use solor_media_core::{
+    MediaSource, VideoFrame,
+    frame::{IoSurfaceLease, IoSurfaceVideoFrame},
+};
 use std::{
     ffi::c_void,
     io::{Error, ErrorKind},
+    ptr::NonNull,
     sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
@@ -95,13 +99,41 @@ unsafe extern "C" {
 #[link(name = "CoreVideo", kind = "framework")]
 unsafe extern "C" {
     pub(crate) static kCVPixelBufferPixelFormatTypeKey: &'static NSString;
+    pub(crate) static kCVPixelBufferMetalCompatibilityKey: &'static NSString;
+    pub(crate) static kCVPixelBufferIOSurfacePropertiesKey: &'static NSString;
     fn CVPixelBufferLockBaseAddress(pixel_buffer: CVPixelBufferRef, lock_flags: u64) -> i32;
     fn CVPixelBufferUnlockBaseAddress(pixel_buffer: CVPixelBufferRef, lock_flags: u64) -> i32;
     fn CVPixelBufferGetBaseAddress(pixel_buffer: CVPixelBufferRef) -> *mut c_void;
+    fn CVPixelBufferGetIOSurface(pixel_buffer: CVPixelBufferRef) -> *mut c_void;
     fn CVPixelBufferGetWidth(pixel_buffer: CVPixelBufferRef) -> usize;
     fn CVPixelBufferGetHeight(pixel_buffer: CVPixelBufferRef) -> usize;
     fn CVPixelBufferGetBytesPerRow(pixel_buffer: CVPixelBufferRef) -> usize;
     pub(crate) fn CVPixelBufferRelease(pixel_buffer: CVPixelBufferRef);
+}
+
+#[allow(unsafe_code)]
+#[link(name = "QuartzCore", kind = "framework")]
+unsafe extern "C" {
+    pub(crate) fn CACurrentMediaTime() -> f64;
+}
+
+#[repr(C)]
+struct VImageBuffer {
+    data: *mut c_void,
+    height: usize,
+    width: usize,
+    row_bytes: usize,
+}
+
+#[allow(unsafe_code)]
+#[link(name = "Accelerate", kind = "framework")]
+unsafe extern "C" {
+    fn vImagePermuteChannels_ARGB8888(
+        src: *const VImageBuffer,
+        dest: *const VImageBuffer,
+        permute_map: *const u8,
+        flags: u32,
+    ) -> isize;
 }
 
 #[allow(unsafe_code)]
@@ -184,7 +216,35 @@ pub(crate) fn bgra_rows_to_rgba(
     let out_len = row_bytes
         .checked_mul(height)
         .context("RGBA pixel buffer size overflows")?;
-    let mut out = vec![0_u8; out_len];
+    let mut out = Vec::<u8>::with_capacity(out_len);
+    let src_buf = VImageBuffer {
+        data: src.as_ptr().cast_mut().cast(),
+        height,
+        width,
+        row_bytes: bytes_per_row,
+    };
+    let dst_buf = VImageBuffer {
+        data: out.as_mut_ptr().cast(),
+        height,
+        width,
+        row_bytes,
+    };
+    const PERMUTE_BGRA_TO_RGBA: [u8; 4] = [2, 1, 0, 3];
+    #[allow(unsafe_code)]
+    // SAFETY: `src_buf` covers `min_src_len` validated bytes and `dst_buf` has `out_len` bytes of
+    // uninitialized capacity that `vImagePermuteChannels_ARGB8888` fills before `set_len(out_len)`.
+    let status = unsafe {
+        vImagePermuteChannels_ARGB8888(&src_buf, &dst_buf, PERMUTE_BGRA_TO_RGBA.as_ptr(), 0)
+    };
+    if status == 0 {
+        #[allow(unsafe_code)]
+        // SAFETY: Accelerate `vImagePermuteChannels_ARGB8888` initialized all `out_len` destination bytes.
+        unsafe {
+            out.set_len(out_len);
+        }
+        return Ok(Bytes::from(out));
+    }
+    out.resize(out_len, 0);
     for row in 0..height {
         let src_row = &src[row * bytes_per_row..row * bytes_per_row + row_bytes];
         let dst_row = &mut out[row * row_bytes..(row + 1) * row_bytes];
@@ -238,6 +298,73 @@ impl Drop for PixelBufferGuard {
             CVPixelBufferRelease(self.pb);
         }
     }
+}
+
+struct CvPixelBufferLease {
+    pb: CVPixelBufferRef,
+    iosurface: NonNull<c_void>,
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `CVPixelBufferRef` is reference-counted and kept immutable while read on GPU.
+unsafe impl Send for CvPixelBufferLease {}
+#[allow(unsafe_code)]
+// SAFETY: `CVPixelBufferRef` is read-only for the lifetime of this lease.
+unsafe impl Sync for CvPixelBufferLease {}
+
+impl Drop for CvPixelBufferLease {
+    fn drop(&mut self) {
+        #[allow(unsafe_code)]
+        // SAFETY: `self.pb` is a valid owned `CVPixelBufferRef` retained until the lease drops.
+        unsafe {
+            CVPixelBufferRelease(self.pb);
+        }
+    }
+}
+
+impl IoSurfaceLease for CvPixelBufferLease {
+    fn iosurface_ptr(&self) -> NonNull<c_void> {
+        self.iosurface
+    }
+}
+
+pub(crate) enum DecodedPixelBuffer {
+    IoSurface(IoSurfaceVideoFrame),
+    Cpu(VideoFrame),
+}
+
+pub(crate) fn pixel_buffer_to_frame(
+    pb: CVPixelBufferRef,
+    timestamp: Option<Duration>,
+    prefer_iosurface: bool,
+) -> Result<DecodedPixelBuffer> {
+    ensure!(!pb.is_null(), "video output returned null pixel buffer");
+    if prefer_iosurface {
+        #[allow(unsafe_code)]
+        // SAFETY: `pb` is a valid owned `CVPixelBufferRef`.
+        let (surface, width, height) = unsafe {
+            (
+                CVPixelBufferGetIOSurface(pb),
+                CVPixelBufferGetWidth(pb),
+                CVPixelBufferGetHeight(pb),
+            )
+        };
+        if let Some(iosurface) = NonNull::new(surface)
+            && width > 0
+            && height > 0
+            && let (Ok(width_u32), Ok(height_u32)) = (u32::try_from(width), u32::try_from(height))
+        {
+            let lease = Arc::new(CvPixelBufferLease { pb, iosurface });
+            #[allow(unsafe_code)]
+            // SAFETY: `AVPlayerItemVideoOutput` was configured for `BGRA` and `MetalCompatibility`,
+            // and `CvPixelBufferLease` keeps `pb` (and its backing `IOSurface`) alive until dropped.
+            let frame = unsafe {
+                IoSurfaceVideoFrame::from_decoder(lease, [width_u32, height_u32], timestamp)
+            };
+            return Ok(DecodedPixelBuffer::IoSurface(frame));
+        }
+    }
+    pixel_buffer_to_video_frame(pb, timestamp).map(DecodedPixelBuffer::Cpu)
 }
 
 pub(crate) fn pixel_buffer_to_video_frame(

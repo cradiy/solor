@@ -2,10 +2,11 @@ use super::ffi::{
     AVMediaCharacteristicAudible, AVMediaCharacteristicLegible, AVMetadataCommonKeyAlbumName,
     AVMetadataCommonKeyArtist, AVMetadataCommonKeyArtwork, AVMetadataCommonKeyTitle,
     AVPlayerItemDidPlayToEndTimeNotification, AVPlayerItemFailedToPlayToEndTimeNotification,
-    CMTime, CVPixelBufferRef, K_CV_PIXEL_FORMAT_32_BGRA, SendObject, build_url_asset,
-    cg_image_to_video_frame, cmtime_to_duration, duration_to_cmtime, kCMTimePositiveInfinity,
-    kCMTimeZero, kCVPixelBufferPixelFormatTypeKey, load_asset_duration, opt_nserror_message,
-    pixel_buffer_to_video_frame,
+    CACurrentMediaTime, CMTime, CVPixelBufferRef, DecodedPixelBuffer, K_CV_PIXEL_FORMAT_32_BGRA,
+    SendObject, build_url_asset, cg_image_to_video_frame, cmtime_to_duration, duration_to_cmtime,
+    kCMTimePositiveInfinity, kCMTimeZero, kCVPixelBufferIOSurfacePropertiesKey,
+    kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, load_asset_duration,
+    opt_nserror_message, pixel_buffer_to_frame,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use block2::RcBlock;
@@ -23,8 +24,10 @@ use objc2_foundation::{
 };
 use solor_media_core::{
     MediaSource, PlaybackState, PlaybackTimeline, SeekMode, StreamInfo, SubtitleCue, TrackMetadata,
-    VideoEvent, VideoObserver, VideoOpenCancellation, VideoSession,
+    VideoEvent, VideoObserver, VideoOpenCancellation, VideoSession, frame::IoSurfaceVideoFrame,
 };
+
+pub(crate) type IoSurfacePresenter = Arc<dyn Fn(IoSurfaceVideoFrame) -> Result<()> + Send + Sync>;
 use std::{
     ops::RangeInclusive,
     ptr::NonNull,
@@ -121,6 +124,7 @@ pub(crate) struct MacVideoSession {
     _legible_queue: Option<DispatchRetained<DispatchQueue>>,
     observers: Vec<SendObject>,
     notify: VideoObserver,
+    iosurface_present: Option<IoSurfacePresenter>,
     metadata: Option<Arc<TrackMetadata>>,
     duration: Option<Duration>,
     seekable: bool,
@@ -140,6 +144,7 @@ impl MacVideoSession {
         notify: VideoObserver,
         cancel: &VideoOpenCancellation,
         subtitle_cues: bool,
+        iosurface_present: Option<IoSurfacePresenter>,
     ) -> Result<Self> {
         let asset = build_url_asset(source)?;
         #[allow(unsafe_code)]
@@ -149,12 +154,24 @@ impl MacVideoSession {
         let item = item.context("AVPlayerItem could not be initialized")?;
 
         let pix_fmt = NSNumber::numberWithUnsignedInt(K_CV_PIXEL_FORMAT_32_BGRA);
+        let metal_compat = NSNumber::numberWithBool(true);
+        let iosurface_props = NSDictionary::<NSString, AnyObject>::new();
         #[allow(unsafe_code)]
-        // SAFETY: `kCVPixelBufferPixelFormatTypeKey` is an immutable CoreVideo constant.
+        // SAFETY: CoreVideo pixel buffer attribute keys are immutable static `CFString`/`NSString` constants.
         let attrs = unsafe {
-            let key = kCVPixelBufferPixelFormatTypeKey;
-            let val: &AnyObject = &pix_fmt;
-            NSDictionary::from_slices(&[key], &[val])
+            if iosurface_present.is_some() {
+                let keys = [
+                    kCVPixelBufferPixelFormatTypeKey,
+                    kCVPixelBufferMetalCompatibilityKey,
+                    kCVPixelBufferIOSurfacePropertiesKey,
+                ];
+                let vals: [&AnyObject; 3] = [&pix_fmt, &metal_compat, &iosurface_props];
+                NSDictionary::from_slices(&keys, &vals)
+            } else {
+                let key = kCVPixelBufferPixelFormatTypeKey;
+                let val: &AnyObject = &pix_fmt;
+                NSDictionary::from_slices(&[key], &[val])
+            }
         };
         #[allow(unsafe_code)]
         // SAFETY: `AVPlayerItemVideoOutput` accepts `kCVPixelBufferPixelFormatTypeKey: BGRA`.
@@ -294,13 +311,21 @@ impl MacVideoSession {
         }));
 
         // Deliver initial frame synchronously while paused so `open` respects the contract.
-        deliver_initial_frame(&player, &item, &video_output, &asset, &notify)?;
+        deliver_initial_frame(
+            &player,
+            &item,
+            &video_output,
+            &asset,
+            &notify,
+            iosurface_present.as_ref(),
+        )?;
 
         let pump_thread = spawn_pump_thread(
             SendObject(player.clone()),
             SendObject(item.clone()),
             SendObject(video_output.clone()),
             notify.clone(),
+            iosurface_present.clone(),
             pump.clone(),
         );
 
@@ -315,6 +340,7 @@ impl MacVideoSession {
             _legible_queue: legible_queue,
             observers,
             notify,
+            iosurface_present,
             metadata,
             duration,
             seekable,
@@ -383,6 +409,7 @@ impl MacVideoSession {
             self.player.as_ref(),
             self.video_output.as_ref(),
             &self.notify,
+            self.iosurface_present.as_ref(),
             Duration::from_millis(120),
         );
         self.wake_pump_for_frame();
@@ -540,6 +567,7 @@ impl VideoSession for MacVideoSession {
             self.player.as_ref(),
             self.video_output.as_ref(),
             &self.notify,
+            self.iosurface_present.as_ref(),
             Duration::from_millis(120),
         );
         self.wake_pump_for_frame();
@@ -857,8 +885,15 @@ fn deliver_initial_frame(
     video_output: &AnyObject,
     asset: &AnyObject,
     notify: &VideoObserver,
+    iosurface_present: Option<&IoSurfacePresenter>,
 ) -> Result<()> {
-    if pump_latest_frame_with_retry(player, video_output, notify, Duration::from_millis(120)) {
+    if pump_latest_frame_with_retry(
+        player,
+        video_output,
+        notify,
+        iosurface_present,
+        Duration::from_millis(120),
+    ) {
         return Ok(());
     }
     #[allow(unsafe_code)]
@@ -971,11 +1006,12 @@ fn pump_latest_frame_with_retry(
     player: &AnyObject,
     video_output: &AnyObject,
     notify: &VideoObserver,
+    iosurface_present: Option<&IoSurfacePresenter>,
     timeout: Duration,
 ) -> bool {
     let start = Instant::now();
     loop {
-        if try_copy_current_frame(player, video_output, notify, true) {
+        if try_copy_current_frame(player, video_output, notify, iosurface_present, true) {
             return true;
         }
         if start.elapsed() >= timeout {
@@ -989,12 +1025,24 @@ fn try_copy_current_frame(
     player: &AnyObject,
     video_output: &AnyObject,
     notify: &VideoObserver,
+    iosurface_present: Option<&IoSurfacePresenter>,
     allow_unflagged: bool,
 ) -> bool {
     #[allow(unsafe_code)]
-    // SAFETY: Reads `AVPlayer.currentTime` and checks/copies pixel buffer from `AVPlayerItemVideoOutput`.
+    // SAFETY: Queries host-aligned item time during playback (or `player.currentTime` when paused)
+    // and copies any available `CVPixelBufferRef` from `AVPlayerItemVideoOutput`.
     let (pb, ts): (CVPixelBufferRef, Option<Duration>) = unsafe {
-        let item_time: CMTime = msg_send![player, currentTime];
+        let item_time: CMTime = if !allow_unflagged {
+            let host_time = CACurrentMediaTime();
+            let display_synced: CMTime = msg_send![video_output, itemTimeForHostTime: host_time];
+            if display_synced.is_numeric() {
+                display_synced
+            } else {
+                msg_send![player, currentTime]
+            }
+        } else {
+            msg_send![player, currentTime]
+        };
         let has_new: Bool = msg_send![video_output, hasNewPixelBufferForItemTime: item_time];
         if !allow_unflagged && !has_new.as_bool() {
             return false;
@@ -1011,8 +1059,19 @@ fn try_copy_current_frame(
         let ts = cmtime_to_duration(display_time).or_else(|| cmtime_to_duration(item_time));
         (pb, ts)
     };
-    match pixel_buffer_to_video_frame(pb, ts) {
-        Ok(frame) => {
+    match pixel_buffer_to_frame(pb, ts, iosurface_present.is_some()) {
+        Ok(DecodedPixelBuffer::IoSurface(frame)) => {
+            if let Some(present) = iosurface_present {
+                if let Err(error) = present(frame) {
+                    log::warn!("Could not import macOS IOSurface video frame: {error:#}");
+                    return false;
+                }
+                true
+            } else {
+                false
+            }
+        }
+        Ok(DecodedPixelBuffer::Cpu(frame)) => {
             notify(VideoEvent::Frame(frame));
             true
         }
@@ -1028,18 +1087,25 @@ fn spawn_pump_thread(
     item: SendObject,
     video_output: SendObject,
     notify: VideoObserver,
+    iosurface_present: Option<IoSurfacePresenter>,
     pump: Arc<PumpSignal>,
 ) -> JoinHandle<()> {
+    const PUMP_INTERVAL: Duration = Duration::from_micros(8_333);
+    const BUFFER_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
     thread::Builder::new()
         .name("solor-macos-video".to_owned())
         .spawn(move || {
             let mut last_buffering: Option<u8> = None;
+            let mut last_buffer_check = Instant::now() - BUFFER_CHECK_INTERVAL;
+            let mut next_deadline: Option<Instant> = None;
             loop {
                 let (playing, force_frame, shutdown) = {
                     let Ok(mut guard) = pump.lock.lock() else {
                         break;
                     };
                     while !guard.playing && !guard.force_frame && !guard.shutdown {
+                        next_deadline = None;
                         let Ok(next) = pump.cvar.wait(guard) else {
                             return;
                         };
@@ -1056,30 +1122,44 @@ fn spawn_pump_thread(
                     player.as_ref(),
                     video_output.as_ref(),
                     &notify,
+                    iosurface_present.as_ref(),
                     force_frame,
                 );
                 if playing {
-                    #[allow(unsafe_code)]
-                    // SAFETY: Reads atomic buffering status flags on `AVPlayerItem`.
-                    let (empty, likely): (bool, bool) = unsafe {
-                        let e: Bool = msg_send![item.as_ref(), isPlaybackBufferEmpty];
-                        let l: Bool = msg_send![item.as_ref(), isPlaybackLikelyToKeepUp];
-                        (e.as_bool(), l.as_bool())
-                    };
-                    let level = if empty && !likely {
-                        Some(0_u8)
-                    } else if likely {
-                        Some(100_u8)
-                    } else {
-                        None
-                    };
-                    if let Some(level) = level
-                        && last_buffering != Some(level)
-                    {
-                        last_buffering = Some(level);
-                        notify(VideoEvent::Buffering(level));
+                    let now = Instant::now();
+                    if now.duration_since(last_buffer_check) >= BUFFER_CHECK_INTERVAL {
+                        last_buffer_check = now;
+                        #[allow(unsafe_code)]
+                        // SAFETY: Reads atomic buffering status flags on `AVPlayerItem`.
+                        let (empty, likely): (bool, bool) = unsafe {
+                            let e: Bool = msg_send![item.as_ref(), isPlaybackBufferEmpty];
+                            let l: Bool = msg_send![item.as_ref(), isPlaybackLikelyToKeepUp];
+                            (e.as_bool(), l.as_bool())
+                        };
+                        let level = if empty && !likely {
+                            Some(0_u8)
+                        } else if likely {
+                            Some(100_u8)
+                        } else {
+                            None
+                        };
+                        if let Some(level) = level
+                            && last_buffering != Some(level)
+                        {
+                            last_buffering = Some(level);
+                            notify(VideoEvent::Buffering(level));
+                        }
                     }
-                    thread::sleep(Duration::from_millis(8));
+                    let target = next_deadline.unwrap_or(now) + PUMP_INTERVAL;
+                    let after_copy = Instant::now();
+                    if let Some(remaining) = target.checked_duration_since(after_copy) {
+                        thread::sleep(remaining);
+                        next_deadline = Some(target);
+                    } else if after_copy.duration_since(target) > PUMP_INTERVAL * 2 {
+                        next_deadline = Some(after_copy);
+                    } else {
+                        next_deadline = Some(target);
+                    }
                 }
             }
         })
