@@ -12,7 +12,7 @@ use solor::{
     },
     platform::SurfaceRect,
     px,
-    semantics::Role,
+    semantics::{Role, SemanticAction, SemanticActionKind},
     state::SignalId,
     style::{Background, BorderPaint, Corners, Cursor, Property, TextAttributes, Typography},
     text,
@@ -433,13 +433,15 @@ impl Element for MonthDaysGrid {
             };
             let disabled = !self.constraints.is_enabled(date);
             let (selected, _) = classify_selection(sel, CalendarSelectionMode::Single, None, date);
-            cx.push_child(
-                SyntheticNode::new(slot as u64, Role::Button)
-                    .label(SharedString::from(date.format_iso()))
-                    .bounds(rect)
-                    .selected(selected)
-                    .disabled(disabled),
-            );
+            let mut node = SyntheticNode::new(slot as u64, Role::Button)
+                .label(SharedString::from(date.format_iso()))
+                .bounds(rect)
+                .selected(selected)
+                .disabled(disabled);
+            if !disabled {
+                node = node.actions([SemanticActionKind::Click]);
+            }
+            cx.push_child(node);
         }
         Ok(())
     }
@@ -1302,6 +1304,35 @@ fn build_month_card(
             move |_, _| {
                 pressed_slot.set(None);
                 Ok(())
+            }
+        })
+        .on_synthetic_semantic_action({
+            let state = state.clone();
+            let constraints = constraints.clone();
+            let on_change = on_change.clone();
+            move |key, action, cx| {
+                if !matches!(action, SemanticAction::Click) {
+                    return Ok(false);
+                }
+                let Ok(slot) = usize::try_from(key) else {
+                    return Ok(false);
+                };
+                if slot >= 42 {
+                    return Ok(false);
+                }
+                let date = cx.read(grid_start_sig)?.add_days(slot as i64);
+                if date.month() != month_num || !constraints.is_enabled(date) {
+                    return Ok(false);
+                }
+                let mode = *cx.read(selection_mode_sig)?;
+                let next = state.select_date(cx, date, mode)?;
+                if next.is_complete() {
+                    cx.set(hovered_date, None)?;
+                }
+                if let Some(cb) = &on_change {
+                    cb(next, cx)?;
+                }
+                Ok(true)
             }
         });
 

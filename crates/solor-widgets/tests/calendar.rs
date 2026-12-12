@@ -931,3 +931,68 @@ fn calendar_accepts_jiff_civil_dates_directly() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn year_calendar_synthetic_day_nodes_advertise_and_handle_semantic_click() -> Result<()> {
+    use solor::semantics::{SemanticAction, SemanticActionKind};
+
+    let mut ui = Ui::new();
+    let state = CalendarState::new(&mut ui.context(), YearMonth::new(2026, 6).unwrap());
+    let min = CalendarDate::from_ymd(2026, 6, 10).unwrap();
+    let target_enabled = CalendarDate::from_ymd(2026, 6, 15).unwrap();
+    let changes = Rc::new(Cell::new(0_usize));
+
+    let view = ui.mount(component({
+        let state = state.clone();
+        let changes = Rc::clone(&changes);
+        move |_cx| {
+            div().w(px(1100.0)).h(px(1050.0)).p(px(24.0)).child(
+                YearCalendar::new(state.clone())
+                    .columns(3)
+                    .min_date(min)
+                    .on_change({
+                        let changes = Rc::clone(&changes);
+                        move |_sel, _cx| {
+                            changes.set(changes.get() + 1);
+                            Ok(())
+                        }
+                    }),
+            )
+        }
+    }))?;
+
+    accept(&mut ui, view, 1100.0, 1050.0)?;
+    let tree = ui.semantic_tree(view)?;
+    let find_day = |iso: &str| {
+        tree.nodes
+            .values()
+            .find(|node| node.role == Role::Button && node.label.as_deref() == Some(iso))
+            .cloned()
+            .unwrap_or_else(|| panic!("missing synthetic day node {iso}"))
+    };
+
+    let enabled_node = find_day("2026-06-15");
+    assert!(!enabled_node.disabled);
+    assert!(enabled_node.actions.contains(&SemanticActionKind::Click));
+
+    let disabled_node = find_day("2026-06-05");
+    assert!(disabled_node.disabled);
+    assert!(!disabled_node.actions.contains(&SemanticActionKind::Click));
+
+    // Semantic click on disabled date is rejected and does not fire on_change.
+    assert!(!ui.dispatch_semantic_action(view, disabled_node.id, SemanticAction::Click)?);
+    accept(&mut ui, view, 1100.0, 1050.0)?;
+    assert_eq!(state.selection(&ui.context())?, CalendarSelection::None);
+    assert_eq!(changes.get(), 0);
+
+    // Semantic click on enabled date selects it and fires on_change.
+    assert!(ui.dispatch_semantic_action(view, enabled_node.id, SemanticAction::Click)?);
+    accept(&mut ui, view, 1100.0, 1050.0)?;
+    assert_eq!(
+        state.selection(&ui.context())?,
+        CalendarSelection::Single(target_enabled)
+    );
+    assert_eq!(changes.get(), 1);
+
+    Ok(())
+}

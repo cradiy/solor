@@ -1089,7 +1089,8 @@ impl Render for AlertDialog {
             .transition_duration(transition_duration)
             .on_close(move |cx| on_dismiss_cancel(cx));
 
-        if let Some(theme) = self.theme {
+        let explicit_theme = self.theme;
+        if let Some(theme) = explicit_theme {
             dialog = dialog.theme(theme);
         }
         if let Some(desc) = self.description {
@@ -1134,6 +1135,10 @@ impl Render for AlertDialog {
                     let confirm_action = Rc::clone(&confirm_action);
                     move |cx| confirm_action(cx)
                 });
+            if let Some(theme) = explicit_theme {
+                cancel_btn = cancel_btn.theme(theme);
+                confirm_btn = confirm_btn.theme(theme);
+            }
             if let Some(size) = size {
                 cancel_btn = cancel_btn.size(size);
                 confirm_btn = confirm_btn.size(size);

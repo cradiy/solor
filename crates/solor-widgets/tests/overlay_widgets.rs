@@ -1377,3 +1377,61 @@ fn dialog_avoids_safe_area_and_lifts_above_ime() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn alert_dialog_forwards_explicit_theme_to_generated_action_buttons() -> Result<()> {
+    use solor::{Fill, rgb};
+    use solor_widgets::{ButtonSpec, ButtonState, ButtonStyle, WidgetTheme, WidgetThemeRuntime};
+
+    const CUSTOM_PRIMARY_BG: solor::Rgba = rgb(0x123456);
+    const CUSTOM_SECONDARY_BG: solor::Rgba = rgb(0x654321);
+
+    struct ExplicitAlertTheme;
+    impl WidgetTheme for ExplicitAlertTheme {
+        fn name(&self) -> &'static str {
+            "explicit-alert"
+        }
+
+        fn button_style(&self, spec: ButtonSpec<'_>, state: ButtonState) -> ButtonStyle {
+            let mut style = ButtonStyle::unstyled(spec, state);
+            style.bg = match spec.variant {
+                Some("primary") => Fill::Solid(CUSTOM_PRIMARY_BG),
+                Some("secondary") => Fill::Solid(CUSTOM_SECONDARY_BG),
+                _ => style.bg,
+            };
+            style
+        }
+    }
+
+    let mut ui = Ui::new();
+    let open = ui.context().signal(true);
+
+    // Mount WITHOUT any ancestor `provide_widget_theme`; only `AlertDialog::theme(runtime)` is set.
+    let view = ui.mount(component(move |cx| {
+        let runtime = WidgetThemeRuntime::new(cx, ExplicitAlertTheme);
+        div().w(px(640.0)).h(px(480.0)).child(
+            AlertDialog::new(open, "Confirm Action")
+                .theme(runtime)
+                .transition_duration(Duration::ZERO),
+        )
+    }))?;
+
+    accept(&mut ui, view, 640.0, 480.0)?;
+    let frame = ui.record_frame(view)?;
+    let has_fill = |target: solor::Rgba| {
+        frame
+            .draws()
+            .iter()
+            .any(|d| matches!(d, solor::Draw::Fill { fill, .. } if *fill == Fill::Solid(target)))
+    };
+    assert!(
+        has_fill(CUSTOM_PRIMARY_BG),
+        "confirm button should inherit explicit AlertDialog theme"
+    );
+    assert!(
+        has_fill(CUSTOM_SECONDARY_BG),
+        "cancel button should inherit explicit AlertDialog theme"
+    );
+
+    Ok(())
+}

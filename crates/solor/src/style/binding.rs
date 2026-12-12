@@ -241,7 +241,9 @@ impl<T: 'static> Property<T> {
         }
     }
 
-    pub(crate) fn is_signal(&self) -> bool {
+    /// Returns `true` when this property is backed by a reactive [`Signal`]
+    /// rather than a fixed value.
+    pub fn is_signal(&self) -> bool {
         self.source_id().is_some()
     }
 

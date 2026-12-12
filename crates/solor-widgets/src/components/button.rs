@@ -285,8 +285,9 @@ impl Render for Button {
         let theme_runtime = resolve_widget_theme(cx, self.theme);
         let initial_disabled = self.disabled.read_in(cx).unwrap_or(false);
         let initial_selected = self.selected.read_in(cx).unwrap_or(false);
-        let has_label = !self
-            .label
+        let label_prop = self.label;
+        let label_is_dynamic = label_prop.is_signal();
+        let initial_has_label = !label_prop
             .read_in(cx)
             .map(|s| s.is_empty())
             .unwrap_or(false);
@@ -309,12 +310,14 @@ impl Render for Button {
         let visual = cx
             .derived({
                 let variant = variant.clone();
+                let label_prop = label_prop.clone();
                 let disabled_prop = disabled_prop.clone();
                 let selected_prop = selected_prop.clone();
                 let style_customizer = style_customizer.clone();
                 move |r| {
                     let disabled = r.read_prop(&disabled_prop)?;
                     let selected = r.read_prop(&selected_prop)?;
+                    let has_label = !r.read_prop(&label_prop)?.is_empty();
                     let raw = *r.read(interaction)?;
                     let state = ButtonState {
                         hovered: !disabled && raw.hovered,
@@ -383,7 +386,7 @@ impl Render for Button {
                 cx.set(interaction, next)
             });
 
-        let a11y_label = self.accessible_label.unwrap_or_else(|| self.label.clone());
+        let a11y_label = self.accessible_label.unwrap_or_else(|| label_prop.clone());
 
         let mut node = div()
             .bind_base_style(visual, true, move |v, s| v.apply_root(s, full_width))
@@ -500,9 +503,26 @@ impl Render for Button {
             node = node.child(icon.render(icon_cx, cx));
         }
 
-        if has_label || self.label.read_in(cx).is_err() || !has_icon {
+        if has_icon && label_is_dynamic {
+            let show_label = cx
+                .derived({
+                    let label_prop = label_prop.clone();
+                    move |r| Ok(!r.read_prop(&label_prop)?.is_empty())
+                })
+                .expect("button reactive label visibility");
+            let label_user_style = user_style.clone();
+            node = node.child_when(show_label, move || {
+                let mut label_node = text(label_prop.clone())
+                    .whitespace_nowrap()
+                    .bind_base_style(visual, true, |v, s| v.apply_label(s));
+                if let Some(ref user_style) = label_user_style {
+                    label_node.style().refine_text(user_style);
+                }
+                label_node
+            });
+        } else if initial_has_label || label_is_dynamic || !has_icon {
             let mut label_node =
-                text(self.label)
+                text(label_prop)
                     .whitespace_nowrap()
                     .bind_base_style(visual, true, |v, s| v.apply_label(s));
             if let Some(ref user_style) = user_style {
@@ -532,7 +552,7 @@ impl Render for Button {
                 size,
                 full_width,
                 default_action,
-                has_label,
+                has_label: initial_has_label,
                 has_icon,
             };
             node = theme.decorate_button(node, spec, interaction, visual, cx);

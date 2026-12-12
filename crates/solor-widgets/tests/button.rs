@@ -588,3 +588,49 @@ fn button_applies_theme_label_color_and_honors_direct_styled_text_override() -> 
     )));
     Ok(())
 }
+
+#[test]
+fn button_with_icon_and_initially_empty_reactive_label_displays_updates() -> Result<()> {
+    let mut ui = Ui::new();
+    let label = ui.context().signal(solor::SharedString::from(""));
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex_row()
+            .child(Button::new(label).icon(BuiltinIcon::Search))
+    }))?;
+
+    accept(&mut ui, view, 320.0, 100.0)?;
+    let initial_frame = ui.record_frame(view)?;
+    assert!(
+        !initial_frame
+            .draws()
+            .iter()
+            .any(|d| matches!(d, Draw::Text { .. })),
+        "initially empty reactive icon button should not paint a text node"
+    );
+
+    ui.context()
+        .set(label, solor::SharedString::from("Search now"))?;
+    accept(&mut ui, view, 320.0, 100.0)?;
+    let updated_frame = ui.record_frame(view)?;
+    assert!(
+        updated_frame.draws().iter().any(
+            |d| matches!(d, Draw::Text { paragraph, .. } if paragraph.text.as_str() == "Search now")
+        ),
+        "updating reactive label signal must mount and render button text"
+    );
+
+    ui.context().set(label, solor::SharedString::from(""))?;
+    accept(&mut ui, view, 320.0, 100.0)?;
+    let cleared_frame = ui.record_frame(view)?;
+    assert!(
+        !cleared_frame
+            .draws()
+            .iter()
+            .any(|d| matches!(d, Draw::Text { .. })),
+        "clearing reactive label signal should unmount button text"
+    );
+
+    Ok(())
+}
