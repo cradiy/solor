@@ -19,10 +19,16 @@ struct SnapshotSurfaceCache {
     domain: Clip,
     scale: RasterScale,
     surface: Surface,
+    first_opaque: bool,
     second_draws: Vec<Draw>,
-    second_surface: Surface,
+    second_surface: Option<Surface>,
+    second_opaque: bool,
     scratch: Vec<[u8; 4]>,
     used: bool,
+}
+
+fn surface_is_opaque(surface: &Surface) -> bool {
+    surface.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
 }
 
 pub(super) struct ViewCaches {
@@ -54,6 +60,35 @@ impl ViewCaches {
         if let Some(cached) = &mut self.snapshot {
             cached.used = false;
         }
+    }
+
+    pub(super) fn preseed_snapshot_first(
+        &mut self,
+        key: u64,
+        domain: Clip,
+        scale: RasterScale,
+        surface: Surface,
+    ) {
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|c| c.key == key && c.domain == domain && c.scale == scale)
+        {
+            return;
+        }
+        let first_opaque = surface_is_opaque(&surface);
+        self.snapshot = Some(SnapshotSurfaceCache {
+            key,
+            domain,
+            scale,
+            surface,
+            first_opaque,
+            second_draws: Vec::new(),
+            second_surface: None,
+            second_opaque: false,
+            scratch: Vec::new(),
+            used: true,
+        });
     }
 
     pub(super) fn end_frame(&mut self) {
@@ -429,31 +464,34 @@ impl Surface {
                                 Self::capture_region(&inputs[0], domain, scale, replay)?;
                             let captured_second =
                                 Self::capture_region(&inputs[1], domain, scale, replay)?;
-                            let pixel_count =
-                                (captured_first.size.width * captured_first.size.height) as usize;
+                            let first_opaque = surface_is_opaque(&captured_first);
+                            let second_opaque = surface_is_opaque(&captured_second);
                             *replay.snapshot = Some(SnapshotSurfaceCache {
                                 key,
                                 domain,
                                 scale,
                                 surface: captured_first,
+                                first_opaque,
                                 second_draws: inputs[1].clone(),
-                                second_surface: captured_second,
-                                scratch: vec![[0_u8; 4]; pixel_count],
+                                second_surface: Some(captured_second),
+                                second_opaque,
+                                scratch: Vec::new(),
                                 used: true,
                             });
                         } else {
-                            let second_hit = replay
-                                .snapshot
-                                .as_ref()
-                                .is_some_and(|c| c.second_draws == inputs[1]);
+                            let second_hit = replay.snapshot.as_ref().is_some_and(|c| {
+                                c.second_surface.is_some() && c.second_draws == inputs[1]
+                            });
                             if !second_hit {
                                 let captured_second =
                                     Self::capture_region(&inputs[1], domain, scale, replay)?;
+                                let second_opaque = surface_is_opaque(&captured_second);
                                 if let Some(cached) = replay.snapshot.as_mut().filter(|c| {
                                     c.key == key && c.domain == domain && c.scale == scale
                                 }) {
                                     cached.second_draws = inputs[1].clone();
-                                    cached.second_surface = captured_second;
+                                    cached.second_surface = Some(captured_second);
+                                    cached.second_opaque = second_opaque;
                                 }
                             }
                             if let Some(cached) = replay
@@ -468,32 +506,40 @@ impl Surface {
                             .snapshot
                             .as_mut()
                             .filter(|c| c.key == key && c.domain == domain && c.scale == scale)
+                            && let Some(second_surface) = cached.second_surface.as_ref()
                         {
                             let first_pixels = cached.surface.rgba.as_chunks::<4>().0;
-                            let second_pixels = cached.second_surface.rgba.as_chunks::<4>().0;
-                            if cached.scratch.len() != first_pixels.len() {
-                                cached.scratch.resize(first_pixels.len(), [0_u8; 4]);
-                            }
-                            pair.composite(
-                                first_pixels,
-                                second_pixels,
-                                &mut cached.scratch,
-                                region,
-                                *params,
-                            );
-                            let src_width = i64::from(cached.second_surface.size.width);
-                            let dest = self.rgba.as_chunks_mut::<4>().0;
-                            for y in bounds.top..bounds.bottom {
-                                let start = ((y - domain.top) * src_width + bounds.left
-                                    - domain.left)
-                                    as usize;
-                                let dst = (y * i64::from(self.size.width) + bounds.left) as usize;
-                                let count = (bounds.right - bounds.left) as usize;
-                                for (d, s) in dest[dst..dst + count]
-                                    .iter_mut()
-                                    .zip(&cached.scratch[start..start + count])
-                                {
-                                    crate::pixels::blend_premultiplied(d, *s);
+                            let second_pixels = second_surface.rgba.as_chunks::<4>().0;
+                            let full_canvas = bounds == domain && domain == Clip::canvas(self.size);
+                            if full_canvas && cached.first_opaque && cached.second_opaque {
+                                let dest = self.rgba.as_chunks_mut::<4>().0;
+                                pair.composite(first_pixels, second_pixels, dest, region, *params);
+                            } else {
+                                if cached.scratch.len() != first_pixels.len() {
+                                    cached.scratch.resize(first_pixels.len(), [0_u8; 4]);
+                                }
+                                pair.composite(
+                                    first_pixels,
+                                    second_pixels,
+                                    &mut cached.scratch,
+                                    region,
+                                    *params,
+                                );
+                                let src_width = i64::from(second_surface.size.width);
+                                let dest = self.rgba.as_chunks_mut::<4>().0;
+                                for y in bounds.top..bounds.bottom {
+                                    let start = ((y - domain.top) * src_width + bounds.left
+                                        - domain.left)
+                                        as usize;
+                                    let dst =
+                                        (y * i64::from(self.size.width) + bounds.left) as usize;
+                                    let count = (bounds.right - bounds.left) as usize;
+                                    for (d, s) in dest[dst..dst + count]
+                                        .iter_mut()
+                                        .zip(&cached.scratch[start..start + count])
+                                    {
+                                        crate::pixels::blend_premultiplied(d, *s);
+                                    }
                                 }
                             }
                             return Ok(());

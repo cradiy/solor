@@ -8,8 +8,8 @@ use solor::{
     layout::{LayoutError, Result},
     style::FontStyle,
     text::{
-        FontFamily, GenericFontFamily, PlatformText, PlatformTextLayout, PlatformTextRaster,
-        PlatformTextRequest,
+        FontFamily, FontRun, GenericFontFamily, PlatformText, PlatformTextLayout,
+        PlatformTextRaster, PlatformTextRequest,
     },
 };
 use std::{cell::Cell, fmt::Write, rc::Rc};
@@ -55,17 +55,27 @@ impl BrowserText {
 
 impl PlatformText for BrowserText {
     fn layout(&self, request: PlatformTextRequest<'_>) -> Result<PlatformTextLayout> {
-        let font = BrowserFont::new(
+        let mut fonts = Vec::with_capacity(1 + request.runs.len());
+        fonts.push(BrowserFont::new(
             &request,
             &self.default_family,
             self.letter_spacing,
             self.language.clone(),
-        );
-        font.apply(&self.canvas.context, false, 0.0);
+        ));
+        for run in request.runs {
+            fonts.push(BrowserFont::for_run(
+                &request,
+                run,
+                &self.default_family,
+                self.letter_spacing,
+                self.language.clone(),
+            ));
+        }
+        fonts[0].apply(&self.canvas.context, false, 0.0);
         let layout = LineLayout::new(
             &self.document,
             &self.canvas.context,
-            &font,
+            &fonts,
             request,
             self.word_spacing,
         );
@@ -79,7 +89,7 @@ impl PlatformText for BrowserText {
             lines,
             raster: PlatformTextRaster::new(raster::ParagraphRaster {
                 canvas: self.canvas.clone(),
-                font,
+                fonts,
                 lines: positioned,
                 id,
             }),
@@ -87,6 +97,7 @@ impl PlatformText for BrowserText {
     }
 }
 
+#[derive(Clone)]
 struct BrowserFont {
     css: String,
     letter_spacing: f32,
@@ -101,24 +112,71 @@ impl BrowserFont {
         letter_spacing: bool,
         language: Option<String>,
     ) -> Self {
-        let slant = match request.slant {
+        Self::build(
+            request.slant,
+            request.weight,
+            request.style.size.get(),
+            request.family,
+            request.fallbacks,
+            request.features,
+            request.letter_spacing.get(),
+            default_family,
+            letter_spacing,
+            language,
+        )
+    }
+
+    fn for_run(
+        request: &PlatformTextRequest<'_>,
+        run: &FontRun,
+        default_family: &str,
+        letter_spacing: bool,
+        language: Option<String>,
+    ) -> Self {
+        Self::build(
+            run.style.unwrap_or(request.slant),
+            run.weight.unwrap_or(request.weight),
+            run.metrics.unwrap_or(request.style).size.get(),
+            run.family.as_ref().or(request.family),
+            request.fallbacks,
+            request.features,
+            run.letter_spacing.unwrap_or(request.letter_spacing).get(),
+            default_family,
+            letter_spacing,
+            language,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        slant: FontStyle,
+        weight: u16,
+        size: f32,
+        family: Option<&FontFamily>,
+        fallbacks: &[FontFamily],
+        features: &[solor::style::FontFeature],
+        letter_spacing_px: f32,
+        default_family: &str,
+        letter_spacing: bool,
+        language: Option<String>,
+    ) -> Self {
+        let slant = match slant {
             FontStyle::Normal => "normal",
             FontStyle::Italic => "italic",
             FontStyle::Oblique => "oblique",
         };
-        let weight = request.weight.clamp(1, 1000);
-        let mut css = format!("{slant} {weight} {}px ", request.style.size.get());
-        if let Some(family) = request.family {
+        let weight = weight.clamp(1, 1000);
+        let mut css = format!("{slant} {weight} {size}px ");
+        if let Some(family) = family {
             write_family(&mut css, family);
         } else {
             css.push_str(default_family);
         }
-        for family in request.fallbacks {
+        for family in fallbacks {
             css.push_str(", ");
             write_family(&mut css, family);
         }
-        let kerning = request
-            .features
+        let kerning = features
             .iter()
             .find(|feature| feature.tag == *b"kern")
             .map_or(
@@ -128,7 +186,7 @@ impl BrowserFont {
         Self {
             css,
             letter_spacing: if letter_spacing {
-                request.letter_spacing.get()
+                letter_spacing_px
             } else {
                 0.0
             },

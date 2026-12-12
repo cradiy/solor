@@ -127,7 +127,7 @@ pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
 mod snapshot_transition;
 pub use element::{
     AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuLayerPair,
-    CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, IntoElement, LayerShader,
+    CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, IntoElement, Label, LayerShader,
     LineCap, LineJoin, Node, PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode,
     RefreshPolicy, Render, Stroke, StrokeSide, TextContent, alpha_mask, bloom, div, element,
     layer_pair, pixelate, progressive_blur, subtree_filter, subtree_filter_with_params, text,
@@ -150,6 +150,7 @@ pub use snapshot_transition::{
     SnapshotTransition, SnapshotTransitionSpec, ease_out_cubic, snapshot_transition,
 };
 pub use style::{Style, StyleRefinement, Styled};
+pub use text::{TextRangeFragment, TextSelectionHandle, TextSelectionSnapshot};
 
 use element::{Child, Factory, Installation, MountedNode, Watch};
 use styled_body::StyledBody;
@@ -2237,6 +2238,7 @@ impl Ui {
                                     snapshot_transition::TransitionPlayback::Timed {
                                         from: 0.0,
                                         to: 1.0,
+                                        started_at: crate::Instant::now(),
                                         start_time: None,
                                         duration: spec.duration,
                                         rollback: None,
@@ -2507,6 +2509,18 @@ impl Ui {
             if let Some(Err(error)) = result {
                 failure.get_or_insert(error);
                 return true;
+            }
+            if matches!(
+                source,
+                ContentUpdate::StyledText(_)
+                    | ContentUpdate::Text(_)
+                    | ContentUpdate::PropertyText(_)
+            ) && let Ok(body) = instance
+                .scene
+                .body::<styled_body::StyledBody<text::Text>>(id)
+                && let Some(sel) = body.content.selection.as_ref()
+            {
+                sel.sync_signal(state);
             }
             false
         });

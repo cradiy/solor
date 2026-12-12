@@ -13,14 +13,24 @@ use solor::{
     layout::{Origin, Size},
     platform::WindowHandler,
     pointer::ScrollDelta,
-    text::{TextInputAction, TextInputMode, TextInputPurpose, TextInputState},
+    text::{ReadOnlySelectionOp, TextInputAction, TextInputMode, TextInputPurpose, TextInputState},
 };
 use std::{ffi::c_void, num::NonZeroU64, ptr};
 
-pub(super) fn methods() -> [NativeMethod; 14] {
+pub(super) fn methods() -> [NativeMethod; 16] {
     [
         bridge::method("imeSession", "()J", session as *mut c_void),
         bridge::method("imeHit", "(FF)Z", hit as *mut c_void),
+        bridge::method(
+            "textSelectionSession",
+            "()J",
+            readonly_selection_session as *mut c_void,
+        ),
+        bridge::method(
+            "textSelectionHit",
+            "(FF)Z",
+            readonly_selection_hit as *mut c_void,
+        ),
         bridge::method("imeSelection", "(J)[I", selection as *mut c_void),
         bridge::method("imeTextRevision", "(J)J", text_revision as *mut c_void),
         bridge::method(
@@ -88,6 +98,38 @@ extern "system" fn hit(mut env: JNIEnv<'_>, _: JClass<'_>, x: jfloat, y: jfloat)
                         && session.ui.as_ref().is_some_and(|ui| {
                             let scale = session.scale.0 as f32;
                             ui.focused_text_input_hit(Origin {
+                                x: solor::px(x / scale),
+                                y: solor::px(y / scale),
+                            })
+                        })
+                })
+            })
+            .into())
+    })
+}
+
+extern "system" fn readonly_selection_session(mut env: JNIEnv<'_>, _: JClass<'_>) -> jlong {
+    bridge::call(&mut env, |_| {
+        Ok(with_window(|ui| Ok(ui.readonly_text_selection_session()))?
+            .flatten()
+            .unwrap_or(0) as jlong)
+    })
+}
+
+extern "system" fn readonly_selection_hit(
+    mut env: JNIEnv<'_>,
+    _: JClass<'_>,
+    x: jfloat,
+    y: jfloat,
+) -> jboolean {
+    bridge::call(&mut env, |_| {
+        Ok(SESSION
+            .with_borrow(|session| {
+                session.as_ref().is_some_and(|session| {
+                    session.life.is_active()
+                        && session.ui.as_ref().is_some_and(|ui| {
+                            let scale = session.scale.0 as f32;
+                            ui.focused_readonly_text_hit(Origin {
                                 x: solor::px(x / scale),
                                 y: solor::px(y / scale),
                             })
@@ -317,50 +359,99 @@ extern "system" fn handles(mut env: JNIEnv<'_>, _: JClass<'_>, token: jlong) -> 
                 return Ok(ptr::null_mut());
             };
             let token = token as u64;
-            let geometry = ui.text_input_selection_bounds(token).unwrap_or_default();
-            let scroll = ui.text_input_scroll_bounds(token);
-            let editor = scroll
-                .map(|scroll| scroll.bounds)
-                .or_else(|| ui.text_input_bounds(token));
-            let Some(state) = ui.text_input_state(token)? else {
-                return Ok(ptr::null_mut());
-            };
-            let selection = state.selection();
-            let has_text = !state.text().is_empty();
-            let all_selected = has_text && selection.range().len() == state.text().len();
-            let direction = match selection.anchor.cmp(&selection.head) {
-                std::cmp::Ordering::Less => 1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => -1,
-            };
             let scale = session.scale.0 as f32;
-            let (anchor, head, editor) = if state.preedit().is_some() {
-                Default::default()
-            } else {
-                (
-                    geometry
-                        .anchor
-                        .filter(|_| direction != 0)
-                        .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
-                        .transpose()?
-                        .unwrap_or_default(),
-                    geometry
-                        .head
-                        .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
-                        .transpose()?
-                        .unwrap_or_default(),
-                    editor
-                        .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
-                        .transpose()?
-                        .unwrap_or_default(),
-                )
-            };
+            let (direction, read_only, has_text, all_selected, scroll, anchor, head, editor) =
+                if let Some(state) = ui.text_input_state(token)? {
+                    let selection = state.selection();
+                    let has_text = !state.text().is_empty();
+                    let all_selected = has_text && selection.range().len() == state.text().len();
+                    let direction = match selection.anchor.cmp(&selection.head) {
+                        std::cmp::Ordering::Less => 1,
+                        std::cmp::Ordering::Equal => 0,
+                        std::cmp::Ordering::Greater => -1,
+                    };
+                    let preedit = state.preedit().is_some();
+                    let geometry = ui.text_input_selection_bounds(token).unwrap_or_default();
+                    let scroll = ui.text_input_scroll_bounds(token);
+                    let editor = scroll
+                        .map(|scroll| scroll.bounds)
+                        .or_else(|| ui.text_input_bounds(token));
+                    let (anchor, head, editor) = if preedit {
+                        Default::default()
+                    } else {
+                        (
+                            geometry
+                                .anchor
+                                .filter(|_| direction != 0)
+                                .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                                .transpose()?
+                                .unwrap_or_default(),
+                            geometry
+                                .head
+                                .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                                .transpose()?
+                                .unwrap_or_default(),
+                            editor
+                                .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                                .transpose()?
+                                .unwrap_or_default(),
+                        )
+                    };
+                    (
+                        direction,
+                        false,
+                        has_text,
+                        all_selected,
+                        scroll,
+                        anchor,
+                        head,
+                        editor,
+                    )
+                } else if let Some(ro) = ui.readonly_text_selection_state(token) {
+                    let geometry = ui.readonly_text_selection_bounds(token).unwrap_or_default();
+                    let scroll = ui.readonly_text_scroll_bounds(token);
+                    let editor = scroll
+                        .map(|scroll| scroll.bounds)
+                        .or_else(|| ui.readonly_text_bounds(token));
+                    let direction = jint::from(ro.direction);
+                    let (anchor, head, editor) = (
+                        geometry
+                            .anchor
+                            .filter(|_| direction != 0)
+                            .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                            .transpose()?
+                            .unwrap_or_default(),
+                        geometry
+                            .head
+                            .filter(|_| direction != 0)
+                            .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                            .transpose()?
+                            .unwrap_or_default(),
+                        editor
+                            .map(|bounds| view_rect(env, bounds.origin, bounds.size, scale))
+                            .transpose()?
+                            .unwrap_or_default(),
+                    );
+                    (
+                        direction,
+                        true,
+                        ro.has_text,
+                        ro.all_selected,
+                        scroll,
+                        anchor,
+                        head,
+                        editor,
+                    )
+                } else {
+                    return Ok(ptr::null_mut());
+                };
             Ok(env
                 .new_object(
                     "dev/solor/android/AndroidTextHandles",
-                    "(IZZZZZZ[F[F[F)V",
+                    "(IZZZZZZZ[F[F[F)V",
                     &[
                         JValue::Int(direction),
+                        JValue::Bool(read_only.into()),
                         JValue::Bool(has_text.into()),
                         JValue::Bool(all_selected.into()),
                         JValue::Bool(scroll.is_some_and(|bounds| bounds.left).into()),
@@ -395,22 +486,21 @@ extern "system" fn scroll(
                 return Ok(JNI_FALSE);
             };
             let token = token as u64;
-            if !ui
-                .text_input_state(token)?
-                .is_some_and(|state| state.preedit().is_none())
-            {
-                return Ok(JNI_FALSE);
-            }
             let scale = session.scale.0 as f32;
-            Ok(ui
-                .scroll_text_input(
-                    token,
-                    ScrollDelta {
-                        x: solor::px(x / scale),
-                        y: solor::px(y / scale),
-                    },
-                )?
-                .into())
+            let delta = ScrollDelta {
+                x: solor::px(x / scale),
+                y: solor::px(y / scale),
+            };
+            if let Some(state) = ui.text_input_state(token)? {
+                if state.preedit().is_some() {
+                    return Ok(JNI_FALSE);
+                }
+                return Ok(ui.scroll_text_input(token, delta)?.into());
+            }
+            if ui.readonly_text_selection_session() == Some(token) {
+                return Ok(ui.scroll_readonly_text(token, delta)?.into());
+            }
+            Ok(JNI_FALSE)
         })
     })
 }
@@ -451,6 +541,18 @@ extern "system" fn select_at(
             let token = token as u64;
             let word = matches!(mode, TouchSelection::Word);
             let reveal_anchor = matches!(mode, TouchSelection::Anchor);
+            if ui.readonly_text_selection_session() == Some(token) {
+                let op = match mode {
+                    TouchSelection::Word => ReadOnlySelectionOp::Word,
+                    TouchSelection::Anchor => ReadOnlySelectionOp::Anchor,
+                    TouchSelection::Head => ReadOnlySelectionOp::Head,
+                    TouchSelection::Insertion => return Ok(JNI_FALSE),
+                };
+                if word && !ui.focused_readonly_text_hit(position) {
+                    return Ok(JNI_FALSE);
+                }
+                return Ok(ui.readonly_text_select_at(token, position, op)?.into());
+            }
             if word && !ui.focused_text_input_hit(position) {
                 return Ok(JNI_FALSE);
             }
@@ -489,15 +591,29 @@ extern "system" fn text_action(
     operation: jint,
 ) -> jboolean {
     bridge::call(&mut env, |_| {
-        let action = match operation {
-            0 => TextAction::SelectAll,
-            1 => TextAction::Copy,
-            2 => TextAction::Cut,
-            3 => TextAction::Paste,
-            _ => return Ok(JNI_FALSE),
-        };
         let token = token as u64;
         let handled = with_window(|ui| {
+            if ui.readonly_text_selection_session() == Some(token) {
+                return match operation {
+                    0 => ui.readonly_text_select_all(token),
+                    1 => {
+                        let Some(selected) = ui.readonly_text_selected_text(token) else {
+                            return Ok(false);
+                        };
+                        ui.clipboard().write_text(selected)?;
+                        Ok(true)
+                    }
+                    4 => ui.readonly_text_clear_selection(token),
+                    _ => Ok(false),
+                };
+            }
+            let action = match operation {
+                0 => TextAction::SelectAll,
+                1 => TextAction::Copy,
+                2 => TextAction::Cut,
+                3 => TextAction::Paste,
+                _ => return Ok(false),
+            };
             let clipboard = ui.clipboard();
             let Some(state) = ui.text_input_state(token)? else {
                 return Ok(false);

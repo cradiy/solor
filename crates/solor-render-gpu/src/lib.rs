@@ -51,6 +51,7 @@ pub struct Renderer {
     image_pipeline: wgpu::RenderPipeline,
     effects: Vec<effect::Pipeline>,
     pairs: Vec<pair::Pipeline>,
+    pair_frame: u64,
     buffers: Option<Buffers>,
 }
 
@@ -307,6 +308,7 @@ impl Renderer {
             brush,
             effects: Vec::new(),
             pairs: Vec::new(),
+            pair_frame: 0,
             buffers: None,
         })
     }
@@ -320,9 +322,10 @@ impl Renderer {
         scale: RasterScale,
         clear: wgpu::Color,
     ) -> Result<()> {
+        self.pair_frame = self.pair_frame.wrapping_add(1);
         let result = self.draw_frame(frame, target, size, scale, clear);
         self.masks.trim();
-        self.pairs.retain_mut(|p| std::mem::take(&mut p.used));
+        self.trim_pair_pipelines();
         self.effects.retain_mut(|p| std::mem::take(&mut p.used));
         result
     }
@@ -934,12 +937,18 @@ impl Renderer {
                     } = cmd
                     {
                         if let Some(raster) = &paragraph.platform_raster {
+                            let span_bounds = span.as_ref().map_or(bounds, |s| {
+                                paragraph.platform_span_clip(s, *origin, scale, bounds)
+                            });
+                            if span_bounds.empty() {
+                                return Ok(());
+                            }
                             let masks = self.masks.platform_text(
                                 &self.device,
                                 &self.queue,
                                 &self.images,
                                 raster,
-                                (*origin, scale, bounds),
+                                (*origin, scale, span_bounds),
                             )?;
                             for (extent, tile) in masks {
                                 emit(

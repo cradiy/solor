@@ -1,4 +1,4 @@
-use super::{FontFamily, Line, TextStyle};
+use super::{FontFamily, FontRun, Line, TextStyle};
 use crate::{
     Pixels,
     layout::{Origin, Result},
@@ -43,6 +43,8 @@ pub struct PlatformTextRequest<'a> {
     pub overflow: TextOverflow,
     /// Whether interactive text geometry is needed at each grapheme boundary.
     pub editable: bool,
+    /// Ordered, disjoint inline font overrides in UTF-8 byte offsets of [`Self::text`].
+    pub runs: &'a [FontRun],
 }
 
 /// Measures text with host-managed fonts and supplies matching rasterization.

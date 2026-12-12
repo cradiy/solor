@@ -406,7 +406,7 @@ fn cpu_portal_zoom(
     let max_dx = ox.max(w - ox);
     let max_dy = oy.max(h - oy);
     let max_r = max_dx.hypot(max_dy);
-    let radius = progress * (max_r + feather) - half_feather;
+    let radius = progress * (max_r + half_feather);
     let edge0 = radius - half_feather;
     let edge1 = radius + half_feather;
     let pulse = (progress * std::f32::consts::PI).sin() * strength;

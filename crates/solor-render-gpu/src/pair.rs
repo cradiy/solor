@@ -30,9 +30,7 @@ fn reusable_input(draw: &Draw) -> bool {
         }),
         Draw::Polyline { ink, .. } => reusable_ink(ink),
         Draw::Svg { tint, .. } => tint.as_ref().is_none_or(reusable_ink),
-        Draw::Text {
-            paragraph, color, ..
-        } => paragraph.platform_raster.is_none() && reusable_ink(color),
+        Draw::Text { color, .. } => reusable_ink(color),
         Draw::Fill { fill, .. } | Draw::Polygon { fill, .. } => match fill {
             Fill::Solid(_)
             | Fill::Gradient(_)
@@ -50,7 +48,7 @@ pub(super) struct Pipeline {
     source: Arc<str>,
     backdrop: bool,
     pub pipeline: wgpu::RenderPipeline,
-    pub used: bool,
+    pub last_used: u64,
 }
 
 pub(super) fn validate_composition_source(source: &str, backdrop: bool) -> Result<String> {
@@ -88,12 +86,28 @@ pub(super) fn validate_composition_source(source: &str, backdrop: bool) -> Resul
     Ok(code)
 }
 
+const MAX_CACHED_PAIR_PIPELINES: usize = 16;
+
 impl Renderer {
+    pub(super) fn trim_pair_pipelines(&mut self) {
+        while self.pairs.len() > MAX_CACHED_PAIR_PIPELINES {
+            let Some((oldest, _)) = self
+                .pairs
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, p)| p.last_used)
+            else {
+                break;
+            };
+            self.pairs.swap_remove(oldest);
+        }
+    }
+
     fn composition_pipeline(&mut self, source: &Arc<str>, backdrop: bool) -> Result<usize> {
         if let Some(i) = self.pairs.iter().position(|p| {
             p.backdrop == backdrop && (Arc::ptr_eq(&p.source, source) || p.source == *source)
         }) {
-            self.pairs[i].used = true;
+            self.pairs[i].last_used = self.pair_frame;
             return Ok(i);
         }
         let code = validate_composition_source(source, backdrop)?;
@@ -125,7 +139,7 @@ impl Renderer {
             source: source.clone(),
             backdrop,
             pipeline,
-            used: true,
+            last_used: self.pair_frame,
         });
         Ok(i)
     }

@@ -6,7 +6,7 @@ use solor::{
     text,
     text::{TextInputState, TextSelection},
 };
-use solor_widgets::{Button, Checkbox, Segment, Segmented, TextArea, WidgetThemeRuntime};
+use solor_widgets::{Button, Checkbox, Segment, Segmented, TextArea, TextView, WidgetThemeRuntime};
 
 use crate::{INK, LINE, MUTED, design, specimen_view, theme_color};
 
@@ -115,6 +115,7 @@ fn preview(
 ) -> Div {
     let muted = theme_color(cx, "foreground_secondary", MUTED);
     let mut page = div()
+        .selection_scope(true)
         .items_stretch()
         .p(px(if compact { 16. } else { 22. }))
         .gap(px(9.))
@@ -136,14 +137,16 @@ fn preview(
         let line = raw.trim_end_matches(['\r', '\n']);
         page = if let Some(title) = line.strip_prefix("# ") {
             page.child(
-                text(title.to_owned())
+                TextView::new(title.to_owned())
+                    .w_full()
                     .font_family(solor::GenericFontFamily::Serif)
                     .text_size(px(if compact { 26. } else { 32. }))
                     .line_height(px(if compact { 34. } else { 40. })),
             )
         } else if let Some(title) = line.strip_prefix("## ") {
             page.child(
-                text(title.to_owned())
+                TextView::new(title.to_owned())
+                    .w_full()
                     .font_weight(650)
                     .text_size(px(19.))
                     .pt(px(6.)),
@@ -156,31 +159,50 @@ fn preview(
             let checked = Property::from_signal(draft, move |doc| {
                 matches!(doc.text().as_bytes().get(marker), Some(b'x' | b'X'))
             });
-            page.child(Checkbox::new(checked).label(label.to_owned()).on_change(
-                move |checked, cx| {
-                    cx.update_in_place(draft, |doc| -> anyhow::Result<()> {
-                        doc.select(TextSelection {
-                            anchor: marker,
-                            head: marker + 1,
-                        })?;
-                        doc.commit(if checked { "x" } else { " " });
-                        Ok(())
-                    })??;
-                    cx.set(status, "".into())
-                },
-            ))
+            page.child(
+                div()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(9.))
+                    .child(
+                        Checkbox::new(checked)
+                            .accessible_label(label.to_owned())
+                            .on_change(move |checked, cx| {
+                                cx.update_in_place(draft, |doc| -> anyhow::Result<()> {
+                                    doc.select(TextSelection {
+                                        anchor: marker,
+                                        head: marker + 1,
+                                    })?;
+                                    doc.commit(if checked { "x" } else { " " });
+                                    Ok(())
+                                })??;
+                                cx.set(status, "".into())
+                            }),
+                    )
+                    .child(
+                        TextView::new(label.to_owned())
+                            .flex_1()
+                            .min_w(px(0.))
+                            .line_height(px(24.)),
+                    ),
+            )
         } else if let Some(item) = line.strip_prefix("- ") {
             page.child(
                 div()
                     .flex_row()
                     .gap(px(9.))
-                    .child(text("•").text_color(muted))
-                    .child(text(item.to_owned()).flex_1()),
+                    .child(text("•").text_color(muted).line_height(px(24.)))
+                    .child(
+                        TextView::new(item.to_owned())
+                            .flex_1()
+                            .min_w(px(0.))
+                            .line_height(px(24.)),
+                    ),
             )
         } else if line.is_empty() {
             page
         } else {
-            page.child(text(line.to_owned()).line_height(px(24.)))
+            page.child(TextView::new(line.to_owned()).w_full().line_height(px(24.)))
         };
         start += raw.len();
     }

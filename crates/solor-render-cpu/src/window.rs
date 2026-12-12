@@ -65,6 +65,37 @@ impl ViewRenderer for CpuRenderer {
         // Take ownership before mutating pixels. On a raster error, retry from a clean image.
         let (surface, damage, index) = match self.retained.take() {
             Some(mut old) if old.logical == size && old.scale == scale => {
+                if let Some(pair_idx) = frame.draws().iter().position(|d| {
+                    matches!(
+                        d,
+                        solor::Draw::LayerPair {
+                            snapshot_key: Some(_),
+                            ..
+                        }
+                    )
+                }) && pair_idx + 1 == frame.draws().len()
+                    && let solor::Draw::LayerPair {
+                        origin,
+                        size: pair_size,
+                        inputs,
+                        snapshot_key: Some(key),
+                        ..
+                    } = &frame.draws()[pair_idx]
+                    && scale.bounds(*origin, *pair_size).intersect(canvas) == canvas
+                    && old.frame.draws().len() == pair_idx + inputs[0].len()
+                    && old.frame.draws()[..pair_idx] == frame.draws()[..pair_idx]
+                    && old.frame.draws()[pair_idx..] == inputs[0][..]
+                {
+                    self.caches.preseed_snapshot_first(
+                        *key,
+                        canvas,
+                        scale,
+                        Surface {
+                            size: old.surface.size,
+                            rgba: old.surface.rgba.clone(),
+                        },
+                    );
+                }
                 let repaired = (|| -> std::io::Result<Damage> {
                     let damage = old.index.damage(&old.frame, &frame, scale, canvas)?;
                     for &area in damage.rects() {

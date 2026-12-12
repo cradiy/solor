@@ -159,6 +159,13 @@ impl Element for Text {
                 .unwrap_or(crate::px(1.))
                 .max(crate::px(0.5));
         }
+        if let Some(sel) = &mut self.selection {
+            sel.selection_color = style
+                .text
+                .attributes
+                .as_ref()
+                .and_then(|a| a.selection_color);
+        }
         self.set_decorations(&style.text)?;
         Ok(())
     }
@@ -912,11 +919,14 @@ impl<'paint> PaintContext<'paint> {
             self.draw_paragraph(paragraph, size, default);
             return Ok(());
         }
-        anyhow::ensure!(
-            paragraph.platform_raster.is_none(),
-            "foreground runs require locally shaped glyphs"
-        );
         crate::text::InkRun::validate(runs, &paragraph.text)?;
+        if paragraph.platform_raster.is_some()
+            && !paragraph.text.is_empty()
+            && paragraph.lines.iter().all(|line| line.glyphs.is_empty())
+        {
+            self.draw_paragraph(paragraph, size, default);
+            return Ok(());
+        }
         let gradients = crate::text::RunGradient::collect(&paragraph, runs);
         for (line_index, line) in paragraph.lines.iter().enumerate() {
             let ink_at = |glyph: &crate::text::Glyph| {
@@ -1808,6 +1818,7 @@ pub(super) struct MountedNode {
     pub(crate) semantics: Option<Box<crate::semantics::NodeSemantics>>,
     pub(crate) semantic_hook: Option<crate::semantics::ElementSemanticHook>,
     pub(super) focusable: bool,
+    pub(crate) selection_scope: bool,
     pub(super) auto_focus: bool,
     paint_mode: RefreshPolicy,
     pub(super) text_style: InheritedText,
@@ -2019,6 +2030,7 @@ impl MountedNode {
         snapshot_host: Option<Rc<crate::snapshot_transition::SnapshotInner>>,
         handlers: Option<Box<Handlers>>,
         focusable: bool,
+        selection_scope: bool,
         auto_focus: bool,
         local_disabled: bool,
         local_inert: bool,
@@ -2084,6 +2096,7 @@ impl MountedNode {
             semantics,
             semantic_hook,
             focusable,
+            selection_scope,
             auto_focus,
             visible: mounted.visible,
             frame_paint,
@@ -2169,6 +2182,7 @@ impl MountedNode {
             semantics: None,
             semantic_hook: None,
             focusable: false,
+            selection_scope: false,
             auto_focus: false,
             visible: true,
             frame_paint: FramePaint::Empty,
@@ -2573,6 +2587,7 @@ impl AnyElement {
                     node.snapshot_host,
                     node.handlers,
                     node.focusable,
+                    node.selection_scope,
                     node.auto_focus,
                     local_disabled,
                     local_inert,
@@ -2702,6 +2717,7 @@ pub struct Node<E> {
     pub(crate) layer_pair_role: LayerPairRole,
     pub(crate) snapshot_host: Option<Rc<crate::snapshot_transition::SnapshotInner>>,
     focusable: bool,
+    selection_scope: bool,
     auto_focus: bool,
     disabled: Option<crate::style::Property<bool>>,
     inert: Option<crate::style::Property<bool>>,
@@ -2729,6 +2745,7 @@ fn node<E>(body: E, record: Option<Record>) -> Node<E> {
         layer_pair_role: LayerPairRole::Ordinary,
         snapshot_host: None,
         focusable: false,
+        selection_scope: false,
         auto_focus: false,
         disabled: None,
         inert: None,
@@ -2769,6 +2786,19 @@ impl<E: Element> Node<E> {
     /// Allows focus by primary press or through `Ui::focus`. Tab navigation is enabled by default.
     pub fn focusable(mut self) -> Self {
         self.focusable = true;
+        self
+    }
+
+    /// Coordinates cross-node read-only text selection across descendant selectable labels.
+    ///
+    /// Dragging, double/triple-clicking, Shift-clicking, `Ctrl/Cmd+A`, and `Ctrl/Cmd+C`
+    /// span all participating selectable labels in document order without interfering with
+    /// nested interactive controls such as buttons, checkboxes, or text inputs.
+    pub fn selection_scope(mut self, enabled: bool) -> Self {
+        self.selection_scope = enabled;
+        if enabled {
+            self.focusable = true;
+        }
         self
     }
 
@@ -3071,9 +3101,44 @@ impl From<crate::style::Property<SharedString>> for TextContent {
     }
 }
 
-struct Label {
+/// Retained text element builder returned by [`text`].
+pub struct Label {
     content: TextContent,
     style: StyleRefinement,
+    selectable: bool,
+    selection_handle: Option<crate::text::TextSelectionHandle>,
+    range_click: Option<crate::text::TextRangeClick>,
+}
+
+impl Label {
+    /// Enables or disables read-only text selection and clipboard copy on this text element.
+    pub fn selectable(mut self, selectable: bool) -> Self {
+        self.selectable = selectable;
+        self
+    }
+
+    /// Attaches a read-only [`crate::text::TextSelectionHandle`] exposing selection snapshots
+    /// and displayed range geometry. Range geometry remains available even when selection is disabled.
+    pub fn selection_handle(mut self, handle: &crate::text::TextSelectionHandle) -> Self {
+        self.selection_handle = Some(handle.clone());
+        self
+    }
+
+    /// Registers clickable UTF-8 byte ranges within the displayed text.
+    ///
+    /// Hovering a registered range shows a pointing cursor; clicking without dragging invokes
+    /// `handler` with the index of the clicked range.
+    pub fn on_range_click(
+        mut self,
+        ranges: impl Into<Vec<std::ops::Range<usize>>>,
+        handler: impl Fn(usize, &mut Context<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.range_click = Some(crate::text::TextRangeClick {
+            ranges: ranges.into(),
+            callback: Box::new(handler),
+        });
+        self
+    }
 }
 
 impl Styled for Label {
@@ -3083,10 +3148,13 @@ impl Styled for Label {
 }
 
 /// Declares a text leaf that uses the view's font engine.
-pub fn text(content: impl Into<TextContent>) -> impl IntoElement + Styled {
+pub fn text(content: impl Into<TextContent>) -> Label {
     Label {
         content: content.into(),
         style: StyleRefinement::default(),
+        selectable: false,
+        selection_handle: None,
+        range_click: None,
     }
 }
 
@@ -3150,8 +3218,14 @@ fn property_content_watch(
 
 impl IntoElement for Label {
     fn into_element(self) -> AnyElement {
-        let fixed = matches!(self.content, TextContent::Fixed(_))
-            || matches!(&self.content, TextContent::Property(prop) if !prop.is_signal());
+        let has_selection_feature =
+            self.selectable || self.selection_handle.is_some() || self.range_click.is_some();
+        let fixed = !has_selection_feature
+            && (matches!(self.content, TextContent::Fixed(_))
+                || matches!(&self.content, TextContent::Property(prop) if !prop.is_signal()));
+        let selectable = self.selectable;
+        let selection_handle = self.selection_handle;
+        let range_click = self.range_click;
         AnyElement::new(fixed, move |cx, _| {
             let input = match &self.content {
                 TextContent::Input(s) => Some(*s),
@@ -3194,6 +3268,7 @@ impl IntoElement for Label {
                     )),
                 ),
             };
+            let initial_for_selection = initial.clone();
             let mut leaf = Text::new(
                 Rc::clone(cx.engine.engine()),
                 initial,
@@ -3203,9 +3278,28 @@ impl IntoElement for Label {
             leaf.runs = runs;
             if let Some(input) = input {
                 leaf.bind_input(input, cx.read(input)?.display_runs());
+            } else if has_selection_feature {
+                leaf.selection = Some(Box::new(crate::text::SelectableLabel::new(
+                    initial_for_selection,
+                    selectable,
+                    selection_handle,
+                    range_click,
+                )));
             }
             let mut node = element(leaf);
             node.style = self.style;
+            if selectable && input.is_none() {
+                node.focusable = true;
+                let has_explicit_cursor = node
+                    .style
+                    .appearance
+                    .as_ref()
+                    .and_then(|a| a.cursor.as_ref())
+                    .is_some();
+                if !has_explicit_cursor {
+                    node = node.cursor_text();
+                }
+            }
             if let Some(watch) = watch {
                 node.watches.push(watch);
             }

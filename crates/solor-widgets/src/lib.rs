@@ -60,22 +60,22 @@ pub use components::{
     Popover, PopoverTrigger, Progress, ProgressShape, ProgressValue, RadioGroup, RadioOption,
     RadioSelection, ReorderEvent, ReorderHandle, ReorderRowContext, ReorderState, ReorderableList,
     ResizeLimits, RippleTrigger, ScrollArea, ScrollAreaAxis, ScrollbarMode, ScrollbarVisibility,
-    SearchBar, Segment, Segmented, Select, SelectAction, SelectOption, SelectionValue,
-    ShortcutHint, Skeleton, SkeletonAnimation, SkeletonShape, Slider, SliderRange, SplitAxis,
-    SplitButton, SplitPane, SplitSizing, Switch, SwitchContent, Tab, TabDetachOutcome,
+    SearchBar, Segment, Segmented, Select, SelectAction, SelectOption, SelectionArea,
+    SelectionValue, ShortcutHint, Skeleton, SkeletonAnimation, SkeletonShape, Slider, SliderRange,
+    SplitAxis, SplitButton, SplitPane, SplitSizing, Switch, SwitchContent, Tab, TabDetachOutcome,
     TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy, TabStripHandle,
     TabStripRenderState, Table, TableAction, TableAlign, TableCellContext, TableCellRenderState,
     TableColumn, TableColumns, TableContextMenuEvent, TableHeaderContext, TableRow, TableRows,
     TableSelectionMode, TableSort, TableSortDirection, Tabs, Tag, TagSuggestion, TagSuggestions,
     TagsInput, TagsInputError, TagsInputOptions, TagsInputState, TextArea, TextAreaResize,
-    TextInput, TextInputMode, ThemedScrollbar, TitleAlignment, TitleBar, TitleBarPlatform,
-    TitleBarWindowControls, Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPlacement,
-    ToolbarItem, Tooltip, TooltipHandle, TooltipSide, TreeCheckMode, TreeContextMenuEvent,
-    TreeDropEvent, TreeDropPosition, TreeNode, TreeNodes, TreeRowContext, TreeRowRenderState,
-    TreeSelectionMode, TreeView, TreeViewAction, ValueBinding, Weekday, YearCalendar, YearMonth,
-    ZoomSnapshot, ZoomState, ZoomView, apply_reorder, apply_tree_drop, format_badge_content,
-    format_hex_color, format_hsl_color, format_hsv_color, format_rgb_color, key_context,
-    parse_hex_color, sheet_gesture_exclusion,
+    TextInput, TextInputMode, TextView, ThemedScrollbar, TitleAlignment, TitleBar,
+    TitleBarPlatform, TitleBarWindowControls, Toast, ToastHandle, ToastHost, ToastId, ToastKind,
+    ToastPlacement, ToolbarItem, Tooltip, TooltipHandle, TooltipSide, TreeCheckMode,
+    TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode, TreeNodes, TreeRowContext,
+    TreeRowRenderState, TreeSelectionMode, TreeView, TreeViewAction, ValueBinding, Weekday,
+    YearCalendar, YearMonth, ZoomSnapshot, ZoomState, ZoomView, apply_reorder, apply_tree_drop,
+    format_badge_content, format_hex_color, format_hsl_color, format_hsv_color, format_rgb_color,
+    key_context, parse_hex_color, sheet_gesture_exclusion,
 };
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use interaction::{
@@ -85,7 +85,7 @@ pub use jiff;
 pub use scrollbar::{
     Scrollbar, ScrollbarPaintState, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar,
 };
-pub use solor::Checked;
+pub use solor::{Checked, TextRangeFragment, TextSelectionHandle, TextSelectionSnapshot};
 pub use style::{ControlSize, FieldChrome, LabelPlacement, RippleMode};
 
 /// Convenient imports for building themed and customizable widgets.
@@ -147,22 +147,22 @@ pub mod prelude {
         RadioGroup, RadioOption, RadioSelection, ReorderEvent, ReorderHandle, ReorderRowContext,
         ReorderState, ReorderableList, ResizeLimits, RippleTrigger, ScrollArea, ScrollAreaAxis,
         ScrollbarMode, ScrollbarVisibility, SearchBar, Segment, Segmented, Select, SelectAction,
-        SelectOption, SelectionValue, ShortcutHint, Skeleton, SkeletonAnimation, SkeletonShape,
-        Slider, SliderRange, SplitAxis, SplitButton, SplitPane, SplitSizing, Switch, SwitchContent,
-        Tab, TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip,
-        TabStripClosePolicy, TabStripHandle, TabStripRenderState, Table, TableAction, TableAlign,
-        TableCellContext, TableCellRenderState, TableColumn, TableColumns, TableContextMenuEvent,
-        TableHeaderContext, TableRow, TableRows, TableSelectionMode, TableSort, TableSortDirection,
-        Tabs, Tag, TagSuggestion, TagSuggestions, TagsInput, TagsInputError, TagsInputOptions,
-        TagsInputState, TextArea, TextAreaResize, TextInput, TextInputMode, ThemedScrollbar,
-        TitleAlignment, TitleBar, TitleBarPlatform, TitleBarWindowControls, Toast, ToastHandle,
-        ToastHost, ToastId, ToastKind, ToastPlacement, ToolbarItem, Tooltip, TooltipHandle,
-        TooltipSide, TreeCheckMode, TreeContextMenuEvent, TreeDropEvent, TreeDropPosition,
-        TreeNode, TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeView,
-        TreeViewAction, ValueBinding, Weekday, YearCalendar, YearMonth, ZoomSnapshot, ZoomState,
-        ZoomView, apply_reorder, apply_tree_drop, format_badge_content, format_hex_color,
-        format_hsl_color, format_hsv_color, format_rgb_color, key_context, parse_hex_color,
-        sheet_gesture_exclusion,
+        SelectOption, SelectionArea, SelectionValue, ShortcutHint, Skeleton, SkeletonAnimation,
+        SkeletonShape, Slider, SliderRange, SplitAxis, SplitButton, SplitPane, SplitSizing, Switch,
+        SwitchContent, Tab, TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem,
+        TabStrip, TabStripClosePolicy, TabStripHandle, TabStripRenderState, Table, TableAction,
+        TableAlign, TableCellContext, TableCellRenderState, TableColumn, TableColumns,
+        TableContextMenuEvent, TableHeaderContext, TableRow, TableRows, TableSelectionMode,
+        TableSort, TableSortDirection, Tabs, Tag, TagSuggestion, TagSuggestions, TagsInput,
+        TagsInputError, TagsInputOptions, TagsInputState, TextArea, TextAreaResize, TextInput,
+        TextInputMode, TextView, ThemedScrollbar, TitleAlignment, TitleBar, TitleBarPlatform,
+        TitleBarWindowControls, Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPlacement,
+        ToolbarItem, Tooltip, TooltipHandle, TooltipSide, TreeCheckMode, TreeContextMenuEvent,
+        TreeDropEvent, TreeDropPosition, TreeNode, TreeNodes, TreeRowContext, TreeRowRenderState,
+        TreeSelectionMode, TreeView, TreeViewAction, ValueBinding, Weekday, YearCalendar,
+        YearMonth, ZoomSnapshot, ZoomState, ZoomView, apply_reorder, apply_tree_drop,
+        format_badge_content, format_hex_color, format_hsl_color, format_hsv_color,
+        format_rgb_color, key_context, parse_hex_color, sheet_gesture_exclusion,
     };
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,
@@ -174,5 +174,5 @@ pub mod prelude {
         Scrollbar, ScrollbarPaintState, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar,
     };
     pub use crate::style::{ControlSize, FieldChrome, LabelPlacement, RippleMode};
-    pub use solor::Checked;
+    pub use solor::{Checked, TextRangeFragment, TextSelectionHandle, TextSelectionSnapshot};
 }

@@ -31,9 +31,9 @@ use solor_widgets::{
     NavigationRailItem, NumberInput, Progress, ProgressShape, RadioGroup, RadioOption,
     ReorderState, ReorderableList, SearchBar, Segment, Segmented, Select, SelectOption, Slider,
     SplitButton, Switch, Tab, TabItem, TabStrip, Table, TableAlign, TableColumn, TableRow,
-    TableSort, Tabs, Tag, TagsInput, TagsInputState, TextInput, ThemeMode, ThemePalette,
-    ToolbarItem, TreeCheckMode, TreeNode, TreeView, WidgetTheme, WidgetThemeRuntime, YearMonth,
-    apply_reorder,
+    TableSort, Tabs, Tag, TagsInput, TagsInputState, TextInput, TextSelectionHandle, TextView,
+    ThemeMode, ThemePalette, ToolbarItem, TreeCheckMode, TreeNode, TreeView, WidgetTheme,
+    WidgetThemeRuntime, YearMonth, apply_reorder,
 };
 
 use crate::label;
@@ -1415,6 +1415,97 @@ fn sampler(
     } else {
         div().w(px(420.)).items_stretch().child(alerts)
     };
+    let text_view_demo = {
+        const PASSAGE: &str = "The observatory opens before sunrise. Follow the marked trail to the eastern terrace.\nDrag or double-click any passage and press Ctrl/Cmd+C to copy.";
+        let trail_start = PASSAGE.find("marked trail").expect("trail link");
+        let trail_range = trail_start..trail_start + "marked trail".len();
+        let terrace_start = PASSAGE.find("eastern terrace").expect("terrace link");
+        let terrace_range = terrace_start..terrace_start + "eastern terrace".len();
+        let link_ranges = vec![trail_range.clone(), terrace_range.clone()];
+        let theme_sig = theme.state_signal();
+        let styled_passage = cx
+            .derived({
+                let trail_range = trail_range.clone();
+                let terrace_range = terrace_range.clone();
+                move |r| {
+                    let accent = r.read(theme_sig)?.theme.palette().primary;
+                    let mut st = solor::text::StyledText::new(
+                        SharedString::from_static(PASSAGE),
+                        solor::text::TextRuns::default(),
+                    )?;
+                    for range in [trail_range.clone(), terrace_range.clone()] {
+                        st.format(range, |f| {
+                            f.font_weight(600)
+                                .foreground(solor::Ink::from(accent))
+                                .underline(solor::Ink::from(accent))
+                        })?;
+                    }
+                    Ok(st)
+                }
+            })
+            .expect("styled passage");
+        let (sel_handle, sel_signal) = TextSelectionHandle::with_selection_signal(cx);
+        let last_link = cx.signal(SharedString::from_static(""));
+        let status_handle = sel_handle.clone();
+        let status_text = cx
+            .derived(move |r| {
+                let clicked = r.read(last_link)?;
+                if let Some(snap) = r.read(sel_signal)?.as_ref()
+                    && !snap.is_empty()
+                {
+                    let range = snap.range();
+                    let frags = status_handle
+                        .range_geometry(range.clone())
+                        .map_or(0, |f| f.len());
+                    return Ok(SharedString::from(format!(
+                        "Selected {} bytes ({} fragment{}) · {:?}",
+                        range.len(),
+                        frags,
+                        if frags == 1 { "" } else { "s" },
+                        snap.selected_text()
+                    )));
+                }
+                if !clicked.is_empty() {
+                    return Ok(SharedString::from(format!("Opened link: {clicked}")));
+                }
+                Ok(SharedString::from_static(
+                    "Drag or double-click to select, or click an underlined link.",
+                ))
+            })
+            .expect("text view status");
+        let card = Card::new().title("Reading notes").child(
+            div()
+                .flex_col()
+                .items_stretch()
+                .gap(px(10.))
+                .child(
+                    TextView::new(styled_passage)
+                        .w_full()
+                        .text_size(px(15.))
+                        .line_height(px(24.))
+                        .selection_handle(&sel_handle)
+                        .on_range_click(link_ranges, move |index, cx| {
+                            let name = if index == 0 {
+                                "marked trail"
+                            } else {
+                                "eastern terrace"
+                            };
+                            cx.set(last_link, SharedString::from_static(name))
+                        }),
+                )
+                .child(
+                    text(status_text)
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(caption_color),
+                ),
+        );
+        if compact {
+            div().w_full().items_stretch().child(card)
+        } else {
+            div().w(px(560.)).items_stretch().child(card)
+        }
+    };
     div()
         .items_stretch()
         .gap(px(16.))
@@ -1426,6 +1517,7 @@ fn sampler(
         .child(row("Buttons", caption_color, buttons, compact))
         .child(row("Button groups", caption_color, button_groups, compact))
         .child(row("Inputs", caption_color, inputs, compact))
+        .child(row("Text view", caption_color, text_view_demo, compact))
         .child(row("Calendar", caption_color, schedule, compact))
         .child(row("Selection", caption_color, selection, compact))
         .child(row("Ranges", caption_color, ranges, compact))

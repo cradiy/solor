@@ -378,6 +378,23 @@ impl Instance {
         }
         let mut request = None;
         if previous != current {
+            if let Some(prev_id) = previous {
+                if self
+                    .bodies
+                    .get(&prev_id)
+                    .is_some_and(|body| body.selection_scope)
+                {
+                    self.clear_selection_scope(prev_id, state);
+                } else if let Ok(text_body) = self
+                    .scene
+                    .body::<crate::styled_body::StyledBody<crate::text::Text>>(prev_id)
+                    && let Some(sel) = text_body.content.selection.as_ref()
+                    && sel.selectable
+                    && sel.clear_selection(Some(state))
+                {
+                    self.repaints.borrow_mut().invalidate(prev_id);
+                }
+            }
             for (target, entering) in [(previous, false), (current, true)] {
                 let Some(node) = target.and_then(|id| self.bodies.get_mut(&id)) else {
                     continue;
@@ -541,6 +558,73 @@ impl Instance {
         );
     }
 
+    pub(crate) fn selection_scope_labels(&self, scope: NodeId) -> Vec<NodeId> {
+        if let Some(frame) = self.pointer.frame.as_ref() {
+            let labels = frame.selection_scope_labels(scope);
+            if !labels.is_empty() {
+                return labels.to_vec();
+            }
+        }
+        let mut out = Vec::new();
+        let mut stack = Vec::new();
+        if let Ok(children) = self.scene.children(scope) {
+            for child in children.rev() {
+                stack.push(child);
+            }
+        }
+        while let Some(id) = stack.pop() {
+            let Some(body) = self.bodies.get(&id) else {
+                continue;
+            };
+            if !body.visible || body.disabled || body.inert || body.selection_scope {
+                continue;
+            }
+            if let Ok(text_body) = self
+                .scene
+                .body::<crate::styled_body::StyledBody<crate::text::Text>>(id)
+                && text_body
+                    .content
+                    .selection
+                    .as_ref()
+                    .is_some_and(|sel| sel.selectable)
+            {
+                out.push(id);
+                continue;
+            }
+            if let Ok(children) = self.scene.children(id) {
+                for child in children.rev() {
+                    stack.push(child);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn clear_selection_scope(&mut self, scope: NodeId, state: &mut Runtime<()>) -> bool {
+        if self
+            .pointer
+            .scope_anchor
+            .is_some_and(|(anchor_scope, _, _)| anchor_scope == scope)
+        {
+            self.pointer.scope_anchor = None;
+        }
+        let labels = self.selection_scope_labels(scope);
+        let mut changed = false;
+        for label_id in labels {
+            if let Ok(text_body) = self
+                .scene
+                .body::<crate::styled_body::StyledBody<crate::text::Text>>(label_id)
+                && let Some(sel) = text_body.content.selection.as_ref()
+                && sel.selectable
+                && sel.clear_selection(Some(state))
+            {
+                self.repaints.borrow_mut().invalidate(label_id);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn set_focus_indicator(&mut self, id: NodeId, visible: bool) {
         if let Some(indicator) = self
             .bodies
@@ -601,7 +685,7 @@ impl Ui {
             }
             match body.handlers.as_deref().and_then(|h| h.tab_stop.as_ref()) {
                 Some(stop) => stop.read(state),
-                None => Ok(true),
+                None => Ok(!body.selection_scope),
             }
         })?;
         if next.is_some() || !effective_wrap {
@@ -765,6 +849,109 @@ impl Ui {
             return Ok(KeyDispatch::Consumed);
         }
         let mods = event.modifiers;
+        if event.state == KeyState::Down
+            && let Some(focused) = instance.effective_focus()
+        {
+            let command = mods.is_secondary_shortcut();
+            if instance
+                .bodies
+                .get(&focused)
+                .is_some_and(|body| body.selection_scope)
+            {
+                if command && !mods.shift {
+                    match &event.key {
+                        Key::Character(ch) if ch.eq_ignore_ascii_case(&'a') => {
+                            let labels = instance.selection_scope_labels(focused);
+                            let state = self.state.get_mut();
+                            for label_id in labels {
+                                if let Ok(text_body) = instance
+                                    .scene
+                                    .body::<crate::styled_body::StyledBody<crate::text::Text>>(
+                                        label_id,
+                                    )
+                                    && let Some(sel) = text_body.content.selection.as_ref()
+                                    && sel.selectable
+                                    && sel.select_all(Some(state))
+                                {
+                                    instance.repaints.borrow_mut().invalidate(label_id);
+                                }
+                            }
+                            return Ok(KeyDispatch::Consumed);
+                        }
+                        Key::Character(ch) if ch.eq_ignore_ascii_case(&'c') => {
+                            let labels = instance.selection_scope_labels(focused);
+                            let mut parts = Vec::new();
+                            for label_id in labels {
+                                if let Ok(text_body) = instance
+                                    .scene
+                                    .body::<crate::styled_body::StyledBody<crate::text::Text>>(
+                                        label_id,
+                                    )
+                                    && let Some(sel) = text_body.content.selection.as_ref()
+                                    && sel.selectable
+                                {
+                                    let snapshot = sel.snapshot();
+                                    if !snapshot.is_empty() {
+                                        parts.push(snapshot.selected_text().to_owned());
+                                    }
+                                }
+                            }
+                            if !parts.is_empty() {
+                                let write = self.tasks.clipboard.write_text_async(parts.join("\n"));
+                                self.tasks.spawn_in(&self.tasks.app, move |_| async move {
+                                    let _ = write.await;
+                                    Ok(())
+                                });
+                                return Ok(KeyDispatch::Consumed);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if event.key == Key::Named(NamedKey::Escape)
+                    && mods == Modifiers::default()
+                    && instance.clear_selection_scope(focused, self.state.get_mut())
+                {
+                    return Ok(KeyDispatch::Consumed);
+                }
+            } else if let Ok(text_body) = instance
+                .scene
+                .body::<crate::styled_body::StyledBody<crate::text::Text>>(focused)
+                && let Some(sel) = text_body.content.selection.as_ref()
+                && sel.selectable
+            {
+                if command && !mods.shift {
+                    match &event.key {
+                        Key::Character(ch) if ch.eq_ignore_ascii_case(&'a') => {
+                            if sel.select_all(Some(self.state.get_mut())) {
+                                instance.repaints.borrow_mut().invalidate(focused);
+                            }
+                            return Ok(KeyDispatch::Consumed);
+                        }
+                        Key::Character(ch) if ch.eq_ignore_ascii_case(&'c') => {
+                            let snapshot = sel.snapshot();
+                            if !snapshot.is_empty() {
+                                let write = self
+                                    .tasks
+                                    .clipboard
+                                    .write_text_async(snapshot.selected_text().to_owned());
+                                self.tasks.spawn_in(&self.tasks.app, move |_| async move {
+                                    let _ = write.await;
+                                    Ok(())
+                                });
+                                return Ok(KeyDispatch::Consumed);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if event.key == Key::Named(NamedKey::Escape)
+                    && mods == Modifiers::default()
+                    && sel.clear_selection(Some(self.state.get_mut()))
+                {
+                    instance.repaints.borrow_mut().invalidate(focused);
+                    return Ok(KeyDispatch::Consumed);
+                }
+            }
+        }
         if event.state == KeyState::Down
             && event.key == Key::Named(NamedKey::Escape)
             && mods == Modifiers::default()

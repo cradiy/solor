@@ -240,6 +240,40 @@ impl Paragraph {
         Some(line.closest_caret(&self.text, point.x.get()))
     }
 
+    /// Returns the UTF-8 byte offset of the character directly beneath a paragraph-local point,
+    /// or `None` when the point lies outside all line/glyph boxes.
+    pub fn character_at(&self, point: Origin) -> Option<usize> {
+        let x = point.x.get();
+        let y = point.y.get();
+        let line = self
+            .lines
+            .iter()
+            .find(|line| y >= line.top && y < line.top + line.height)?;
+        for Cluster {
+            bytes,
+            leading,
+            trailing,
+            ..
+        } in line.caret_clusters()
+        {
+            let left = leading.min(trailing);
+            let right = leading.max(trailing);
+            if x >= left
+                && x < right
+                && let Some(slice) = self.text.get(bytes.clone())
+            {
+                let count = slice.graphemes(true).count().max(1);
+                let fraction = ((x - leading) / (trailing - leading)).clamp(0.0, 0.9999);
+                let index = ((fraction * count as f32).floor() as usize).min(count - 1);
+                return slice
+                    .grapheme_indices(true)
+                    .nth(index)
+                    .map(|(i, _)| bytes.start + i);
+            }
+        }
+        None
+    }
+
     /// Returns the paragraph-local caret rectangle at a UTF-8 byte boundary.
     /// A shared soft-wrap boundary belongs to the following line. The width must
     /// be positive and finite. Offsets outside the shaped text have no rectangle.
@@ -396,6 +430,25 @@ impl FrameCaret {
         }
     }
 
+    pub(crate) fn read_only(
+        label: NodeId,
+        anchor: usize,
+        head: usize,
+        selection_color: crate::Rgba,
+    ) -> Self {
+        Self {
+            selected: head.min(anchor)..head.max(anchor),
+            selection_color,
+            caret_color: None,
+            caret_width: px(1.),
+            label,
+            head,
+            anchor,
+            visible: false,
+            bounds: TextSelectionBounds::default(),
+        }
+    }
+
     fn highlights(
         &self,
         paragraph: &Paragraph,
@@ -475,6 +528,42 @@ impl FrameCaret {
             commands.splice(index..index, highlights);
         }
         commands.extend(marker);
+    }
+}
+
+pub(crate) enum FrameSelection {
+    Single(FrameCaret),
+    Scoped {
+        carets: std::collections::HashMap<NodeId, FrameCaret>,
+        anchor_label: NodeId,
+        head_label: NodeId,
+    },
+}
+
+impl FrameSelection {
+    pub(crate) fn record(&mut self, id: NodeId, commands: &mut Vec<Draw>, start: usize) {
+        match self {
+            Self::Single(caret) => caret.record(id, commands, start),
+            Self::Scoped { carets, .. } => {
+                if let Some(caret) = carets.get_mut(&id) {
+                    caret.record(id, commands, start);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn into_bounds(self) -> TextSelectionBounds {
+        match self {
+            Self::Single(caret) => caret.bounds,
+            Self::Scoped {
+                carets,
+                anchor_label,
+                head_label,
+            } => TextSelectionBounds {
+                anchor: carets.get(&anchor_label).and_then(|c| c.bounds.anchor),
+                head: carets.get(&head_label).and_then(|c| c.bounds.head),
+            },
+        }
     }
 }
 

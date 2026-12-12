@@ -7,7 +7,7 @@ fn compose(uv: vec2f, params: vec4f, size: vec2f) -> vec4f {
     let feather = 44.0;
     let max_delta = max(origin, size - origin);
     let max_r = length(max_delta);
-    let radius = progress * (max_r + feather) - feather * 0.5;
+    let radius = progress * (max_r + feather * 0.5);
     let delta = uv * size - origin;
     let dist = length(delta);
     let mask = 1.0 - smoothstep(radius - feather * 0.5, radius + feather * 0.5, dist);

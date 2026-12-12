@@ -45,7 +45,7 @@ impl TextCanvas {
     fn mask(
         &self,
         key: MaskKey,
-        font: &BrowserFont,
+        fonts: &[BrowserFont],
         line: &PositionedLine,
     ) -> io::Result<Rc<[u8]>> {
         if let Some(entry) = self
@@ -80,8 +80,16 @@ impl TextCanvas {
             f64::from(key.y_phase) / PHASES as f64 - bounds.top as f64,
         )
         .map_err(io_error)?;
-        font.apply(ctx, line.rtl, line.word_spacing);
-        ctx.fill_text(&line.text, 0.0, 0.0).map_err(io_error)?;
+        if line.runs.is_empty() {
+            fonts[0].apply(ctx, line.rtl, line.word_spacing);
+            ctx.fill_text(&line.text, 0.0, 0.0).map_err(io_error)?;
+        } else {
+            for run in &line.runs {
+                fonts[run.font_index].apply(ctx, line.rtl, line.word_spacing);
+                ctx.fill_text(&run.text, f64::from(run.x_offset), f64::from(run.y_offset))
+                    .map_err(io_error)?;
+            }
+        }
         let image = ctx
             .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
             .map_err(io_error)?;
@@ -136,7 +144,7 @@ struct MaskCache {
 
 pub(super) struct ParagraphRaster {
     pub canvas: Rc<TextCanvas>,
-    pub font: BrowserFont,
+    pub fonts: Vec<BrowserFont>,
     pub lines: Vec<PositionedLine>,
     pub id: u64,
 }
@@ -192,7 +200,7 @@ impl TextMaskSource for ParagraphRaster {
                             bottom: tile.bottom - y,
                         },
                     };
-                    let mask = self.canvas.mask(key, &self.font, line)?;
+                    let mask = self.canvas.mask(key, &self.fonts, line)?;
                     sink(tile, &mask)?;
                 }
             }

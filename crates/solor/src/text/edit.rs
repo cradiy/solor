@@ -195,7 +195,7 @@ impl TextRuns {
         Ok((!self.is_empty()).then(|| Arc::new(self)))
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.fonts.is_empty()
             && self.foregrounds.is_empty()
             && self.backgrounds.is_empty()

@@ -810,7 +810,7 @@ impl Ui {
             } else {
                 None
             },
-            text_selection: caret.map(|c| c.bounds),
+            text_selection: caret.map(crate::text::FrameSelection::into_bounds),
             draws,
             pointer,
             next_frame,
