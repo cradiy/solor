@@ -6,6 +6,7 @@
 //! and `.decorate(...)`, or plug in a peer theme crate (such as `solor-neutral` or
 //! `solor-material3`) implementing [`WidgetTheme`].
 mod controls;
+mod overlays;
 mod widgets;
 
 use std::rc::Rc;
@@ -24,6 +25,12 @@ pub use controls::{
     RadioStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SliderSpec,
     SliderState, SliderStyle, TabItemState, TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState,
     TagStyle,
+};
+pub use overlays::{
+    BottomSheetSpec, BottomSheetStyle, DialogSpec, DialogStyle, DrawerSpec, DrawerStyle,
+    MenuItemState, MenuItemStyle, MenuSpec, MenuStyle, PopoverSpec, PopoverStyle,
+    SelectOptionState, SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState,
+    SelectTriggerStyle, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle,
 };
 pub use widgets::{
     ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState, CardStyle, CheckboxSpec,
@@ -391,6 +398,69 @@ pub trait WidgetTheme: 'static {
     /// Resolves typed item styles for a [`crate::FloatingToolbar`].
     fn floating_toolbar_item_style(&self, state: NavigationItemState) -> FloatingToolbarItemStyle {
         FloatingToolbarItemStyle::from_palette(self.palette(), state)
+    }
+
+    /// Resolves typed styles for a [`crate::Tooltip`] bubble.
+    fn tooltip_style(&self, spec: TooltipSpec<'_>) -> TooltipStyle {
+        TooltipStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::Popover`] surface.
+    fn popover_style(&self, spec: PopoverSpec<'_>) -> PopoverStyle {
+        PopoverStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed panel styles for [`crate::DropdownMenu`] and [`crate::ContextMenu`].
+    fn menu_style(&self, spec: MenuSpec<'_>) -> MenuStyle {
+        MenuStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed row styles for [`crate::DropdownMenu`] and [`crate::ContextMenu`].
+    fn menu_item_style(&self, spec: MenuSpec<'_>, state: MenuItemState) -> MenuItemStyle {
+        MenuItemStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed trigger styles for [`crate::Select`].
+    fn select_trigger_style(
+        &self,
+        spec: SelectSpec<'_>,
+        state: SelectTriggerState,
+    ) -> SelectTriggerStyle {
+        SelectTriggerStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed popup container styles for [`crate::Select`].
+    fn select_popup_style(&self, spec: SelectSpec<'_>) -> SelectPopupStyle {
+        SelectPopupStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed option row styles for [`crate::Select`].
+    fn select_option_style(
+        &self,
+        spec: SelectSpec<'_>,
+        state: SelectOptionState,
+    ) -> SelectOptionStyle {
+        SelectOptionStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for [`crate::Dialog`] and [`crate::AlertDialog`].
+    fn dialog_style(&self, spec: DialogSpec<'_>) -> DialogStyle {
+        DialogStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::Drawer`].
+    fn drawer_style(&self, spec: DrawerSpec<'_>) -> DrawerStyle {
+        DrawerStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::BottomSheet`].
+    fn bottom_sheet_style(&self, spec: BottomSheetSpec<'_>) -> BottomSheetStyle {
+        BottomSheetStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed card styles for [`crate::ToastHost`].
+    fn toast_style(&self, spec: ToastSpec<'_>) -> ToastStyle {
+        ToastStyle::from_palette(self.palette(), self.mode(), spec)
     }
 }
 

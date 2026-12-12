@@ -16,7 +16,7 @@ use solor::{
 
 use super::{
     interaction::LazyFeedback,
-    shared::{IntoSelectionValue, SelectionValue, key_context},
+    shared::{ActiveIndicatorMotion, IntoSelectionValue, SelectionValue, key_context},
 };
 use crate::{
     appearance::{
@@ -333,6 +333,18 @@ impl Render for Tabs {
             self.transition_duration
         };
         let timing = Transition::new(timing_duration).ease_out();
+        let transition_duration = self.transition_duration;
+        let animate_sig = cx
+            .derived(move |r| {
+                if transition_duration.is_zero() {
+                    return Ok(false);
+                }
+                match theme_runtime {
+                    Some(rt) => Ok(!r.read(rt.state_signal())?.reduced_motion),
+                    None => Ok(true),
+                }
+            })
+            .expect("tabs animate signal");
 
         let mut list = div()
             .w_full()
@@ -486,14 +498,44 @@ impl Render for Tabs {
                 },
             ));
 
+            let indicator_active = cx
+                .derived(move |r| {
+                    let v = r.read(visual)?;
+                    Ok(v.indicator_color.alpha > 0 && v.indicator_height.get() > 0.0)
+                })
+                .expect("tab indicator active");
+            let last_ind_color = Rc::new(std::cell::Cell::new(
+                cx.read(visual)
+                    .map(|v| v.indicator_color)
+                    .unwrap_or(solor::Rgba::new(0, 0, 0, 0)),
+            ));
+            let indicator_motion = ActiveIndicatorMotion::new(cx, indicator_active, animate_sig);
+
             let indicator_bar = div()
                 .w_full()
-                .bind_base_style(visual, true, |v, s| {
-                    s.h(v.indicator_height)
-                        .rounded(v.indicator_radius)
-                        .bg(Background::Fixed(Fill::Solid(v.indicator_color)))
-                })
-                .transition([TransitionProperty::BackgroundColor], timing);
+                .overflow_hidden()
+                .bind_base_style(visual, true, |v, s| s.h(v.indicator_height))
+                .child(
+                    div()
+                        .w_full()
+                        .h_full()
+                        .bind_base_style(visual, true, move |v, s| {
+                            let color = if v.indicator_color.alpha > 0 {
+                                last_ind_color.set(v.indicator_color);
+                                v.indicator_color
+                            } else {
+                                last_ind_color.get()
+                            };
+                            s.rounded(v.indicator_radius)
+                                .bg(Background::Fixed(Fill::Solid(color)))
+                        })
+                        .opacity(indicator_motion.opacity())
+                        .transform(indicator_motion.transform())
+                        .on_frame_when(indicator_motion.needs_frame(), {
+                            let motion = indicator_motion.clone();
+                            move |now, cx| motion.step(now, cx)
+                        }),
+                );
 
             let mut trigger = div()
                 .flex()
@@ -557,9 +599,11 @@ impl Render for Tabs {
                                 BorderStyle::None
                             })
                             .border_color(c.panel_border_color)
-                            .text_color(c.panel_fg)
-                            .text_size(c.panel_font_size)
                     })
+                    .text_color(Property::from_signal(chrome, |c| c.panel_fg))
+                    .text_size(Property::from_signal(chrome, |c| {
+                        solor::AbsoluteLength::from(c.panel_font_size)
+                    }))
                     .role(Role::TabPanel)
                     .track_semantics(p_sem)
                     .labelled_by(tab_sem)

@@ -29,7 +29,7 @@ use crate::{
         },
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, PartName, StylePatch, WidgetStyled},
+    style::{ControlSize, Part, StylePatch, WidgetStyled},
     theme::{
         ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
     },
@@ -623,31 +623,18 @@ impl Render for DatePicker {
         let show_today_button = self.show_today_button;
         let show_clear_button = self.show_clear_button;
 
-        let popup_dynamic_style = cx
-            .derived(move |r| {
-                let v = r.read(base_visual)?;
-                let shadows: Vec<BoxShadow> = v.popup_shadows.iter().cloned().collect();
-                Ok(
-                    StylePatch::default().part(PartName("popup".into()), move |s| {
-                        let styled = s
-                            .p(v.popup_padding)
-                            .rounded(v.popup_radius)
-                            .border(v.popup_border_width)
-                            .border_style(v.popup_border_style)
-                            .border_color(v.popup_border_color)
-                            .bg(v.popup_bg);
-                        if shadows.is_empty() {
-                            styled.clear_shadow()
-                        } else {
-                            styled.shadow(shadows)
-                        }
-                    }),
-                )
-            })
-            .expect("date_picker popup dynamic style");
         let state_for_close = state.clone();
         let on_change_for_close = on_change.clone();
 
+        let reduced_motion = cx
+            .read(cfg.runtime.state_signal())
+            .map(|s| s.reduced_motion)
+            .unwrap_or(false);
+        let popover_duration = if reduced_motion {
+            std::time::Duration::ZERO
+        } else {
+            std::time::Duration::from_millis(120)
+        };
         let mut popover = Popover::custom(
             {
                 let cfg = cfg.clone();
@@ -1012,7 +999,18 @@ impl Render for DatePicker {
         .max_height(px(460.0))
         .close_on_escape(true)
         .close_on_outside_click(true)
-        .dynamic_style(popup_dynamic_style);
+        .transition_duration(popover_duration)
+        .style_with_cx(move |st, r| {
+            let v = r.read(base_visual)?;
+            st.padding = solor::Edges::all(v.popup_padding);
+            st.radius = v.popup_radius;
+            st.border_width = v.popup_border_width;
+            st.border_style = v.popup_border_style;
+            st.border_color = v.popup_border_color;
+            st.bg = solor::Fill::Solid(v.popup_bg);
+            st.shadows = Rc::clone(&v.popup_shadows);
+            Ok(())
+        });
 
         if let Some(open_sig) = self.open {
             popover = popover.open(open_sig);

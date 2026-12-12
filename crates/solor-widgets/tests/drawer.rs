@@ -18,11 +18,7 @@ use solor::{
     semantics::{Role, SemanticNodeId},
     text::TextInputState,
 };
-use solor_widgets::{
-    Button, ControlSize, Drawer, DrawerPart, DrawerSide, ResolveContext, TextInput, ThemeRuntime,
-    ThemeStore, Token, WidgetStyled, default_styles, default_theme, provide_theme,
-    provide_window_insets,
-};
+use solor_widgets::{Button, ControlSize, Drawer, DrawerSide, TextInput, provide_window_insets};
 
 fn touch_sample(id: u64, x: f32, y: f32) -> PointerSample {
     PointerSample {
@@ -105,57 +101,19 @@ fn find_drawer_bounds(ui: &Ui, view: ViewId, label: &str) -> Result<SurfaceRect>
 }
 
 #[test]
-fn drawer_recipe_validates_parts_variants_sizes_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
+fn drawer_sizes_and_custom_style_callbacks() -> Result<()> {
     let mut ui = Ui::new();
-    let dummy_open = ui.context().signal(false);
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "floating", "compact", "wide"] {
-            let drawer = Drawer::new(dummy_open)
-                .variant(variant)
-                .part(DrawerPart::Backdrop, |s| s.opacity(0.95))
-                .part(DrawerPart::Surface, |s| s.p(px(24.0)))
-                .part(DrawerPart::Header, |s| s.gap(px(6.0)))
-                .part(DrawerPart::Title, |s| s.font_weight(700))
-                .part(DrawerPart::Description, |s| s.text_size(px(13.0)))
-                .part(DrawerPart::Body, |s| s.gap(px(10.0)))
-                .part(DrawerPart::Footer, |s| s.gap(px(12.0)))
-                .part(DrawerPart::CloseButton, |s| s.w(px(30.0)).h(px(30.0)))
-                .part(DrawerPart::ResizeHandle, |s| s.w(px(5.0)));
-            drawer.validate(&ctx, &styles)?;
-        }
-        assert!(
-            Drawer::new(dummy_open)
-                .variant("missing")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-        assert!(
-            Drawer::new(dummy_open)
-                .part(DrawerPart::Surface, |s| s.bg(Token::new("unknown_token")))
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-    }
-
     let open = ui.context().signal(true);
-    let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        provide_theme(
-            runtime,
-            div().w(px(800.0)).h(px(600.0)).child(
-                Drawer::new(open)
-                    .variant("wide")
-                    .size(ControlSize::Lg)
-                    .title("Wide Sheet")
-                    .transition_duration(Duration::ZERO),
-            ),
+    let view = ui.mount(component(move |_cx| {
+        div().w(px(800.0)).h(px(600.0)).child(
+            Drawer::new(open)
+                .variant("wide")
+                .size(ControlSize::Lg)
+                .title("Wide Sheet")
+                .style_with(|s| {
+                    s.title_weight = 700;
+                })
+                .transition_duration(Duration::ZERO),
         )
     }))?;
 

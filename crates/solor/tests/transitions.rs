@@ -152,6 +152,41 @@ fn retargeted_spring_preserves_momentum_and_stops_when_settled() -> Result<()> {
 }
 
 #[test]
+fn underdamped_spring_width_to_zero_clamps_non_negative() -> Result<()> {
+    let mut ui = Ui::new();
+    let target_width = ui.context().signal(Length::from(px(64.0)));
+    let view = ui.mount(component(move |_| {
+        div().child(
+            div()
+                .w(target_width)
+                .h(px(32.0))
+                .transition(TransitionProperty::Width, Transition::spring(1400.0, 0.7)),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(200.0),
+        height: px(100.0),
+    };
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let _ = ui.record_frame(view)?;
+
+    // Shrink 64px -> 0px with an underdamped spring that overshoots progress > 1.0.
+    ui.context().set(target_width, Length::from(px(0.0)))?;
+    ui.flush()?;
+    ui.layout(view, viewport)?;
+    let _ = ui.record_frame(view)?;
+
+    for step in 0..40 {
+        ui.dispatch_frame(view, Duration::from_millis(step * 16))?;
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let _ = ui.record_frame(view)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn full_radius_morphs_from_fitted_pill_and_restores_full_after_settling() -> Result<()> {
     use solor::{AbsoluteLength, Draw, rgb};
 

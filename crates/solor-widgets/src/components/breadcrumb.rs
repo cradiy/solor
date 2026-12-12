@@ -1205,8 +1205,7 @@ impl Render for Breadcrumb {
                                                 )
                                         })
                                     })
-                                    .disabled(disabled_menu)
-                                    .theme(cfg.runtime);
+                                    .disabled(disabled_menu);
 
                                 wrapper = wrapper.child(ellipsis_menu);
                             }

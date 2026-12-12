@@ -236,7 +236,6 @@ impl Render for AppBar {
             node.bind_base_style(visual, true, |v, s| {
                 s.rounded(v.radius)
                     .bg(Background::Fixed(v.bg.clone()))
-                    .text_color(v.fg)
                     .border(v.border_width)
                     .border_style(if v.border_width.get() > 0.0 {
                         BorderStyle::Solid
@@ -246,6 +245,7 @@ impl Render for AppBar {
                     .border_color(v.border_color)
                     .shadow(Rc::clone(&v.shadows))
             })
+            .text_color(Property::from_signal(visual, |v| v.fg))
             .transition(
                 [
                     TransitionProperty::BackgroundColor,

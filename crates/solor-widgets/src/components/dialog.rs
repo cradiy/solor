@@ -4,36 +4,35 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Overlay, OverlayPosition,
+    AbsoluteLength, AnyElement, Context, Div, Fill, IntoElement, Length, Overlay, OverlayPosition,
     ParentElement, Pixels, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled,
     Transition, TransitionProperty, component, div, percent,
     platform::WindowInsets,
-    provide_context, px, rgb,
+    provide_context, px,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property, Transform},
+    style::{Background, BorderStyle, Cursor, Display, Property, StyleRefinement, Transform},
     text,
 };
 
 use super::{
     Button, ThemedScrollbar,
-    shared::{
-        EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
-        focus_ring, key_context, read_dynamic_style, resolve_with_layers, resolved_color,
-        resolved_px, resolved_shadows, validate_component_style,
-    },
+    shared::{EntranceMotion, key_context},
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-        resolve_window_insets,
+    appearance::{
+        DialogSpec, DialogStyle, FocusRingStyle, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
+    style::ControlSize,
+    theme::resolve_window_insets,
 };
 
 type SlotFactory = Rc<dyn Fn() -> AnyElement>;
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
+type DialogStyleFn = Rc<dyn Fn(&mut DialogStyle)>;
+type DialogStyleCxFn = Rc<dyn Fn(&mut DialogStyle, &ReadContext<'_>) -> Result<()>>;
+type DialogDecoratorFn = Rc<dyn Fn(Div, &mut Context<'_>) -> Div>;
 
 #[derive(Clone)]
 pub(crate) struct DialogDefaultActionRegistry(Rc<RefCell<Vec<DialogFooterButton>>>);
@@ -81,341 +80,22 @@ impl DialogDefaultActionRegistry {
         Ok(true)
     }
 }
-type ResolvedDialogParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
-
-const DIALOG_PARTS: &[&str] = &[
-    "backdrop",
-    "surface",
-    "header",
-    "title",
-    "description",
-    "body",
-    "footer",
-    "close_button",
-];
-
 const DEFAULT_BODY_CLIP_INSET: f32 = 6.0;
-
-/// Sub-part selectors exposed by [`Dialog`] and [`AlertDialog`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DialogPart {
-    /// Full-viewport modal scrim behind the dialog surface.
-    Backdrop,
-    /// Centered floating dialog container box.
-    Surface,
-    /// Header section grouping [`Self::Title`] and [`Self::Description`].
-    Header,
-    /// Dialog heading text.
-    Title,
-    /// Secondary subtitle / description text below the title.
-    Description,
-    /// Scrollable body content container.
-    Body,
-    /// Footer action strip aligned to the trailing edge.
-    Footer,
-    /// Optional top-right dismiss icon button.
-    CloseButton,
-}
-
-impl Part for DialogPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Backdrop => "backdrop",
-            Self::Surface => "surface",
-            Self::Header => "header",
-            Self::Title => "title",
-            Self::Description => "description",
-            Self::Body => "body",
-            Self::Footer => "footer",
-            Self::CloseButton => "close_button",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct DialogStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    transition_duration: Duration,
-    width_override: Option<Pixels>,
-}
-
-impl DialogStyleContext {
-    fn resolve(
-        &self,
-        r: &ReadContext<'_>,
-        states: &crate::style::StateSelector,
-        parts: &[&str],
-    ) -> Result<ResolvedDialogParts> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<_, StyleError> {
-            let recipe = state.styles.recipe("dialog")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|p| !DIALOG_PARTS.contains(&p.as_str()))
-            {
-                return Err(StyleError::new("dialog.parts", "unsupported dialog part"));
-            }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                DIALOG_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, DIALOG_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let variant = self.variant.as_deref();
-            let mut resolved = Vec::with_capacity(parts.len());
-            for part_name in parts {
-                resolved.push(resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    states,
-                    Some(*part_name),
-                )?);
-            }
-            Ok((
-                resolved,
-                !state.reduced_motion && !self.transition_duration.is_zero(),
-            ))
-        };
-
-        Ok(build())
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 struct DialogVisual {
-    backdrop_bg: Fill,
-    surface_width: Length,
-    surface_min_width: Length,
-    surface_padding_top: Pixels,
-    surface_padding_bottom: Pixels,
-    surface_padding_left: Pixels,
-    surface_padding_right: Pixels,
-    surface_gap: Pixels,
-    surface_radius: AbsoluteLength,
-    surface_border_width: AbsoluteLength,
-    surface_border_style: BorderStyle,
-    surface_border_color: Rgba,
-    surface_bg: Fill,
-    surface_shadows: Rc<[BoxShadow]>,
-    surface_outline_style: BorderStyle,
-    surface_outline_width: AbsoluteLength,
-    surface_outline_offset: AbsoluteLength,
-    surface_outline_color: Rgba,
-    header_gap: AbsoluteLength,
-    title_font_size: AbsoluteLength,
-    title_font_weight: u16,
-    title_fg: Rgba,
-    desc_font_size: AbsoluteLength,
-    desc_font_weight: u16,
-    desc_fg: Rgba,
-    body_padding_top: Pixels,
-    body_padding_bottom: Pixels,
-    body_padding_left: Pixels,
-    body_padding_right: Pixels,
-    body_gap: AbsoluteLength,
-    body_fg: Rgba,
-    footer_gap: AbsoluteLength,
+    style: DialogStyle,
+    focus_ring: FocusRingStyle,
     animations_enabled: bool,
-}
-
-impl DialogVisual {
-    fn fallback() -> Self {
-        Self {
-            backdrop_bg: Fill::from(Rgba::new(15, 23, 42, 115)),
-            surface_width: px(460.0).into(),
-            surface_min_width: px(300.0).into(),
-            surface_padding_top: px(20.0),
-            surface_padding_bottom: px(20.0),
-            surface_padding_left: px(20.0),
-            surface_padding_right: px(20.0),
-            surface_gap: px(16.0),
-            surface_radius: px(12.0).into(),
-            surface_border_width: px(1.0).into(),
-            surface_border_style: BorderStyle::Solid,
-            surface_border_color: Rgba::new(226, 232, 240, 255),
-            surface_bg: Fill::from(rgb(0xffffff)),
-            surface_shadows: Rc::from([]),
-            surface_outline_style: BorderStyle::None,
-            surface_outline_width: px(0.0).into(),
-            surface_outline_offset: px(0.0).into(),
-            surface_outline_color: Rgba::new(0, 0, 0, 0),
-            header_gap: px(4.0).into(),
-            title_font_size: px(17.0).into(),
-            title_font_weight: 600,
-            title_fg: rgb(0x0f172a),
-            desc_font_size: px(13.5).into(),
-            desc_font_weight: 400,
-            desc_fg: rgb(0x64748b),
-            body_padding_top: px(DEFAULT_BODY_CLIP_INSET),
-            body_padding_bottom: px(DEFAULT_BODY_CLIP_INSET),
-            body_padding_left: px(0.0),
-            body_padding_right: px(0.0),
-            body_gap: px(12.0).into(),
-            body_fg: rgb(0x0f172a),
-            footer_gap: px(8.0).into(),
-            animations_enabled: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct CloseButtonVisual {
-    width: Length,
-    height: Length,
-    radius: AbsoluteLength,
+    size: Pixels,
+    radius: Pixels,
     bg: Fill,
     fg: Rgba,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-impl CloseButtonVisual {
-    fn fallback() -> Self {
-        Self {
-            width: px(28.0).into(),
-            height: px(28.0).into(),
-            radius: px(6.0).into(),
-            bg: Fill::from(Rgba::new(0, 0, 0, 0)),
-            fg: rgb(0x64748b),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-        }
-    }
-}
-
-fn compute_dialog_visual(
-    r: &ReadContext<'_>,
-    style_cx: &DialogStyleContext,
-    focus_visible: Signal<bool>,
-) -> anyhow::Result<DialogVisual> {
-    let is_focus_visible = *r.read(focus_visible)?;
-    let states = build_state_selector(false, false, false, is_focus_visible, false, false);
-    let parts = [
-        "backdrop",
-        "surface",
-        "header",
-        "title",
-        "description",
-        "body",
-        "footer",
-    ];
-    let (resolved, animations_enabled) = match style_cx.resolve(r, &states, &parts)? {
-        Ok((resolved, anim)) => (resolved, anim),
-        Err(_) => return Ok(DialogVisual::fallback()),
-    };
-    let [backdrop, surface, header, title, description, body, footer] =
-        resolved.try_into().expect("resolved seven dialog parts");
-
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(is_focus_visible, false, &surface.focus_ring_color);
-
-    let width = style_cx
-        .width_override
-        .unwrap_or_else(|| resolved_px(&surface.width, 460.0));
-
-    Ok(DialogVisual {
-        backdrop_bg: Fill::from(resolved_color(
-            &backdrop.background,
-            Rgba::new(15, 23, 42, 115),
-        )),
-        surface_width: Length::from(width),
-        surface_min_width: Length::from(resolved_px(&surface.min_width, 300.0)),
-        surface_padding_top: resolved_px(&surface.padding_top, 20.0),
-        surface_padding_bottom: resolved_px(&surface.padding_bottom, 20.0),
-        surface_padding_left: resolved_px(&surface.padding_left, 20.0),
-        surface_padding_right: resolved_px(&surface.padding_right, 20.0),
-        surface_gap: resolved_px(&surface.gap, 16.0),
-        surface_radius: resolved_px(&surface.radius, 12.0).into(),
-        surface_border_width: resolved_px(&surface.border_width, 1.0).into(),
-        surface_border_style: surface.border_style.unwrap_or(BorderStyle::Solid),
-        surface_border_color: resolved_color(&surface.border_color, Rgba::new(226, 232, 240, 255)),
-        surface_bg: Fill::from(resolved_color(&surface.background, rgb(0xffffff))),
-        surface_shadows: resolved_shadows(&surface.shadows),
-        surface_outline_style: outline_style,
-        surface_outline_width: outline_width,
-        surface_outline_offset: outline_offset,
-        surface_outline_color: outline_color,
-        header_gap: resolved_px(&header.gap, 4.0).into(),
-        title_font_size: resolved_px(&title.font_size, 17.0).into(),
-        title_font_weight: title.font_weight.unwrap_or(600),
-        title_fg: resolved_color(&title.foreground, rgb(0x0f172a)),
-        desc_font_size: resolved_px(&description.font_size, 13.5).into(),
-        desc_font_weight: description.font_weight.unwrap_or(400),
-        desc_fg: resolved_color(&description.foreground, rgb(0x64748b)),
-        body_padding_top: resolved_px(&body.padding_top, DEFAULT_BODY_CLIP_INSET),
-        body_padding_bottom: resolved_px(&body.padding_bottom, DEFAULT_BODY_CLIP_INSET),
-        body_padding_left: resolved_px(&body.padding_left, 0.0),
-        body_padding_right: resolved_px(&body.padding_right, 0.0),
-        body_gap: resolved_px(&body.gap, 12.0).into(),
-        body_fg: resolved_color(&body.foreground, rgb(0x0f172a)),
-        footer_gap: resolved_px(&footer.gap, 8.0).into(),
-        animations_enabled,
-    })
-}
-
-fn compute_close_button_visual(
-    r: &ReadContext<'_>,
-    style_cx: &DialogStyleContext,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-) -> anyhow::Result<CloseButtonVisual> {
-    let is_hovered = *r.read(hovered)?;
-    let is_pressed = *r.read(pressed)?;
-    let is_focus_visible = *r.read(focus_visible)?;
-    let states = build_state_selector(
-        false,
-        is_hovered,
-        is_pressed,
-        is_focus_visible,
-        false,
-        false,
-    );
-    let resolved = match style_cx.resolve(r, &states, &["close_button"])? {
-        Ok((resolved, _)) => resolved,
-        Err(_) => return Ok(CloseButtonVisual::fallback()),
-    };
-    let [close_btn] = resolved.try_into().expect("resolved close_button part");
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(is_focus_visible, false, &close_btn.focus_ring_color);
-
-    Ok(CloseButtonVisual {
-        width: Length::from(resolved_px(&close_btn.width, 28.0)),
-        height: Length::from(resolved_px(&close_btn.height, 28.0)),
-        radius: resolved_px(&close_btn.radius, 6.0).into(),
-        bg: Fill::from(resolved_color(&close_btn.background, Rgba::new(0, 0, 0, 0))),
-        fg: resolved_color(&close_btn.foreground, rgb(0x64748b)),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-    })
+    focus_ring: FocusRingStyle,
 }
 
 /// Modal viewport dialog with backdrop scrim, focus trap, focus restoration, and scrollable body.
@@ -440,11 +120,12 @@ pub struct Dialog {
     variant: Option<String>,
     icons: WidgetIcons,
     accessible_label: Option<Property<SharedString>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
     insets: Option<Signal<WindowInsets>>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    user_style: StyleRefinement,
+    style_override: Option<DialogStyleFn>,
+    style_cx_override: Option<DialogStyleCxFn>,
+    decorator: Option<DialogDecoratorFn>,
     transition_duration: Duration,
 }
 
@@ -472,11 +153,12 @@ impl Dialog {
             variant: None,
             icons: WidgetIcons::default(),
             accessible_label: None,
-            scopes: Vec::new(),
             theme: None,
             insets: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
             transition_duration: Duration::from_millis(120),
         }
     }
@@ -585,20 +267,15 @@ impl Dialog {
         self
     }
 
-    /// Selects a named `"dialog"` recipe variant (`"default"`, `"alert"`, or `"wide"`).
+    /// Selects a named variant (`"default"`, `"alert"`, or `"wide"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
@@ -610,9 +287,24 @@ impl Dialog {
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`DialogStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut DialogStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`DialogStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut DialogStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the centered dialog surface [`Div`].
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
         self
     }
 
@@ -633,51 +325,26 @@ impl Dialog {
         self.accessible_label = Some(label.into());
         self
     }
-
-    /// Validates this dialog's scopes, instance style patch, and optional variant against `"dialog"`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "dialog",
-            DIALOG_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
-    }
 }
 
-impl WidgetStyled for Dialog {
-    type Part = DialogPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Dialog {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Dialog {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let insets_sig = resolve_window_insets(cx, self.insets);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
-        let style_cx = Rc::new(DialogStyleContext {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-            transition_duration: self.transition_duration,
-            width_override: self.width,
-        });
+        let variant: Option<Rc<str>> = self.variant.map(Rc::from);
+        let size = self.size.unwrap_or(ControlSize::Md);
+        let width_override = self.width;
+        let style_override = self.style_override;
+        let style_cx_override = self.style_cx_override;
+        let decorator = self.decorator;
+        let user_style = Rc::new(self.user_style);
 
         let open = self.open;
         let on_close = self.on_close;
@@ -716,12 +383,15 @@ impl Render for Dialog {
             Rc::new(RefCell::new(None));
 
         let mut modal_overlay = Overlay::new(Property::from_signal(open, |&v| v), {
-            let style_cx = Rc::clone(&style_cx);
             let resolved_icons = Rc::clone(&resolved_icons);
             let close_dialog = Rc::clone(&close_dialog);
             let registry_holder = Rc::clone(&registry_holder);
             move || {
-                let style_cx = Rc::clone(&style_cx);
+                let variant = variant.clone();
+                let style_override = style_override.clone();
+                let style_cx_override = style_cx_override.clone();
+                let decorator = decorator.clone();
+                let user_style = Rc::clone(&user_style);
                 let resolved_icons = Rc::clone(&resolved_icons);
                 let close_dialog = Rc::clone(&close_dialog);
                 let registry_holder = Rc::clone(&registry_holder);
@@ -736,9 +406,38 @@ impl Render for Dialog {
                     *registry_holder.borrow_mut() = Some(footer_registry.clone());
                     let surface_focus_visible = cx.signal(false);
                     let dialog_visual = cx
-                        .derived({
-                            let style_cx = Rc::clone(&style_cx);
-                            move |r| compute_dialog_visual(r, &style_cx, surface_focus_visible)
+                        .derived(move |r| {
+                            let is_focus = *r.read(surface_focus_visible)?;
+                            let spec = DialogSpec {
+                                variant: variant.as_deref(),
+                                size,
+                            };
+                            let (mut resolved, reduced) = match theme_runtime {
+                                Some(rt) => {
+                                    let st = r.read(rt.state_signal())?;
+                                    (st.theme.dialog_style(spec), st.reduced_motion)
+                                }
+                                None => (DialogStyle::unstyled(spec), false),
+                            };
+                            if let Some(w) = width_override {
+                                resolved.surface_width = w.into();
+                            }
+                            if let Some(f) = &style_override {
+                                f(&mut resolved);
+                            }
+                            if let Some(f) = &style_cx_override {
+                                f(&mut resolved, r)?;
+                            }
+                            let focus_ring = if is_focus {
+                                resolved.focus_ring
+                            } else {
+                                FocusRingStyle::NONE
+                            };
+                            Ok(DialogVisual {
+                                style: resolved,
+                                focus_ring,
+                                animations_enabled: !reduced && !transition_duration.is_zero(),
+                            })
                         })
                         .expect("dialog visual");
 
@@ -753,7 +452,7 @@ impl Render for Dialog {
                     let backdrop_fill = cx
                         .derived(move |r| {
                             let p = *r.read(entrance_progress)?;
-                            let fill = &r.read(dialog_visual)?.backdrop_bg;
+                            let fill = &r.read(dialog_visual)?.style.backdrop_bg;
                             Ok(match fill {
                                 Fill::Solid(c) => {
                                     let alpha =
@@ -770,71 +469,48 @@ impl Render for Dialog {
                     let has_footer = footer.is_some();
 
                     let mut surface = div()
-                        .w(Property::from_signal(dialog_visual, |v| v.surface_width))
-                        .min_w(Property::from_signal(dialog_visual, |v| {
-                            v.surface_min_width
-                        }))
                         .max_w(percent(100.0))
                         .min_h(px(0.0))
                         .max_h(max_height)
                         .flex_shrink(1.0)
                         // Horizontal padding lives on each section so the scrollable body spans
                         // the full inner width and protects child focus rings from horizontal clipping.
-                        .pt(Property::from_signal(dialog_visual, move |v| {
+                        .bind_base_style(dialog_visual, true, move |v, s| {
+                            let st = &v.style;
                             let top = if has_body && !has_header {
-                                (v.surface_padding_top.get()
-                                    - v.body_padding_top.get().min(DEFAULT_BODY_CLIP_INSET))
+                                (st.surface_padding.top.get()
+                                    - st.body_padding.top.get().min(DEFAULT_BODY_CLIP_INSET))
                                 .max(0.0)
                             } else {
-                                v.surface_padding_top.get()
+                                st.surface_padding.top.get()
                             };
-                            AbsoluteLength::from(px(top))
-                        }))
-                        .pb(Property::from_signal(dialog_visual, move |v| {
                             let bottom = if has_body && !has_footer {
-                                (v.surface_padding_bottom.get()
-                                    - v.body_padding_bottom.get().min(DEFAULT_BODY_CLIP_INSET))
+                                (st.surface_padding.bottom.get()
+                                    - st.body_padding.bottom.get().min(DEFAULT_BODY_CLIP_INSET))
                                 .max(0.0)
                             } else {
-                                v.surface_padding_bottom.get()
+                                st.surface_padding.bottom.get()
                             };
-                            AbsoluteLength::from(px(bottom))
-                        }))
-                        .gap(Property::from_signal(dialog_visual, move |v| {
-                            if has_body {
-                                AbsoluteLength::from(px(0.0))
-                            } else {
-                                AbsoluteLength::from(v.surface_gap)
-                            }
-                        }))
-                        .rounded(Property::from_signal(dialog_visual, |v| v.surface_radius))
-                        .border(Property::from_signal(dialog_visual, |v| {
-                            v.surface_border_width
-                        }))
-                        .border_style(Property::from_signal(dialog_visual, |v| {
-                            v.surface_border_style
-                        }))
-                        .border_color(Property::from_signal(dialog_visual, |v| {
-                            v.surface_border_color
-                        }))
-                        .bg(Property::from_signal(dialog_visual, |v| {
-                            Background::Fixed(v.surface_bg.clone())
-                        }))
-                        .shadow(Property::from_signal(dialog_visual, |v| {
-                            v.surface_shadows.clone()
-                        }))
-                        .outline_style(Property::from_signal(dialog_visual, |v| {
-                            v.surface_outline_style
-                        }))
-                        .outline_width(Property::from_signal(dialog_visual, |v| {
-                            v.surface_outline_width
-                        }))
-                        .outline_offset(Property::from_signal(dialog_visual, |v| {
-                            v.surface_outline_offset
-                        }))
-                        .outline_color(Property::from_signal(dialog_visual, |v| {
-                            v.surface_outline_color
-                        }))
+                            s.w(st.surface_width)
+                                .min_w(st.surface_min_width)
+                                .pt(px(top))
+                                .pb(px(bottom))
+                                .gap(if has_body { px(0.0) } else { st.surface_gap })
+                                .rounded(st.surface_radius)
+                                .border(st.surface_border_width)
+                                .border_style(if st.surface_border_width.get() > 0.0 {
+                                    st.surface_border_style
+                                } else {
+                                    BorderStyle::None
+                                })
+                                .border_color(st.surface_border_color)
+                                .bg(Background::Fixed(st.surface_bg.clone()))
+                                .shadow(Rc::clone(&st.surface_shadows))
+                                .outline_style(v.focus_ring.style)
+                                .outline_width(v.focus_ring.width)
+                                .outline_offset(v.focus_ring.offset)
+                                .outline_color(v.focus_ring.color)
+                        })
                         .opacity(Property::from_signal(entrance_progress, |&p| p))
                         .transform(Property::from_signal(entrance_progress, |&p| {
                             if p >= 1.0 - 1e-4 {
@@ -871,34 +547,30 @@ impl Render for Dialog {
                             .flex_col()
                             .flex_1()
                             .min_w(px(0.0))
-                            .gap(Property::from_signal(dialog_visual, |v| v.header_gap));
+                            .bind_base_style(dialog_visual, true, |v, s| s.gap(v.style.header_gap));
                         if let Some(title_prop) = title {
-                            text_col = text_col.child(
-                                text(title_prop)
-                                    .text_size(Property::from_signal(dialog_visual, |v| {
-                                        v.title_font_size
-                                    }))
-                                    .font_weight(Property::from_signal(dialog_visual, |v| {
-                                        v.title_font_weight
-                                    }))
-                                    .text_color(Property::from_signal(dialog_visual, |v| {
-                                        v.title_fg
-                                    })),
-                            );
+                            text_col = text_col.child(text(title_prop).bind_base_style(
+                                dialog_visual,
+                                true,
+                                |v, s| {
+                                    let st = &v.style;
+                                    s.text_size(st.title_size)
+                                        .font_weight(st.title_weight)
+                                        .text_color(st.title_color)
+                                },
+                            ));
                         }
                         if let Some(desc_prop) = description {
-                            text_col = text_col.child(
-                                text(desc_prop)
-                                    .text_size(Property::from_signal(dialog_visual, |v| {
-                                        v.desc_font_size
-                                    }))
-                                    .font_weight(Property::from_signal(dialog_visual, |v| {
-                                        v.desc_font_weight
-                                    }))
-                                    .text_color(Property::from_signal(dialog_visual, |v| {
-                                        v.desc_fg
-                                    })),
-                            );
+                            text_col = text_col.child(text(desc_prop).bind_base_style(
+                                dialog_visual,
+                                true,
+                                |v, s| {
+                                    let st = &v.style;
+                                    s.text_size(st.description_size)
+                                        .font_weight(st.description_weight)
+                                        .text_color(st.description_color)
+                                },
+                            ));
                         }
 
                         let mut header_row = div()
@@ -906,40 +578,53 @@ impl Render for Dialog {
                             .items_start()
                             .justify_between()
                             .gap(px(12.0))
-                            .pl(Property::from_signal(dialog_visual, |v| {
-                                AbsoluteLength::from(v.surface_padding_left)
-                            }))
-                            .pr(Property::from_signal(dialog_visual, |v| {
-                                AbsoluteLength::from(v.surface_padding_right)
-                            }))
+                            .bind_base_style(dialog_visual, true, move |v, s| {
+                                let st = &v.style;
+                                let pb = if has_body {
+                                    (st.surface_gap.get()
+                                        - st.body_padding.top.get().min(DEFAULT_BODY_CLIP_INSET))
+                                    .max(0.0)
+                                } else {
+                                    0.0
+                                };
+                                s.pl(st.surface_padding.left)
+                                    .pr(st.surface_padding.right)
+                                    .pb(px(pb))
+                            })
                             .flex_shrink(0.0)
                             .child(text_col);
-
-                        if has_body {
-                            header_row = header_row.pb(Property::from_signal(dialog_visual, |v| {
-                                let gap = (v.surface_gap.get()
-                                    - v.body_padding_top.get().min(DEFAULT_BODY_CLIP_INSET))
-                                .max(0.0);
-                                AbsoluteLength::from(px(gap))
-                            }));
-                        }
 
                         if show_close_button {
                             let close_hovered = cx.signal(false);
                             let close_pressed = cx.signal(false);
                             let close_focus_visible = cx.signal(false);
                             let close_visual = cx
-                                .derived({
-                                    let style_cx = Rc::clone(&style_cx);
-                                    move |r| {
-                                        compute_close_button_visual(
-                                            r,
-                                            &style_cx,
-                                            close_hovered,
-                                            close_pressed,
-                                            close_focus_visible,
-                                        )
-                                    }
+                                .derived(move |r| {
+                                    let st = &r.read(dialog_visual)?.style;
+                                    let hov = *r.read(close_hovered)?;
+                                    let prs = *r.read(close_pressed)?;
+                                    let foc = *r.read(close_focus_visible)?;
+                                    Ok(CloseButtonVisual {
+                                        size: st.close_size,
+                                        radius: st.close_radius,
+                                        bg: Fill::Solid(if prs {
+                                            st.close_press_bg
+                                        } else if hov {
+                                            st.close_hover_bg
+                                        } else {
+                                            st.close_bg
+                                        }),
+                                        fg: if hov || prs {
+                                            st.close_hover_fg
+                                        } else {
+                                            st.close_fg
+                                        },
+                                        focus_ring: if foc {
+                                            st.close_focus_ring
+                                        } else {
+                                            FocusRingStyle::NONE
+                                        },
+                                    })
                                 })
                                 .expect("close button visual");
                             let icon_fg = cx
@@ -959,24 +644,16 @@ impl Render for Dialog {
                             .pressed_signal(close_pressed);
 
                             let close_btn = div()
-                                .w(Property::from_signal(close_visual, |v| v.width))
-                                .h(Property::from_signal(close_visual, |v| v.height))
-                                .rounded(Property::from_signal(close_visual, |v| v.radius))
-                                .bg(Property::from_signal(close_visual, |v| {
-                                    Background::Fixed(v.bg.clone())
-                                }))
-                                .outline_style(Property::from_signal(close_visual, |v| {
-                                    v.outline_style
-                                }))
-                                .outline_width(Property::from_signal(close_visual, |v| {
-                                    v.outline_width
-                                }))
-                                .outline_offset(Property::from_signal(close_visual, |v| {
-                                    v.outline_offset
-                                }))
-                                .outline_color(Property::from_signal(close_visual, |v| {
-                                    v.outline_color
-                                }))
+                                .bind_base_style(close_visual, true, |v, s| {
+                                    s.w(v.size)
+                                        .h(v.size)
+                                        .rounded(v.radius)
+                                        .bg(Background::Fixed(v.bg.clone()))
+                                        .outline_style(v.focus_ring.style)
+                                        .outline_width(v.focus_ring.width)
+                                        .outline_offset(v.focus_ring.offset)
+                                        .outline_color(v.focus_ring.color)
+                                })
                                 .cursor(Cursor::Pointer)
                                 .flex()
                                 .items_center()
@@ -1009,24 +686,20 @@ impl Render for Dialog {
                             .min_h(px(0.0))
                             .overflow_y_scroll()
                             .track_scroll(&body_scroll)
-                            .pt(Property::from_signal(dialog_visual, |v| {
-                                AbsoluteLength::from(v.body_padding_top)
+                            .bind_base_style(dialog_visual, true, |v, s| {
+                                let st = &v.style;
+                                s.pt(st.body_padding.top)
+                                    .pb(st.body_padding.bottom)
+                                    .pl(px(
+                                        st.surface_padding.left.get() + st.body_padding.left.get()
+                                    ))
+                                    .pr(px(st.surface_padding.right.get()
+                                        + st.body_padding.right.get()))
+                                    .gap(st.body_gap)
+                            })
+                            .text_color(Property::from_signal(dialog_visual, |v| {
+                                v.style.body_color
                             }))
-                            .pb(Property::from_signal(dialog_visual, |v| {
-                                AbsoluteLength::from(v.body_padding_bottom)
-                            }))
-                            .pl(Property::from_signal(dialog_visual, |v| {
-                                AbsoluteLength::from(px(
-                                    v.surface_padding_left.get() + v.body_padding_left.get()
-                                ))
-                            }))
-                            .pr(Property::from_signal(dialog_visual, |v| {
-                                AbsoluteLength::from(px(
-                                    v.surface_padding_right.get() + v.body_padding_right.get()
-                                ))
-                            }))
-                            .gap(Property::from_signal(dialog_visual, |v| v.body_gap))
-                            .text_color(Property::from_signal(dialog_visual, |v| v.body_fg))
                             .child(body_factory());
 
                         let body_container = div()
@@ -1040,7 +713,6 @@ impl Render for Dialog {
                             .child(
                                 ThemedScrollbar::vertical(&body_scroll)
                                     .variant("thin")
-                                    .theme(style_cx.runtime)
                                     .overlay_vertical(px(4.0), px(4.0), px(2.0)),
                             );
 
@@ -1048,29 +720,33 @@ impl Render for Dialog {
                     }
 
                     if let Some(footer_factory) = footer {
-                        let mut footer_row = div()
+                        let footer_row = div()
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(Property::from_signal(dialog_visual, |v| v.footer_gap))
-                            .pl(Property::from_signal(dialog_visual, |v| {
-                                AbsoluteLength::from(v.surface_padding_left)
-                            }))
-                            .pr(Property::from_signal(dialog_visual, |v| {
-                                AbsoluteLength::from(v.surface_padding_right)
-                            }))
+                            .bind_base_style(dialog_visual, true, move |v, s| {
+                                let st = &v.style;
+                                let pt = if has_body {
+                                    (st.surface_gap.get()
+                                        - st.body_padding.bottom.get().min(DEFAULT_BODY_CLIP_INSET))
+                                    .max(0.0)
+                                } else {
+                                    0.0
+                                };
+                                s.gap(st.footer_gap)
+                                    .pl(st.surface_padding.left)
+                                    .pr(st.surface_padding.right)
+                                    .pt(px(pt))
+                            })
                             .flex_shrink(0.0)
                             .child(provide_context(footer_registry, footer_factory()));
-                        if has_body {
-                            footer_row = footer_row.pt(Property::from_signal(dialog_visual, |v| {
-                                let gap = (v.surface_gap.get()
-                                    - v.body_padding_bottom.get().min(DEFAULT_BODY_CLIP_INSET))
-                                .max(0.0);
-                                AbsoluteLength::from(px(gap))
-                            }));
-                        }
                         surface = surface.child(footer_row);
                     }
+
+                    if let Some(decorator) = decorator {
+                        surface = decorator(surface, cx);
+                    }
+                    surface.style().refine(&user_style);
 
                     let backdrop = div()
                         .w_full()
@@ -1158,11 +834,12 @@ pub struct AlertDialog {
     size: Option<ControlSize>,
     variant: Option<String>,
     icons: WidgetIcons,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
     insets: Option<Signal<WindowInsets>>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    user_style: StyleRefinement,
+    style_override: Option<DialogStyleFn>,
+    style_cx_override: Option<DialogStyleCxFn>,
+    decorator: Option<DialogDecoratorFn>,
     transition_duration: Duration,
 }
 
@@ -1187,11 +864,12 @@ impl AlertDialog {
             size: None,
             variant: Some("alert".into()),
             icons: WidgetIcons::default(),
-            scopes: Vec::new(),
             theme: None,
             insets: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
             transition_duration: Duration::from_millis(120),
         }
     }
@@ -1281,20 +959,15 @@ impl AlertDialog {
         self
     }
 
-    /// Selects a named `"dialog"` recipe variant (`"alert"` by default).
+    /// Selects a named variant (`"alert"` by default).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
@@ -1306,9 +979,24 @@ impl AlertDialog {
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`DialogStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut DialogStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`DialogStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut DialogStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the centered alert dialog surface [`Div`].
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
         self
     }
 
@@ -1323,36 +1011,16 @@ impl AlertDialog {
         self.icons = icons;
         self
     }
-
-    /// Validates this alert dialog's scopes, style patch, and variant against `"dialog"`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "dialog",
-            DIALOG_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
-    }
 }
 
-impl WidgetStyled for AlertDialog {
-    type Part = DialogPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for AlertDialog {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for AlertDialog {
-    fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
+    fn render(self, _cx: &mut Context<'_>) -> impl IntoElement {
         let open = self.open;
         let on_cancel = self.on_cancel;
         let on_confirm = self.on_confirm;
@@ -1362,7 +1030,6 @@ impl Render for AlertDialog {
         let confirm_label = self.confirm_label;
         let cancel_label = self.cancel_label;
         let size = self.size;
-        let scopes = self.scopes;
         let transition_duration = self.transition_duration;
 
         let cancel_action: ActionCallback = {
@@ -1418,11 +1085,13 @@ impl Render for AlertDialog {
             .close_on_backdrop(self.close_on_backdrop)
             .show_close_button(false)
             .auto_focus_surface(false)
-            .theme(runtime)
             .icons(self.icons)
             .transition_duration(transition_duration)
             .on_close(move |cx| on_dismiss_cancel(cx));
 
+        if let Some(theme) = self.theme {
+            dialog = dialog.theme(theme);
+        }
         if let Some(desc) = self.description {
             dialog = dialog.description(desc);
         }
@@ -1438,11 +1107,10 @@ impl Render for AlertDialog {
         if let Some(insets) = self.insets {
             dialog = dialog.insets(insets);
         }
-        for scope in &scopes {
-            dialog = dialog.scope(scope.clone());
-        }
-        dialog.style = self.style;
-        dialog.dynamic_style = self.dynamic_style;
+        dialog.user_style = self.user_style;
+        dialog.style_override = self.style_override;
+        dialog.style_cx_override = self.style_cx_override;
+        dialog.decorator = self.decorator;
 
         dialog = dialog.footer(move || {
             let mut cancel_btn = Button::new(cancel_label.clone())

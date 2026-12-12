@@ -1216,6 +1216,9 @@ pub struct SegmentedStyle {
     pub indicator_radius: Pixels,
     /// Active sliding indicator shadows.
     pub indicator_shadows: Rc<[BoxShadow]>,
+    /// Whether the active indicator slides across slots (`true` for floating pill tracks,
+    /// `false` when segments highlight in-place via [`SegmentItemStyle::bg`]).
+    pub sliding_indicator: bool,
 }
 
 impl SegmentedStyle {
@@ -1250,6 +1253,7 @@ impl SegmentedStyle {
             indicator_bg: Fill::Solid(palette.surface),
             indicator_radius: px(6.0),
             indicator_shadows: Rc::from([]),
+            sliding_indicator: true,
         }
     }
 
@@ -1284,6 +1288,8 @@ pub struct SegmentItemStyle {
     pub focus_ring: FocusRingStyle,
     /// Pointer cursor.
     pub cursor: Cursor,
+    /// Optional state-layer / ink-ripple specification.
+    pub feedback: FeedbackSpec,
 }
 
 impl SegmentItemStyle {
@@ -1331,6 +1337,7 @@ impl SegmentItemStyle {
             } else {
                 Cursor::Pointer
             },
+            feedback: FeedbackSpec::default(),
         }
     }
 
@@ -1765,6 +1772,8 @@ pub struct NavigationBarItemStyle {
     pub indicator_radius: Pixels,
     /// Active indicator pill fill.
     pub indicator_bg: Fill,
+    /// Whether the active indicator pill is expanded (`true` when selected).
+    pub indicator_active: bool,
     /// Focus-visible outline ring.
     pub focus_ring: FocusRingStyle,
     /// Optional state-layer / ink-ripple specification.
@@ -1808,6 +1817,7 @@ impl NavigationBarItemStyle {
             indicator_height: px(0.0),
             indicator_radius: px(999.0),
             indicator_bg: Fill::Solid(TRANSPARENT),
+            indicator_active: false,
             focus_ring: if state.focused && !state.disabled {
                 FocusRingStyle::solid(palette.focus_ring, px(2.0), px(2.0))
             } else {
@@ -1875,6 +1885,12 @@ pub struct NavigationRailItemStyle {
     pub radius: Pixels,
     /// Row fill.
     pub bg: Fill,
+    /// Active indicator pill fill (animated with single-axis horizontal center unfold when
+    /// `indicator_active` is used by the active theme, e.g. Material 3).
+    pub indicator_bg: Fill,
+    /// Whether the active indicator pill is currently expanded (`true` when selected in themes
+    /// using an animated indicator pill; `false` when the theme styles `bg` directly).
+    pub indicator_active: bool,
     /// Label & icon foreground color.
     pub fg: Rgba,
     /// Label font size.
@@ -1917,6 +1933,8 @@ impl NavigationRailItemStyle {
             gap: px(10.0),
             radius: px(8.0),
             bg: Fill::Solid(bg),
+            indicator_bg: Fill::Solid(TRANSPARENT),
+            indicator_active: false,
             fg,
             font_size: px(14.0),
             font_weight: weight,

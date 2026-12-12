@@ -438,6 +438,173 @@ pub(crate) fn placement_entrance_transform(
     Rc::from([Transform::Translate(px(tx).into(), px(ty).into())])
 }
 
+struct ActiveIndicatorState {
+    from_scale: f32,
+    from_alpha: f32,
+    target: bool,
+    start_frame: Option<Duration>,
+}
+
+/// Single-axis horizontal center unfold/fold motion for Material 3 active indicators
+/// (`NavigationRail`, `NavigationBar`, `Tabs`).
+///
+/// Mirrors Material 3's `ActiveIndicatorTransform`:
+/// - Entering (`false -> true`): unfolds horizontally from center (`scaleX: 0 -> 1`) via a fast
+///   expressive spatial spring while fading in rapidly so the center flip/unfold reads clearly.
+/// - Exiting (`true -> false`): folds horizontally back to center (`scaleX: 1 -> 0`) via a clean
+///   ease-out while keeping its fill visible until near the center axis.
+/// - Uses paint-only `Transform::Scale(scale_x, 1.0)` + `opacity` (zero per-frame layout work,
+///   zero idle frames once settled).
+#[derive(Clone)]
+pub(crate) struct ActiveIndicatorMotion {
+    active_sig: Signal<bool>,
+    animate_sig: Signal<bool>,
+    settled_target: Signal<bool>,
+    animating: Signal<bool>,
+    live_state: Signal<(f32, f32)>,
+    render_state: Signal<(f32, f32)>,
+    needs_frame: Signal<bool>,
+    inner: Rc<RefCell<ActiveIndicatorState>>,
+}
+
+impl ActiveIndicatorMotion {
+    pub(crate) fn new(
+        cx: &mut Context<'_>,
+        active_sig: Signal<bool>,
+        animate_sig: Signal<bool>,
+    ) -> Self {
+        let initial_active = cx.read(active_sig).copied().unwrap_or(false);
+        let initial_pair = if initial_active {
+            (1.0_f32, 1.0_f32)
+        } else {
+            (0.001_f32, 0.0_f32)
+        };
+        let settled_target = cx.signal(initial_active);
+        let animating = cx.signal(false);
+        let live_state = cx.signal(initial_pair);
+        let render_state = cx
+            .derived(move |r| {
+                let active = *r.read(active_sig)?;
+                if !*r.read(animate_sig)? {
+                    return Ok(if active { (1.0, 1.0) } else { (0.001, 0.0) });
+                }
+                Ok(*r.read(live_state)?)
+            })
+            .expect("active indicator render state");
+        let needs_frame = cx
+            .derived(move |r| {
+                if !*r.read(animate_sig)? {
+                    return Ok(false);
+                }
+                Ok(*r.read(animating)? || *r.read(active_sig)? != *r.read(settled_target)?)
+            })
+            .expect("active indicator needs_frame");
+        Self {
+            active_sig,
+            animate_sig,
+            settled_target,
+            animating,
+            live_state,
+            render_state,
+            needs_frame,
+            inner: Rc::new(RefCell::new(ActiveIndicatorState {
+                from_scale: initial_pair.0,
+                from_alpha: initial_pair.1,
+                target: initial_active,
+                start_frame: None,
+            })),
+        }
+    }
+
+    pub(crate) fn needs_frame(&self) -> Signal<bool> {
+        self.needs_frame
+    }
+
+    pub(crate) fn transform(&self) -> Property<Rc<[Transform]>> {
+        Property::from_signal(self.render_state, |&(sx, alpha)| {
+            if alpha <= 1e-4 || (sx - 1.0).abs() <= 1e-3 {
+                Rc::from([])
+            } else {
+                Rc::from([Transform::Scale(sx.max(0.001), 1.0)])
+            }
+        })
+    }
+
+    pub(crate) fn opacity(&self) -> Property<f32> {
+        Property::from_signal(self.render_state, |&(_, alpha)| alpha)
+    }
+
+    pub(crate) fn step(&self, now: Duration, cx: &mut Context<'_>) -> anyhow::Result<()> {
+        let target = *cx.read(self.active_sig)?;
+        let animate = *cx.read(self.animate_sig)?;
+        if !animate {
+            let pair = if target { (1.0, 1.0) } else { (0.001, 0.0) };
+            {
+                let mut inner = self.inner.borrow_mut();
+                inner.from_scale = pair.0;
+                inner.from_alpha = pair.1;
+                inner.target = target;
+                inner.start_frame = None;
+            }
+            cx.set(self.live_state, pair)?;
+            cx.set(self.settled_target, target)?;
+            cx.set(self.animating, false)?;
+            return Ok(());
+        }
+
+        let (cur_scale, cur_alpha) = *cx.read(self.live_state)?;
+        let (from_scale, from_alpha, start) = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.start_frame.is_none() || inner.target != target {
+                inner.from_scale = cur_scale;
+                inner.from_alpha = cur_alpha;
+                inner.target = target;
+                inner.start_frame = Some(now);
+            }
+            (
+                inner.from_scale,
+                inner.from_alpha,
+                inner.start_frame.unwrap_or(now),
+            )
+        };
+
+        let elapsed = now.saturating_sub(start).saturating_add(FIRST_FRAME_LEAD);
+        let (next_scale, next_alpha, done) = if target {
+            let (p, done) = solor::Transition::spring(900.0, 0.85).sample(elapsed);
+            let sx = (from_scale + (1.0 - from_scale) * p).max(0.001);
+            let alpha_t = (p / 0.25).clamp(0.0, 1.0);
+            let alpha = (from_alpha + (1.0 - from_alpha) * alpha_t).clamp(0.0, 1.0);
+            (sx, alpha, done)
+        } else {
+            let (p, done) = solor::Transition::new(Duration::from_millis(190))
+                .ease_out()
+                .sample(elapsed);
+            let rem = (1.0 - p).clamp(0.0, 1.0);
+            let sx = (from_scale * rem).max(0.001);
+            let alpha = (from_alpha * (rem / 0.65).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            (sx, alpha, done)
+        };
+
+        if done {
+            let pair = if target { (1.0, 1.0) } else { (0.001, 0.0) };
+            {
+                let mut inner = self.inner.borrow_mut();
+                inner.from_scale = pair.0;
+                inner.from_alpha = pair.1;
+                inner.target = target;
+                inner.start_frame = None;
+            }
+            cx.set(self.live_state, pair)?;
+            cx.set(self.settled_target, target)?;
+            cx.set(self.animating, false)?;
+        } else {
+            cx.set(self.live_state, (next_scale, next_alpha))?;
+            cx.set(self.animating, true)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn circle_points(
     cx: f32,
     cy: f32,

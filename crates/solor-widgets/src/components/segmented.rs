@@ -13,7 +13,10 @@ use solor::{
     text,
 };
 
-use super::shared::{IntoSelectionValue, SelectionValue, ValueTransition};
+use super::{
+    interaction::LazyFeedback,
+    shared::{IntoSelectionValue, SelectionValue, ValueTransition},
+};
 use crate::{
     appearance::{
         SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, WidgetThemeRuntime,
@@ -302,6 +305,9 @@ impl Render for Segmented {
         let anim_index = cx.signal(initial_index);
         let anim_needs_tick = cx
             .derived(move |r| {
+                if !r.read(root_visual)?.sliding_indicator {
+                    return Ok(false);
+                }
                 let Some(target) = *r.read(selected_index)? else {
                     return Ok(false);
                 };
@@ -385,6 +391,7 @@ impl Render for Segmented {
         let count = self.segments.len();
 
         let mut container = div()
+            .overflow_hidden()
             .flex()
             .flex_row()
             .flex_shrink(0.0)
@@ -432,7 +439,9 @@ impl Render for Segmented {
                 }
                 let slot_w = w / (count as f32);
                 let div_w = rv.divider_width.get().max(0.0);
-                if let Some(target_idx) = *paint_cx.read(selected_index)? {
+                if rv.sliding_indicator
+                    && let Some(target_idx) = *paint_cx.read(selected_index)?
+                {
                     let pos = if anim_on {
                         *paint_cx.read(anim_index)?
                     } else {
@@ -467,7 +476,7 @@ impl Render for Segmented {
                         paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
                     }
                 }
-                if div_w > 0.0 && rv.border_color.alpha > 0 {
+                if rv.sliding_indicator && div_w > 0.0 && rv.border_color.alpha > 0 {
                     for split in 1..count {
                         let x = (slot_w * split as f32 - div_w * 0.5).round();
                         paint_cx.fill_rounded_rect(
@@ -540,13 +549,23 @@ impl Render for Segmented {
                             size,
                             full_width,
                         };
-                        let mut resolved = match theme_runtime {
-                            Some(rt) => r
-                                .read(rt.state_signal())?
-                                .theme
-                                .segment_item_style(spec, st),
-                            None => SegmentItemStyle::unstyled(spec, st),
+                        let (mut resolved, reduced) = match theme_runtime {
+                            Some(rt) => {
+                                let state = r.read(rt.state_signal())?;
+                                (
+                                    state.theme.segment_item_style(spec, st),
+                                    state.reduced_motion,
+                                )
+                            }
+                            None => (SegmentItemStyle::unstyled(spec, st), false),
                         };
+                        if reduced {
+                            resolved.feedback.animations_enabled = false;
+                        }
+                        if disabled {
+                            resolved.feedback.state_opacity = 0.0;
+                            resolved.feedback.ripple = None;
+                        }
                         if let Some(f) = &item_override {
                             f(&mut resolved, st);
                         }
@@ -584,7 +603,12 @@ impl Render for Segmented {
                 roving_item = roving_item.handle(*handle);
             }
 
+            let feedback = LazyFeedback::new(cx);
+            let feedback_down = feedback.clone();
+
             let mut item = div()
+                .relative()
+                .overflow_hidden()
                 .flex()
                 .flex_row()
                 .flex_1()
@@ -605,6 +629,20 @@ impl Render for Segmented {
                         .outline_color(v.focus_ring.color)
                         .cursor(v.cursor)
                 })
+                .bind_base_style(root_visual, true, move |rv, s| {
+                    let show_div = !rv.sliding_indicator
+                        && index > 0
+                        && rv.divider_width.get() > 0.0
+                        && rv.border_color.alpha > 0;
+                    s.border_l(if show_div { rv.divider_width } else { px(0.0) })
+                        .border_left_style(if show_div {
+                            BorderStyle::Solid
+                        } else {
+                            BorderStyle::None
+                        })
+                        .border_left_color(rv.border_color)
+                })
+                .transition([TransitionProperty::BackgroundColor], timing)
                 .role(Role::Radio)
                 .checked(Property::from_signal(is_selected, |s| Checked::from(*s)))
                 .selected(Property::from_signal(is_selected, |s| *s))
@@ -617,7 +655,22 @@ impl Render for Segmented {
                 .roving_item(&roving, roving_item)
                 .on_hover(move |entered, cx| cx.set(hovered, entered))
                 .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
-                .on_blur(move |cx| cx.set(focus_visible, false));
+                .on_blur(move |cx| cx.set(focus_visible, false))
+                .on_pointer_down(move |event, cx| {
+                    if event.is_primary_action() {
+                        let spec = cx.read(visual)?.feedback;
+                        feedback_down.begin(spec, Some(event.local_position()), cx)?;
+                    }
+                    Ok(())
+                });
+
+            item = feedback.attach(
+                item,
+                visual,
+                |v| v.feedback,
+                move |cx| Ok(*cx.read(pressed)?),
+                cx,
+            );
 
             if let Some(icon) = segment.icon {
                 let icon_fg = cx
@@ -631,15 +684,16 @@ impl Render for Segmented {
             }
 
             if segment.show_label {
-                item = item.child(text(segment.label).whitespace_nowrap().bind_base_style(
-                    visual,
-                    true,
-                    |v, s| {
-                        s.text_color(v.fg)
-                            .text_size(v.font_size)
-                            .font_weight(v.font_weight)
-                    },
-                ));
+                item = item.child(
+                    text(segment.label)
+                        .whitespace_nowrap()
+                        .bind_base_style(visual, true, |v, s| {
+                            s.text_color(v.fg)
+                                .text_size(v.font_size)
+                                .font_weight(v.font_weight)
+                        })
+                        .transition([TransitionProperty::TextColor], timing),
+                );
             }
 
             container = container.child(item);

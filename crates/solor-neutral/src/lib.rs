@@ -10,17 +10,21 @@ use solor::{
 };
 use solor_widgets::{
     AlertKind, AlertSpec, AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle,
-    ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot, ButtonGroupSpec, ButtonGroupState,
-    ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState, CardStyle, CheckboxSpec,
-    CheckboxState, CheckboxStyle, ControlSize, DividerSpec, DividerStyle, FeedbackSpec,
-    FieldChrome, FloatingToolbarItemStyle, FloatingToolbarStyle, FocusRingStyle, InputSpec,
-    InputState, InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle,
-    NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, NavigationRailItemStyle,
-    NavigationRailStyle, ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec,
-    RadioState, RadioStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle,
+    BottomSheetSpec, BottomSheetStyle, ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot,
+    ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState,
+    CardStyle, CheckboxSpec, CheckboxState, CheckboxStyle, ControlSize, DialogSpec, DialogStyle,
+    DividerSpec, DividerStyle, DrawerSide, DrawerSpec, DrawerStyle, FeedbackSpec, FieldChrome,
+    FloatingToolbarItemStyle, FloatingToolbarStyle, FocusRingStyle, InputSpec, InputState,
+    InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle, MenuItemState,
+    MenuItemStyle, MenuSpec, MenuStyle, NavigationBarItemStyle, NavigationBarStyle,
+    NavigationItemState, NavigationRailItemStyle, NavigationRailStyle, PopoverSpec, PopoverStyle,
+    ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState, RadioStyle,
+    SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SelectOptionState,
+    SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle,
     SliderSpec, SliderState, SliderStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState,
     TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState, TagStyle, ThemeMode, ThemePalette,
-    WidgetTheme, color_mix, color_with_alpha,
+    ToastKind, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, WidgetTheme, color_mix,
+    color_with_alpha,
 };
 
 const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
@@ -231,6 +235,7 @@ pub struct NeutralTheme {
     control_shadow: Rc<[BoxShadow]>,
     handle_shadow: Rc<[BoxShadow]>,
     card_shadow: Rc<[BoxShadow]>,
+    overlay_shadow: Rc<[BoxShadow]>,
     pressed_scale: Rc<[Transform]>,
     empty_shadows: Rc<[BoxShadow]>,
     empty_transforms: Rc<[Transform]>,
@@ -276,12 +281,19 @@ impl NeutralTheme {
                     .blur(px(12.0))
                     .spread(px(-2.0)),
             ]);
+        let overlay_shadow = Rc::from([
+            BoxShadow::new(px(0.0), px(10.0), color_with_alpha(palette.shadow, 0.95))
+                .blur(px(28.0))
+                .spread(px(-4.0)),
+            BoxShadow::new(px(0.0), px(2.0), color_with_alpha(palette.shadow, 0.55)).blur(px(6.0)),
+        ]);
         Self {
             mode,
             palette,
             control_shadow,
             handle_shadow,
             card_shadow,
+            overlay_shadow,
             pressed_scale: Rc::from([Transform::Scale(0.985, 0.985)]),
             empty_shadows: Rc::from([]),
             empty_transforms: Rc::from([]),
@@ -1203,6 +1215,7 @@ impl WidgetTheme for NeutralTheme {
             } else {
                 Rc::clone(&self.control_shadow)
             },
+            sliding_indicator: true,
         }
     }
 
@@ -1440,5 +1453,605 @@ impl WidgetTheme for NeutralTheme {
             }
         }
         style
+    }
+
+    fn tooltip_style(&self, spec: TooltipSpec<'_>) -> TooltipStyle {
+        let p = &self.palette;
+        let (bg, fg, border) = match (self.mode, spec.variant) {
+            (_, Some("subtle")) => (p.surface_raised, p.foreground, p.edge),
+            (ThemeMode::Light, _) => (
+                Rgba::new(24, 26, 32, 245),
+                Rgba::new(255, 255, 255, 255),
+                Rgba::new(24, 26, 32, 255),
+            ),
+            (ThemeMode::Dark, _) => (p.surface_raised, p.foreground, p.edge_strong),
+        };
+        TooltipStyle {
+            padding: Edges {
+                top: px(6.0),
+                right: px(10.0),
+                bottom: px(6.0),
+                left: px(10.0),
+            },
+            gap: px(10.0),
+            radius: px(6.0),
+            bg: Fill::Solid(bg),
+            border_width: px(1.0),
+            border_style: BorderStyle::Solid,
+            border_color: border,
+            shadows: Rc::clone(&self.card_shadow),
+            text_color: fg,
+            font_size: px(12.5),
+            font_weight: 400,
+            shortcut_color: color_with_alpha(fg, 0.72),
+            shortcut_font_size: px(11.5),
+            shortcut_font_weight: 400,
+            opacity: 1.0,
+        }
+    }
+
+    fn popover_style(&self, spec: PopoverSpec<'_>) -> PopoverStyle {
+        let p = &self.palette;
+        let (min_w, pad) = match spec.size {
+            ControlSize::Sm => (px(200.0), px(12.0)),
+            ControlSize::Md => (px(240.0), px(14.0)),
+            ControlSize::Lg => (px(300.0), px(18.0)),
+        };
+        PopoverStyle {
+            min_width: min_w.into(),
+            padding: Edges::all(pad),
+            gap: px(10.0),
+            radius: px(10.0),
+            bg: Fill::Solid(p.surface_raised),
+            border_width: px(1.0),
+            border_style: BorderStyle::Solid,
+            border_color: p.edge,
+            shadows: Rc::clone(&self.overlay_shadow),
+            focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(1.0)),
+            header_gap: px(2.0),
+            title_color: p.foreground,
+            title_size: px(14.5),
+            title_weight: 600,
+            description_color: p.foreground_secondary,
+            description_size: px(12.5),
+            description_weight: 400,
+            body_gap: px(8.0),
+            body_color: p.foreground,
+            close_size: px(24.0),
+            close_radius: px(6.0),
+            close_bg: TRANSPARENT,
+            close_hover_bg: p.fill_hover,
+            close_press_bg: p.fill_pressed,
+            close_fg: p.foreground_secondary,
+            close_hover_fg: p.foreground,
+            close_focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(1.0)),
+        }
+    }
+
+    fn menu_style(&self, spec: MenuSpec<'_>) -> MenuStyle {
+        let p = &self.palette;
+        let compact = spec.variant == Some("compact");
+        let (min_w, item_h) = match spec.size {
+            ControlSize::Sm => (px(164.0), px(28.0)),
+            ControlSize::Md => (px(184.0), if compact { px(28.0) } else { px(32.0) }),
+            ControlSize::Lg => (px(212.0), px(38.0)),
+        };
+        MenuStyle {
+            min_width: min_w.into(),
+            padding: Edges::all(px(4.0)),
+            gap: px(2.0),
+            radius: px(8.0),
+            bg: Fill::Solid(p.surface_raised),
+            border_width: px(1.0),
+            border_style: BorderStyle::Solid,
+            border_color: p.edge,
+            shadows: Rc::clone(&self.overlay_shadow),
+            focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(1.0)),
+            separator_height: px(1.0),
+            separator_py: px(4.0),
+            separator_px: px(6.0),
+            separator_color: p.edge_subtle,
+            section_px: px(10.0),
+            section_pt: px(6.0),
+            section_pb: px(3.0),
+            section_font_size: px(11.0),
+            section_font_weight: 600,
+            section_fg: p.foreground_muted,
+            item_min_height: item_h,
+        }
+    }
+
+    fn menu_item_style(&self, spec: MenuSpec<'_>, state: MenuItemState) -> MenuItemStyle {
+        let p = &self.palette;
+        let compact = spec.variant == Some("compact");
+        let (min_h, pad_x, font_size) = match spec.size {
+            ControlSize::Sm => (px(28.0), px(8.0), px(12.5)),
+            ControlSize::Md => (
+                if compact { px(28.0) } else { px(32.0) },
+                px(10.0),
+                px(13.5),
+            ),
+            ControlSize::Lg => (px(38.0), px(12.0), px(14.5)),
+        };
+        let active = state.highlighted || state.hovered || state.focused;
+        let (bg, fg, icon_fg, shortcut_fg) = if state.disabled {
+            (
+                TRANSPARENT,
+                p.foreground_disabled,
+                p.foreground_disabled,
+                p.foreground_disabled,
+            )
+        } else if state.destructive {
+            let bg = if state.pressed {
+                color_with_alpha(p.error, 0.14)
+            } else if active {
+                color_with_alpha(p.error, 0.08)
+            } else {
+                TRANSPARENT
+            };
+            (bg, p.error, p.error, p.foreground_muted)
+        } else if state.selected {
+            let bg = if state.pressed {
+                color_mix(p.primary_subtle, p.primary, 0.16)
+            } else if active {
+                color_mix(p.primary_subtle, p.primary, 0.08)
+            } else {
+                p.primary_subtle
+            };
+            (
+                bg,
+                p.primary_foreground,
+                p.primary_foreground,
+                color_with_alpha(p.primary_foreground, 0.78),
+            )
+        } else if state.pressed {
+            (
+                p.fill_pressed,
+                p.foreground,
+                p.foreground_secondary,
+                p.foreground_muted,
+            )
+        } else if active {
+            (
+                p.fill_hover,
+                p.foreground,
+                p.foreground_secondary,
+                p.foreground_muted,
+            )
+        } else {
+            (
+                TRANSPARENT,
+                p.foreground,
+                p.foreground_secondary,
+                p.foreground_muted,
+            )
+        };
+        MenuItemStyle {
+            min_height: min_h,
+            padding_x: pad_x,
+            padding_y: px(5.0),
+            gap: px(8.0),
+            radius: px(6.0),
+            bg: Fill::Solid(bg),
+            fg,
+            font_size,
+            font_weight: if state.selected { 500 } else { 400 },
+            shortcut_fg,
+            shortcut_font_size: px(12.0),
+            icon_size: px(15.0),
+            icon_fg,
+            indicator_size: px(14.0),
+            indicator_fg: if state.disabled {
+                p.foreground_disabled
+            } else if state.destructive {
+                p.error
+            } else if state.selected {
+                p.primary_foreground
+            } else {
+                p.primary
+            },
+            chevron_size: px(13.0),
+            chevron_fg: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground_muted
+            },
+            opacity: 1.0,
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            feedback: FeedbackSpec::default(),
+        }
+    }
+
+    fn select_trigger_style(
+        &self,
+        spec: SelectSpec<'_>,
+        state: SelectTriggerState,
+    ) -> SelectTriggerStyle {
+        let p = &self.palette;
+        let (height, pad_x, gap, font_size, radius) = control_size_metrics(spec.size);
+        let is_filled = spec.variant == Some("filled");
+        let is_subtle = spec.variant == Some("subtle");
+        let invalid = state.invalid || spec.variant == Some("invalid");
+        let active = !state.disabled && (state.open || state.focused);
+
+        let bg = if state.disabled {
+            p.surface_disabled
+        } else if is_subtle {
+            if state.pressed {
+                p.fill_pressed
+            } else if state.hovered || state.open {
+                p.fill_hover
+            } else {
+                TRANSPARENT
+            }
+        } else if is_filled {
+            if state.hovered {
+                p.fill_hover
+            } else {
+                p.muted_surface
+            }
+        } else if state.pressed {
+            p.fill_pressed
+        } else if state.hovered {
+            p.surface_raised
+        } else {
+            p.surface
+        };
+
+        let border_color = if state.disabled {
+            p.edge_subtle
+        } else if invalid {
+            p.error
+        } else if active {
+            p.primary
+        } else if is_subtle {
+            TRANSPARENT
+        } else if state.hovered {
+            p.edge_strong
+        } else if is_filled {
+            p.edge_subtle
+        } else {
+            p.edge
+        };
+
+        let shadows = if !state.disabled && !is_subtle && !is_filled {
+            Rc::clone(&self.control_shadow)
+        } else {
+            Rc::clone(&self.empty_shadows)
+        };
+
+        SelectTriggerStyle {
+            width: if spec.full_width {
+                percent(100.0)
+            } else {
+                px(240.0).into()
+            },
+            min_width: px(120.0).into(),
+            height,
+            padding_x: pad_x,
+            gap,
+            radius,
+            bg: Fill::Solid(bg),
+            border_width: px(1.0),
+            border_style: BorderStyle::Solid,
+            border_color,
+            shadows,
+            opacity: if state.disabled { 0.65 } else { 1.0 },
+            value_fg: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground
+            },
+            placeholder_fg: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground_muted
+            },
+            font_size,
+            font_weight: 400,
+            icon_size: px(15.0),
+            icon_fg: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground_secondary
+            },
+            chevron_size: px(14.0),
+            chevron_fg: if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground_muted
+            },
+            focus_ring: if active {
+                FocusRingStyle::solid(
+                    if invalid {
+                        color_with_alpha(p.error, 0.35)
+                    } else {
+                        p.focus
+                    },
+                    px(2.0),
+                    px(1.0),
+                )
+            } else {
+                FocusRingStyle::NONE
+            },
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+        }
+    }
+
+    fn select_popup_style(&self, _spec: SelectSpec<'_>) -> SelectPopupStyle {
+        let p = &self.palette;
+        SelectPopupStyle {
+            padding: Edges::all(px(4.0)),
+            gap: px(2.0),
+            radius: px(8.0),
+            bg: Fill::Solid(p.surface_raised),
+            border_width: px(1.0),
+            border_style: BorderStyle::Solid,
+            border_color: p.edge,
+            shadows: Rc::clone(&self.overlay_shadow),
+            empty_px: px(10.0),
+            empty_py: px(12.0),
+            empty_fg: p.foreground_muted,
+            empty_font_size: px(13.0),
+            row_stride_plain: 34.0,
+            row_stride_desc: 48.0,
+        }
+    }
+
+    fn select_option_style(
+        &self,
+        spec: SelectSpec<'_>,
+        state: SelectOptionState,
+    ) -> SelectOptionStyle {
+        let p = &self.palette;
+        let (min_h, pad_x, font_size) = match spec.size {
+            ControlSize::Sm => (px(30.0), px(8.0), px(12.5)),
+            ControlSize::Md => (px(34.0), px(10.0), px(13.5)),
+            ControlSize::Lg => (px(40.0), px(12.0), px(14.5)),
+        };
+        let active = state.highlighted || state.hovered;
+        let (bg, fg, desc_fg) = if state.disabled {
+            (TRANSPARENT, p.foreground_disabled, p.foreground_disabled)
+        } else if state.selected {
+            let bg = if state.pressed {
+                color_mix(p.primary_subtle, p.primary, 0.16)
+            } else if active {
+                color_mix(p.primary_subtle, p.primary, 0.08)
+            } else {
+                p.primary_subtle
+            };
+            (
+                bg,
+                p.primary_foreground,
+                color_with_alpha(p.primary_foreground, 0.80),
+            )
+        } else if state.pressed {
+            (p.fill_pressed, p.foreground, p.foreground_secondary)
+        } else if active {
+            (p.fill_hover, p.foreground, p.foreground_secondary)
+        } else {
+            (TRANSPARENT, p.foreground, p.foreground_muted)
+        };
+        SelectOptionStyle {
+            min_height: min_h,
+            padding_x: pad_x,
+            padding_y: px(6.0),
+            gap: px(8.0),
+            radius: px(6.0),
+            bg: Fill::Solid(bg),
+            opacity: if state.disabled { 0.55 } else { 1.0 },
+            fg,
+            font_size,
+            font_weight: if state.selected { 500 } else { 400 },
+            description_fg: desc_fg,
+            description_font_size: px(12.0),
+            check_size: px(14.0),
+            check_fg: fg,
+            icon_size: px(15.0),
+            icon_fg: if state.selected {
+                fg
+            } else if state.disabled {
+                p.foreground_disabled
+            } else {
+                p.foreground_secondary
+            },
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            feedback: FeedbackSpec::default(),
+        }
+    }
+
+    fn dialog_style(&self, spec: DialogSpec<'_>) -> DialogStyle {
+        let p = &self.palette;
+        let (width, pad) = match spec.size {
+            ControlSize::Sm => (px(360.0), px(20.0)),
+            ControlSize::Md => (px(440.0), px(24.0)),
+            ControlSize::Lg => (px(560.0), px(28.0)),
+        };
+        DialogStyle {
+            backdrop_bg: Fill::Solid(p.scrim),
+            surface_width: width.into(),
+            surface_min_width: px(280.0).into(),
+            surface_padding: Edges::all(pad),
+            surface_gap: px(16.0),
+            surface_radius: px(12.0),
+            surface_bg: Fill::Solid(p.surface_raised),
+            surface_border_width: px(1.0),
+            surface_border_style: BorderStyle::Solid,
+            surface_border_color: p.edge,
+            surface_shadows: Rc::clone(&self.overlay_shadow),
+            focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(2.0)),
+            header_gap: px(4.0),
+            title_color: p.foreground,
+            title_size: px(18.0),
+            title_weight: 600,
+            description_color: p.foreground_secondary,
+            description_size: px(13.5),
+            description_weight: 400,
+            body_padding: Edges {
+                top: px(6.0),
+                right: px(0.0),
+                bottom: px(6.0),
+                left: px(0.0),
+            },
+            body_gap: px(12.0),
+            body_color: p.foreground,
+            footer_gap: px(8.0),
+            close_size: px(28.0),
+            close_radius: px(6.0),
+            close_bg: TRANSPARENT,
+            close_hover_bg: p.fill_hover,
+            close_press_bg: p.fill_pressed,
+            close_fg: p.foreground_secondary,
+            close_hover_fg: p.foreground,
+            close_focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(1.0)),
+        }
+    }
+
+    fn drawer_style(&self, spec: DrawerSpec<'_>) -> DrawerStyle {
+        let p = &self.palette;
+        let horizontal = matches!(spec.side, DrawerSide::Left | DrawerSide::Right);
+        let floating = spec.variant == Some("floating");
+        let (default_extent, pad) = match (horizontal, spec.size) {
+            (true, ControlSize::Sm) => (px(320.0), px(16.0)),
+            (true, ControlSize::Md) => (px(420.0), px(20.0)),
+            (true, ControlSize::Lg) => (px(560.0), px(24.0)),
+            (false, ControlSize::Sm) => (px(240.0), px(16.0)),
+            (false, ControlSize::Md) => (px(320.0), px(20.0)),
+            (false, ControlSize::Lg) => (px(440.0), px(24.0)),
+        };
+        DrawerStyle {
+            backdrop_bg: p.scrim,
+            backdrop_padding: if floating { px(12.0) } else { px(0.0) },
+            default_extent,
+            surface_padding: Edges::all(pad),
+            surface_gap: px(16.0),
+            surface_radius: if floating { px(12.0) } else { px(0.0) },
+            surface_bg: Fill::Solid(p.surface_raised),
+            surface_border_width: px(1.0),
+            surface_border_style: BorderStyle::Solid,
+            surface_border_color: p.edge,
+            surface_shadows: Rc::clone(&self.overlay_shadow),
+            focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(2.0)),
+            header_gap: px(4.0),
+            title_color: p.foreground,
+            title_size: px(17.0),
+            title_weight: 600,
+            description_color: p.foreground_secondary,
+            description_size: px(13.0),
+            description_weight: 400,
+            body_padding: Edges {
+                top: px(6.0),
+                right: px(0.0),
+                bottom: px(6.0),
+                left: px(0.0),
+            },
+            body_gap: px(12.0),
+            body_color: p.foreground,
+            footer_gap: px(8.0),
+            close_size: px(28.0),
+            close_radius: px(6.0),
+            close_bg: TRANSPARENT,
+            close_hover_bg: p.fill_hover,
+            close_press_bg: p.fill_pressed,
+            close_fg: p.foreground_secondary,
+            close_hover_fg: p.foreground,
+            close_focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(1.0)),
+            resize_handle_thickness: px(4.0),
+            resize_handle_bg: TRANSPARENT,
+            resize_handle_hover_bg: color_with_alpha(p.primary, 0.35),
+            resize_handle_active_bg: p.primary,
+        }
+    }
+
+    fn bottom_sheet_style(&self, _spec: BottomSheetSpec<'_>) -> BottomSheetStyle {
+        let p = &self.palette;
+        BottomSheetStyle {
+            padding: px(20.0),
+            gap: px(12.0),
+            top_radius: px(16.0),
+            max_width: px(640.0),
+            bg: p.surface_raised,
+            fg: p.foreground,
+            border_width: px(1.0),
+            border_color: p.edge,
+            shadows: Rc::clone(&self.overlay_shadow),
+            backdrop_bg: p.scrim,
+            handle_width: px(36.0),
+            handle_height: px(4.0),
+            handle_radius: px(999.0),
+            handle_bg: p.edge_strong,
+            title_fg: p.foreground,
+            title_size: px(18.0),
+            title_weight: 600,
+            description_fg: p.foreground_secondary,
+            description_size: px(13.0),
+            description_weight: 400,
+            close_fg: p.foreground_secondary,
+            close_hover_fg: p.foreground,
+            close_hover_bg: p.fill_hover,
+            close_radius: px(8.0),
+        }
+    }
+
+    fn toast_style(&self, spec: ToastSpec<'_>) -> ToastStyle {
+        let p = &self.palette;
+        let (width, pad) = match spec.size {
+            ControlSize::Sm => (px(300.0), px(12.0)),
+            ControlSize::Md => (px(360.0), px(14.0)),
+            ControlSize::Lg => (px(420.0), px(16.0)),
+        };
+        let tone = spec.variant.unwrap_or(match spec.kind {
+            ToastKind::Info => "info",
+            ToastKind::Success => "success",
+            ToastKind::Warning => "warning",
+            ToastKind::Error => "error",
+            ToastKind::Loading => "loading",
+        });
+        let icon_fg = match tone {
+            "success" => p.success,
+            "warning" => p.warning,
+            "error" => p.error,
+            "info" | "loading" => p.primary,
+            _ => p.foreground_secondary,
+        };
+        ToastStyle {
+            width: width.into(),
+            min_height: px(48.0),
+            padding: Edges::all(pad),
+            gap: px(12.0),
+            radius: px(12.0),
+            bg: Fill::Solid(p.surface_raised),
+            border_width: px(1.0),
+            border_style: BorderStyle::Solid,
+            border_color: p.edge,
+            shadows: Rc::clone(&self.overlay_shadow),
+            message_fg: p.foreground,
+            message_size: px(14.0),
+            message_weight: 500,
+            description_fg: p.foreground_secondary,
+            description_size: px(12.5),
+            description_weight: 400,
+            icon_size: px(18.0),
+            icon_fg,
+            close_size: px(24.0),
+            close_radius: px(6.0),
+            close_fg: p.foreground_secondary,
+            close_hover_bg: Fill::Solid(p.fill_hover),
+            close_hover_fg: p.foreground,
+            close_press_bg: Fill::Solid(p.fill_pressed),
+            close_focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(1.0)),
+        }
     }
 }

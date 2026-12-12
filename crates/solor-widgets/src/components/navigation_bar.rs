@@ -13,11 +13,11 @@ use solor::{
     platform::WindowInsets,
     px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property, StyleRefinement},
+    style::{Background, BorderStyle, Cursor, PointerEvents, Property, StyleRefinement},
     text,
 };
 
-use super::interaction::LazyFeedback;
+use super::{interaction::LazyFeedback, shared::ActiveIndicatorMotion};
 use crate::{
     appearance::{
         NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, WidgetThemeRuntime,
@@ -198,6 +198,12 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
         let reduced_motion = theme_runtime
             .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
             .unwrap_or(false);
+        let animate_sig = cx
+            .derived(move |r| match theme_runtime {
+                Some(rt) => Ok(!r.read(rt.state_signal())?.reduced_motion),
+                None => Ok(true),
+            })
+            .expect("bar animate signal");
         let timing = if !reduced_motion {
             Transition::new(Duration::from_millis(160)).ease_out()
         } else {
@@ -283,6 +289,16 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             })
             .pressed_signal(pressed);
 
+            let indicator_active = cx
+                .derived(move |r| {
+                    let v = r.read(item_visual)?;
+                    Ok(v.indicator_active
+                        && v.indicator_width.get() > 0.0
+                        && v.indicator_height.get() > 0.0)
+                })
+                .expect("bar indicator active");
+            let indicator_motion = ActiveIndicatorMotion::new(cx, indicator_active, animate_sig);
+
             let mut indicator = div()
                 .relative()
                 .overflow_hidden()
@@ -301,14 +317,34 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                     } else {
                         px(20.0)
                     })
-                    .rounded(if has_ind { v.indicator_radius } else { px(0.0) })
-                    .bg(Background::Fixed(if has_ind {
-                        v.indicator_bg.clone()
+                    .rounded(if has_ind {
+                        v.indicator_radius
                     } else {
-                        Fill::Solid(Rgba::new(0, 0, 0, 0))
-                    }))
+                        px(0.0)
+                    })
                 })
-                .transition([TransitionProperty::BackgroundColor], timing);
+                .child(
+                    div()
+                        .absolute()
+                        .inset(px(0.0))
+                        .pointer_events(PointerEvents::None)
+                        .bind_base_style(item_visual, true, |v, s| {
+                            let has_ind =
+                                v.indicator_width.get() > 0.0 && v.indicator_height.get() > 0.0;
+                            s.rounded(if has_ind { v.indicator_radius } else { px(0.0) })
+                                .bg(Background::Fixed(if has_ind {
+                                    v.indicator_bg.clone()
+                                } else {
+                                    Fill::Solid(Rgba::new(0, 0, 0, 0))
+                                }))
+                        })
+                        .opacity(indicator_motion.opacity())
+                        .transform(indicator_motion.transform())
+                        .on_frame_when(indicator_motion.needs_frame(), {
+                            let motion = indicator_motion.clone();
+                            move |now, cx| motion.step(now, cx)
+                        }),
+                );
 
             indicator = feedback.attach(
                 indicator,

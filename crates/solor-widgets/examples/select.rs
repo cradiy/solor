@@ -10,7 +10,7 @@ use solor::{
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     BuiltinIcon, Button, ControlSize, ResolveContext, ScrollArea, Select, SelectAction,
-    SelectOption, ThemeRuntime, ThemeStore, Token, WidgetStyled, default_theme, provide_theme,
+    SelectOption, ThemeRuntime, ThemeStore, Token, default_theme, provide_theme,
 };
 
 fn with_ctrl_jk_nav(select: Select) -> Select {

@@ -1421,21 +1421,17 @@ fn bottom_sheet_supports_drag_dismiss_snap_back_and_close_button() -> Result<()>
         pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample},
         px, text,
     };
-    use solor_widgets::{BottomSheet, provide_theme};
+    use solor_widgets::{BottomSheet, WidgetThemeRuntime, provide_widget_theme};
 
     let mut ui = Ui::new();
-    let runtime = ThemeRuntime::from_design(
-        &mut ui.context(),
-        DesignPack::material3(SchemeOptions::default()),
-        "light",
-    )?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), material3::Material3Theme::light());
     // Disable motion so sheet starts settled at rest for deterministic drag coordinates.
     runtime.set_reduced_motion(&mut ui.context(), true)?;
     let sheet_open = ui.context().signal(true);
     let close_count = ui.context().signal(0_u32);
 
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w_full().h_full().child(
                 BottomSheet::new(sheet_open)
@@ -2052,6 +2048,8 @@ fn material3_widget_theme_renders_all_flagship_widgets_and_switches_live() -> Re
     let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
         ui.flush()?;
         ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
         ui.record_frame(view)
     };
 
@@ -2076,5 +2074,324 @@ fn material3_widget_theme_renders_all_flagship_widgets_and_switches_live() -> Re
         d,
         Draw::Fill { fill: Fill::Solid(c), .. } if *c == dark_search_bg
     )));
+    Ok(())
+}
+
+#[test]
+fn material3_widget_theme_covers_m3b_overlay_specs_and_live_switching() -> Result<()> {
+    use solor::{Draw, Fill, SharedString, Styled, component, div, layout::Size, px, rgb};
+    use solor_widgets::{
+        BottomSheet, BottomSheetSpec, ControlSize, Dialog, DialogSpec, DrawerSide, DrawerSpec,
+        DropdownMenu, MenuItem, MenuItemState, MenuSpec, PopoverSpec, RippleMode, Select,
+        SelectOption, SelectOptionState, SelectSpec, SelectTriggerState, ThemeMode, Toast,
+        ToastHandle, ToastHost, ToastKind, ToastSpec, TooltipSpec, WidgetTheme, WidgetThemeRuntime,
+        provide_widget_theme,
+    };
+
+    let light = material3::Material3Theme::light();
+    let dark_med = material3::Material3Theme::new(
+        SchemeOptions {
+            seed: rgb(0x006a6a),
+            contrast: 0.5,
+            ..SchemeOptions::default()
+        },
+        ThemeMode::Dark,
+    );
+    let r = light.roles();
+
+    // Verify official M3 Expressive specs on all M3b style methods.
+    let tip = light.tooltip_style(TooltipSpec { variant: None });
+    assert_eq!(tip.radius, material3::ShapeScale::ExtraSmall.radius());
+    assert_eq!(tip.bg, Fill::Solid(r.inverse_surface));
+    assert_eq!(tip.text_color, r.inverse_on_surface);
+
+    let pop = light.popover_style(PopoverSpec {
+        variant: None,
+        size: ControlSize::Md,
+    });
+    assert_eq!(pop.radius, material3::ShapeScale::Medium.radius());
+    assert_eq!(pop.bg, Fill::Solid(r.surface_container));
+    assert!(!pop.shadows.is_empty());
+
+    let menu = light.menu_style(MenuSpec {
+        variant: None,
+        size: ControlSize::Md,
+    });
+    assert_eq!(menu.radius, material3::ShapeScale::Medium.radius());
+    assert_eq!(menu.bg, Fill::Solid(r.surface_container));
+    let menu_sel = light.menu_item_style(
+        MenuSpec {
+            variant: None,
+            size: ControlSize::Md,
+        },
+        MenuItemState {
+            selected: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(menu_sel.bg, Fill::Solid(r.secondary_container));
+    assert_eq!(menu_sel.fg, r.on_secondary_container);
+    assert_eq!(menu_sel.feedback.ripple, Some(RippleMode::Bounded));
+
+    let sel_trig = light.select_trigger_style(
+        SelectSpec {
+            variant: None,
+            size: ControlSize::Md,
+            full_width: false,
+        },
+        SelectTriggerState {
+            open: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(sel_trig.border_width, px(2.0));
+    assert_eq!(sel_trig.border_color, r.primary);
+
+    // Medium/High contrast selected Select option description must remain legible against
+    // secondary_container (derived from on_secondary_container, never on_surface_variant).
+    let med_opt = dark_med.select_option_style(
+        SelectSpec {
+            variant: None,
+            size: ControlSize::Md,
+            full_width: false,
+        },
+        SelectOptionState {
+            selected: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        med_opt.bg,
+        Fill::Solid(dark_med.roles().secondary_container)
+    );
+    assert_eq!(med_opt.fg, dark_med.roles().on_secondary_container);
+    assert_eq!(
+        med_opt.description_fg.red,
+        dark_med.roles().on_secondary_container.red
+    );
+    assert_eq!(med_opt.feedback.ripple, Some(RippleMode::Bounded));
+
+    let dlg = light.dialog_style(DialogSpec {
+        variant: None,
+        size: ControlSize::Md,
+    });
+    assert_eq!(
+        dlg.surface_radius,
+        material3::ShapeScale::ExtraLarge.radius()
+    );
+    assert_eq!(dlg.surface_bg, Fill::Solid(r.surface_container_high));
+
+    let drw = light.drawer_style(DrawerSpec {
+        variant: None,
+        size: ControlSize::Md,
+        side: DrawerSide::Right,
+    });
+    assert_eq!(drw.surface_radius, material3::ShapeScale::Large.radius());
+    assert_eq!(drw.surface_bg, Fill::Solid(r.surface_container_low));
+
+    let sheet = light.bottom_sheet_style(BottomSheetSpec { variant: None });
+    assert_eq!(sheet.top_radius, material3::ShapeScale::ExtraLarge.radius());
+    assert_eq!(sheet.max_width, px(640.0));
+    assert_eq!(sheet.handle_width, px(32.0));
+    assert_eq!(sheet.handle_height, px(4.0));
+
+    let toast = light.toast_style(ToastSpec {
+        variant: None,
+        kind: ToastKind::Info,
+        size: ControlSize::Md,
+    });
+    assert_eq!(toast.radius, material3::ShapeScale::ExtraSmall.radius());
+    assert_eq!(toast.bg, Fill::Solid(r.inverse_surface));
+    assert_eq!(toast.message_fg, r.inverse_on_surface);
+
+    // Mount live M3b overlays and verify live theme switching updates surface fills cleanly.
+    let light_dialog_bg = light.roles().surface_container_high;
+    let dark_dialog_bg = dark_med.roles().surface_container_high;
+    let light_toast_bg = light.roles().inverse_surface;
+    let dark_toast_bg = dark_med.roles().inverse_surface;
+
+    let mut ui = Ui::new();
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    let dlg_open = ui.context().signal(true);
+    let sheet_open = ui.context().signal(false);
+    let sel_val = ui.context().signal(Some(SharedString::from("a")));
+    let toast_handle = ToastHandle::new(&mut ui.context());
+    toast_handle.show(Toast::new("Saved workspace"), &mut ui.context())?;
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(640.0))
+                .h(px(480.0))
+                .child(Select::new(
+                    sel_val,
+                    vec![
+                        SelectOption::new("a", "Alpha").description("Primary option"),
+                        SelectOption::new("b", "Beta"),
+                    ],
+                ))
+                .child(DropdownMenu::new(
+                    "Actions",
+                    vec![MenuItem::action("Rename", |_| Ok(()))],
+                ))
+                .child(Dialog::new(dlg_open).title("Confirm"))
+                .child(BottomSheet::new(sheet_open).title("Sheet"))
+                .child(ToastHost::new(toast_handle.clone()).animated(false)),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(640.0),
+        height: px(480.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+    fn has_fill(draws: &[Draw], target: solor::Rgba) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Fill {
+                fill: Fill::Solid(c),
+                ..
+            } => *c == target,
+            Draw::Group { draws, .. } => has_fill(draws, target),
+            _ => false,
+        })
+    }
+
+    let f_light = present(&mut ui)?;
+    assert!(has_fill(f_light.draws(), light_dialog_bg));
+    assert!(has_fill(f_light.draws(), light_toast_bg));
+
+    runtime.set(&mut ui.context(), dark_med)?;
+    let f_dark = present(&mut ui)?;
+    assert!(has_fill(f_dark.draws(), dark_dialog_bg));
+    assert!(has_fill(f_dark.draws(), dark_toast_bg));
+    Ok(())
+}
+
+#[test]
+fn material3_navigation_indicators_animate_horizontal_flip_without_invalid_size() -> Result<()> {
+    use std::time::Duration;
+
+    use solor::{Draw, SharedString, Styled, component, div, layout::Size, px};
+    use solor_widgets::{
+        BuiltinIcon, IconSource, NavigationBar, NavigationBarItem, NavigationRail,
+        NavigationRailItem, Tab, Tabs, WidgetThemeRuntime, provide_widget_theme,
+    };
+
+    let mut ui = Ui::new();
+    // Animations ENABLED (reduced_motion = false): reproduces the live gallery click path.
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), material3::Material3Theme::dark());
+    let nav = ui.context().signal("explore");
+    let tab = ui.context().signal(SharedString::from("overview"));
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(560.0))
+                .h(px(360.0))
+                .p(px(16.0))
+                .flex_row()
+                .gap(px(16.0))
+                .child(NavigationRail::new(
+                    nav,
+                    [
+                        NavigationRailItem::new("explore", "Explore")
+                            .icon(IconSource::builtin(BuiltinIcon::Search)),
+                        NavigationRailItem::new("media", "Media")
+                            .icon(IconSource::builtin(BuiltinIcon::Calendar)),
+                        NavigationRailItem::new("library", "Library")
+                            .icon(IconSource::builtin(BuiltinIcon::Info)),
+                    ],
+                ))
+                .child(
+                    div()
+                        .flex_col()
+                        .flex_1()
+                        .gap(px(16.0))
+                        .child(Tabs::new(
+                            [
+                                Tab::new("overview", "Overview"),
+                                Tab::new("activity", "Activity"),
+                            ],
+                            tab,
+                        ))
+                        .child(NavigationBar::new(
+                            nav,
+                            [
+                                NavigationBarItem::new("explore", "Explore")
+                                    .icon(IconSource::builtin(BuiltinIcon::Search)),
+                                NavigationBarItem::new("media", "Media")
+                                    .icon(IconSource::builtin(BuiltinIcon::Calendar)),
+                                NavigationBarItem::new("library", "Library")
+                                    .icon(IconSource::builtin(BuiltinIcon::Info)),
+                            ],
+                        )),
+                ),
+        )
+    }))?;
+
+    let viewport = Size {
+        width: px(560.0),
+        height: px(360.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        let pointer = ui.prepare_pointer_frame(view)?;
+        ui.accept_pointer_frame(pointer)?;
+        ui.record_frame(view)
+    };
+    fn has_horizontal_scale_group(draws: &[Draw]) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Group {
+                transform: Some(t),
+                draws,
+                ..
+            } => {
+                // Transform2D matrix [a, b, c, d, tx, ty]: scaleX != 1 while scaleY == 1.
+                ((t.a - 1.0).abs() > 0.02 && (t.d - 1.0).abs() < 1e-3)
+                    || has_horizontal_scale_group(draws)
+            }
+            Draw::Group { draws, .. } => has_horizontal_scale_group(draws),
+            _ => false,
+        })
+    }
+
+    let idle = present(&mut ui)?;
+    assert!(
+        !idle.requests_animation_frame(),
+        "settled navigation indicators must not request idle frames"
+    );
+
+    // Switch destination & tab live (same transition as clicking in solor-gallery).
+    ui.context().set(nav, "media")?;
+    ui.context().set(tab, SharedString::from("activity"))?;
+    let _ = present(&mut ui)?;
+
+    let mut saw_mid_flip = false;
+    let mut final_active = true;
+    for step in 0..45 {
+        ui.dispatch_frame(view, Duration::from_millis(step * 16))?;
+        let frame = present(&mut ui)?;
+        if step > 0 && step < 12 && has_horizontal_scale_group(frame.draws()) {
+            saw_mid_flip = true;
+        }
+        final_active = frame.requests_animation_frame();
+    }
+    assert!(
+        saw_mid_flip,
+        "expected active indicators to animate horizontal scaleX unfold/fold mid-transition"
+    );
+    assert!(
+        !final_active,
+        "active indicator animations must stop requesting frames after settling"
+    );
     Ok(())
 }

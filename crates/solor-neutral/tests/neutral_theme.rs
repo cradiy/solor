@@ -7,11 +7,12 @@ use solor::{
 };
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Alert, AppBar, Badge, Button, ButtonGroup, ButtonGroupItem, Card, Checkbox, Divider,
-    FloatingToolbar, ListItem, NavigationBar, NavigationBarItem, NavigationRail,
-    NavigationRailItem, Progress, ProgressShape, RadioGroup, RadioOption, SearchBar, Segment,
-    Segmented, Slider, SplitButton, Switch, Tab, Tabs, Tag, TextArea, TextInput, ThemeMode,
-    ToolbarItem, WidgetTheme, WidgetThemeRuntime, provide_widget_theme,
+    Alert, AppBar, Badge, BottomSheet, Button, ButtonGroup, ButtonGroupItem, Card, Checkbox,
+    Dialog, Divider, DropdownMenu, FloatingToolbar, ListItem, MenuItem, NavigationBar,
+    NavigationBarItem, NavigationRail, NavigationRailItem, Progress, ProgressShape, RadioGroup,
+    RadioOption, SearchBar, Segment, Segmented, Select, SelectOption, Slider, SplitButton, Switch,
+    Tab, Tabs, Tag, TextArea, TextInput, ThemeMode, Toast, ToastHandle, ToastHost, ToolbarItem,
+    WidgetTheme, WidgetThemeRuntime, provide_widget_theme,
 };
 
 #[test]
@@ -197,5 +198,73 @@ fn neutral_theme_renders_all_m3a_controls_and_switches_live() -> Result<()> {
         Draw::Fill { fill: Fill::Solid(c), .. } if *c == dark_primary
     )));
 
+    Ok(())
+}
+
+#[test]
+fn neutral_theme_renders_m3b_overlays_and_switches_live() -> Result<()> {
+    let mut ui = Ui::new();
+    let light = NeutralTheme::light();
+    let dark = NeutralTheme::dark();
+    let light_raised = light.palette().surface_raised;
+    let dark_raised = dark.palette().surface_raised;
+    assert_ne!(light_raised, dark_raised);
+
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    let dlg_open = ui.context().signal(true);
+    let sheet_open = ui.context().signal(false);
+    let sel_val = ui.context().signal(Some(SharedString::from("a")));
+    let toast_handle = ToastHandle::new(&mut ui.context());
+    toast_handle.show(Toast::new("Neutral toast"), &mut ui.context())?;
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(640.0))
+                .h(px(480.0))
+                .child(Select::new(
+                    sel_val,
+                    vec![
+                        SelectOption::new("a", "Alpha"),
+                        SelectOption::new("b", "Beta"),
+                    ],
+                ))
+                .child(DropdownMenu::new(
+                    "File",
+                    vec![MenuItem::action("Open", |_| Ok(()))],
+                ))
+                .child(Dialog::new(dlg_open).title("Neutral Dialog"))
+                .child(BottomSheet::new(sheet_open).title("Neutral Sheet"))
+                .child(ToastHost::new(toast_handle.clone()).animated(false)),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(640.0),
+        height: px(480.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        ui.record_frame(view)
+    };
+    fn has_fill(draws: &[Draw], target: solor::Rgba) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Fill {
+                fill: Fill::Solid(c),
+                ..
+            } => *c == target,
+            Draw::Group { draws, .. } => has_fill(draws, target),
+            _ => false,
+        })
+    }
+
+    let f_light = present(&mut ui)?;
+    assert!(has_fill(f_light.draws(), light_raised));
+
+    runtime.set(&mut ui.context(), dark)?;
+    let f_dark = present(&mut ui)?;
+    assert!(has_fill(f_dark.draws(), dark_raised));
     Ok(())
 }

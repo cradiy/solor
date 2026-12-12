@@ -1695,7 +1695,7 @@ impl Render for Pagination {
                             .expect("pagination page size value");
                         let apply_page_size = Rc::clone(&apply_page_size);
 
-                        let mut select = Select::new(
+                        let select = Select::new(
                             Property::from_signal(selected_label_sig, Clone::clone),
                             options,
                         )
@@ -1703,7 +1703,6 @@ impl Render for Pagination {
                         .disabled(Property::from_signal(is_disabled, |&d| d))
                         .aria_label("Items per page")
                         .icons((*resolved_icons).clone())
-                        .theme(runtime)
                         .min_w(px(92.0))
                         .w(px(108.0))
                         .h(control_h)
@@ -1715,9 +1714,6 @@ impl Render for Pagination {
                             }
                             Ok(())
                         });
-                        for scope in &instance_scopes {
-                            select = select.scope(scope.clone());
-                        }
                         row = row.child(select);
                     }
 

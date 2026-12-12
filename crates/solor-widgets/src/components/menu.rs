@@ -3,32 +3,30 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Checked, Context, Fill, FocusHandle,
-    Instant, IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement,
-    Pixels, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, component, div,
+    AnchorHandle, AnchorOptions, AnyElement, Checked, Context, Div, Fill, FocusHandle, Instant,
+    IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels,
+    ReadContext, Render, ScrollHandle, SharedString, Signal, StyleRefinement, Styled, Transition,
+    TransitionProperty, component, div,
     keyboard::{Key, Modifier, NamedKey, Shortcut},
     layout::{Origin, Size},
-    px, rgb,
+    px,
     semantics::{Role, SemanticActionKind},
-    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property},
+    style::{Background, BorderStyle, Display, Property},
     text,
 };
 
 use super::{
     Button, ThemedScrollbar,
-    shared::{
-        EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context,
-        build_state_selector, focus_ring, key_context, placement_entrance_transform,
-        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-        resolved_shadows, validate_component_style,
-    },
+    shared::{EntranceMotion, ShortcutHint, key_context, placement_entrance_transform},
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    LazyFeedback,
+    appearance::{
+        FocusRingStyle, MenuItemState, MenuItemStyle, MenuSpec, MenuStyle, WidgetThemeRuntime,
+        resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
@@ -36,20 +34,12 @@ type IndexCallback = Rc<dyn Fn(usize, &mut Context<'_>) -> Result<()>>;
 type ToggleCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type CustomTriggerFn = Box<dyn FnOnce(MenuTrigger) -> AnyElement>;
-type ResolvedMenuParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
-
-const MENU_PARTS: &[&str] = &[
-    "popup",
-    "item",
-    "destructive_item",
-    "label",
-    "shortcut",
-    "icon",
-    "indicator",
-    "chevron",
-    "separator",
-    "section",
-];
+type MenuStyleOverride = Rc<dyn Fn(&mut MenuStyle)>;
+type MenuStyleCxOverride = Rc<dyn Fn(&mut MenuStyle, &ReadContext<'_>) -> Result<()>>;
+type MenuItemStyleOverride = Rc<dyn Fn(&mut MenuItemStyle, MenuItemState)>;
+type MenuItemStyleCxOverride =
+    Rc<dyn Fn(&mut MenuItemStyle, MenuItemState, &ReadContext<'_>) -> Result<()>>;
+type MenuDecorator = Rc<dyn Fn(Div, &mut Context<'_>) -> Div>;
 
 const TYPEAHEAD_TIMEOUT: Duration = Duration::from_millis(600);
 
@@ -86,48 +76,6 @@ fn default_menu_bindings() -> Vec<(Shortcut, MenuAction)> {
         (Key::Space.into(), MenuAction::Confirm),
         (Key::Escape.into(), MenuAction::Dismiss),
     ]
-}
-
-/// Sub-part selectors exposed by [`DropdownMenu`] and [`ContextMenu`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MenuPart {
-    /// Floating popup panel container.
-    Popup,
-    /// Interactive menu item row.
-    Item,
-    /// Override styles applied to menu items marked with [`MenuItem::destructive`].
-    DestructiveItem,
-    /// Primary item text label.
-    Label,
-    /// Trailing keyboard shortcut hint text.
-    Shortcut,
-    /// Leading optional item icon.
-    Icon,
-    /// Leading check or radio indicator slot.
-    Indicator,
-    /// Trailing submenu chevron indicator.
-    Chevron,
-    /// Horizontal divider line created by [`MenuItem::separator`].
-    Separator,
-    /// Non-interactive section heading created by [`MenuItem::section`].
-    Section,
-}
-
-impl Part for MenuPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Popup => "popup",
-            Self::Item => "item",
-            Self::DestructiveItem => "destructive_item",
-            Self::Label => "label",
-            Self::Shortcut => "shortcut",
-            Self::Icon => "icon",
-            Self::Indicator => "indicator",
-            Self::Chevron => "chevron",
-            Self::Separator => "separator",
-            Self::Section => "section",
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -281,7 +229,7 @@ impl MenuItem {
         self
     }
 
-    /// Marks this item as a destructive action styled via [`MenuPart::DestructiveItem`].
+    /// Marks this item as a destructive action.
     pub fn destructive(mut self, destructive: bool) -> Self {
         self.destructive = destructive;
         self
@@ -351,154 +299,33 @@ impl MenuTrigger {
 
 #[derive(Clone)]
 struct MenuStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+    theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_override: Option<MenuStyleOverride>,
+    style_cx_override: Option<MenuStyleCxOverride>,
+    item_style_override: Option<MenuItemStyleOverride>,
+    item_style_cx_override: Option<MenuItemStyleCxOverride>,
+    user_style: StyleRefinement,
+    decorator: Option<MenuDecorator>,
     transition_duration: Duration,
-}
-
-impl MenuStyleContext {
-    fn resolve(
-        &self,
-        r: &ReadContext<'_>,
-        states: crate::style::StateSelector,
-        parts: &[&str],
-    ) -> Result<ResolvedMenuParts> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<_, StyleError> {
-            let recipe = state.styles.recipe("menu")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !MENU_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new("menu.parts", "unsupported menu part"));
-            }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                MENU_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, MENU_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let variant = self.variant.as_deref();
-            let mut resolved = Vec::with_capacity(parts.len());
-            for part in parts {
-                resolved.push(resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    Some(*part),
-                )?);
-            }
-            Ok((
-                resolved,
-                !state.reduced_motion && !self.transition_duration.is_zero(),
-            ))
-        };
-
-        Ok(build())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct MenuPanelVisual {
-    min_width: Length,
-    padding_top: AbsoluteLength,
-    padding_bottom: AbsoluteLength,
-    padding_left: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    bg: Fill,
-    shadows: Rc<[BoxShadow]>,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    separator_height: AbsoluteLength,
-    separator_py: AbsoluteLength,
-    separator_px: AbsoluteLength,
-    separator_bg: Fill,
-    section_px: AbsoluteLength,
-    section_pt: AbsoluteLength,
-    section_pb: AbsoluteLength,
-    section_font_size: AbsoluteLength,
-    section_font_weight: u16,
-    section_fg: Rgba,
-    item_min_height: AbsoluteLength,
+    style: MenuStyle,
+    focus_ring: FocusRingStyle,
     animations_enabled: bool,
-    error: Option<StyleError>,
 }
 
 impl MenuPanelVisual {
-    fn fallback(error: StyleError) -> Self {
-        Self {
-            min_width: px(184.0).into(),
-            padding_top: px(4.0).into(),
-            padding_bottom: px(4.0).into(),
-            padding_left: px(4.0).into(),
-            padding_right: px(4.0).into(),
-            gap: px(2.0).into(),
-            radius: px(8.0).into(),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: Rgba::new(226, 232, 240, 255),
-            bg: Fill::from(rgb(0xffffff)),
-            shadows: Rc::from([]),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            separator_height: px(1.0).into(),
-            separator_py: px(4.0).into(),
-            separator_px: px(6.0).into(),
-            separator_bg: Fill::from(Rgba::new(226, 232, 240, 255)),
-            section_px: px(10.0).into(),
-            section_pt: px(6.0).into(),
-            section_pb: px(3.0).into(),
-            section_font_size: px(11.0).into(),
-            section_font_weight: 600,
-            section_fg: rgb(0x64748b),
-            item_min_height: px(30.0).into(),
-            animations_enabled: false,
-            error: Some(error),
-        }
-    }
-
     fn row_reveal_bounds(&self, items: &[MenuItem], target_idx: usize) -> (Origin, Size) {
-        let px_val = |len: AbsoluteLength| match len {
-            AbsoluteLength::Pixels(p) => p.get(),
-            AbsoluteLength::Rem(r) => r * 16.0,
-        };
-        let gap = px_val(self.gap);
-        let item_h = px_val(self.item_min_height).max(24.0);
-        let sep_h = px_val(self.separator_height) + 2.0 * px_val(self.separator_py);
-        let sec_h = px_val(self.section_pt)
-            + px_val(self.section_pb)
-            + px_val(self.section_font_size) * 1.4;
-        let mut y = px_val(self.padding_top);
+        let st = &self.style;
+        let gap = st.gap.get();
+        let item_h = st.item_min_height.get().max(24.0);
+        let sep_h = st.separator_height.get() + 2.0 * st.separator_py.get();
+        let sec_h = st.section_pt.get() + st.section_pb.get() + st.section_font_size.get() * 1.4;
+        let mut y = st.padding.top.get();
         for (idx, item) in items.iter().enumerate() {
             let h = match item.kind {
                 MenuItemKind::Separator => sep_h,
@@ -532,109 +359,38 @@ impl MenuPanelVisual {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct MenuItemVisual {
-    min_height: Length,
-    padding_x: AbsoluteLength,
-    padding_y: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    shortcut_fg: Rgba,
-    shortcut_font_size: AbsoluteLength,
-    icon_size: Length,
-    icon_fg: Rgba,
-    indicator_size: Length,
-    indicator_fg: Rgba,
-    chevron_size: Length,
-    chevron_fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    opacity: f32,
-    cursor: Cursor,
-    error: Option<StyleError>,
-}
-
-impl MenuItemVisual {
-    fn fallback(error: StyleError) -> Self {
-        Self {
-            min_height: px(30.0).into(),
-            padding_x: px(10.0).into(),
-            padding_y: px(5.0).into(),
-            gap: px(8.0).into(),
-            radius: px(6.0).into(),
-            bg: Fill::from(Rgba::new(0, 0, 0, 0)),
-            fg: rgb(0x0f172a),
-            shortcut_fg: rgb(0x64748b),
-            shortcut_font_size: px(12.0).into(),
-            icon_size: px(15.0).into(),
-            icon_fg: rgb(0x475569),
-            indicator_size: px(14.0).into(),
-            indicator_fg: rgb(0x2563eb),
-            chevron_size: px(13.0).into(),
-            chevron_fg: rgb(0x64748b),
-            font_size: px(14.0).into(),
-            font_weight: 400,
-            opacity: 1.0,
-            cursor: Cursor::Default,
-            error: Some(error),
-        }
-    }
-}
-
 fn compute_panel_visual(
     r: &ReadContext<'_>,
     style_cx: &MenuStyleContext,
     focus_visible: Signal<bool>,
 ) -> anyhow::Result<MenuPanelVisual> {
     let is_focus_visible = *r.read(focus_visible)?;
-    let states = build_state_selector(false, false, false, is_focus_visible, false, false);
-    let (resolved, animations_enabled) =
-        match style_cx.resolve(r, states, &["popup", "separator", "section", "item"])? {
-            Ok((parts, anim)) => (parts, anim),
-            Err(err) => return Ok(MenuPanelVisual::fallback(err)),
-        };
-    let [popup, separator, section, item] =
-        resolved.try_into().expect("resolved four menu panel parts");
-
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(is_focus_visible, false, &popup.focus_ring_color);
-
-    let default_border = Rgba::new(226, 232, 240, 255);
-    let surface_fill = Fill::from(resolved_color(&popup.background, rgb(0xffffff)));
-    let separator_fill = Fill::from(resolved_color(&separator.background, default_border));
-
+    let spec = MenuSpec {
+        variant: style_cx.variant.as_deref(),
+        size: style_cx.size,
+    };
+    let (mut style, reduced) = match style_cx.theme {
+        Some(rt) => {
+            let state = r.read(rt.state_signal())?;
+            (state.theme.menu_style(spec), state.reduced_motion)
+        }
+        None => (MenuStyle::unstyled(spec), false),
+    };
+    if let Some(f) = &style_cx.style_override {
+        f(&mut style);
+    }
+    if let Some(f) = &style_cx.style_cx_override {
+        f(&mut style, r)?;
+    }
+    let focus_ring = if is_focus_visible {
+        style.focus_ring
+    } else {
+        FocusRingStyle::NONE
+    };
     Ok(MenuPanelVisual {
-        min_width: Length::from(resolved_px(&popup.min_width, 184.0)),
-        padding_top: resolved_px(&popup.padding_top, 4.0).into(),
-        padding_bottom: resolved_px(&popup.padding_bottom, 4.0).into(),
-        padding_left: resolved_px(&popup.padding_left, 4.0).into(),
-        padding_right: resolved_px(&popup.padding_right, 4.0).into(),
-        gap: resolved_px(&popup.gap, 2.0).into(),
-        radius: resolved_px(&popup.radius, 8.0).into(),
-        border_width: resolved_px(&popup.border_width, 1.0).into(),
-        border_style: popup.border_style.unwrap_or(BorderStyle::Solid),
-        border_color: resolved_color(&popup.border_color, default_border),
-        bg: surface_fill,
-        shadows: resolved_shadows(&popup.shadows),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-        separator_height: resolved_px(&separator.height, 1.0).into(),
-        separator_py: resolved_px(&separator.padding_top, 4.0).into(),
-        separator_px: resolved_px(&separator.padding_left, 6.0).into(),
-        separator_bg: separator_fill,
-        section_px: resolved_px(&section.padding_left, 10.0).into(),
-        section_pt: resolved_px(&section.padding_top, 6.0).into(),
-        section_pb: resolved_px(&section.padding_bottom, 3.0).into(),
-        section_font_size: resolved_px(&section.font_size, 11.0).into(),
-        section_font_weight: section.font_weight.unwrap_or(600),
-        section_fg: resolved_color(&section.foreground, rgb(0x64748b)),
-        item_min_height: resolved_px(&item.min_height, 30.0).into(),
-        animations_enabled,
-        error: None,
+        style,
+        focus_ring,
+        animations_enabled: !reduced && !style_cx.transition_duration.is_zero(),
     })
 }
 
@@ -645,92 +401,53 @@ fn compute_item_visual(
     idx: usize,
     destructive: bool,
     disabled_prop: &Property<bool>,
+    selected_prop: Option<&Property<bool>>,
     highlighted: Signal<Option<usize>>,
     hovered: Signal<bool>,
-) -> anyhow::Result<MenuItemVisual> {
+    pressed: Signal<bool>,
+) -> anyhow::Result<MenuItemStyle> {
     let disabled = r.read_prop(disabled_prop)?;
+    let selected = match selected_prop {
+        Some(prop) => r.read_prop(prop)?,
+        None => false,
+    };
     let is_highlighted = !disabled && *r.read(highlighted)? == Some(idx);
     let is_hovered = !disabled && *r.read(hovered)?;
-    let states = build_state_selector(disabled, is_hovered, false, false, is_highlighted, false);
-    let parts = [
-        "item",
-        "destructive_item",
-        "label",
-        "shortcut",
-        "icon",
-        "indicator",
-        "chevron",
-    ];
-    let resolved = match style_cx.resolve(r, states, &parts)? {
-        Ok((resolved, _)) => resolved,
-        Err(err) => return Ok(MenuItemVisual::fallback(err)),
+    let is_pressed = !disabled && *r.read(pressed)?;
+    let spec = MenuSpec {
+        variant: style_cx.variant.as_deref(),
+        size: style_cx.size,
     };
-    let [
-        item,
-        destructive_item,
-        label,
-        shortcut,
-        icon,
-        indicator,
-        chevron,
-    ] = resolved.try_into().expect("resolved seven menu item parts");
-
-    let transparent = Rgba::new(0, 0, 0, 0);
-    let base_bg = Fill::from(resolved_color(&item.background, transparent));
-    let bg = if destructive && !matches!(destructive_item.background, Resolved::Unset) {
-        Fill::from(resolved_color(&destructive_item.background, transparent))
-    } else {
-        base_bg
+    let st = MenuItemState {
+        selected,
+        highlighted: is_highlighted,
+        hovered: is_hovered,
+        pressed: is_pressed,
+        focused: false,
+        disabled,
+        destructive,
     };
-
-    let base_fg = resolved_color(
-        &label.foreground,
-        resolved_color(&item.foreground, rgb(0x0f172a)),
-    );
-    let fg = if destructive {
-        resolved_color(&destructive_item.foreground, base_fg)
-    } else {
-        base_fg
+    let (mut resolved, reduced) = match style_cx.theme {
+        Some(rt) => {
+            let state = r.read(rt.state_signal())?;
+            (state.theme.menu_item_style(spec, st), state.reduced_motion)
+        }
+        None => (MenuItemStyle::unstyled(spec, st), false),
     };
-    let default_icon_fg = if destructive { fg } else { rgb(0x475569) };
-
-    Ok(MenuItemVisual {
-        min_height: Length::from(resolved_px(&item.min_height, 30.0)),
-        padding_x: resolved_px(&item.padding_left, 10.0).into(),
-        padding_y: resolved_px(&item.padding_top, 5.0).into(),
-        gap: resolved_px(&item.gap, 8.0).into(),
-        radius: resolved_px(&item.radius, 6.0).into(),
-        bg,
-        fg,
-        shortcut_fg: resolved_color(&shortcut.foreground, rgb(0x64748b)),
-        shortcut_font_size: resolved_px(&shortcut.font_size, 12.0).into(),
-        icon_size: Length::from(resolved_px(&icon.width, 15.0)),
-        icon_fg: if destructive && !disabled {
-            fg
-        } else {
-            resolved_color(&icon.foreground, default_icon_fg)
-        },
-        indicator_size: Length::from(resolved_px(&indicator.width, 14.0)),
-        indicator_fg: resolved_color(&indicator.foreground, rgb(0x2563eb)),
-        chevron_size: Length::from(resolved_px(&chevron.width, 13.0)),
-        chevron_fg: resolved_color(&chevron.foreground, rgb(0x64748b)),
-        font_size: resolved_px(&label.font_size, resolved_px(&item.font_size, 14.0).get()).into(),
-        font_weight: label.font_weight.or(item.font_weight).unwrap_or(400),
-        opacity: if destructive {
-            resolved_opacity(
-                &destructive_item.opacity,
-                resolved_opacity(&item.opacity, 1.0),
-            )
-        } else {
-            resolved_opacity(&item.opacity, 1.0)
-        },
-        cursor: if disabled {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        },
-        error: None,
-    })
+    if reduced {
+        resolved.feedback.animations_enabled = false;
+    }
+    if disabled {
+        resolved.feedback.state_opacity = 0.0;
+        resolved.feedback.ripple = None;
+    }
+    if let Some(f) = &style_cx.item_style_override {
+        f(&mut resolved, st);
+    }
+    if let Some(f) = &style_cx.item_style_cx_override {
+        f(&mut resolved, st, r)?;
+    }
+    Ok(resolved)
 }
 
 fn is_item_enabled(item: &MenuItem, cx: &Context<'_>) -> Result<bool> {
@@ -863,15 +580,18 @@ struct MenuConfig {
     disabled: Property<bool>,
     open: Option<Signal<bool>>,
     on_open_change: Option<OpenChangeCallback>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
     icons: WidgetIcons,
     accessible_label: Option<Property<SharedString>>,
     key_bindings: Vec<(Shortcut, MenuAction)>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<MenuStyleOverride>,
+    style_cx_override: Option<MenuStyleCxOverride>,
+    item_style_override: Option<MenuItemStyleOverride>,
+    item_style_cx_override: Option<MenuItemStyleCxOverride>,
+    decorator: Option<MenuDecorator>,
     transition_duration: Duration,
 }
 
@@ -883,33 +603,33 @@ impl MenuConfig {
             disabled: false.into(),
             open: None,
             on_open_change: None,
-            size: None,
+            size: ControlSize::Md,
             variant: None,
             icons: WidgetIcons::default(),
             accessible_label: None,
             key_bindings: default_menu_bindings(),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            item_style_override: None,
+            item_style_cx_override: None,
+            decorator: None,
             transition_duration: Duration::from_millis(120),
         }
     }
 
-    fn style_context(
-        &self,
-        runtime: ThemeRuntime,
-        ancestor_scopes: Rc<[ThemeScope]>,
-    ) -> MenuStyleContext {
+    fn style_context(&self, theme: Option<WidgetThemeRuntime>) -> MenuStyleContext {
         MenuStyleContext {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes.clone(),
+            theme,
             variant: self.variant.clone(),
             size: self.size,
-            instance_patch: self.style.clone(),
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_override: self.style_override.clone(),
+            style_cx_override: self.style_cx_override.clone(),
+            item_style_override: self.item_style_override.clone(),
+            item_style_cx_override: self.item_style_cx_override.clone(),
+            user_style: self.user_style.clone(),
+            decorator: self.decorator.clone(),
             transition_duration: self.transition_duration,
         }
     }
@@ -1002,32 +722,41 @@ fn render_menu_panel(
 
     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
     let chevron_right = resolved_icons.resolve(BuiltinIcon::ChevronRight);
-    let initial_panel = cx.read(panel_visual).expect("menu panel visual");
-    let entrance = EntranceMotion::new(
-        cx,
-        initial_panel.animations_enabled,
-        style_cx.transition_duration,
-    );
+    let animations_enabled = cx
+        .read(panel_visual)
+        .expect("menu panel visual")
+        .animations_enabled;
+    let entrance = EntranceMotion::new(cx, animations_enabled, style_cx.transition_duration);
+    let timing = if animations_enabled {
+        style_cx.transition_duration
+    } else {
+        Duration::ZERO
+    };
 
     let panel_shell = div()
-        .min_w(Property::from_signal(panel_visual, |v| v.min_width))
         .max_h(max_height)
         .relative()
         .flex()
         .flex_col()
         .items_stretch()
-        .rounded(Property::from_signal(panel_visual, |v| v.radius))
-        .border(Property::from_signal(panel_visual, |v| v.border_width))
-        .border_style(Property::from_signal(panel_visual, |v| v.border_style))
-        .border_color(Property::from_signal(panel_visual, |v| v.border_color))
-        .bg(Property::from_signal(panel_visual, |v| {
-            Background::Fixed(v.bg.clone())
-        }))
-        .shadow(Property::from_signal(panel_visual, |v| v.shadows.clone()))
-        .outline_style(Property::from_signal(panel_visual, |v| v.outline_style))
-        .outline_width(Property::from_signal(panel_visual, |v| v.outline_width))
-        .outline_offset(Property::from_signal(panel_visual, |v| v.outline_offset))
-        .outline_color(Property::from_signal(panel_visual, |v| v.outline_color))
+        .bind_base_style(panel_visual, true, |v, s| {
+            let st = &v.style;
+            s.min_w(st.min_width)
+                .rounded(st.radius)
+                .border(st.border_width)
+                .border_style(if st.border_width.get() > 0.0 {
+                    st.border_style
+                } else {
+                    BorderStyle::None
+                })
+                .border_color(st.border_color)
+                .bg(Background::Fixed(st.bg.clone()))
+                .shadow(Rc::clone(&st.shadows))
+                .outline_style(v.focus_ring.style)
+                .outline_width(v.focus_ring.width)
+                .outline_offset(v.focus_ring.offset)
+                .outline_color(v.focus_ring.color)
+        })
         .opacity(Property::from_signal(entrance.progress(), |&p| p))
         .transform(Property::from_signal(entrance.progress(), move |&p| {
             placement_entrance_transform(placement, p, 6.0)
@@ -1052,11 +781,14 @@ fn render_menu_panel(
         .flex()
         .flex_col()
         .items_stretch()
-        .pt(Property::from_signal(panel_visual, |v| v.padding_top))
-        .pb(Property::from_signal(panel_visual, |v| v.padding_bottom))
-        .pl(Property::from_signal(panel_visual, |v| v.padding_left))
-        .pr(Property::from_signal(panel_visual, |v| v.padding_right))
-        .gap(Property::from_signal(panel_visual, |v| v.gap));
+        .bind_base_style(panel_visual, true, |v, s| {
+            let st = &v.style;
+            s.pt(st.padding.top)
+                .pb(st.padding.bottom)
+                .pl(st.padding.left)
+                .pr(st.padding.right)
+                .gap(st.gap)
+        });
 
     for (idx, item) in items.iter().enumerate() {
         match &item.kind {
@@ -1064,35 +796,32 @@ fn render_menu_panel(
                 panel = panel.child(
                     div()
                         .w_full()
-                        .py(Property::from_signal(panel_visual, |v| v.separator_py))
-                        .px(Property::from_signal(panel_visual, |v| v.separator_px))
+                        .bind_base_style(panel_visual, true, |v, s| {
+                            s.py(v.style.separator_py).px(v.style.separator_px)
+                        })
                         .flex_shrink(0.0)
-                        .child(
-                            div()
-                                .w_full()
-                                .h(Property::from_signal(panel_visual, |v| v.separator_height))
-                                .bg(Property::from_signal(panel_visual, |v| {
-                                    Background::Fixed(v.separator_bg.clone())
-                                })),
-                        ),
+                        .child(div().w_full().bind_base_style(panel_visual, true, |v, s| {
+                            s.h(v.style.separator_height)
+                                .bg(Background::Fixed(Fill::Solid(v.style.separator_color)))
+                        })),
                 );
             }
             MenuItemKind::Section(label) => {
                 panel = panel.child(
                     div()
-                        .px(Property::from_signal(panel_visual, |v| v.section_px))
-                        .pt(Property::from_signal(panel_visual, |v| v.section_pt))
-                        .pb(Property::from_signal(panel_visual, |v| v.section_pb))
+                        .bind_base_style(panel_visual, true, |v, s| {
+                            s.px(v.style.section_px)
+                                .pt(v.style.section_pt)
+                                .pb(v.style.section_pb)
+                        })
                         .flex_shrink(0.0)
                         .child(
                             text(label.clone())
-                                .text_size(Property::from_signal(panel_visual, |v| {
-                                    v.section_font_size
-                                }))
-                                .font_weight(Property::from_signal(panel_visual, |v| {
-                                    v.section_font_weight
-                                }))
-                                .text_color(Property::from_signal(panel_visual, |v| v.section_fg))
+                                .bind_base_style(panel_visual, true, |v, s| {
+                                    s.text_size(v.style.section_font_size)
+                                        .font_weight(v.style.section_font_weight)
+                                        .text_color(v.style.section_fg)
+                                })
                                 .truncate(),
                         ),
                 );
@@ -1102,8 +831,14 @@ fn render_menu_panel(
             | MenuItemKind::Radio { .. }
             | MenuItemKind::Submenu { .. } => {
                 let hovered = cx.signal(false);
+                let pressed = cx.signal(false);
                 let destructive = item.destructive;
                 let item_disabled = item.disabled.clone();
+                let selected_prop = match &item.kind {
+                    MenuItemKind::Checkbox { checked, .. } => Some(checked.clone()),
+                    MenuItemKind::Radio { selected, .. } => Some(selected.clone()),
+                    _ => None,
+                };
                 let item_visual = cx
                     .derived({
                         let style_cx = Rc::clone(&style_cx);
@@ -1115,8 +850,10 @@ fn render_menu_panel(
                                 idx,
                                 destructive,
                                 &item_disabled,
+                                selected_prop.as_ref(),
                                 highlighted,
                                 hovered,
+                                pressed,
                             )
                         }
                     })
@@ -1127,18 +864,27 @@ fn render_menu_panel(
                     .expect("interactive menu item has label")
                     .clone();
 
+                let feedback = LazyFeedback::new(cx);
+                let feedback_down = feedback.clone();
+
                 let mut row = div()
+                    .relative()
+                    .overflow_hidden()
                     .w_full()
-                    .min_h(Property::from_signal(item_visual, |v| v.min_height))
-                    .px(Property::from_signal(item_visual, |v| v.padding_x))
-                    .py(Property::from_signal(item_visual, |v| v.padding_y))
-                    .gap(Property::from_signal(item_visual, |v| v.gap))
-                    .rounded(Property::from_signal(item_visual, |v| v.radius))
-                    .bg(Property::from_signal(item_visual, |v| {
-                        Background::Fixed(v.bg.clone())
-                    }))
-                    .opacity(Property::from_signal(item_visual, |v| v.opacity))
-                    .cursor(Property::from_signal(item_visual, |v| v.cursor))
+                    .bind_base_style(item_visual, true, |v, s| {
+                        s.min_h(v.min_height)
+                            .px(v.padding_x)
+                            .py(v.padding_y)
+                            .gap(v.gap)
+                            .rounded(v.radius)
+                            .bg(Background::Fixed(v.bg.clone()))
+                            .opacity(v.opacity)
+                            .cursor(v.cursor)
+                    })
+                    .transition(
+                        [TransitionProperty::BackgroundColor],
+                        Transition::new(timing),
+                    )
                     .flex()
                     .items_center()
                     .flex_shrink(0.0)
@@ -1147,13 +893,15 @@ fn render_menu_panel(
                     .disabled(item_disabled.clone());
 
                 if has_indicators {
-                    let indicator_size = Property::from_signal(item_visual, |v| v.indicator_size);
+                    let indicator_size =
+                        Property::from_signal(item_visual, |v| Length::from(v.indicator_size));
                     let indicator_color = cx
                         .derived(move |r| Ok(r.read(item_visual)?.indicator_fg))
                         .expect("indicator color");
                     let mut indicator_slot = div()
-                        .w(indicator_size.clone())
-                        .h(indicator_size.clone())
+                        .bind_base_style(item_visual, true, |v, s| {
+                            s.w(v.indicator_size).h(v.indicator_size)
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1202,13 +950,13 @@ fn render_menu_panel(
                 }
 
                 if has_icons {
-                    let icon_size = Property::from_signal(item_visual, |v| v.icon_size);
+                    let icon_size =
+                        Property::from_signal(item_visual, |v| Length::from(v.icon_size));
                     let icon_color = cx
                         .derived(move |r| Ok(r.read(item_visual)?.icon_fg))
                         .expect("menu icon color");
                     let mut icon_slot = div()
-                        .w(icon_size.clone())
-                        .h(icon_size.clone())
+                        .bind_base_style(item_visual, true, |v, s| s.w(v.icon_size).h(v.icon_size))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1228,9 +976,11 @@ fn render_menu_panel(
                 row = row.child(
                     div().flex_1().min_w(px(0.0)).child(
                         text(label_prop.clone())
-                            .text_size(Property::from_signal(item_visual, |v| v.font_size))
-                            .font_weight(Property::from_signal(item_visual, |v| v.font_weight))
-                            .text_color(Property::from_signal(item_visual, |v| v.fg))
+                            .bind_base_style(item_visual, true, |v, s| {
+                                s.text_size(v.font_size)
+                                    .font_weight(v.font_weight)
+                                    .text_color(v.fg)
+                            })
                             .truncate(),
                     ),
                 );
@@ -1238,8 +988,9 @@ fn render_menu_panel(
                 if let Some(shortcut) = &item.shortcut {
                     row = row.child(
                         text(shortcut.to_property())
-                            .text_size(Property::from_signal(item_visual, |v| v.shortcut_font_size))
-                            .text_color(Property::from_signal(item_visual, |v| v.shortcut_fg))
+                            .bind_base_style(item_visual, true, |v, s| {
+                                s.text_size(v.shortcut_font_size).text_color(v.shortcut_fg)
+                            })
                             .flex_shrink(0.0),
                     );
                 }
@@ -1251,7 +1002,8 @@ fn render_menu_panel(
                 } = &item.kind
                 {
                     let sub_anchor = AnchorHandle::new();
-                    let chevron_size = Property::from_signal(item_visual, |v| v.chevron_size);
+                    let chevron_size =
+                        Property::from_signal(item_visual, |v| Length::from(v.chevron_size));
                     let chevron_color = cx
                         .derived(move |r| Ok(r.read(item_visual)?.chevron_fg))
                         .expect("submenu chevron color");
@@ -1330,6 +1082,7 @@ fn render_menu_panel(
                 }
 
                 let item_disabled_hover = item_disabled.clone();
+                let item_disabled_down = item_disabled.clone();
                 let item_disabled_click = item_disabled.clone();
                 let item_disabled_sem = item_disabled.clone();
                 let activate_click = Rc::clone(&activate_index);
@@ -1347,6 +1100,16 @@ fn render_menu_panel(
                         }
                         Ok(())
                     })
+                    .on_pointer_down(move |event, cx| {
+                        if event.is_primary_action() && !item_disabled_down.read_in(cx)? {
+                            cx.set(pressed, true)?;
+                            let spec = cx.read(item_visual)?.feedback;
+                            feedback_down.begin(spec, Some(event.local_position()), cx)?;
+                        }
+                        Ok(())
+                    })
+                    .on_pointer_up(move |_, cx| cx.set(pressed, false))
+                    .on_pointer_cancel(move |_, cx| cx.set(pressed, false))
                     .on_click(move |cx| {
                         if item_disabled_click.read_in(cx)? {
                             return Ok(());
@@ -1363,17 +1126,24 @@ fn render_menu_panel(
                         Ok(false)
                     });
 
+                row = feedback.attach(
+                    row,
+                    item_visual,
+                    |v| v.feedback,
+                    move |cx| Ok(*cx.read(pressed)?),
+                    cx,
+                );
+
                 panel = panel.child(row);
             }
         }
     }
 
-    let panel_shell = panel_shell
+    let mut panel_shell = panel_shell
         .child(panel)
         .child(
             ThemedScrollbar::vertical(&scroll_handle)
                 .variant("thin")
-                .theme(style_cx.runtime)
                 .overlay_vertical(px(4.0), px(4.0), px(2.0)),
         )
         .on_key_down({
@@ -1481,6 +1251,11 @@ fn render_menu_panel(
                 Ok(())
             }
         });
+
+    if let Some(decorator) = &style_cx.decorator {
+        panel_shell = decorator(panel_shell, cx);
+    }
+    panel_shell.style().refine(&style_cx.user_style);
 
     panel_shell.into_element()
 }
@@ -1620,31 +1395,59 @@ impl DropdownMenu {
 
     /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.config.size = Some(size);
+        self.config.size = size;
         self
     }
 
-    /// Selects a named `"menu"` recipe variant (`"default"` or `"compact"`).
+    /// Selects a named menu variant (`"default"`, `"vibrant"`, or `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.config.variant = Some(name.into());
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.config.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.config.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.config.dynamic_style = Some(patch);
+    /// Customizes the resolved [`MenuStyle`] after theme resolution.
+    pub fn style_with(mut self, f: impl Fn(&mut MenuStyle) + 'static) -> Self {
+        self.config.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Reactively customizes the resolved [`MenuStyle`] using a [`ReadContext`].
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut MenuStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.config.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each item's resolved [`MenuItemStyle`] after theme resolution.
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut MenuItemStyle, MenuItemState) + 'static,
+    ) -> Self {
+        self.config.item_style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Reactively customizes each item's resolved [`MenuItemStyle`] using a [`ReadContext`].
+    pub fn item_style_with_cx(
+        mut self,
+        f: impl Fn(&mut MenuItemStyle, MenuItemState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.config.item_style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Decorates the built menu panel [`Div`] before final user style refinement.
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.config.decorator = Some(Rc::new(f));
         self
     }
 
@@ -1677,38 +1480,18 @@ impl DropdownMenu {
         self.focus_handle = Some(handle);
         self
     }
-
-    /// Validates this menu's scopes, instance style patch, and optional variant against `context`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "menu",
-            MENU_PARTS,
-            &self.config.scopes,
-            &self.config.style,
-            self.config.variant.as_deref(),
-        )
-    }
 }
 
-impl WidgetStyled for DropdownMenu {
-    type Part = MenuPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.config.style
+impl Styled for DropdownMenu {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.config.user_style
     }
 }
 
 impl Render for DropdownMenu {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.config.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let style_cx = Rc::new(self.config.style_context(runtime, ancestor_scopes.clone()));
+        let theme = resolve_widget_theme(cx, self.config.theme);
+        let style_cx = Rc::new(self.config.style_context(theme));
         let resolved_icons = resolve_icons(cx, &self.config.icons);
 
         let (effective_open, set_open) =
@@ -1823,8 +1606,9 @@ impl Render for DropdownMenu {
                 if let Some(handle) = self.focus_handle {
                     button = button.focus_handle(handle);
                 }
-                if let Some(size) = self.config.size {
-                    button = button.size(size);
+                button = button.size(self.config.size);
+                if let Some(rt) = theme {
+                    button = button.theme(rt);
                 }
                 if let Some(variant) = variant {
                     button = button.variant(variant);
@@ -1900,31 +1684,59 @@ impl ContextMenu {
 
     /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.config.size = Some(size);
+        self.config.size = size;
         self
     }
 
-    /// Selects a named `"menu"` recipe variant (`"default"` or `"compact"`).
+    /// Selects a named menu variant (`"default"`, `"vibrant"`, or `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.config.variant = Some(name.into());
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.config.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.config.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.config.dynamic_style = Some(patch);
+    /// Customizes the resolved [`MenuStyle`] after theme resolution.
+    pub fn style_with(mut self, f: impl Fn(&mut MenuStyle) + 'static) -> Self {
+        self.config.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Reactively customizes the resolved [`MenuStyle`] using a [`ReadContext`].
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut MenuStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.config.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each item's resolved [`MenuItemStyle`] after theme resolution.
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut MenuItemStyle, MenuItemState) + 'static,
+    ) -> Self {
+        self.config.item_style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Reactively customizes each item's resolved [`MenuItemStyle`] using a [`ReadContext`].
+    pub fn item_style_with_cx(
+        mut self,
+        f: impl Fn(&mut MenuItemStyle, MenuItemState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.config.item_style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Decorates the built menu panel [`Div`] before final user style refinement.
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.config.decorator = Some(Rc::new(f));
         self
     }
 
@@ -1951,38 +1763,18 @@ impl ContextMenu {
         self.config.key_bindings.push((shortcut.into(), action));
         self
     }
-
-    /// Validates this menu's scopes, instance style patch, and optional variant against `context`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "menu",
-            MENU_PARTS,
-            &self.config.scopes,
-            &self.config.style,
-            self.config.variant.as_deref(),
-        )
-    }
 }
 
-impl WidgetStyled for ContextMenu {
-    type Part = MenuPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.config.style
+impl Styled for ContextMenu {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.config.user_style
     }
 }
 
 impl Render for ContextMenu {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.config.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let style_cx = Rc::new(self.config.style_context(runtime, ancestor_scopes));
+        let theme = resolve_widget_theme(cx, self.config.theme);
+        let style_cx = Rc::new(self.config.style_context(theme));
         let resolved_icons = resolve_icons(cx, &self.config.icons);
 
         let (effective_open, set_open) =

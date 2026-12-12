@@ -7,17 +7,21 @@ use solor::{
 };
 use solor_widgets::{
     AlertKind, AlertSpec, AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle,
-    ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot, ButtonGroupSpec, ButtonGroupState,
-    ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState, CardStyle, CheckboxSpec,
-    CheckboxState, CheckboxStyle, Checked, ControlSize, DividerSpec, DividerStyle, FeedbackSpec,
+    BottomSheetSpec, BottomSheetStyle, ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot,
+    ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState,
+    CardStyle, CheckboxSpec, CheckboxState, CheckboxStyle, Checked, ControlSize, DialogSpec,
+    DialogStyle, DividerSpec, DividerStyle, DrawerSide, DrawerSpec, DrawerStyle, FeedbackSpec,
     FieldChrome, FloatingToolbarItemStyle, FloatingToolbarStyle, FocusRingStyle, InputSpec,
     InputState, InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle,
-    NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, NavigationRailItemStyle,
-    NavigationRailStyle, ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec,
-    RadioState, RadioStyle, RippleMode, SegmentItemStyle, SegmentState, SegmentedSpec,
-    SegmentedStyle, SliderSpec, SliderState, SliderStyle, SwitchSpec, SwitchState, SwitchStyle,
-    TabItemState, TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState, TagStyle, ThemeMode,
-    ThemePalette, WidgetTheme, color_mix, color_with_alpha,
+    MenuItemState, MenuItemStyle, MenuSpec, MenuStyle, NavigationBarItemStyle, NavigationBarStyle,
+    NavigationItemState, NavigationRailItemStyle, NavigationRailStyle, PopoverSpec, PopoverStyle,
+    ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState, RadioStyle,
+    RippleMode, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SelectOptionState,
+    SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle,
+    SliderSpec, SliderState, SliderStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState,
+    TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState, TagStyle, ThemeMode, ThemePalette,
+    ToastKind, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, WidgetTheme, color_mix,
+    color_with_alpha,
 };
 
 use crate::{
@@ -1691,6 +1695,7 @@ impl WidgetTheme for Material3Theme {
             }),
             indicator_radius: ShapeScale::Full.radius(),
             indicator_shadows: self.shadows(Elevation::Level0),
+            sliding_indicator: false,
         }
     }
 
@@ -1701,6 +1706,7 @@ impl WidgetTheme for Material3Theme {
     ) -> SegmentItemStyle {
         let r = &self.roles;
         let label = TypeRole::LabelLarge.style();
+        let disabled_border = color_with_alpha(r.on_surface, DISABLED_CONTAINER);
         let disabled_ink = color_with_alpha(r.on_surface, DISABLED_CONTENT);
         let fg = if state.disabled {
             disabled_ink
@@ -1710,13 +1716,26 @@ impl WidgetTheme for Material3Theme {
             r.on_surface
         };
         let bg = if state.disabled {
-            TRANSPARENT
-        } else if state.pressed {
-            color_with_alpha(fg, STATE_PRESSED)
-        } else if state.hovered {
-            color_with_alpha(fg, STATE_HOVER)
+            if state.selected {
+                disabled_border
+            } else {
+                TRANSPARENT
+            }
+        } else if state.selected {
+            r.secondary_container
         } else {
             TRANSPARENT
+        };
+        let layer_opacity = if state.disabled {
+            0.0
+        } else if state.pressed {
+            STATE_PRESSED
+        } else if state.focused {
+            STATE_FOCUS
+        } else if state.hovered {
+            STATE_HOVER
+        } else {
+            0.0
         };
         let full = ShapeScale::Full.radius();
         let zero = px(0.0);
@@ -1742,6 +1761,17 @@ impl WidgetTheme for Material3Theme {
                 Cursor::NotAllowed
             } else {
                 Cursor::Pointer
+            },
+            feedback: FeedbackSpec {
+                color: fg,
+                state_opacity: layer_opacity,
+                ripple: if state.disabled {
+                    None
+                } else {
+                    Some(RippleMode::Bounded)
+                },
+                radius: px(0.0).into(),
+                animations_enabled: !state.disabled,
             },
         }
     }
@@ -1989,11 +2019,8 @@ impl WidgetTheme for Material3Theme {
             indicator_width: px(64.0),
             indicator_height: px(32.0),
             indicator_radius: ShapeScale::Full.radius(),
-            indicator_bg: Fill::Solid(if state.selected {
-                r.secondary_container
-            } else {
-                TRANSPARENT
-            }),
+            indicator_bg: Fill::Solid(r.secondary_container),
+            indicator_active: state.selected,
             focus_ring: self.focus_ring(state.focused && !state.disabled, false),
             feedback: FeedbackSpec {
                 color: layer_color,
@@ -2044,11 +2071,9 @@ impl WidgetTheme for Material3Theme {
             padding_x: px(16.0),
             gap: px(12.0),
             radius: ShapeScale::Full.radius(),
-            bg: Fill::Solid(if state.selected {
-                r.secondary_container
-            } else {
-                TRANSPARENT
-            }),
+            bg: Fill::Solid(TRANSPARENT),
+            indicator_bg: Fill::Solid(r.secondary_container),
+            indicator_active: state.selected,
             fg: if state.selected {
                 r.on_secondary_container
             } else {
@@ -2145,6 +2170,722 @@ impl WidgetTheme for Material3Theme {
                 radius: radius.into(),
                 animations_enabled: !state.disabled,
             },
+        }
+    }
+
+    fn tooltip_style(&self, spec: TooltipSpec<'_>) -> TooltipStyle {
+        let r = &self.roles;
+        if spec.variant == Some("rich") {
+            let body = TypeRole::BodyMedium.style();
+            let label = TypeRole::LabelSmall.style();
+            return TooltipStyle {
+                padding: Edges {
+                    top: px(10.0),
+                    right: px(16.0),
+                    bottom: px(10.0),
+                    left: px(16.0),
+                },
+                gap: px(10.0),
+                radius: ShapeScale::Medium.radius(),
+                bg: Fill::Solid(r.surface_container),
+                border_width: px(0.0),
+                border_style: BorderStyle::None,
+                border_color: TRANSPARENT,
+                shadows: self.shadows(Elevation::Level2),
+                text_color: r.on_surface_variant,
+                font_size: body.size,
+                font_weight: body.weight,
+                shortcut_color: color_with_alpha(r.on_surface_variant, 0.80),
+                shortcut_font_size: label.size,
+                shortcut_font_weight: label.weight,
+                opacity: 1.0,
+            };
+        }
+        // Official M3 Plain Tooltip: ExtraSmall (4dp), inverse_surface / inverse_on_surface, BodySmall.
+        let body = TypeRole::BodySmall.style();
+        TooltipStyle {
+            padding: Edges {
+                top: px(4.0),
+                right: px(8.0),
+                bottom: px(4.0),
+                left: px(8.0),
+            },
+            gap: px(8.0),
+            radius: ShapeScale::ExtraSmall.radius(),
+            bg: Fill::Solid(r.inverse_surface),
+            border_width: px(0.0),
+            border_style: BorderStyle::None,
+            border_color: TRANSPARENT,
+            shadows: self.shadows(Elevation::Level0),
+            text_color: r.inverse_on_surface,
+            font_size: body.size,
+            font_weight: body.weight,
+            shortcut_color: color_with_alpha(r.inverse_on_surface, 0.78),
+            shortcut_font_size: px(11.0),
+            shortcut_font_weight: 500,
+            opacity: 1.0,
+        }
+    }
+
+    fn popover_style(&self, spec: PopoverSpec<'_>) -> PopoverStyle {
+        let r = &self.roles;
+        let title = TypeRole::TitleMedium.style();
+        let body = TypeRole::BodyMedium.style();
+        let (min_w, pad) = match spec.size {
+            ControlSize::Sm => (px(216.0), px(12.0)),
+            ControlSize::Md => (px(256.0), px(16.0)),
+            ControlSize::Lg => (px(320.0), px(20.0)),
+        };
+        PopoverStyle {
+            min_width: min_w.into(),
+            padding: Edges::all(pad),
+            gap: px(12.0),
+            radius: ShapeScale::Medium.radius(),
+            bg: Fill::Solid(r.surface_container),
+            border_width: px(0.0),
+            border_style: BorderStyle::None,
+            border_color: TRANSPARENT,
+            shadows: self.shadows(Elevation::Level2),
+            focus_ring: self.focus_ring(true, false),
+            header_gap: px(4.0),
+            title_color: r.on_surface,
+            title_size: title.size,
+            title_weight: title.weight,
+            description_color: r.on_surface_variant,
+            description_size: body.size,
+            description_weight: body.weight,
+            body_gap: px(10.0),
+            body_color: r.on_surface,
+            close_size: px(28.0),
+            close_radius: ShapeScale::Full.radius(),
+            close_bg: TRANSPARENT,
+            close_hover_bg: color_with_alpha(r.on_surface_variant, STATE_HOVER),
+            close_press_bg: color_with_alpha(r.on_surface_variant, STATE_PRESSED),
+            close_fg: r.on_surface_variant,
+            close_hover_fg: r.on_surface,
+            close_focus_ring: self.focus_ring(true, false),
+        }
+    }
+
+    fn menu_style(&self, spec: MenuSpec<'_>) -> MenuStyle {
+        let r = &self.roles;
+        let vibrant = spec.variant == Some("vibrant");
+        let compact = spec.variant == Some("compact");
+        let section_type = TypeRole::LabelMedium.style();
+        let (min_w, item_h) = match spec.size {
+            ControlSize::Sm => (px(176.0), px(36.0)),
+            ControlSize::Md => (px(200.0), if compact { px(36.0) } else { px(44.0) }),
+            ControlSize::Lg => (px(236.0), px(48.0)),
+        };
+        MenuStyle {
+            min_width: min_w.into(),
+            padding: Edges {
+                top: px(8.0),
+                right: px(4.0),
+                bottom: px(8.0),
+                left: px(4.0),
+            },
+            gap: px(2.0),
+            radius: if vibrant {
+                ShapeScale::Large.radius()
+            } else {
+                ShapeScale::Medium.radius()
+            },
+            bg: Fill::Solid(if vibrant {
+                r.tertiary_container
+            } else {
+                r.surface_container
+            }),
+            border_width: px(0.0),
+            border_style: BorderStyle::None,
+            border_color: TRANSPARENT,
+            shadows: self.shadows(Elevation::Level2),
+            focus_ring: self.focus_ring(true, false),
+            separator_height: px(1.0),
+            separator_py: px(6.0),
+            separator_px: px(12.0),
+            separator_color: r.outline_variant,
+            section_px: px(12.0),
+            section_pt: px(8.0),
+            section_pb: px(4.0),
+            section_font_size: section_type.size,
+            section_font_weight: section_type.weight,
+            section_fg: if vibrant {
+                r.on_tertiary_container
+            } else {
+                r.on_surface_variant
+            },
+            item_min_height: item_h,
+        }
+    }
+
+    fn menu_item_style(&self, spec: MenuSpec<'_>, state: MenuItemState) -> MenuItemStyle {
+        let r = &self.roles;
+        let vibrant = spec.variant == Some("vibrant");
+        let compact = spec.variant == Some("compact");
+        let label_type = TypeRole::LabelLarge.style();
+        let shortcut_type = TypeRole::LabelMedium.style();
+        let disabled_ink = color_with_alpha(r.on_surface, DISABLED_CONTENT);
+        let (min_h, pad_x) = match spec.size {
+            ControlSize::Sm => (px(36.0), px(10.0)),
+            ControlSize::Md => (if compact { px(36.0) } else { px(44.0) }, px(12.0)),
+            ControlSize::Lg => (px(48.0), px(14.0)),
+        };
+        let active = state.highlighted || state.hovered || state.focused;
+        let (bg, fg, icon_fg, shortcut_fg, indicator_fg, layer_color) = if state.disabled {
+            (
+                TRANSPARENT,
+                disabled_ink,
+                disabled_ink,
+                disabled_ink,
+                disabled_ink,
+                r.on_surface,
+            )
+        } else if state.destructive {
+            let bg = if state.highlighted && !state.hovered {
+                color_with_alpha(r.error, STATE_HOVER)
+            } else {
+                TRANSPARENT
+            };
+            (
+                bg,
+                r.error,
+                r.error,
+                color_with_alpha(r.error, 0.78),
+                r.error,
+                r.error,
+            )
+        } else if state.selected {
+            let (sel_bg, sel_fg) = if vibrant {
+                (r.tertiary, r.on_tertiary)
+            } else {
+                (r.secondary_container, r.on_secondary_container)
+            };
+            (
+                sel_bg,
+                sel_fg,
+                sel_fg,
+                color_with_alpha(sel_fg, 0.80),
+                sel_fg,
+                sel_fg,
+            )
+        } else {
+            let base_fg = if vibrant {
+                r.on_tertiary_container
+            } else {
+                r.on_surface
+            };
+            let sub_fg = if vibrant {
+                color_with_alpha(r.on_tertiary_container, 0.82)
+            } else {
+                r.on_surface_variant
+            };
+            let bg = if state.highlighted && !state.hovered {
+                color_with_alpha(base_fg, STATE_HOVER)
+            } else {
+                TRANSPARENT
+            };
+            (bg, base_fg, sub_fg, sub_fg, r.primary, base_fg)
+        };
+
+        let layer_opacity = if state.disabled {
+            0.0
+        } else if state.pressed {
+            STATE_PRESSED
+        } else if state.focused {
+            STATE_FOCUS
+        } else if state.hovered {
+            STATE_HOVER
+        } else {
+            0.0
+        };
+        // M3 Expressive vertical menu items use 8dp (12dp when selected) rounded highlight rows.
+        let radius = if state.selected {
+            ShapeScale::Medium.radius()
+        } else {
+            ShapeScale::Small.radius()
+        };
+        MenuItemStyle {
+            min_height: min_h,
+            padding_x: pad_x,
+            padding_y: px(6.0),
+            gap: px(12.0),
+            radius,
+            bg: Fill::Solid(bg),
+            fg,
+            font_size: label_type.size,
+            font_weight: if state.selected {
+                600
+            } else {
+                label_type.weight
+            },
+            shortcut_fg,
+            shortcut_font_size: shortcut_type.size,
+            icon_size: px(18.0),
+            icon_fg,
+            indicator_size: px(16.0),
+            indicator_fg,
+            chevron_size: px(16.0),
+            chevron_fg: if state.disabled {
+                disabled_ink
+            } else if state.selected {
+                fg
+            } else if active {
+                r.on_surface
+            } else {
+                r.on_surface_variant
+            },
+            opacity: 1.0,
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            feedback: FeedbackSpec {
+                color: layer_color,
+                state_opacity: layer_opacity,
+                ripple: if state.disabled {
+                    None
+                } else {
+                    Some(RippleMode::Bounded)
+                },
+                radius: radius.into(),
+                animations_enabled: !state.disabled,
+            },
+        }
+    }
+
+    fn select_trigger_style(
+        &self,
+        spec: SelectSpec<'_>,
+        state: SelectTriggerState,
+    ) -> SelectTriggerStyle {
+        let r = &self.roles;
+        let body = TypeRole::BodyLarge.style();
+        let disabled_ink = color_with_alpha(r.on_surface, DISABLED_CONTENT);
+        let disabled_border = color_with_alpha(r.on_surface, DISABLED_CONTAINER);
+        let (height, pad_x, font_size) = match spec.size {
+            ControlSize::Sm => (px(38.0), px(12.0), px(14.0)),
+            ControlSize::Md => (px(48.0), px(16.0), body.size),
+            ControlSize::Lg => (px(56.0), px(16.0), body.size),
+        };
+        let is_filled = spec.variant == Some("filled");
+        let is_subtle = spec.variant == Some("subtle");
+        let invalid = state.invalid || spec.variant == Some("invalid");
+        let active = !state.disabled && (state.open || state.focused);
+
+        let (bg, border_width, border_color) = if state.disabled {
+            (
+                if is_filled {
+                    color_with_alpha(r.on_surface, 0.04)
+                } else {
+                    TRANSPARENT
+                },
+                if is_subtle { px(0.0) } else { px(1.0) },
+                disabled_border,
+            )
+        } else if is_filled {
+            let fill = if state.hovered {
+                color_mix(r.surface_container_highest, r.on_surface, STATE_HOVER)
+            } else {
+                r.surface_container_highest
+            };
+            let bc = if invalid {
+                r.error
+            } else if active {
+                r.primary
+            } else {
+                r.on_surface_variant
+            };
+            (fill, if active { px(2.0) } else { px(1.0) }, bc)
+        } else if is_subtle {
+            let fill = if state.pressed {
+                color_with_alpha(r.on_surface, STATE_PRESSED)
+            } else if state.hovered || state.open {
+                color_with_alpha(r.on_surface, STATE_HOVER)
+            } else {
+                TRANSPARENT
+            };
+            (fill, px(0.0), TRANSPARENT)
+        } else {
+            // M3 Outlined Exposed Dropdown Menu field.
+            let bw = if active { px(2.0) } else { px(1.0) };
+            let bc = if invalid {
+                r.error
+            } else if active {
+                r.primary
+            } else if state.hovered {
+                r.on_surface
+            } else {
+                r.outline
+            };
+            (r.surface, bw, bc)
+        };
+
+        SelectTriggerStyle {
+            width: if spec.full_width {
+                percent(100.0)
+            } else {
+                px(240.0).into()
+            },
+            min_width: px(120.0).into(),
+            height,
+            padding_x: pad_x,
+            gap: px(10.0),
+            radius: ShapeScale::ExtraSmall.radius(),
+            bg: Fill::Solid(bg),
+            border_width,
+            border_style: if border_width.get() > 0.0 {
+                BorderStyle::Solid
+            } else {
+                BorderStyle::None
+            },
+            border_color,
+            shadows: self.shadows(Elevation::Level0),
+            opacity: 1.0,
+            value_fg: if state.disabled {
+                disabled_ink
+            } else {
+                r.on_surface
+            },
+            placeholder_fg: if state.disabled {
+                disabled_ink
+            } else {
+                r.on_surface_variant
+            },
+            font_size,
+            font_weight: body.weight,
+            icon_size: px(18.0),
+            icon_fg: if state.disabled {
+                disabled_ink
+            } else {
+                r.on_surface_variant
+            },
+            chevron_size: px(18.0),
+            chevron_fg: if state.disabled {
+                disabled_ink
+            } else if invalid {
+                r.error
+            } else if active {
+                r.primary
+            } else {
+                r.on_surface_variant
+            },
+            focus_ring: self.focus_ring(state.focused && !state.disabled, invalid),
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+        }
+    }
+
+    fn select_popup_style(&self, _spec: SelectSpec<'_>) -> SelectPopupStyle {
+        let r = &self.roles;
+        let body = TypeRole::BodyMedium.style();
+        SelectPopupStyle {
+            padding: Edges {
+                top: px(8.0),
+                right: px(4.0),
+                bottom: px(8.0),
+                left: px(4.0),
+            },
+            gap: px(2.0),
+            radius: ShapeScale::Medium.radius(),
+            bg: Fill::Solid(r.surface_container),
+            border_width: px(0.0),
+            border_style: BorderStyle::None,
+            border_color: TRANSPARENT,
+            shadows: self.shadows(Elevation::Level2),
+            empty_px: px(16.0),
+            empty_py: px(14.0),
+            empty_fg: r.on_surface_variant,
+            empty_font_size: body.size,
+            row_stride_plain: 44.0,
+            row_stride_desc: 60.0,
+        }
+    }
+
+    fn select_option_style(
+        &self,
+        spec: SelectSpec<'_>,
+        state: SelectOptionState,
+    ) -> SelectOptionStyle {
+        let r = &self.roles;
+        let label = TypeRole::BodyLarge.style();
+        let desc = TypeRole::BodySmall.style();
+        let disabled_ink = color_with_alpha(r.on_surface, DISABLED_CONTENT);
+        let (min_h, pad_x, font_size) = match spec.size {
+            ControlSize::Sm => (px(36.0), px(10.0), px(13.5)),
+            ControlSize::Md => (px(44.0), px(12.0), label.size),
+            ControlSize::Lg => (px(48.0), px(14.0), label.size),
+        };
+        let (bg, fg, desc_fg, layer_color) = if state.disabled {
+            (TRANSPARENT, disabled_ink, disabled_ink, r.on_surface)
+        } else if state.selected {
+            (
+                r.secondary_container,
+                r.on_secondary_container,
+                color_with_alpha(r.on_secondary_container, 0.82),
+                r.on_secondary_container,
+            )
+        } else {
+            let bg = if state.highlighted && !state.hovered {
+                color_with_alpha(r.on_surface, STATE_HOVER)
+            } else {
+                TRANSPARENT
+            };
+            (bg, r.on_surface, r.on_surface_variant, r.on_surface)
+        };
+        let layer_opacity = if state.disabled {
+            0.0
+        } else if state.pressed {
+            STATE_PRESSED
+        } else if state.hovered {
+            STATE_HOVER
+        } else {
+            0.0
+        };
+        let radius = ShapeScale::Small.radius();
+        SelectOptionStyle {
+            min_height: min_h,
+            padding_x: pad_x,
+            padding_y: px(8.0),
+            gap: px(12.0),
+            radius,
+            bg: Fill::Solid(bg),
+            opacity: 1.0,
+            fg,
+            font_size,
+            font_weight: if state.selected { 600 } else { label.weight },
+            description_fg: desc_fg,
+            description_font_size: desc.size,
+            check_size: px(16.0),
+            check_fg: fg,
+            icon_size: px(18.0),
+            icon_fg: if state.disabled {
+                disabled_ink
+            } else if state.selected {
+                fg
+            } else {
+                r.on_surface_variant
+            },
+            cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            feedback: FeedbackSpec {
+                color: layer_color,
+                state_opacity: layer_opacity,
+                ripple: if state.disabled {
+                    None
+                } else {
+                    Some(RippleMode::Bounded)
+                },
+                radius: radius.into(),
+                animations_enabled: !state.disabled,
+            },
+        }
+    }
+
+    fn dialog_style(&self, spec: DialogSpec<'_>) -> DialogStyle {
+        let r = &self.roles;
+        let title = TypeRole::HeadlineSmall.style();
+        let body = TypeRole::BodyMedium.style();
+        let (width, pad) = match spec.size {
+            ControlSize::Sm => (px(312.0), px(24.0)),
+            ControlSize::Md => (px(440.0), px(24.0)),
+            ControlSize::Lg => (px(560.0), px(28.0)),
+        };
+        // Official M3 Basic Dialog: 28dp ExtraLarge shape, surface_container_high, Level 3, 24dp padding.
+        DialogStyle {
+            backdrop_bg: Fill::Solid(color_with_alpha(r.scrim, 0.32)),
+            surface_width: width.into(),
+            surface_min_width: px(280.0).into(),
+            surface_padding: Edges::all(pad),
+            surface_gap: px(16.0),
+            surface_radius: ShapeScale::ExtraLarge.radius(),
+            surface_bg: Fill::Solid(r.surface_container_high),
+            surface_border_width: px(0.0),
+            surface_border_style: BorderStyle::None,
+            surface_border_color: TRANSPARENT,
+            surface_shadows: self.shadows(Elevation::Level3),
+            focus_ring: self.focus_ring(true, false),
+            header_gap: px(16.0),
+            title_color: r.on_surface,
+            title_size: title.size,
+            title_weight: title.weight,
+            description_color: r.on_surface_variant,
+            description_size: body.size,
+            description_weight: body.weight,
+            body_padding: Edges {
+                top: px(6.0),
+                right: px(0.0),
+                bottom: px(6.0),
+                left: px(0.0),
+            },
+            body_gap: px(12.0),
+            body_color: r.on_surface,
+            footer_gap: px(8.0),
+            close_size: px(32.0),
+            close_radius: ShapeScale::Full.radius(),
+            close_bg: TRANSPARENT,
+            close_hover_bg: color_with_alpha(r.on_surface_variant, STATE_HOVER),
+            close_press_bg: color_with_alpha(r.on_surface_variant, STATE_PRESSED),
+            close_fg: r.on_surface_variant,
+            close_hover_fg: r.on_surface,
+            close_focus_ring: self.focus_ring(true, false),
+        }
+    }
+
+    fn drawer_style(&self, spec: DrawerSpec<'_>) -> DrawerStyle {
+        let r = &self.roles;
+        let title = TypeRole::TitleLarge.style();
+        let body = TypeRole::BodyMedium.style();
+        let horizontal = matches!(spec.side, DrawerSide::Left | DrawerSide::Right);
+        let floating = spec.variant == Some("floating");
+        let (default_extent, pad) = match (horizontal, spec.size) {
+            (true, ControlSize::Sm) => (px(300.0), px(20.0)),
+            (true, ControlSize::Md) => (px(360.0), px(24.0)),
+            (true, ControlSize::Lg) => (px(440.0), px(24.0)),
+            (false, ControlSize::Sm) => (px(240.0), px(20.0)),
+            (false, ControlSize::Md) => (px(320.0), px(24.0)),
+            (false, ControlSize::Lg) => (px(420.0), px(24.0)),
+        };
+        // Official M3 Side Sheet / Navigation Drawer: 16dp Large shape, surface_container_low, Level 1.
+        DrawerStyle {
+            backdrop_bg: color_with_alpha(r.scrim, 0.32),
+            backdrop_padding: if floating { px(12.0) } else { px(0.0) },
+            default_extent,
+            surface_padding: Edges::all(pad),
+            surface_gap: px(16.0),
+            surface_radius: ShapeScale::Large.radius(),
+            surface_bg: Fill::Solid(r.surface_container_low),
+            surface_border_width: px(0.0),
+            surface_border_style: BorderStyle::None,
+            surface_border_color: TRANSPARENT,
+            surface_shadows: self.shadows(Elevation::Level1),
+            focus_ring: self.focus_ring(true, false),
+            header_gap: px(6.0),
+            title_color: r.on_surface,
+            title_size: title.size,
+            title_weight: title.weight,
+            description_color: r.on_surface_variant,
+            description_size: body.size,
+            description_weight: body.weight,
+            body_padding: Edges {
+                top: px(6.0),
+                right: px(0.0),
+                bottom: px(6.0),
+                left: px(0.0),
+            },
+            body_gap: px(12.0),
+            body_color: r.on_surface,
+            footer_gap: px(8.0),
+            close_size: px(32.0),
+            close_radius: ShapeScale::Full.radius(),
+            close_bg: TRANSPARENT,
+            close_hover_bg: color_with_alpha(r.on_surface_variant, STATE_HOVER),
+            close_press_bg: color_with_alpha(r.on_surface_variant, STATE_PRESSED),
+            close_fg: r.on_surface_variant,
+            close_hover_fg: r.on_surface,
+            close_focus_ring: self.focus_ring(true, false),
+            resize_handle_thickness: px(4.0),
+            resize_handle_bg: TRANSPARENT,
+            resize_handle_hover_bg: color_with_alpha(r.primary, 0.28),
+            resize_handle_active_bg: r.primary,
+        }
+    }
+
+    fn bottom_sheet_style(&self, _spec: BottomSheetSpec<'_>) -> BottomSheetStyle {
+        let r = &self.roles;
+        let title = TypeRole::TitleLarge.style();
+        let body = TypeRole::BodyMedium.style();
+        // Official M3 Modal Bottom Sheet: 28dp ExtraLarge top corners, 640dp max width,
+        // surface_container_low, Level 1, 32x4dp drag handle at 40% on_surface_variant.
+        BottomSheetStyle {
+            padding: px(24.0),
+            gap: px(14.0),
+            top_radius: ShapeScale::ExtraLarge.radius(),
+            max_width: px(640.0),
+            bg: r.surface_container_low,
+            fg: r.on_surface,
+            border_width: px(0.0),
+            border_color: TRANSPARENT,
+            shadows: self.shadows(Elevation::Level1),
+            backdrop_bg: color_with_alpha(r.scrim, 0.32),
+            handle_width: px(32.0),
+            handle_height: px(4.0),
+            handle_radius: ShapeScale::Full.radius(),
+            handle_bg: color_with_alpha(r.on_surface_variant, 0.40),
+            title_fg: r.on_surface,
+            title_size: title.size,
+            title_weight: title.weight,
+            description_fg: r.on_surface_variant,
+            description_size: body.size,
+            description_weight: body.weight,
+            close_fg: r.on_surface_variant,
+            close_hover_fg: r.on_surface,
+            close_hover_bg: color_with_alpha(r.on_surface_variant, STATE_HOVER),
+            close_radius: ShapeScale::Full.radius(),
+        }
+    }
+
+    fn toast_style(&self, spec: ToastSpec<'_>) -> ToastStyle {
+        let r = &self.roles;
+        let msg = TypeRole::BodyMedium.style();
+        let desc = TypeRole::BodySmall.style();
+        let width = match spec.size {
+            ControlSize::Sm => px(300.0),
+            ControlSize::Md => px(360.0),
+            ControlSize::Lg => px(420.0),
+        };
+        let tone = spec.variant.unwrap_or(match spec.kind {
+            ToastKind::Info => "info",
+            ToastKind::Success => "success",
+            ToastKind::Warning => "warning",
+            ToastKind::Error => "error",
+            ToastKind::Loading => "loading",
+        });
+        // Official M3 Snackbar: ExtraSmall (4dp), inverse_surface / inverse_on_surface, Level 3.
+        let icon_fg = match tone {
+            "success" => color_mix(r.success, r.inverse_on_surface, 0.35),
+            "warning" => color_mix(r.warning, r.inverse_on_surface, 0.35),
+            "error" => color_mix(r.error, r.inverse_on_surface, 0.35),
+            _ => r.inverse_primary,
+        };
+        ToastStyle {
+            width: width.into(),
+            min_height: px(48.0),
+            padding: Edges {
+                top: px(12.0),
+                right: px(16.0),
+                bottom: px(12.0),
+                left: px(16.0),
+            },
+            gap: px(12.0),
+            radius: ShapeScale::ExtraSmall.radius(),
+            bg: Fill::Solid(r.inverse_surface),
+            border_width: px(0.0),
+            border_style: BorderStyle::None,
+            border_color: TRANSPARENT,
+            shadows: self.shadows(Elevation::Level3),
+            message_fg: r.inverse_on_surface,
+            message_size: msg.size,
+            message_weight: 500,
+            description_fg: color_with_alpha(r.inverse_on_surface, 0.80),
+            description_size: desc.size,
+            description_weight: desc.weight,
+            icon_size: px(18.0),
+            icon_fg,
+            close_size: px(28.0),
+            close_radius: ShapeScale::Full.radius(),
+            close_fg: r.inverse_on_surface,
+            close_hover_bg: Fill::Solid(color_with_alpha(r.inverse_on_surface, STATE_HOVER)),
+            close_hover_fg: r.inverse_on_surface,
+            close_press_bg: Fill::Solid(color_with_alpha(r.inverse_on_surface, STATE_PRESSED)),
+            close_focus_ring: FocusRingStyle::solid(r.inverse_primary, px(2.0), px(2.0)),
         }
     }
 }

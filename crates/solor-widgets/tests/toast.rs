@@ -19,9 +19,8 @@ use solor::{
     semantics::{Role, SemanticNodeId},
 };
 use solor_widgets::{
-    Button, ResolveContext, ThemeRuntime, ThemeStore, Toast, ToastHandle, ToastHost, ToastKind,
-    ToastPart, ToastPlacement, Token, WidgetStyled, default_styles, default_theme, provide_theme,
-    provide_window_insets,
+    Button, ThemeRuntime, ThemeStore, Toast, ToastHandle, ToastHost, ToastKind, ToastPlacement,
+    ToastSpec, ToastStyle, default_theme, provide_theme, provide_window_insets,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -84,45 +83,20 @@ fn view_rect(ui: &Ui, view: ViewId, target: NodeId) -> Result<SurfaceRect> {
 }
 
 #[test]
-fn toast_recipe_validates_parts_variants_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    let recipe = styles.recipe("toast")?;
-    for part in ["message", "description", "icon", "close"] {
-        assert!(recipe.parts.contains(part), "missing toast part {part}");
-    }
-
-    let mut ui = Ui::new();
-    let handle = {
-        let mut cx = ui.context();
-        ToastHandle::new(&mut cx)
-    };
-
-    for mode in ["light", "dark"] {
-        let context = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["info", "success", "warning", "error", "loading"] {
-            ToastHost::new(handle.clone())
-                .variant(variant)
-                .part(ToastPart::Message, |s| s.font_weight(600))
-                .part(ToastPart::Description, |s| s.text_size(px(12.0)))
-                .part(ToastPart::Icon, |s| s.text_color(Token::new("primary")))
-                .part(ToastPart::Close, |s| s.text_color(Token::new("foreground")))
-                .validate(&context, &styles)?;
-        }
-
-        assert!(
-            ToastHost::new(handle.clone())
-                .variant("unknown_variant")
-                .validate(&context, &styles)
-                .is_err()
-        );
-        assert!(
-            ToastHost::new(handle.clone())
-                .part(ToastPart::Icon, |s| s
-                    .text_color(Token::new("unknown_color")))
-                .validate(&context, &styles)
-                .is_err()
-        );
+fn toast_style_customization_and_loading_timeout_defaults() -> Result<()> {
+    for kind in [
+        ToastKind::Info,
+        ToastKind::Success,
+        ToastKind::Warning,
+        ToastKind::Error,
+        ToastKind::Loading,
+    ] {
+        let style = ToastStyle::unstyled(ToastSpec {
+            variant: None,
+            kind,
+            size: solor_widgets::ControlSize::Md,
+        });
+        assert!(style.min_height >= px(40.0));
     }
 
     // Loading kind defaults to no timeout unless explicitly overridden afterward.

@@ -7,11 +7,11 @@ use solor::{
     AnyElement, Context, Div, IntoElement, Length, ReadContext, Render, SharedString, Signal,
     Styled, Transition, TransitionProperty, div, px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property, StyleRefinement},
+    style::{Background, BorderStyle, Cursor, PointerEvents, Property, StyleRefinement},
     text,
 };
 
-use super::interaction::LazyFeedback;
+use super::{interaction::LazyFeedback, shared::ActiveIndicatorMotion};
 use crate::{
     appearance::{
         NavigationItemState, NavigationRailItemStyle, NavigationRailStyle, WidgetThemeRuntime,
@@ -173,6 +173,12 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationRail<T> {
         let reduced_motion = theme_runtime
             .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
             .unwrap_or(false);
+        let animate_sig = cx
+            .derived(move |r| match theme_runtime {
+                Some(rt) => Ok(!r.read(rt.state_signal())?.reduced_motion),
+                None => Ok(true),
+            })
+            .expect("rail animate signal");
         let timing = if !reduced_motion {
             Transition::new(Duration::from_millis(160)).ease_out()
         } else {
@@ -257,6 +263,25 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationRail<T> {
             let feedback = LazyFeedback::new(cx);
             let feedback_down = feedback.clone();
 
+            let indicator_active = cx
+                .derived(move |r| Ok(r.read(item_visual)?.indicator_active))
+                .expect("rail indicator active");
+            let indicator_motion = ActiveIndicatorMotion::new(cx, indicator_active, animate_sig);
+            let indicator_pill = div()
+                .absolute()
+                .inset(px(0.0))
+                .pointer_events(PointerEvents::None)
+                .bind_base_style(item_visual, true, |v, s| {
+                    s.rounded(v.radius)
+                        .bg(Background::Fixed(v.indicator_bg.clone()))
+                })
+                .opacity(indicator_motion.opacity())
+                .transform(indicator_motion.transform())
+                .on_frame_when(indicator_motion.needs_frame(), {
+                    let motion = indicator_motion.clone();
+                    move |now, cx| motion.step(now, cx)
+                });
+
             let on_change = self.on_change.clone();
             let click_value = item.value.clone();
             let press = Pressable::new(move |cx| {
@@ -317,7 +342,8 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationRail<T> {
                     }
                     Ok(())
                 })
-                .pressable(press);
+                .pressable(press)
+                .child(indicator_pill);
 
             row = feedback.attach(
                 row,

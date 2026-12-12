@@ -89,9 +89,9 @@ pub use combobox::{
 pub use command_palette::{
     CommandItem, CommandPalette, CommandPaletteAction, CommandPalettePart, IntoCommandItems,
 };
-pub use dialog::{AlertDialog, Dialog, DialogPart};
+pub use dialog::{AlertDialog, Dialog};
 pub use divider::{Divider, DividerLabelAlign, DividerOrientation};
-pub use drawer::{Drawer, DrawerPart, DrawerSide};
+pub use drawer::{Drawer, DrawerSide};
 pub use empty_state::{EmptyState, EmptyStatePart};
 pub use floating_toolbar::{FloatingToolbar, ToolbarItem};
 pub use input::{
@@ -99,12 +99,12 @@ pub use input::{
 };
 pub use interaction::{FeedbackLayer, FeedbackSpec, LazyFeedback, RippleTrigger};
 pub use list_item::ListItem;
-pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
+pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuTrigger};
 pub use navigation_bar::{NavigationBar, NavigationBarItem};
 pub use navigation_rail::{NavigationRail, NavigationRailItem};
 pub use number_input::{NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle};
 pub use pagination::{Pagination, PaginationBinding, PaginationPart, PaginationSummary};
-pub use popover::{Popover, PopoverPart, PopoverTrigger};
+pub use popover::{Popover, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioSelection};
 pub use reorderable_list::{
@@ -116,7 +116,7 @@ pub use scroll_area::{
 };
 pub use search_bar::SearchBar;
 pub use segmented::{Segment, Segmented};
-pub use select::{Select, SelectAction, SelectOption, SelectPart};
+pub use select::{Select, SelectAction, SelectOption};
 pub use shared::{
     IntoSelectionValue, IntoValueBinding, SelectionValue, ShortcutHint, ValueBinding, key_context,
 };
@@ -142,8 +142,8 @@ pub use tags_input::{
 pub use title_bar::{
     TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
 };
-pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPart, ToastPlacement};
-pub use tooltip::{Tooltip, TooltipHandle, TooltipPart, TooltipSide};
+pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPlacement};
+pub use tooltip::{Tooltip, TooltipHandle, TooltipSide};
 pub use tree_view::{
     IntoTreeNodes, TreeCheckMode, TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode,
     TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeView, TreeViewAction,

@@ -10,37 +10,32 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, AsyncContext, Context, Fill, Instant, IntoElement, Length, Overlay,
-    OverlayPosition, ParentElement, Pixels, ReadContext, Rgba, SharedString, Signal, Styled,
-    component, div,
+    AbsoluteLength, AnyElement, AsyncContext, Context, Div, Fill, Instant, IntoElement, Length,
+    Overlay, OverlayPosition, ParentElement, Pixels, ReadContext, Rgba, SharedString, Signal,
+    StyleRefinement, Styled, component, div,
     keyboard::{Key, NamedKey},
     percent,
     platform::WindowInsets,
-    px, rgb,
+    px,
     semantics::Role,
     sleep,
-    style::{Background, BorderStyle, BoxShadow, Cursor, PointerEvents, Property, Transform},
+    style::{Background, BorderStyle, Cursor, PointerEvents, Property, Transform},
     text,
 };
 use state::{DEFAULT_ESTIMATED_CARD_HEIGHT, Entry, Motion, ShiftMotion};
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
-    validate_component_style,
-};
 use crate::{
-    StyleError,
+    appearance::{FocusRingStyle, ToastSpec, ToastStyle, WidgetThemeRuntime, resolve_widget_theme},
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, Resolved, StateSelector, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-        resolve_window_insets,
-    },
+    style::ControlSize,
+    theme::resolve_window_insets,
 };
 
-const TOAST_PARTS: &[&str] = &["message", "description", "icon", "close"];
 const STACK_GAP: f32 = 10.0;
+
+type ToastStyleOverride = Rc<dyn Fn(&mut ToastStyle, ToastKind)>;
+type ToastStyleCxOverride = Rc<dyn Fn(&mut ToastStyle, ToastKind, &ReadContext<'_>) -> Result<()>>;
+type ToastDecorator = Rc<dyn Fn(Div, &mut Context<'_>) -> Div>;
 
 /// Semantic severity and icon preset for a [`Toast`] notification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,16 +69,6 @@ impl ToastKind {
             Self::Warning => 2,
             Self::Error => 3,
             Self::Loading => 4,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Success => "success",
-            Self::Warning => "warning",
-            Self::Error => "error",
-            Self::Loading => "loading",
         }
     }
 
@@ -186,30 +171,6 @@ impl Toast {
     /// Configured auto-dismiss duration, or `None` if persistent.
     pub fn configured_timeout(&self) -> Option<Duration> {
         self.timeout
-    }
-}
-
-/// Sub-part selectors exposed by [`ToastHost`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ToastPart {
-    /// Primary toast message text.
-    Message,
-    /// Secondary description text below the message.
-    Description,
-    /// Leading severity or loading icon.
-    Icon,
-    /// Trailing dismiss button.
-    Close,
-}
-
-impl Part for ToastPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Message => "message",
-            Self::Description => "description",
-            Self::Icon => "icon",
-            Self::Close => "close",
-        }
     }
 }
 
@@ -951,202 +912,79 @@ fn spawn_host_timer_loop(inner_rc: &Rc<RefCell<HostInner>>, cx: &mut Context<'_>
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct ToastCardStyle {
-    width: Length,
-    padding_top: AbsoluteLength,
-    padding_bottom: AbsoluteLength,
-    padding_left: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    shadows: Rc<[BoxShadow]>,
-    message_fg: Rgba,
-    message_font_size: AbsoluteLength,
-    message_font_weight: u16,
-    desc_fg: Rgba,
-    desc_font_size: AbsoluteLength,
-    desc_font_weight: u16,
-    icon_fg: Rgba,
-    close_fg: Rgba,
-    close_hover_bg: Fill,
-    close_hover_fg: Rgba,
-    close_pressed_bg: Fill,
-    close_ring_color: Resolved<Rgba>,
-}
-
-impl ToastCardStyle {
-    fn fallback() -> Self {
-        let fg = rgb(0x202126);
-        let muted = rgb(0x505866);
-        Self {
-            width: px(360.0).into(),
-            padding_top: px(16.0).into(),
-            padding_bottom: px(16.0).into(),
-            padding_left: px(16.0).into(),
-            padding_right: px(16.0).into(),
-            radius: px(16.0).into(),
-            bg: Fill::Solid(rgb(0xffffff)),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: rgb(0xe7e9ee),
-            shadows: Rc::from([]),
-            message_fg: fg,
-            message_font_size: px(14.0).into(),
-            message_font_weight: 500,
-            desc_fg: muted,
-            desc_font_size: px(12.0).into(),
-            desc_font_weight: 400,
-            icon_fg: rgb(0x0369a1),
-            close_fg: muted,
-            close_hover_bg: Fill::Solid(rgb(0xe9ecf1)),
-            close_hover_fg: fg,
-            close_pressed_bg: Fill::Solid(rgb(0xdce1e8)),
-            close_ring_color: Resolved::Value(rgb(0x2866c7)),
-        }
-    }
+struct ToastHostVisual {
+    by_kind: [ToastStyle; 5],
+    reduced_motion: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct ToastHostVisual {
-    by_kind: [ToastCardStyle; 5],
-    reduced_motion: bool,
-    error: Option<StyleError>,
-}
-
-impl ToastHostVisual {
-    fn fallback(error: StyleError) -> Self {
-        let base = ToastCardStyle::fallback();
-        Self {
-            by_kind: [base.clone(), base.clone(), base.clone(), base.clone(), base],
-            reduced_motion: false,
-            error: Some(error),
-        }
-    }
+struct ToastCloseVisual {
+    size: Pixels,
+    radius: Pixels,
+    bg: Fill,
+    fg: Rgba,
+    focus_ring: FocusRingStyle,
 }
 
 #[derive(Clone)]
 struct ToastStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+    theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_override: Option<ToastStyleOverride>,
+    style_cx_override: Option<ToastStyleCxOverride>,
 }
 
 fn compute_toast_visual(
     r: &ReadContext<'_>,
     style_cx: &ToastStyleContext,
 ) -> Result<ToastHostVisual> {
-    let state = r.read(style_cx.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
-
-    let build = || -> Result<ToastHostVisual, StyleError> {
-        let recipe = state.styles.recipe("toast")?;
-        let size_layer = recipe.size(style_cx.size);
-        let context =
-            build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx.validation_cache.validate(
-            state.revision,
-            &style_cx.instance_patch,
-            &context,
-            TOAST_PARTS,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, TOAST_PARTS)?;
+    let mut reduced_motion = false;
+    let mut styles: Vec<ToastStyle> = Vec::with_capacity(5);
+    match style_cx.theme {
+        Some(rt) => {
+            let snap = r.read(rt.state_signal())?;
+            reduced_motion = snap.reduced_motion;
+            for kind in ToastKind::ALL {
+                let spec = ToastSpec {
+                    variant: style_cx.variant.as_deref(),
+                    kind,
+                    size: style_cx.size,
+                };
+                let mut st = snap.theme.toast_style(spec);
+                if let Some(f) = &style_cx.style_override {
+                    f(&mut st, kind);
+                }
+                if let Some(f) = &style_cx.style_cx_override {
+                    f(&mut st, kind, r)?;
+                }
+                styles.push(st);
+            }
         }
-
-        let resting = StateSelector::default();
-        let hover_sel = build_state_selector(false, true, false, false, false, false);
-        let pressed_sel = build_state_selector(false, true, true, false, false, false);
-        let focus_sel = build_state_selector(false, false, false, true, false, false);
-
-        let mut styles: Vec<ToastCardStyle> = Vec::with_capacity(5);
-        for kind in ToastKind::ALL {
-            let variant = Some(style_cx.variant.as_deref().unwrap_or(kind.name()));
-            let resolve = |part, sel: &StateSelector| {
-                resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &style_cx.instance_patch,
-                    dynamic_style,
-                    &context,
-                    sel,
-                    part,
-                )
-            };
-            let root = resolve(None, &resting)?;
-            let message = resolve(Some("message"), &resting)?;
-            let desc = resolve(Some("description"), &resting)?;
-            let icon = resolve(Some("icon"), &resting)?;
-            let close_rest = resolve(Some("close"), &resting)?;
-            let close_hover = resolve(Some("close"), &hover_sel)?;
-            let close_pressed = resolve(Some("close"), &pressed_sel)?;
-            let close_focus = resolve(Some("close"), &focus_sel)?;
-
-            let root_fg = resolved_color(&root.foreground, rgb(0x202126));
-            let msg_fg = message.foreground.value().copied().unwrap_or(root_fg);
-            let msg_size = message
-                .font_size
-                .value()
-                .copied()
-                .unwrap_or_else(|| resolved_px(&root.font_size, 14.0));
-            let msg_weight = message.font_weight.or(root.font_weight).unwrap_or(500);
-
-            styles.push(ToastCardStyle {
-                width: root
-                    .width
-                    .value()
-                    .copied()
-                    .map_or(px(360.0).into(), Length::from),
-                padding_top: resolved_px(&root.padding_top, 16.0).into(),
-                padding_bottom: resolved_px(&root.padding_bottom, 16.0).into(),
-                padding_left: resolved_px(&root.padding_left, 16.0).into(),
-                padding_right: resolved_px(&root.padding_right, 16.0).into(),
-                radius: resolved_px(&root.radius, 16.0).into(),
-                bg: Fill::from(resolved_color(&root.background, rgb(0xffffff))),
-                border_width: resolved_px(&root.border_width, 1.0).into(),
-                border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-                border_color: resolved_color(&root.border_color, rgb(0xe7e9ee)),
-                shadows: resolved_shadows(&root.shadows),
-                message_fg: msg_fg,
-                message_font_size: msg_size.into(),
-                message_font_weight: msg_weight,
-                desc_fg: resolved_color(&desc.foreground, rgb(0x505866)),
-                desc_font_size: resolved_px(&desc.font_size, 12.0).into(),
-                desc_font_weight: desc.font_weight.unwrap_or(400),
-                icon_fg: resolved_color(&icon.foreground, rgb(0x0369a1)),
-                close_fg: resolved_color(&close_rest.foreground, rgb(0x505866)),
-                close_hover_bg: Fill::from(resolved_color(&close_hover.background, rgb(0xe9ecf1))),
-                close_hover_fg: resolved_color(&close_hover.foreground, root_fg),
-                close_pressed_bg: Fill::from(resolved_color(
-                    &close_pressed.background,
-                    rgb(0xdce1e8),
-                )),
-                close_ring_color: if close_focus.focus_ring_color.value().is_some() {
-                    close_focus.focus_ring_color
-                } else {
-                    close_focus.border_color
-                },
-            });
+        None => {
+            for kind in ToastKind::ALL {
+                let spec = ToastSpec {
+                    variant: style_cx.variant.as_deref(),
+                    kind,
+                    size: style_cx.size,
+                };
+                let mut st = ToastStyle::unstyled(spec);
+                if let Some(f) = &style_cx.style_override {
+                    f(&mut st, kind);
+                }
+                if let Some(f) = &style_cx.style_cx_override {
+                    f(&mut st, kind, r)?;
+                }
+                styles.push(st);
+            }
         }
+    }
 
-        let by_kind: [ToastCardStyle; 5] =
-            styles.try_into().expect("all 5 ToastKind styles resolved");
-        Ok(ToastHostVisual {
-            by_kind,
-            reduced_motion: state.reduced_motion,
-            error: None,
-        })
-    };
-
-    Ok(build().unwrap_or_else(ToastHostVisual::fallback))
+    let by_kind: [ToastStyle; 5] = styles.try_into().expect("all 5 ToastKind styles resolved");
+    Ok(ToastHostVisual {
+        by_kind,
+        reduced_motion,
+    })
 }
 
 /// Non-modal notification overlay host mounted inside a view root and controlled via [`ToastHandle`].
@@ -1158,13 +996,14 @@ pub struct ToastHost {
     duration: Duration,
     animated: bool,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     icons: WidgetIcons,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
     insets: Option<Signal<WindowInsets>>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    user_style: StyleRefinement,
+    style_override: Option<ToastStyleOverride>,
+    style_cx_override: Option<ToastStyleCxOverride>,
+    decorator: Option<ToastDecorator>,
 }
 
 impl ToastHost {
@@ -1178,13 +1017,14 @@ impl ToastHost {
             duration: Duration::from_millis(280),
             animated: true,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             icons: WidgetIcons::default(),
-            scopes: Vec::new(),
             theme: None,
             insets: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -1206,7 +1046,7 @@ impl ToastHost {
         self
     }
 
-    /// Overrides the enter/exit transition duration (`320ms` by default; `Duration::ZERO` snaps).
+    /// Overrides the enter/exit transition duration (`280ms` by default; `Duration::ZERO` snaps).
     pub fn transition_duration(mut self, duration: Duration) -> Self {
         self.duration = duration;
         self
@@ -1218,7 +1058,7 @@ impl ToastHost {
         self
     }
 
-    /// Forces a named `"toast"` recipe variant for all cards instead of mapping from [`ToastKind`].
+    /// Forces a named toast variant for all cards instead of mapping from [`ToastKind`].
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
@@ -1226,7 +1066,7 @@ impl ToastHost {
 
     /// Chooses a preset card size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -1236,14 +1076,8 @@ impl ToastHost {
         self
     }
 
-    /// Attaches an additional [`ThemeScope`] to this host.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Binds an explicit [`ThemeRuntime`] instead of reading from context.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Binds an explicit [`WidgetThemeRuntime`] instead of reading from context.
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
@@ -1255,53 +1089,46 @@ impl ToastHost {
         self
     }
 
-    /// Binds a reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, style: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(style);
+    /// Customizes the resolved [`ToastStyle`] for each [`ToastKind`] after theme resolution.
+    pub fn style_with(mut self, f: impl Fn(&mut ToastStyle, ToastKind) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this host's variant, part overrides, and theme token references.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "toast",
-            TOAST_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Reactively customizes the resolved [`ToastStyle`] for each [`ToastKind`] using a
+    /// [`ReadContext`].
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ToastStyle, ToastKind, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or decorates each built toast card [`Div`] before final user style refinement.
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
+        self
     }
 }
 
-impl WidgetStyled for ToastHost {
-    type Part = ToastPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for ToastHost {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl IntoElement for ToastHost {
     fn into_element(self) -> AnyElement {
         component(move |cx| {
-            let runtime = resolve_runtime(cx, self.theme);
-            let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+            let theme = resolve_widget_theme(cx, self.theme);
             let resolved_icons = resolve_icons(cx, &self.icons);
             let style_cx = Rc::new(ToastStyleContext {
-                runtime,
-                ancestor_scopes,
-                instance_scopes: self.scopes,
+                theme,
                 variant: self.variant,
                 size: self.size,
-                instance_patch: self.style,
-                validation_cache: PatchValidationCache::default(),
-                dynamic_patch: self.dynamic_style,
+                style_override: self.style_override,
+                style_cx_override: self.style_cx_override,
             });
             let visual = cx
                 .derived({
@@ -1350,12 +1177,18 @@ impl IntoElement for ToastHost {
             pump_host(&handle.inner, Some(cx)).expect("toast initial pump");
 
             let margin = self.margin;
+            let user_style = Rc::new(self.user_style);
+            let decorator = self.decorator;
             let build_overlay = {
                 let handle = handle.clone();
                 let resolved_icons = resolved_icons.clone();
+                let user_style = Rc::clone(&user_style);
+                let decorator = decorator.clone();
                 move || {
                     let handle_cards = handle.clone();
                     let resolved_icons_cards = resolved_icons.clone();
+                    let user_style_cards = Rc::clone(&user_style);
+                    let decorator_cards = decorator.clone();
                     let stack = div()
                         .flex()
                         .flex_col()
@@ -1363,7 +1196,14 @@ impl IntoElement for ToastHost {
                         .max_w(percent(100.0))
                         .pointer_events(PointerEvents::None)
                         .keyed_children(visible_ids_sig, move |id| {
-                            build_toast_card(id, &handle_cards, visual, &resolved_icons_cards)
+                            build_toast_card(
+                                id,
+                                &handle_cards,
+                                visual,
+                                &resolved_icons_cards,
+                                &user_style_cards,
+                                decorator_cards.clone(),
+                            )
                         });
 
                     let mut viewport = div()
@@ -1445,12 +1285,15 @@ fn build_toast_card(
     handle: &ToastHandle,
     visual: Signal<ToastHostVisual>,
     icons: &WidgetIcons,
+    user_style: &Rc<StyleRefinement>,
+    decorator: Option<ToastDecorator>,
 ) -> AnyElement {
     let Some(sigs) = handle.inner.borrow().signals.get(&id).copied() else {
         return div().w(px(0.0)).h(px(0.0)).into_element();
     };
     let handle = handle.clone();
     let icons = icons.clone();
+    let user_style = Rc::clone(user_style);
 
     component(move |cx| {
         let content_sig = sigs.content;
@@ -1502,12 +1345,11 @@ fn build_toast_card(
         });
 
         let icon_cx = IconContext {
-            size: Length::from(px(20.0)).into(),
+            size: Property::from_signal(card_style, |s| Length::from(s.icon_size)),
             color: icon_fg_sig,
         };
         let mut icon_nodes = div()
-            .w(px(20.0))
-            .h(px(20.0))
+            .bind_base_style(card_style, true, |st, s| s.w(st.icon_size).h(st.icon_size))
             .flex_shrink(0.0)
             .flex()
             .items_center()
@@ -1532,53 +1374,58 @@ fn build_toast_card(
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(
-                text(msg_prop)
-                    .text_color(Property::from_signal(card_style, |s| s.message_fg))
-                    .text_size(Property::from_signal(card_style, |s| s.message_font_size))
-                    .font_weight(Property::from_signal(card_style, |s| s.message_font_weight)),
-            )
+            .child(text(msg_prop).bind_base_style(card_style, true, |st, s| {
+                s.text_color(st.message_fg)
+                    .text_size(st.message_size)
+                    .font_weight(st.message_weight)
+            }))
             .child_when(has_description, move || {
-                text(desc_prop.clone())
-                    .text_color(Property::from_signal(card_style, |s| s.desc_fg))
-                    .text_size(Property::from_signal(card_style, |s| s.desc_font_size))
-                    .font_weight(Property::from_signal(card_style, |s| s.desc_font_weight))
+                text(desc_prop.clone()).bind_base_style(card_style, true, |st, s| {
+                    s.text_color(st.description_fg)
+                        .text_size(st.description_size)
+                        .font_weight(st.description_weight)
+                })
             });
 
         let close_hovered = cx.signal(false);
         let close_pressed = cx.signal(false);
         let close_focus_visible = cx.signal(false);
-        let close_fill_sig = cx
+        let close_visual = cx
             .derived(move |r| {
                 let style = r.read(card_style)?;
-                Ok(if *r.read(close_pressed)? {
-                    style.close_pressed_bg.clone()
-                } else if *r.read(close_hovered)? {
+                let hovered = *r.read(close_hovered)?;
+                let pressed = *r.read(close_pressed)?;
+                let focused = *r.read(close_focus_visible)?;
+                let bg = if pressed {
+                    style.close_press_bg.clone()
+                } else if hovered {
                     style.close_hover_bg.clone()
                 } else {
                     Fill::Solid(Rgba::new(0, 0, 0, 0))
-                })
-            })
-            .expect("toast close fill");
-        let close_bg_prop =
-            Property::from_signal(close_fill_sig, |fill| Background::Fixed(fill.clone()));
-        let close_fg_sig = cx
-            .derived(move |r| {
-                let style = r.read(card_style)?;
-                Ok(if *r.read(close_hovered)? || *r.read(close_pressed)? {
+                };
+                let fg = if hovered || pressed {
                     style.close_hover_fg
                 } else {
                     style.close_fg
+                };
+                let focus_ring = if focused {
+                    style.close_focus_ring
+                } else {
+                    FocusRingStyle::NONE
+                };
+                Ok(ToastCloseVisual {
+                    size: style.close_size,
+                    radius: style.close_radius,
+                    bg,
+                    fg,
+                    focus_ring,
                 })
             })
+            .expect("toast close visual");
+
+        let close_fg_sig = cx
+            .derived(move |r| Ok(r.read(close_visual)?.fg))
             .expect("toast close fg");
-        let close_ring_sig = cx
-            .derived(move |r| {
-                let vis = *r.read(close_focus_visible)?;
-                let style = r.read(card_style)?;
-                Ok(focus_ring(vis, false, &style.close_ring_color))
-            })
-            .expect("toast close ring");
 
         let close_icon_src = icons.resolve(BuiltinIcon::WindowClose);
         let close_icon_cx = IconContext {
@@ -1599,9 +1446,16 @@ fn build_toast_card(
                 let blur_inner = Rc::clone(&handle.inner);
 
                 div()
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .rounded(px(6.0))
+                    .bind_base_style(close_visual, true, |v, s| {
+                        s.w(v.size)
+                            .h(v.size)
+                            .rounded(v.radius)
+                            .bg(Background::Fixed(v.bg.clone()))
+                            .outline_style(v.focus_ring.style)
+                            .outline_width(v.focus_ring.width)
+                            .outline_offset(v.focus_ring.offset)
+                            .outline_color(v.focus_ring.color)
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1611,11 +1465,6 @@ fn build_toast_card(
                     .tab_index(0)
                     .role(Role::Button)
                     .label("Dismiss notification")
-                    .bg(close_bg_prop.clone())
-                    .outline_style(Property::from_signal(close_ring_sig, |r| r.0))
-                    .outline_width(Property::from_signal(close_ring_sig, |r| r.1))
-                    .outline_offset(Property::from_signal(close_ring_sig, |r| r.2))
-                    .outline_color(Property::from_signal(close_ring_sig, |r| r.3))
                     .on_hover(move |entered, cx| cx.set(close_hovered, entered))
                     .on_focus_visible(move |vis, cx| cx.set(close_focus_visible, vis))
                     .on_focus(move |cx| pause_entry(&focus_inner, id, true, true, cx))
@@ -1646,25 +1495,30 @@ fn build_toast_card(
         let hover_inner = Rc::clone(&handle.inner);
         let measure_inner = Rc::clone(&handle.inner);
 
-        let card = div()
+        let mut card = div()
             .flex()
             .flex_row()
             .items_start()
-            .gap(px(12.0))
-            .w(Property::from_signal(card_style, |s| s.width))
             .max_w(percent(100.0))
-            .pt(Property::from_signal(card_style, |s| s.padding_top))
-            .pb(Property::from_signal(card_style, |s| s.padding_bottom))
-            .pl(Property::from_signal(card_style, |s| s.padding_left))
-            .pr(Property::from_signal(card_style, |s| s.padding_right))
-            .rounded(Property::from_signal(card_style, |s| s.radius))
-            .bg(Property::from_signal(card_style, |s| {
-                Background::Fixed(s.bg.clone())
-            }))
-            .border(Property::from_signal(card_style, |s| s.border_width))
-            .border_style(Property::from_signal(card_style, |s| s.border_style))
-            .border_color(Property::from_signal(card_style, |s| s.border_color))
-            .shadow(Property::from_signal(card_style, |s| s.shadows.clone()))
+            .bind_base_style(card_style, true, |st, s| {
+                s.w(st.width)
+                    .min_h(st.min_height)
+                    .gap(st.gap)
+                    .pt(st.padding.top)
+                    .pr(st.padding.right)
+                    .pb(st.padding.bottom)
+                    .pl(st.padding.left)
+                    .rounded(st.radius)
+                    .bg(Background::Fixed(st.bg.clone()))
+                    .border(st.border_width)
+                    .border_style(if st.border_width.get() > 0.0 {
+                        st.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(st.border_color)
+                    .shadow(Rc::clone(&st.shadows))
+            })
             .pointer_events(PointerEvents::Auto)
             .role(Role::Status)
             .label(card_label)
@@ -1683,9 +1537,18 @@ fn build_toast_card(
             .child(icon_nodes)
             .child(text_col)
             .child_when(is_not_exiting, make_close)
-            .child_when(is_exiting, || {
-                div().w(px(24.0)).h(px(24.0)).flex_shrink(0.0)
+            .child_when(is_exiting, move || {
+                div()
+                    .bind_base_style(card_style, true, |st, s| {
+                        s.w(st.close_size).h(st.close_size)
+                    })
+                    .flex_shrink(0.0)
             });
+
+        if let Some(decorator) = decorator {
+            card = decorator(card, cx);
+        }
+        card.style().refine(&user_style);
 
         div()
             .flex()

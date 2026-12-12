@@ -4,50 +4,45 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnchorHandle, AnchorOptions, Context, Fill, FocusHandle, Instant, IntoElement,
-    Length, Overlay, OverlayPlacement, ParentElement, Pixels, ReadContext, Render, Rgba,
-    ScrollHandle, SemanticHandle, SharedString, Signal, Styled, Transition, TransitionProperty,
-    component, div,
+    AnchorHandle, AnchorOptions, Context, Div, FocusHandle, Instant, IntoElement, Length, Overlay,
+    OverlayPlacement, ParentElement, Pixels, ReadContext, Render, ScrollHandle, SemanticHandle,
+    SharedString, Signal, StyleRefinement, Styled, Transition, TransitionProperty, component, div,
     keyboard::{Key, NamedKey, Shortcut},
     layout::{Origin, Size},
-    percent, px, rgb,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property},
+    style::{Background, BorderStyle, Display, Property},
     text,
 };
 
 use super::{
     ThemedScrollbar,
     shared::{
-        EntranceMotion, IntoSelectionValue, PatchValidationCache, SelectionValue,
-        build_resolve_context, build_state_selector, focus_ring, key_context,
-        placement_entrance_transform, read_dynamic_style, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
+        EntranceMotion, IntoSelectionValue, SelectionValue, key_context,
+        placement_entrance_transform,
     },
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    LazyFeedback,
+    appearance::{
+        FocusRingStyle, SelectOptionState, SelectOptionStyle, SelectPopupStyle, SelectSpec,
+        SelectTriggerState, SelectTriggerStyle, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 type ChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
-type ResolvedSelectParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
-
-const SELECT_PARTS: &[&str] = &[
-    "value",
-    "placeholder",
-    "chevron",
-    "popup",
-    "option",
-    "option_description",
-    "check",
-    "icon",
-    "empty",
-];
+type SelectTriggerStyleOverride = Rc<dyn Fn(&mut SelectTriggerStyle, SelectTriggerState)>;
+type SelectTriggerStyleCxOverride =
+    Rc<dyn Fn(&mut SelectTriggerStyle, SelectTriggerState, &ReadContext<'_>) -> Result<()>>;
+type SelectPopupStyleOverride = Rc<dyn Fn(&mut SelectPopupStyle)>;
+type SelectPopupStyleCxOverride = Rc<dyn Fn(&mut SelectPopupStyle, &ReadContext<'_>) -> Result<()>>;
+type SelectOptionStyleOverride = Rc<dyn Fn(&mut SelectOptionStyle, SelectOptionState)>;
+type SelectOptionStyleCxOverride =
+    Rc<dyn Fn(&mut SelectOptionStyle, SelectOptionState, &ReadContext<'_>) -> Result<()>>;
+type SelectDecorator = Rc<dyn Fn(Div, &mut Context<'_>) -> Div>;
 
 const TYPEAHEAD_TIMEOUT: Duration = Duration::from_millis(600);
 
@@ -126,242 +121,45 @@ impl SelectOption {
     }
 }
 
-/// Sub-part selectors exposed by [`Select`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SelectPart {
-    /// Selected value text displayed inside the trigger button.
-    Value,
-    /// Placeholder text displayed in the trigger when nothing is selected.
-    Placeholder,
-    /// Trailing chevron indicator inside the trigger button.
-    Chevron,
-    /// Floating anchored listbox container.
-    Popup,
-    /// Individual selectable option row inside the popup.
-    Option,
-    /// Secondary description text inside an option row.
-    OptionDescription,
-    /// Leading checkmark shown on the currently selected option row.
-    Check,
-    /// Optional leading icon inside an option row and trigger.
-    Icon,
-    /// Empty-state message displayed when no options are provided.
-    Empty,
-}
-
-impl Part for SelectPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Value => "value",
-            Self::Placeholder => "placeholder",
-            Self::Chevron => "chevron",
-            Self::Popup => "popup",
-            Self::Option => "option",
-            Self::OptionDescription => "option_description",
-            Self::Check => "check",
-            Self::Icon => "icon",
-            Self::Empty => "empty",
-        }
-    }
-}
-
 #[derive(Clone)]
 struct SelectStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+    theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
     full_width: bool,
+    invalid: bool,
+    style_override: Option<SelectTriggerStyleOverride>,
+    style_cx_override: Option<SelectTriggerStyleCxOverride>,
+    popup_style_override: Option<SelectPopupStyleOverride>,
+    popup_style_cx_override: Option<SelectPopupStyleCxOverride>,
+    option_style_override: Option<SelectOptionStyleOverride>,
+    option_style_cx_override: Option<SelectOptionStyleCxOverride>,
     transition_duration: Duration,
-}
-
-impl SelectStyleConfig {
-    fn resolve_parts(
-        &self,
-        r: &ReadContext<'_>,
-        states: &crate::style::StateSelector,
-        parts: &[Option<&str>],
-    ) -> Result<ResolvedSelectParts> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<_, StyleError> {
-            let recipe = state.styles.recipe("select")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !SELECT_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new("select.parts", "unsupported select part"));
-            }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                SELECT_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, SELECT_PARTS)?;
-            }
-
-            let variant = self.variant.as_deref();
-            let size_layer = recipe.size(self.size);
-            let mut resolved = Vec::with_capacity(parts.len());
-            for part in parts {
-                resolved.push(resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    states,
-                    *part,
-                )?);
-            }
-            Ok((
-                resolved,
-                !state.reduced_motion && !self.transition_duration.is_zero(),
-            ))
-        };
-
-        Ok(build())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct SelectTriggerVisual {
-    width: Length,
-    min_width: Length,
-    height: Length,
-    padding_left: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    bg: Fill,
-    opacity: f32,
-    value_fg: Rgba,
-    placeholder_fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    icon_size: Length,
-    icon_fg: Rgba,
-    chevron_size: Length,
-    chevron_fg: Rgba,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    cursor: Cursor,
+    style: SelectTriggerStyle,
+    focus_ring: FocusRingStyle,
     animations_enabled: bool,
-}
-
-impl SelectTriggerVisual {
-    fn error_fallback(full_width: bool) -> Self {
-        Self {
-            width: if full_width {
-                percent(100.0)
-            } else {
-                Length::from(px(240.0))
-            },
-            min_width: Length::from(px(120.0)),
-            height: Length::from(px(34.0)),
-            padding_left: px(12.0).into(),
-            padding_right: px(12.0).into(),
-            gap: px(8.0).into(),
-            radius: px(8.0).into(),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: rgb(0xd9d9d9),
-            bg: Fill::Solid(rgb(0xffffff)),
-            opacity: 1.0,
-            value_fg: rgb(0x202126),
-            placeholder_fg: rgb(0x626c7b),
-            font_size: px(14.0).into(),
-            font_weight: 400,
-            icon_size: Length::from(px(15.0)),
-            icon_fg: rgb(0x505866),
-            chevron_size: Length::from(px(14.0)),
-            chevron_fg: rgb(0x626c7b),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            cursor: Cursor::Pointer,
-            animations_enabled: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct SelectPopupVisual {
-    padding_top: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    padding_bottom: AbsoluteLength,
-    padding_left: AbsoluteLength,
-    padding_top_px: f32,
-    gap: AbsoluteLength,
-    gap_px: f32,
-    radius: AbsoluteLength,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    bg: Fill,
-    shadows: Rc<[BoxShadow]>,
-    empty_px: AbsoluteLength,
-    empty_py: AbsoluteLength,
-    empty_fg: Rgba,
-    empty_font_size: AbsoluteLength,
-    row_stride_plain: f32,
-    row_stride_desc: f32,
+    style: SelectPopupStyle,
     animations_enabled: bool,
 }
 
 impl SelectPopupVisual {
-    fn error_fallback() -> Self {
-        Self {
-            padding_top: px(4.0).into(),
-            padding_right: px(4.0).into(),
-            padding_bottom: px(4.0).into(),
-            padding_left: px(4.0).into(),
-            padding_top_px: 4.0,
-            gap: px(2.0).into(),
-            gap_px: 2.0,
-            radius: px(8.0).into(),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: rgb(0xe7e9ee),
-            bg: Fill::Solid(rgb(0xffffff)),
-            shadows: Rc::from([]),
-            empty_px: px(10.0).into(),
-            empty_py: px(12.0).into(),
-            empty_fg: rgb(0x626c7b),
-            empty_font_size: px(13.0).into(),
-            row_stride_plain: 34.0,
-            row_stride_desc: 48.0,
-            animations_enabled: false,
-        }
-    }
-
     fn option_reveal_bounds(&self, options: &[SelectOption], index: usize) -> (Origin, Size) {
-        let top_pad = self.padding_top_px;
-        let gap = self.gap_px;
+        let top_pad = self.style.padding.top.get();
+        let gap = self.style.gap.get();
         let mut y = top_pad;
         for opt in options.iter().take(index) {
             let h = if opt.description.is_some() {
-                self.row_stride_desc
+                self.style.row_stride_desc
             } else {
-                self.row_stride_plain
+                self.style.row_stride_plain
             };
             y += h + gap;
         }
@@ -369,9 +167,9 @@ impl SelectPopupVisual {
             .get(index)
             .is_some_and(|opt| opt.description.is_some())
         {
-            self.row_stride_desc
+            self.style.row_stride_desc
         } else {
-            self.row_stride_plain
+            self.style.row_stride_plain
         };
         (
             Origin {
@@ -383,81 +181,6 @@ impl SelectPopupVisual {
                 height: px(target_h),
             },
         )
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SelectOptionVisual {
-    min_height: AbsoluteLength,
-    padding_x: AbsoluteLength,
-    padding_y: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    opacity: f32,
-    fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    desc_fg: Rgba,
-    desc_font_size: AbsoluteLength,
-    check_size: Length,
-    check_fg: Rgba,
-    icon_size: Length,
-    icon_fg: Rgba,
-    cursor: Cursor,
-}
-
-impl SelectOptionVisual {
-    fn error_fallback(disabled: bool, selected: bool, hovered: bool) -> Self {
-        let bg = if selected {
-            rgb(0xeaf3ff)
-        } else if hovered && !disabled {
-            rgb(0xe9ecf1)
-        } else {
-            Rgba::new(0, 0, 0, 0)
-        };
-        let fg = if disabled {
-            rgb(0x929292)
-        } else if selected {
-            rgb(0x0958d9)
-        } else {
-            rgb(0x202126)
-        };
-        Self {
-            min_height: px(32.0).into(),
-            padding_x: px(10.0).into(),
-            padding_y: px(6.0).into(),
-            gap: px(8.0).into(),
-            radius: px(6.0).into(),
-            bg: Fill::Solid(bg),
-            opacity: if disabled { 0.55 } else { 1.0 },
-            fg,
-            font_size: px(14.0).into(),
-            font_weight: if selected { 500 } else { 400 },
-            desc_fg: rgb(0x626c7b),
-            desc_font_size: px(12.0).into(),
-            check_size: Length::from(px(14.0)),
-            check_fg: fg,
-            icon_size: Length::from(px(15.0)),
-            icon_fg: fg,
-            cursor: if disabled {
-                Cursor::Default
-            } else {
-                Cursor::Pointer
-            },
-        }
-    }
-}
-
-fn fill_of(
-    gradient: &Option<crate::style::ResolvedGradient>,
-    bg: &Resolved<Rgba>,
-    default: Rgba,
-) -> Fill {
-    if let Some(grad) = gradient {
-        Fill::Gradient(grad.to_solor(0.0))
-    } else {
-        Fill::Solid(resolved_color(bg, default))
     }
 }
 
@@ -475,225 +198,122 @@ fn compute_trigger_visual(
     let is_hovered = !disabled && *r.read(hovered)?;
     let is_pressed = !disabled && *r.read(pressed)?;
     let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let states = build_state_selector(
+    let spec = SelectSpec {
+        variant: cfg.variant.as_deref(),
+        size: cfg.size,
+        full_width: cfg.full_width,
+    };
+    let st = SelectTriggerState {
+        open: is_open,
+        hovered: is_hovered,
+        pressed: is_pressed,
+        focused: is_focus_visible,
         disabled,
-        is_hovered,
-        is_pressed,
-        is_focus_visible,
-        is_open,
-        false,
-    );
-
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        &[
-            None,
-            Some("value"),
-            Some("placeholder"),
-            Some("chevron"),
-            Some("icon"),
-        ],
-    )?;
-
-    Ok(match resolved {
-        Ok((parts, animations_enabled)) => {
-            let [root, value, placeholder, chevron, icon] = parts.try_into().expect("5 parts");
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(is_focus_visible, disabled, &root.focus_ring_color);
-            let width = if cfg.full_width {
-                percent(100.0)
-            } else {
-                match root.width {
-                    Resolved::Value(v) => Length::from(v),
-                    _ => Length::from(px(240.0)),
-                }
-            };
-            let min_width = match root.min_width {
-                Resolved::Value(v) => Length::from(v),
-                _ => Length::from(px(120.0)),
-            };
-            let height = match root.height {
-                Resolved::Value(v) => Length::from(v),
-                _ => Length::from(px(34.0)),
-            };
-            let border_color = resolved_color(&root.border_color, rgb(0xd9d9d9));
-            let border_width = resolved_px(&root.border_width, 1.0);
-            let border_style = root.border_style.unwrap_or(BorderStyle::Solid);
-
-            SelectTriggerVisual {
-                width,
-                min_width,
-                height,
-                padding_left: resolved_px(&root.padding_left, 12.0).into(),
-                padding_right: resolved_px(&root.padding_right, 12.0).into(),
-                gap: resolved_px(&root.gap, 8.0).into(),
-                radius: resolved_px(&root.radius, 8.0).into(),
-                border_width: border_width.into(),
-                border_style,
-                border_color,
-                bg: fill_of(&root.background_gradient, &root.background, rgb(0xffffff)),
-                opacity: resolved_opacity(&root.opacity, 1.0),
-                value_fg: resolved_color(
-                    &value.foreground,
-                    resolved_color(&root.foreground, rgb(0x202126)),
-                ),
-                placeholder_fg: resolved_color(&placeholder.foreground, rgb(0x626c7b)),
-                font_size: resolved_px(&value.font_size, resolved_px(&root.font_size, 14.0).get())
-                    .into(),
-                font_weight: value.font_weight.or(root.font_weight).unwrap_or(400),
-                icon_size: match icon.width {
-                    Resolved::Value(v) => Length::from(v),
-                    _ => Length::from(px(15.0)),
-                },
-                icon_fg: resolved_color(&icon.foreground, rgb(0x505866)),
-                chevron_size: match chevron.width {
-                    Resolved::Value(v) => Length::from(v),
-                    _ => Length::from(px(14.0)),
-                },
-                chevron_fg: resolved_color(&chevron.foreground, rgb(0x626c7b)),
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-                cursor: if disabled {
-                    Cursor::Default
-                } else {
-                    Cursor::Pointer
-                },
-                animations_enabled: animations_enabled && !disabled,
-            }
+        invalid: cfg.invalid || cfg.variant.as_deref() == Some("invalid"),
+    };
+    let (mut style, reduced) = match cfg.theme {
+        Some(rt) => {
+            let state = r.read(rt.state_signal())?;
+            (
+                state.theme.select_trigger_style(spec, st),
+                state.reduced_motion,
+            )
         }
-        Err(err) => {
-            log::warn!("Select trigger style error: {err}");
-            SelectTriggerVisual::error_fallback(cfg.full_width)
-        }
+        None => (SelectTriggerStyle::unstyled(spec, st), false),
+    };
+    if let Some(f) = &cfg.style_override {
+        f(&mut style, st);
+    }
+    if let Some(f) = &cfg.style_cx_override {
+        f(&mut style, st, r)?;
+    }
+    let focus_ring = if is_focus_visible && !disabled {
+        style.focus_ring
+    } else {
+        FocusRingStyle::NONE
+    };
+    Ok(SelectTriggerVisual {
+        style,
+        focus_ring,
+        animations_enabled: !reduced && !disabled && !cfg.transition_duration.is_zero(),
     })
 }
 
 fn compute_popup_visual(r: &ReadContext<'_>, cfg: &SelectStyleConfig) -> Result<SelectPopupVisual> {
-    let states = build_state_selector(false, false, false, false, false, false);
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        &[
-            Some("popup"),
-            Some("option"),
-            Some("option_description"),
-            Some("empty"),
-        ],
-    )?;
-
-    Ok(match resolved {
-        Ok((parts, animations_enabled)) => {
-            let [popup, option, desc, empty] = parts.try_into().expect("4 parts");
-            let opt_min_h = resolved_px(&option.min_height, 32.0).get();
-            let opt_py = resolved_px(&option.padding_top, 6.0).get()
-                + resolved_px(&option.padding_bottom, 6.0).get();
-            let opt_font = resolved_px(&option.font_size, 14.0).get();
-            let desc_font = resolved_px(&desc.font_size, 12.0).get();
-            let row_plain = opt_min_h.max(opt_font * 1.35 + opt_py);
-            let row_desc = opt_min_h.max(opt_font * 1.35 + desc_font * 1.35 + 2.0 + opt_py);
-            let border_style = popup.border_style.unwrap_or(BorderStyle::Solid);
-
-            let padding_top = resolved_px(&popup.padding_top, 4.0);
-            let gap = resolved_px(&popup.gap, 2.0);
-            SelectPopupVisual {
-                padding_top: padding_top.into(),
-                padding_right: resolved_px(&popup.padding_right, 4.0).into(),
-                padding_bottom: resolved_px(&popup.padding_bottom, 4.0).into(),
-                padding_left: resolved_px(&popup.padding_left, 4.0).into(),
-                padding_top_px: padding_top.get(),
-                gap: gap.into(),
-                gap_px: gap.get(),
-                radius: resolved_px(&popup.radius, 8.0).into(),
-                border_width: resolved_px(&popup.border_width, 1.0).into(),
-                border_style,
-                border_color: resolved_color(&popup.border_color, rgb(0xe7e9ee)),
-                bg: fill_of(&popup.background_gradient, &popup.background, rgb(0xffffff)),
-                shadows: resolved_shadows(&popup.shadows),
-                empty_px: resolved_px(&empty.padding_left, 10.0).into(),
-                empty_py: resolved_px(&empty.padding_top, 12.0).into(),
-                empty_fg: resolved_color(&empty.foreground, rgb(0x626c7b)),
-                empty_font_size: resolved_px(&empty.font_size, 13.0).into(),
-                row_stride_plain: row_plain,
-                row_stride_desc: row_desc,
-                animations_enabled,
-            }
+    let spec = SelectSpec {
+        variant: cfg.variant.as_deref(),
+        size: cfg.size,
+        full_width: cfg.full_width,
+    };
+    let (mut style, reduced) = match cfg.theme {
+        Some(rt) => {
+            let state = r.read(rt.state_signal())?;
+            (state.theme.select_popup_style(spec), state.reduced_motion)
         }
-        Err(err) => {
-            log::warn!("Select popup style error: {err}");
-            SelectPopupVisual::error_fallback()
-        }
+        None => (SelectPopupStyle::unstyled(spec), false),
+    };
+    if let Some(f) = &cfg.popup_style_override {
+        f(&mut style);
+    }
+    if let Some(f) = &cfg.popup_style_cx_override {
+        f(&mut style, r)?;
+    }
+    Ok(SelectPopupVisual {
+        style,
+        animations_enabled: !reduced && !cfg.transition_duration.is_zero(),
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_option_visual(
     r: &ReadContext<'_>,
     cfg: &SelectStyleConfig,
     disabled: bool,
     selected_sig: Signal<bool>,
     highlighted_sig: Signal<bool>,
-) -> Result<SelectOptionVisual> {
+    hovered_sig: Signal<bool>,
+    pressed_sig: Signal<bool>,
+) -> Result<SelectOptionStyle> {
     let selected = *r.read(selected_sig)?;
-    let hovered = !disabled && *r.read(highlighted_sig)?;
-    let states = build_state_selector(disabled, hovered, false, false, selected, false);
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        &[
-            Some("option"),
-            Some("option_description"),
-            Some("check"),
-            Some("icon"),
-        ],
-    )?;
-
-    Ok(match resolved {
-        Ok((parts, _)) => {
-            let [option, desc, check, icon] = parts.try_into().expect("4 parts");
-            let fg = resolved_color(&option.foreground, rgb(0x202126));
-            SelectOptionVisual {
-                min_height: resolved_px(&option.min_height, 32.0).into(),
-                padding_x: resolved_px(&option.padding_left, 10.0).into(),
-                padding_y: resolved_px(&option.padding_top, 6.0).into(),
-                gap: resolved_px(&option.gap, 8.0).into(),
-                radius: resolved_px(&option.radius, 6.0).into(),
-                bg: fill_of(
-                    &option.background_gradient,
-                    &option.background,
-                    Rgba::new(0, 0, 0, 0),
-                ),
-                opacity: resolved_opacity(&option.opacity, 1.0),
-                fg,
-                font_size: resolved_px(&option.font_size, 14.0).into(),
-                font_weight: option
-                    .font_weight
-                    .unwrap_or(if selected { 500 } else { 400 }),
-                desc_fg: resolved_color(&desc.foreground, rgb(0x626c7b)),
-                desc_font_size: resolved_px(&desc.font_size, 12.0).into(),
-                check_size: match check.width {
-                    Resolved::Value(v) => Length::from(v),
-                    _ => Length::from(px(14.0)),
-                },
-                check_fg: resolved_color(&check.foreground, fg),
-                icon_size: match icon.width {
-                    Resolved::Value(v) => Length::from(v),
-                    _ => Length::from(px(15.0)),
-                },
-                icon_fg: resolved_color(&icon.foreground, fg),
-                cursor: if disabled {
-                    Cursor::Default
-                } else {
-                    Cursor::Pointer
-                },
-            }
+    let highlighted = !disabled && *r.read(highlighted_sig)?;
+    let hovered = !disabled && *r.read(hovered_sig)?;
+    let pressed = !disabled && *r.read(pressed_sig)?;
+    let spec = SelectSpec {
+        variant: cfg.variant.as_deref(),
+        size: cfg.size,
+        full_width: cfg.full_width,
+    };
+    let st = SelectOptionState {
+        selected,
+        highlighted,
+        hovered,
+        pressed,
+        disabled,
+    };
+    let (mut style, reduced) = match cfg.theme {
+        Some(rt) => {
+            let state = r.read(rt.state_signal())?;
+            (
+                state.theme.select_option_style(spec, st),
+                state.reduced_motion,
+            )
         }
-        Err(err) => {
-            log::warn!("Select option style error: {err}");
-            SelectOptionVisual::error_fallback(disabled, selected, hovered)
-        }
-    })
+        None => (SelectOptionStyle::unstyled(spec, st), false),
+    };
+    if reduced {
+        style.feedback.animations_enabled = false;
+    }
+    if disabled {
+        style.feedback.state_opacity = 0.0;
+        style.feedback.ripple = None;
+    }
+    if let Some(f) = &cfg.option_style_override {
+        f(&mut style, st);
+    }
+    if let Some(f) = &cfg.option_style_cx_override {
+        f(&mut style, st, r)?;
+    }
+    Ok(style)
 }
 
 fn find_enabled(options: &[SelectOption], from: usize, forward: bool) -> Option<usize> {
@@ -786,7 +406,7 @@ impl TypeaheadState {
     }
 }
 
-/// Anchored dropdown selector (`ComboBox` trigger + `ListBox` popup) with `"select"` recipe styling.
+/// Anchored dropdown selector (`ComboBox` trigger + `ListBox` popup).
 pub struct Select {
     value: SelectionValue,
     options: Vec<SelectOption>,
@@ -796,8 +416,9 @@ pub struct Select {
     open: Option<Signal<bool>>,
     on_change: Option<ChangeCallback>,
     on_open_change: Option<OpenChangeCallback>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     full_width: bool,
+    invalid: bool,
     max_popup_height: Pixels,
     placement: OverlayPlacement,
     match_trigger_width: bool,
@@ -806,10 +427,15 @@ pub struct Select {
     accessible_label: Option<Property<SharedString>>,
     focus_handle: Option<FocusHandle>,
     key_bindings: Vec<(Shortcut, SelectAction)>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<SelectTriggerStyleOverride>,
+    style_cx_override: Option<SelectTriggerStyleCxOverride>,
+    popup_style_override: Option<SelectPopupStyleOverride>,
+    popup_style_cx_override: Option<SelectPopupStyleCxOverride>,
+    option_style_override: Option<SelectOptionStyleOverride>,
+    option_style_cx_override: Option<SelectOptionStyleCxOverride>,
+    decorator: Option<SelectDecorator>,
     transition_duration: Duration,
 }
 
@@ -825,8 +451,9 @@ impl Select {
             open: None,
             on_change: None,
             on_open_change: None,
-            size: None,
+            size: ControlSize::Md,
             full_width: false,
+            invalid: false,
             max_popup_height: px(280.0),
             placement: OverlayPlacement::Below,
             match_trigger_width: false,
@@ -835,10 +462,15 @@ impl Select {
             accessible_label: None,
             focus_handle: None,
             key_bindings: default_select_bindings(),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            popup_style_override: None,
+            popup_style_cx_override: None,
+            option_style_override: None,
+            option_style_cx_override: None,
+            decorator: None,
             transition_duration: Duration::from_millis(120),
         }
     }
@@ -887,7 +519,7 @@ impl Select {
 
     /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -917,17 +549,20 @@ impl Select {
         self
     }
 
-    /// Selects a named variant from the `"select"` recipe (`"outline"`, `"filled"`, `"subtle"`, `"invalid"`).
+    /// Selects a named variant (`"outline"`, `"filled"`, `"subtle"`, `"invalid"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
-        self.variant = Some(name.into());
+        let name = name.into();
+        if name == "invalid" {
+            self.invalid = true;
+        }
+        self.variant = Some(name);
         self
     }
 
-    /// Marks the control invalid using the `"invalid"` recipe variant.
+    /// Marks the control invalid.
     pub fn invalid(mut self, invalid: bool) -> Self {
-        if invalid {
-            self.variant = Some("invalid".into());
-        } else if self.variant.as_deref() == Some("invalid") {
+        self.invalid = invalid;
+        if !invalid && self.variant.as_deref() == Some("invalid") {
             self.variant = None;
         }
         self
@@ -962,21 +597,68 @@ impl Select {
         self
     }
 
-    /// Applies an instance theme scope (`"light"`, `"dark"`, style set, or overlay).
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Pins this selector to a specific [`ThemeRuntime`] instead of resolving from context.
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Pins this selector to a specific [`WidgetThemeRuntime`] instead of resolving from context.
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`SelectTriggerStyle`] after theme resolution.
+    pub fn style_with(
+        mut self,
+        f: impl Fn(&mut SelectTriggerStyle, SelectTriggerState) + 'static,
+    ) -> Self {
+        self.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Reactively customizes the resolved [`SelectTriggerStyle`] using a [`ReadContext`].
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut SelectTriggerStyle, SelectTriggerState, &ReadContext<'_>) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`SelectPopupStyle`] after theme resolution.
+    pub fn popup_style_with(mut self, f: impl Fn(&mut SelectPopupStyle) + 'static) -> Self {
+        self.popup_style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Reactively customizes the resolved [`SelectPopupStyle`] using a [`ReadContext`].
+    pub fn popup_style_with_cx(
+        mut self,
+        f: impl Fn(&mut SelectPopupStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.popup_style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each option row's resolved [`SelectOptionStyle`] after theme resolution.
+    pub fn option_style_with(
+        mut self,
+        f: impl Fn(&mut SelectOptionStyle, SelectOptionState) + 'static,
+    ) -> Self {
+        self.option_style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Reactively customizes each option row's resolved [`SelectOptionStyle`] using a
+    /// [`ReadContext`].
+    pub fn option_style_with_cx(
+        mut self,
+        f: impl Fn(&mut SelectOptionStyle, SelectOptionState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.option_style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Decorates the built trigger [`Div`] before final user style refinement.
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
         self
     }
 
@@ -985,47 +667,29 @@ impl Select {
         self.key_bindings.push((shortcut.into(), action));
         self
     }
-
-    /// Validates this selector's scopes, style overrides, and variant against `"select"`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "select",
-            SELECT_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
-    }
 }
 
-impl WidgetStyled for Select {
-    type Part = SelectPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Select {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Select {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme = resolve_widget_theme(cx, self.theme);
         let cfg = Rc::new(SelectStyleConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
+            theme,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
             full_width: self.full_width,
+            invalid: self.invalid,
+            style_override: self.style_override,
+            style_cx_override: self.style_cx_override,
+            popup_style_override: self.popup_style_override,
+            popup_style_cx_override: self.popup_style_cx_override,
+            option_style_override: self.option_style_override,
+            option_style_cx_override: self.option_style_cx_override,
             transition_duration: self.transition_duration,
         });
 
@@ -1124,18 +788,18 @@ impl Render for Select {
                 let tv = r.read(trigger_visual)?;
                 let selected = *r.read(has_selection)?;
                 Ok(if selected {
-                    tv.value_fg
+                    tv.style.value_fg
                 } else {
-                    tv.placeholder_fg
+                    tv.style.placeholder_fg
                 })
             })
             .expect("trigger text color");
 
         let trigger_icon_color = cx
-            .derived(move |r| Ok(r.read(trigger_visual)?.icon_fg))
+            .derived(move |r| Ok(r.read(trigger_visual)?.style.icon_fg))
             .expect("trigger icon color");
         let trigger_chevron_color = cx
-            .derived(move |r| Ok(r.read(trigger_visual)?.chevron_fg))
+            .derived(move |r| Ok(r.read(trigger_visual)?.style.chevron_fg))
             .expect("trigger chevron color");
 
         let anchor = AnchorHandle::new();
@@ -1230,11 +894,13 @@ impl Render for Select {
 
         let chevron_down = resolved_icons.resolve(BuiltinIcon::ChevronDown);
         let chevron_up = resolved_icons.resolve(BuiltinIcon::ChevronUp);
-        let chevron_size = Property::from_signal(trigger_visual, |v| v.chevron_size);
+        let chevron_size =
+            Property::from_signal(trigger_visual, |v| Length::from(v.style.chevron_size));
 
         let trigger_leading_icon = {
             let options = Rc::clone(&options);
-            let icon_size = Property::from_signal(trigger_visual, |v| v.icon_size);
+            let icon_size =
+                Property::from_signal(trigger_visual, |v| Length::from(v.style.icon_size));
             let has_any_icon = options.iter().any(|opt| opt.icon.is_some());
             let has_selected_icon = cx
                 .derived({
@@ -1354,14 +1020,19 @@ impl Render for Select {
                         .flex()
                         .flex_col()
                         .items_stretch()
-                        .rounded(Property::from_signal(popup_visual, |v| v.radius))
-                        .bg(Property::from_signal(popup_visual, |v| {
-                            Background::Fixed(v.bg.clone())
-                        }))
-                        .border(Property::from_signal(popup_visual, |v| v.border_width))
-                        .border_style(Property::from_signal(popup_visual, |v| v.border_style))
-                        .border_color(Property::from_signal(popup_visual, |v| v.border_color))
-                        .shadow(Property::from_signal(popup_visual, |v| v.shadows.clone()))
+                        .bind_base_style(popup_visual, true, |v, s| {
+                            let st = &v.style;
+                            s.rounded(st.radius)
+                                .bg(Background::Fixed(st.bg.clone()))
+                                .border(st.border_width)
+                                .border_style(if st.border_width.get() > 0.0 {
+                                    st.border_style
+                                } else {
+                                    BorderStyle::None
+                                })
+                                .border_color(st.border_color)
+                                .shadow(Rc::clone(&st.shadows))
+                        })
                         .opacity(Property::from_signal(entrance.progress(), |&p| p))
                         .transform(Property::from_signal(entrance.progress(), move |&p| {
                             placement_entrance_transform(overlay_placement, p, 6.0)
@@ -1382,11 +1053,14 @@ impl Render for Select {
                         .flex()
                         .flex_col()
                         .items_stretch()
-                        .pt(Property::from_signal(popup_visual, |v| v.padding_top))
-                        .pr(Property::from_signal(popup_visual, |v| v.padding_right))
-                        .pb(Property::from_signal(popup_visual, |v| v.padding_bottom))
-                        .pl(Property::from_signal(popup_visual, |v| v.padding_left))
-                        .gap(Property::from_signal(popup_visual, |v| v.gap))
+                        .bind_base_style(popup_visual, true, |v, s| {
+                            let st = &v.style;
+                            s.pt(st.padding.top)
+                                .pr(st.padding.right)
+                                .pb(st.padding.bottom)
+                                .pl(st.padding.left)
+                                .gap(st.gap)
+                        })
                         .role(Role::ListBox)
                         .track_semantics(listbox_sem)
                         .labelled_by(trigger_sem);
@@ -1394,21 +1068,21 @@ impl Render for Select {
                     if options.is_empty() {
                         list = list.child(
                             div()
-                                .px(Property::from_signal(popup_visual, |v| v.empty_px))
-                                .py(Property::from_signal(popup_visual, |v| v.empty_py))
+                                .bind_base_style(popup_visual, true, |v, s| {
+                                    s.px(v.style.empty_px).py(v.style.empty_py)
+                                })
                                 .flex()
                                 .flex_row()
                                 .items_center()
                                 .justify_center()
-                                .child(
-                                    text(empty_label.clone())
-                                        .text_size(Property::from_signal(popup_visual, |v| {
-                                            v.empty_font_size
-                                        }))
-                                        .text_color(Property::from_signal(popup_visual, |v| {
-                                            v.empty_fg
-                                        })),
-                                ),
+                                .child(text(empty_label.clone()).bind_base_style(
+                                    popup_visual,
+                                    true,
+                                    |v, s| {
+                                        s.text_size(v.style.empty_font_size)
+                                            .text_color(v.style.empty_fg)
+                                    },
+                                )),
                         );
                         return popup_shell.child(list);
                     }
@@ -1416,6 +1090,8 @@ impl Render for Select {
                     for (idx, opt) in options.iter().enumerate() {
                         let opt_value = opt.value.clone();
                         let opt_disabled = opt.disabled;
+                        let opt_hovered = cx.signal(false);
+                        let opt_pressed = cx.signal(false);
                         let is_selected = cx
                             .derived(
                                 move |r| Ok(r.read(selected_sig)?.as_ref() == Some(&opt_value)),
@@ -1434,6 +1110,8 @@ impl Render for Select {
                                         opt_disabled,
                                         is_selected,
                                         is_highlighted,
+                                        opt_hovered,
+                                        opt_pressed,
                                     )
                                 }
                             })
@@ -1448,14 +1126,17 @@ impl Render for Select {
 
                         let check_el = check_icon.render(
                             &IconContext {
-                                size: Property::from_signal(opt_visual, |v| v.check_size),
+                                size: Property::from_signal(opt_visual, |v| {
+                                    Length::from(v.check_size)
+                                }),
                                 color: check_fg_sig,
                             },
                             cx,
                         );
                         let check_slot = div()
-                            .w(Property::from_signal(opt_visual, |v| v.check_size))
-                            .h(Property::from_signal(opt_visual, |v| v.check_size))
+                            .bind_base_style(opt_visual, true, |v, s| {
+                                s.w(v.check_size).h(v.check_size)
+                            })
                             .flex()
                             .flex_row()
                             .items_center()
@@ -1479,35 +1160,40 @@ impl Render for Select {
                             .gap(px(2.0))
                             .child(
                                 text(opt.label.clone())
-                                    .text_size(Property::from_signal(opt_visual, |v| v.font_size))
-                                    .font_weight(Property::from_signal(opt_visual, |v| {
-                                        v.font_weight
-                                    }))
-                                    .text_color(Property::from_signal(opt_visual, |v| v.fg))
+                                    .bind_base_style(opt_visual, true, |v, s| {
+                                        s.text_size(v.font_size)
+                                            .font_weight(v.font_weight)
+                                            .text_color(v.fg)
+                                    })
                                     .truncate(),
                             );
                         if let Some(desc) = &opt.description {
                             label_col = label_col.child(
                                 text(desc.clone())
-                                    .text_size(Property::from_signal(opt_visual, |v| {
-                                        v.desc_font_size
-                                    }))
-                                    .text_color(Property::from_signal(opt_visual, |v| v.desc_fg))
+                                    .bind_base_style(opt_visual, true, |v, s| {
+                                        s.text_size(v.description_font_size)
+                                            .text_color(v.description_fg)
+                                    })
                                     .truncate(),
                             );
                         }
 
+                        let feedback = LazyFeedback::new(cx);
+                        let feedback_down = feedback.clone();
+
                         let mut row = div()
-                            .min_h(Property::from_signal(opt_visual, |v| v.min_height))
-                            .px(Property::from_signal(opt_visual, |v| v.padding_x))
-                            .py(Property::from_signal(opt_visual, |v| v.padding_y))
-                            .gap(Property::from_signal(opt_visual, |v| v.gap))
-                            .rounded(Property::from_signal(opt_visual, |v| v.radius))
-                            .bg(Property::from_signal(opt_visual, |v| {
-                                Background::Fixed(v.bg.clone())
-                            }))
-                            .opacity(Property::from_signal(opt_visual, |v| v.opacity))
-                            .cursor(Property::from_signal(opt_visual, |v| v.cursor))
+                            .relative()
+                            .overflow_hidden()
+                            .bind_base_style(opt_visual, true, |v, s| {
+                                s.min_h(v.min_height)
+                                    .px(v.padding_x)
+                                    .py(v.padding_y)
+                                    .gap(v.gap)
+                                    .rounded(v.radius)
+                                    .bg(Background::Fixed(v.bg.clone()))
+                                    .opacity(v.opacity)
+                                    .cursor(v.cursor)
+                            })
                             .flex()
                             .flex_row()
                             .items_center()
@@ -1521,7 +1207,9 @@ impl Render for Select {
                         if let Some(icon) = &opt.icon {
                             let icon_el = icon.render(
                                 &IconContext {
-                                    size: Property::from_signal(opt_visual, |v| v.icon_size),
+                                    size: Property::from_signal(opt_visual, |v| {
+                                        Length::from(v.icon_size)
+                                    }),
                                     color: icon_fg_sig,
                                 },
                                 cx,
@@ -1536,11 +1224,26 @@ impl Render for Select {
                             let commit_sem = Rc::clone(&commit_index);
                             row = row
                                 .on_hover(move |entered, cx| {
+                                    cx.set(opt_hovered, entered)?;
                                     if entered {
                                         cx.set(highlighted, Some(idx))?;
                                     }
                                     Ok(())
                                 })
+                                .on_pointer_down(move |event, cx| {
+                                    if event.is_primary_action() {
+                                        cx.set(opt_pressed, true)?;
+                                        let spec = cx.read(opt_visual)?.feedback;
+                                        feedback_down.begin(
+                                            spec,
+                                            Some(event.local_position()),
+                                            cx,
+                                        )?;
+                                    }
+                                    Ok(())
+                                })
+                                .on_pointer_up(move |_, cx| cx.set(opt_pressed, false))
+                                .on_pointer_cancel(move |_, cx| cx.set(opt_pressed, false))
                                 .on_click(move |cx| commit(idx, cx))
                                 .on_semantic_action(move |action, cx| {
                                     if action.kind() == solor::semantics::SemanticActionKind::Click
@@ -1552,12 +1255,19 @@ impl Render for Select {
                                 });
                         }
 
+                        row = feedback.attach(
+                            row,
+                            opt_visual,
+                            |v| v.feedback,
+                            move |cx| Ok(*cx.read(opt_pressed)?),
+                            cx,
+                        );
+
                         list = list.child(row);
                     }
                     popup_shell.child(list).child(
                         ThemedScrollbar::vertical(&scroll_handle)
                             .variant("thin")
-                            .theme(cfg.runtime)
                             .overlay_vertical(px(4.0), px(4.0), px(2.0)),
                     )
                 })
@@ -1581,25 +1291,30 @@ impl Render for Select {
         });
 
         let mut trigger = div()
-            .w(Property::from_signal(trigger_visual, |v| v.width))
-            .min_w(Property::from_signal(trigger_visual, |v| v.min_width))
-            .h(Property::from_signal(trigger_visual, |v| v.height))
-            .pl(Property::from_signal(trigger_visual, |v| v.padding_left))
-            .pr(Property::from_signal(trigger_visual, |v| v.padding_right))
-            .gap(Property::from_signal(trigger_visual, |v| v.gap))
-            .rounded(Property::from_signal(trigger_visual, |v| v.radius))
-            .border(Property::from_signal(trigger_visual, |v| v.border_width))
-            .border_style(Property::from_signal(trigger_visual, |v| v.border_style))
-            .border_color(Property::from_signal(trigger_visual, |v| v.border_color))
-            .bg(Property::from_signal(trigger_visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .opacity(Property::from_signal(trigger_visual, |v| v.opacity))
-            .outline_style(Property::from_signal(trigger_visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(trigger_visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(trigger_visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(trigger_visual, |v| v.outline_color))
-            .cursor(Property::from_signal(trigger_visual, |v| v.cursor))
+            .bind_base_style(trigger_visual, true, |v, s| {
+                let st = &v.style;
+                s.w(st.width)
+                    .min_w(st.min_width)
+                    .h(st.height)
+                    .px(st.padding_x)
+                    .gap(st.gap)
+                    .rounded(st.radius)
+                    .border(st.border_width)
+                    .border_style(if st.border_width.get() > 0.0 {
+                        st.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(st.border_color)
+                    .bg(Background::Fixed(st.bg.clone()))
+                    .shadow(Rc::clone(&st.shadows))
+                    .opacity(st.opacity)
+                    .outline_style(v.focus_ring.style)
+                    .outline_width(v.focus_ring.width)
+                    .outline_offset(v.focus_ring.offset)
+                    .outline_color(v.focus_ring.color)
+                    .cursor(st.cursor)
+            })
             .transition(
                 [
                     TransitionProperty::BackgroundColor,
@@ -1629,8 +1344,10 @@ impl Render for Select {
             .child(
                 div().flex_1().min_w(px(0.0)).child(
                     text(Property::from_signal(trigger_text, |s| s.clone()))
-                        .text_size(Property::from_signal(trigger_visual, |v| v.font_size))
-                        .font_weight(Property::from_signal(trigger_visual, |v| v.font_weight))
+                        .bind_base_style(trigger_visual, true, |v, s| {
+                            s.text_size(v.style.font_size)
+                                .font_weight(v.style.font_weight)
+                        })
                         .text_color(Property::from_signal(trigger_text_color, |&c| c))
                         .truncate(),
                 ),
@@ -1748,6 +1465,11 @@ impl Render for Select {
                 Ok(())
             }
         });
+
+        if let Some(decorator) = self.decorator {
+            trigger = decorator(trigger, cx);
+        }
+        trigger.style().refine(&self.user_style);
 
         trigger.pressable(press_behavior)
     }

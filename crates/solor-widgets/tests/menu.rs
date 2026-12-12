@@ -17,9 +17,8 @@ use solor::{
     semantics::{Role, SemanticAction, SemanticNodeId},
 };
 use solor_widgets::{
-    BuiltinIcon, Button, ContextMenu, ControlSize, DropdownMenu, MenuAction, MenuItem, MenuPart,
-    ResolveContext, ThemeRuntime, ThemeStore, Token, WidgetIcons, WidgetStyled, default_styles,
-    default_theme, key_context, provide_icons, provide_theme,
+    BuiltinIcon, Button, ContextMenu, ControlSize, DropdownMenu, MenuAction, MenuItem, WidgetIcons,
+    key_context, provide_icons,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -122,56 +121,27 @@ fn view_rect(ui: &Ui, view: ViewId, target: NodeId) -> Result<SurfaceRect> {
 }
 
 #[test]
-fn menu_recipe_validates_parts_variants_sizes_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "compact"] {
-            let menu = DropdownMenu::new("File", vec![MenuItem::action("New", |_| Ok(()))])
-                .variant(variant)
-                .part(MenuPart::Popup, |s| s.p(px(6.0)))
-                .part(MenuPart::Item, |s| s.font_weight(500))
-                .part(MenuPart::DestructiveItem, |s| s.font_weight(600))
-                .part(MenuPart::Label, |s| s.font_weight(500))
-                .part(MenuPart::Shortcut, |s| s.text_size(px(11.0)))
-                .part(MenuPart::Icon, |s| s.w(px(14.0)).h(px(14.0)))
-                .part(MenuPart::Indicator, |s| s.w(px(13.0)).h(px(13.0)))
-                .part(MenuPart::Chevron, |s| s.w(px(12.0)).h(px(12.0)))
-                .part(MenuPart::Separator, |s| s.h(px(1.0)))
-                .part(MenuPart::Section, |s| s.font_weight(700));
-            menu.validate(&ctx, &styles)?;
-        }
-        let invalid = DropdownMenu::new("File", vec![]).variant("nonexistent");
-        assert!(invalid.validate(&ctx, &styles).is_err());
-
-        let bad_token = DropdownMenu::new("File", vec![]).part(MenuPart::Item, |s| {
-            s.text_color(Token::new("no_such_token"))
-        });
-        assert!(bad_token.validate(&ctx, &styles).is_err());
-    }
-
+fn menu_sizes_and_custom_style_callbacks() -> Result<()> {
     let mut ui = Ui::new();
-    let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        provide_theme(
-            runtime,
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    DropdownMenu::new("Small", vec![MenuItem::action("Item", |_| Ok(()))])
-                        .size(ControlSize::Sm),
-                )
-                .child(
-                    DropdownMenu::new("Large", vec![MenuItem::action("Item", |_| Ok(()))])
-                        .size(ControlSize::Lg),
-                ),
-        )
+    let view = ui.mount(component(move |_cx| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                DropdownMenu::new("Small", vec![MenuItem::action("Item", |_| Ok(()))])
+                    .size(ControlSize::Sm)
+                    .style_with(|s| {
+                        s.padding = solor::Edges::all(px(6.0));
+                    })
+                    .item_style_with(|s, _| {
+                        s.font_weight = 500;
+                    }),
+            )
+            .child(
+                DropdownMenu::new("Large", vec![MenuItem::action("Item", |_| Ok(()))])
+                    .size(ControlSize::Lg),
+            )
     }))?;
 
     accept(&mut ui, view, 400.0, 240.0)?;

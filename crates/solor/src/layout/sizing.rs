@@ -32,6 +32,15 @@ impl ComputedLength {
             Self::Mixed(px, fraction) => px + basis * fraction,
         }
     }
+
+    pub(crate) fn clamp_non_negative(self) -> Self {
+        let zero = Pixels::default();
+        match self {
+            Self::Pixels(value) => Self::Pixels(value.max(zero)),
+            Self::Fraction(value) => Self::Fraction(value.max(0.0)),
+            Self::Mixed(px, fraction) => Self::Mixed(px.max(zero), fraction.max(0.0)),
+        }
+    }
 }
 
 pub(crate) fn border_extent(

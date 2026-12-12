@@ -488,7 +488,9 @@ impl Ui {
             .transitions
             .dimensions
             .advance(now, |(id, dimension), value| {
-                Ok(instance.scene.set_dimension(id, dimension, value)?)
+                Ok(instance
+                    .scene
+                    .set_dimension(id, dimension, value.clamp_non_negative())?)
             })?;
         instance.transitions.gaps.advance(now, |id, value| {
             instance.scene.set_flex_gap(id, value.max(crate::px(0.0)))
