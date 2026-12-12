@@ -2238,6 +2238,7 @@ impl Ui {
                                     snapshot_transition::TransitionPlayback::Timed {
                                         from: 0.0,
                                         to: 1.0,
+                                        started_at: crate::Instant::now(),
                                         start_time: None,
                                         duration: spec.duration,
                                         rollback: None,

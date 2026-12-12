@@ -2302,7 +2302,10 @@ fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
     let was_checked = before_click
         .nodes
         .values()
-        .find(|n| n.label.as_deref() == Some("Charge the recorder"))
+        .find(|n| {
+            n.role == solor::semantics::Role::CheckBox
+                && n.label.as_deref() == Some("Charge the recorder")
+        })
         .and_then(|n| n.checked);
     assert_eq!(was_checked, Some(solor::semantics::Checked::from(true)));
 
@@ -2321,7 +2324,10 @@ fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
     let still_checked = after_click
         .nodes
         .values()
-        .find(|n| n.label.as_deref() == Some("Charge the recorder"))
+        .find(|n| {
+            n.role == solor::semantics::Role::CheckBox
+                && n.label.as_deref() == Some("Charge the recorder")
+        })
         .and_then(|n| n.checked);
     assert_eq!(
         still_checked,

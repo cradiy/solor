@@ -576,3 +576,149 @@ fn styled_canvas_snapshot_matches_the_label_after_document_edits() -> Result<()>
     assert!(updated == render(updated_canvas)?);
     Ok(())
 }
+
+#[test]
+fn platform_text_supports_font_runs_and_foreground_ink_runs() -> Result<()> {
+    use std::cell::RefCell;
+
+    struct SeenRequest {
+        text: String,
+        editable: bool,
+        runs: Vec<(std::ops::Range<usize>, Option<u16>)>,
+    }
+
+    #[derive(Clone, Default)]
+    struct StyledPlatformText {
+        seen: Rc<RefCell<Vec<SeenRequest>>>,
+    }
+
+    impl PlatformText for StyledPlatformText {
+        fn layout(
+            &self,
+            request: PlatformTextRequest<'_>,
+        ) -> solor::layout::Result<PlatformTextLayout> {
+            self.seen.borrow_mut().push(SeenRequest {
+                text: request.text.to_owned(),
+                editable: request.editable,
+                runs: request
+                    .runs
+                    .iter()
+                    .map(|r| (r.range.clone(), r.weight))
+                    .collect(),
+            });
+            let glyphs = request
+                .text
+                .char_indices()
+                .enumerate()
+                .map(|(i, (byte, ch))| Glyph {
+                    start: byte,
+                    end: byte + ch.len_utf8(),
+                    vertical_align: Default::default(),
+                    face: 0,
+                    font_size: request.style.size,
+                    id: 0,
+                    rtl: false,
+                    x: i as f32 * 8.0,
+                    y: 0.0,
+                    width: 8.0,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                })
+                .collect();
+            let width = request.text.chars().count() as f32 * 8.0;
+            Ok(PlatformTextLayout {
+                lines: vec![Line {
+                    source_line: 0,
+                    source_start: 0,
+                    top: 0.0,
+                    baseline: 12.0,
+                    height: 18.0,
+                    width,
+                    glyphs,
+                }],
+                raster: PlatformTextRaster::new(StyledPlatformMask { width }),
+            })
+        }
+    }
+
+    struct StyledPlatformMask {
+        width: f32,
+    }
+
+    impl TextMaskSource for StyledPlatformMask {
+        fn rasterize(
+            &self,
+            origin: Origin,
+            scale: RasterScale,
+            clip: Clip,
+            sink: &mut TextMaskSink<'_>,
+        ) -> io::Result<()> {
+            let ink = scale.bounds(
+                origin,
+                Size {
+                    width: px(self.width),
+                    height: px(12.0),
+                },
+            );
+            let ink = ink.intersect(clip);
+            if !ink.empty() {
+                let pixels = (ink.right - ink.left) * (ink.bottom - ink.top);
+                sink(ink, &vec![255; pixels as usize])?;
+            }
+            Ok(())
+        }
+    }
+
+    let platform = StyledPlatformText::default();
+    let mut ui = Ui::new();
+    ui.set_default_platform_text(Rc::new(platform.clone()));
+
+    let mut styled = text::StyledText::new(
+        solor::SharedString::from_static("go link now"),
+        text::TextRuns::default(),
+    )?;
+    styled.format(3..7, |f| {
+        f.font_weight(600)
+            .foreground(solor::Ink::from(rgb(0xdd2244)))
+            .underline(solor::Ink::from(rgb(0xdd2244)))
+    })?;
+
+    let view = ui.mount(component(move |_| {
+        div()
+            .size(px(120.))
+            .bg(rgb(0xffffff))
+            .text_color(rgb(0x112233))
+            .child(text(styled.clone()).selectable(true))
+    }))?;
+    let size = Size {
+        width: px(120.),
+        height: px(40.),
+    };
+    ui.layout(view, size)?;
+    let frame = ui.record_frame(view)?;
+
+    let seen = platform.seen.borrow();
+    assert!(!seen.is_empty());
+    let first = &seen[0];
+    assert_eq!(first.text, "go link now");
+    assert!(
+        first.editable,
+        "styled/selectable PlatformText must request glyph geometry"
+    );
+    assert_eq!(first.runs, [(3..7, Some(600))]);
+
+    let image = Surface::draw_view(
+        &frame,
+        DeviceSize {
+            width: 120,
+            height: 40,
+        },
+        RasterScale::ONE,
+    )?;
+    let pixels = image.rgba.as_chunks::<4>().0;
+    // x=4 (inside "go ") is default ink 0x112233; x=36 (inside "link", bytes 3..7 -> x=24..56) is accent 0xdd2244.
+    assert_eq!(pixels[4 * 120 + 4], [0x11, 0x22, 0x33, 255]);
+    assert_eq!(pixels[4 * 120 + 36], [0xdd, 0x22, 0x44, 255]);
+    assert_eq!(pixels[4 * 120 + 68], [0x11, 0x22, 0x33, 255]);
+    Ok(())
+}

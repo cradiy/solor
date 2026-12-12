@@ -95,6 +95,14 @@ pub(super) fn is_shortcut(event: &KeyEvent) -> bool {
         }
 }
 
+pub(super) fn is_copy_shortcut(event: &KeyEvent) -> bool {
+    let modifiers = event.modifiers;
+    event.state == KeyState::Down
+        && modifiers.is_secondary_shortcut()
+        && !modifiers.shift
+        && matches!(event.key, Key::Character('c' | 'C'))
+}
+
 pub(super) fn listen(
     canvas: &HtmlCanvasElement,
     state: &Rc<RefCell<State>>,
@@ -125,35 +133,40 @@ impl State {
         let Some(data) = event.clipboard_data() else {
             return Ok(());
         };
-        let Some(session) = self.mounted.text_input_session() else {
-            return Ok(());
-        };
         if !self.keyboard_focused {
             return Ok(());
         }
-        if name == "paste" {
-            let Ok(text) = data.get_data(PLAIN_TEXT) else {
-                return Ok(());
-            };
-            if !text.is_empty() {
+        if let Some(session) = self.mounted.text_input_session() {
+            if name == "paste" {
+                let Ok(text) = data.get_data(PLAIN_TEXT) else {
+                    return Ok(());
+                };
+                if !text.is_empty() {
+                    event.prevent_default();
+                    self.input_event(WindowEvent::TextInput(TextInputEvent::Commit(text)))?;
+                }
+            } else if self.mounted.text_input_mode() != TextInputMode::Password
+                && let Some(input) = self
+                    .mounted
+                    .text_input_state(session)
+                    .map_err(super::js_error)?
+                && !input.is_masked()
+                && !input.selected_text().is_empty()
+                && data.set_data(PLAIN_TEXT, input.selected_text()).is_ok()
+            {
                 event.prevent_default();
-                self.input_event(WindowEvent::TextInput(TextInputEvent::Commit(text)))?;
+                if name == "cut" {
+                    self.input_event(WindowEvent::TextInput(
+                        TextInputEvent::Commit(String::new()),
+                    ))?;
+                }
             }
-        } else if self.mounted.text_input_mode() != TextInputMode::Password
-            && let Some(input) = self
-                .mounted
-                .text_input_state(session)
-                .map_err(super::js_error)?
-            && !input.is_masked()
-            && !input.selected_text().is_empty()
-            && data.set_data(PLAIN_TEXT, input.selected_text()).is_ok()
+        } else if name == "copy"
+            && let Some(session) = self.mounted.readonly_text_selection_session()
+            && let Some(selected) = self.mounted.readonly_text_selected_text(session)
+            && data.set_data(PLAIN_TEXT, &selected).is_ok()
         {
             event.prevent_default();
-            if name == "cut" {
-                self.input_event(WindowEvent::TextInput(
-                    TextInputEvent::Commit(String::new()),
-                ))?;
-            }
         }
         Ok(())
     }

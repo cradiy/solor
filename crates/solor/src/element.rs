@@ -919,11 +919,14 @@ impl<'paint> PaintContext<'paint> {
             self.draw_paragraph(paragraph, size, default);
             return Ok(());
         }
-        anyhow::ensure!(
-            paragraph.platform_raster.is_none(),
-            "foreground runs require locally shaped glyphs"
-        );
         crate::text::InkRun::validate(runs, &paragraph.text)?;
+        if paragraph.platform_raster.is_some()
+            && !paragraph.text.is_empty()
+            && paragraph.lines.iter().all(|line| line.glyphs.is_empty())
+        {
+            self.draw_paragraph(paragraph, size, default);
+            return Ok(());
+        }
         let gradients = crate::text::RunGradient::collect(&paragraph, runs);
         for (line_index, line) in paragraph.lines.iter().enumerate() {
             let ink_at = |glyph: &crate::text::Glyph| {

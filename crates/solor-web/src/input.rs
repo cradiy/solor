@@ -136,7 +136,14 @@ impl State {
                 meta: event.meta_key(),
             },
         };
-        if super::clipboard::is_shortcut(&key) && self.mounted.text_input_session().is_some() {
+        if (super::clipboard::is_shortcut(&key) && self.mounted.text_input_session().is_some())
+            || (super::clipboard::is_copy_shortcut(&key)
+                && self
+                    .mounted
+                    .readonly_text_selection_session()
+                    .and_then(|session| self.mounted.readonly_text_selected_text(session))
+                    .is_some())
+        {
             return Ok(());
         }
         if self.mounted.dispatch_embedded_key(&key).map_err(js_error)? {

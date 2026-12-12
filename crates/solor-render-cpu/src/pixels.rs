@@ -328,13 +328,17 @@ impl<'a> TextRaster<'a> {
             bottom: bounds.bottom.saturating_add(origin.1),
         };
         if let Some(raster) = &paragraph.platform_raster {
-            return raster.rasterize(at, scale, document_clip, &mut |extent, mask| {
+            let clip = span.map_or(document_clip, |s| {
+                paragraph.platform_span_clip(s, at, scale, document_clip)
+            });
+            if clip.empty() {
+                return Ok(());
+            }
+            return raster.rasterize(at, scale, clip, &mut |extent, mask| {
                 let pixels = (extent.right - extent.left)
                     .checked_mul(extent.bottom - extent.top)
                     .and_then(|len| usize::try_from(len).ok());
-                if extent.empty()
-                    || extent.intersect(document_clip) != extent
-                    || pixels != Some(mask.len())
+                if extent.empty() || extent.intersect(clip) != extent || pixels != Some(mask.len())
                 {
                     return Err(Error::other("invalid platform text mask"));
                 }

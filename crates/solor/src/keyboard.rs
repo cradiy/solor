@@ -852,19 +852,13 @@ impl Ui {
         if event.state == KeyState::Down
             && let Some(focused) = instance.effective_focus()
         {
-            let command = if cfg!(target_family = "wasm") {
-                mods.meta != mods.control
-            } else if cfg!(target_os = "macos") {
-                mods.meta && !mods.control
-            } else {
-                mods.control && !mods.meta
-            };
+            let command = mods.is_secondary_shortcut();
             if instance
                 .bodies
                 .get(&focused)
                 .is_some_and(|body| body.selection_scope)
             {
-                if command && !mods.alt && !mods.shift {
+                if command && !mods.shift {
                     match &event.key {
                         Key::Character(ch) if ch.eq_ignore_ascii_case(&'a') => {
                             let labels = instance.selection_scope_labels(focused);
@@ -925,7 +919,7 @@ impl Ui {
                 && let Some(sel) = text_body.content.selection.as_ref()
                 && sel.selectable
             {
-                if command && !mods.alt && !mods.shift {
+                if command && !mods.shift {
                     match &event.key {
                         Key::Character(ch) if ch.eq_ignore_ascii_case(&'a') => {
                             if sel.select_all(Some(self.state.get_mut())) {

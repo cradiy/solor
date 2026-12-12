@@ -498,6 +498,75 @@ impl Paragraph {
         }
     }
 
+    /// Computes the device-pixel clip covering one foreground [`GlyphSpan`] of a
+    /// platform-rasterized paragraph, preserving outer glyph overhang while partitioning
+    /// adjacent colored spans cleanly along their shared glyph boundary.
+    pub fn platform_span_clip(
+        &self,
+        span: &GlyphSpan,
+        origin: crate::layout::Origin,
+        scale: crate::raster::RasterScale,
+        clip: crate::raster::Clip,
+    ) -> crate::raster::Clip {
+        let empty = crate::raster::Clip {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let Some(line) = self.lines.get(span.line) else {
+            return empty;
+        };
+        let Some(glyphs) = line.glyphs.get(span.glyphs.clone()) else {
+            return empty;
+        };
+        if glyphs.is_empty() {
+            return empty;
+        }
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for glyph in glyphs {
+            min_x = min_x.min(glyph.x);
+            max_x = max_x.max(glyph.x + glyph.width);
+        }
+        let at_left_edge = !line
+            .glyphs
+            .iter()
+            .any(|g| g.x + g.width <= min_x + 0.01 && g.x < min_x - 0.01);
+        let at_right_edge = !line
+            .glyphs
+            .iter()
+            .any(|g| g.x >= max_x - 0.01 && g.x + g.width > max_x + 0.01);
+        let to_device_x = |x: f32| ((f64::from(origin.x) + f64::from(x)) * scale.0).round() as i64;
+        let to_device_y = |y: f32| ((f64::from(origin.y) + f64::from(y)) * scale.0).round() as i64;
+        let left = if at_left_edge {
+            clip.left
+        } else {
+            to_device_x(min_x)
+        };
+        let right = if at_right_edge {
+            clip.right
+        } else {
+            to_device_x(max_x)
+        };
+        let top = if span.line == 0 {
+            clip.top
+        } else {
+            to_device_y(line.top)
+        };
+        let bottom = if span.line + 1 == self.lines.len() {
+            clip.bottom
+        } else {
+            to_device_y(line.top + line.height)
+        };
+        clip.intersect(crate::raster::Clip {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+
     // The source backing is shared with the node and adds no cache-owned allocation.
     /// Estimates storage retained by this paragraph and its line and glyph vectors.
     pub fn retained_bytes(&self) -> usize {
@@ -1439,20 +1508,25 @@ impl Text {
         }
         if !runs.is_empty() {
             FontRun::validate(runs, &self.content)?;
-            if engine.host_text(self.paragraph.family.as_ref()).is_some()
-                || runs
-                    .iter()
-                    .filter_map(|r| r.family.as_ref())
-                    .any(|f| engine.host_text(Some(f)).is_some())
-            {
-                return Err(LayoutError::Node(
-                    "font runs require locally available fonts",
-                ));
-            }
         }
-        if let Some((platform, family)) = engine.host_text(self.paragraph.family.as_ref()) {
+        let host_platform = engine
+            .host_text(self.paragraph.family.as_ref())
+            .or_else(|| {
+                runs.iter()
+                    .filter_map(|r| r.family.as_ref())
+                    .find_map(|f| engine.host_text(Some(f)))
+                    .map(|(platform, _)| {
+                        let base = self
+                            .paragraph
+                            .family
+                            .as_ref()
+                            .map(|f| engine.preferences.host_family(f));
+                        (platform, base)
+                    })
+            });
+        if let Some((platform, family)) = host_platform {
             let shaped =
-                self.resolve_platform(platform, family.as_ref(), &engine.preferences, width)?;
+                self.resolve_platform(platform, family.as_ref(), &engine.preferences, width, runs)?;
             engine.counts.shapes += 1;
             let paragraph = Rc::clone(&shaped.paragraph);
             if self.cache_enabled {
@@ -1522,6 +1596,7 @@ impl Text {
         family: Option<&FontFamily>,
         preferences: &FamilyPreferences,
         width: Option<Pixels>,
+        runs: &[FontRun],
     ) -> Result<Cached> {
         let style = &self.paragraph;
         let fallbacks = style.fallbacks.as_deref().unwrap_or_default();
@@ -1541,6 +1616,37 @@ impl Text {
         let text = collapsed
             .as_ref()
             .map_or(self.content.as_ref(), |c| c.display.as_str());
+        let mapped_runs: Cow<'_, [FontRun]> = if runs.is_empty() {
+            Cow::Borrowed(&[])
+        } else if collapsed.is_none() && preferences.generics.is_empty() {
+            Cow::Borrowed(runs)
+        } else {
+            let mut out = Vec::with_capacity(runs.len());
+            for run in runs {
+                let range = if let Some(c) = &collapsed {
+                    let offsets = &c.offsets[..c.display.len()];
+                    let start = offsets.partition_point(|&orig| orig < run.range.start);
+                    let end = offsets.partition_point(|&orig| orig < run.range.end);
+                    start..end
+                } else {
+                    run.range.clone()
+                };
+                if range.is_empty() {
+                    continue;
+                }
+                let family = run.family.as_ref().map(|f| preferences.host_family(f));
+                out.push(FontRun {
+                    range,
+                    family,
+                    ..run.clone()
+                });
+            }
+            Cow::Owned(out)
+        };
+        let needs_glyph_geometry = self.input.is_some()
+            || self.selection.is_some()
+            || !runs.is_empty()
+            || self.runs.as_ref().is_some_and(|r| !r.is_empty());
         let PlatformTextLayout { mut lines, raster } = platform.layout(PlatformTextRequest {
             text,
             style: self.style,
@@ -1559,7 +1665,8 @@ impl Text {
             line_clamp: style.line_clamp,
             white_space: style.white_space,
             overflow: style.overflow,
-            editable: self.input.is_some(),
+            editable: needs_glyph_geometry,
+            runs: &mapped_runs,
         })?;
         let mut content = Size::default();
         for line in &mut lines {

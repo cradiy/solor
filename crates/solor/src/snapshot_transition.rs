@@ -149,6 +149,7 @@ pub(crate) enum TransitionPlayback {
     Timed {
         from: f32,
         to: f32,
+        started_at: crate::Instant,
         start_time: Option<Duration>,
         duration: Duration,
         rollback: Option<CommitFn>,
@@ -301,6 +302,7 @@ impl SnapshotTransition {
                 active.playback = TransitionPlayback::Timed {
                     from,
                     to: 1.0,
+                    started_at: crate::Instant::now(),
                     start_time: None,
                     duration,
                     rollback: None,
@@ -345,6 +347,7 @@ impl SnapshotTransition {
                 active.playback = TransitionPlayback::Timed {
                     from,
                     to: 0.0,
+                    started_at: crate::Instant::now(),
                     start_time: None,
                     duration,
                     rollback: Some(Box::new(rollback)),
@@ -437,11 +440,15 @@ pub fn snapshot_transition(controller: SnapshotTransition, content: impl IntoEle
                     TransitionPlayback::Timed {
                         from,
                         to,
+                        started_at,
                         start_time,
                         duration,
                         rollback: pending_rollback,
                     } => {
-                        let start = *start_time.get_or_insert(now);
+                        let start = *start_time.get_or_insert_with(|| {
+                            let lead = started_at.elapsed().min(Duration::from_millis(33));
+                            now.saturating_sub(lead)
+                        });
                         let elapsed = now.saturating_sub(start).as_secs_f32();
                         let dur = duration.as_secs_f32().max(f32::EPSILON);
                         let u = (elapsed / dur).clamp(0.0, 1.0);
