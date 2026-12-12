@@ -1604,9 +1604,20 @@ impl Ui {
                 .map(|(&id, _)| id)
                 .collect();
             router.text_drags.retain(|_, drag| {
-                frame.has_text_field(drag.owner)
+                let active_target = if drag.readonly {
+                    frame.has_selectable_text(drag.owner)
+                } else {
+                    frame.has_text_field(drag.owner)
+                };
+                active_target
                     && bodies
                         .get(&drag.owner)
+                        .is_some_and(|b| b.visible && !b.disabled && !b.inert)
+            });
+            router.range_clicks.retain(|_, rc| {
+                frame.has_range_click(rc.owner)
+                    && bodies
+                        .get(&rc.owner)
                         .is_some_and(|b| b.visible && !b.disabled && !b.inert)
             });
             let changed = router

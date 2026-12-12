@@ -115,7 +115,17 @@ fn readonly_selection_drag_double_click_shift_extend_clipboard_and_blur() -> Res
         view,
         PointerInput::Down(mouse(start_x, mid_y, false), PointerButton::Primary),
     )?;
+    // Present a frame between Down and Move (matching live native event loops).
+    step_frame(&mut ui, view, size)?;
+    let mid_x = (start_x + end_x) / 2.0;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse(mid_x, mid_y, false)))?;
+    assert!(
+        ui.next_redraw(view).is_some(),
+        "read-only text drag must schedule a redraw"
+    );
+    step_frame(&mut ui, view, size)?;
     ui.dispatch_pointer(view, PointerInput::Move(mouse(end_x, mid_y, false)))?;
+    step_frame(&mut ui, view, size)?;
     ui.dispatch_pointer(
         view,
         PointerInput::Up(mouse(end_x, mid_y, false), PointerButton::Primary),

@@ -2067,3 +2067,217 @@ fn design_systems_frame_cost() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn design_systems_text_view_supports_cross_frame_drag_and_copy() -> Result<()> {
+    #[derive(Default)]
+    struct TestClipboard(RefCell<String>);
+
+    impl PlatformClipboard for TestClipboard {
+        fn write_text(&self, text: String) -> Result<()> {
+            self.0.replace(text);
+            Ok(())
+        }
+
+        fn read_text(&self, _: Option<usize>) -> Result<ClipboardRead> {
+            let text = self.0.borrow().clone();
+            Ok(Box::pin(std::future::ready(Ok(Some(text)))))
+        }
+    }
+
+    let size = Size {
+        width: px(800.0),
+        height: px(560.0),
+    };
+    let (mut ui, root) = gallery()?;
+    let clipboard = Rc::new(TestClipboard::default());
+    ui.set_clipboard(clipboard.clone());
+    let view = ui.mount(root)?;
+    ui.set_window_keyboard_focus(view, true)?;
+
+    submit_labels(&mut ui, view)?;
+    click_label(&mut ui, view, "Design systems")?;
+    submit_labels(&mut ui, view)?;
+
+    // Scroll down until the Text view passage sits comfortably inside the viewport.
+    let mut passage_origin = None;
+    for _ in 0..30 {
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        let mut found = None;
+        visit_live_draws(frame.draws(), &mut |draw| {
+            if let solor::Draw::Text {
+                paragraph, origin, ..
+            } = draw
+                && paragraph
+                    .text
+                    .starts_with("The observatory opens before sunrise.")
+            {
+                found = Some(*origin);
+            }
+        });
+        ui.accept_pointer_frame(frame.into_pointer_frame())?;
+        if let Some(origin) = found
+            && origin.y.get() > 140.0
+            && origin.y.get() < 420.0
+        {
+            passage_origin = Some(origin);
+            break;
+        }
+        ui.dispatch_pointer(
+            view,
+            PointerInput::Scroll(
+                mouse_at(460.0, 320.0),
+                solor::pointer::ScrollDelta {
+                    x: px(0.0),
+                    y: px(120.0),
+                },
+            ),
+        )?;
+    }
+    let origin = passage_origin.expect("Text view passage scrolled into viewport");
+    let start_x = origin.x.get() + 4.0;
+    let mid_x = origin.x.get() + 70.0;
+    let end_x = origin.x.get() + 140.0;
+    let y = origin.y.get() + 10.0;
+
+    // Cross-frame drag: present and accept a frame after Down and every Move.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_at(start_x, y), PointerButton::Primary),
+    )?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_at(mid_x, y)))?;
+    assert!(
+        ui.next_redraw(view).is_some(),
+        "drag move on gallery TextView must schedule redraw"
+    );
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_at(end_x, y)))?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_at(end_x, y), PointerButton::Primary),
+    )?;
+    let labels = submit_labels(&mut ui, view)?;
+    assert!(
+        labels.iter().any(|l| l.starts_with("Selected ")),
+        "expected gallery TextView status to report active selection after cross-frame drag"
+    );
+
+    let modifiers = if cfg!(target_os = "macos") {
+        solor::keyboard::Modifiers {
+            meta: true,
+            ..Default::default()
+        }
+    } else {
+        solor::keyboard::Modifiers {
+            control: true,
+            ..Default::default()
+        }
+    };
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('c'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers,
+        },
+    )?;
+    let copied = clipboard.0.borrow().clone();
+    assert!(
+        copied.starts_with("The observ"),
+        "expected copied drag selection, got {copied:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
+    #[derive(Default)]
+    struct TestClipboard(RefCell<String>);
+
+    impl PlatformClipboard for TestClipboard {
+        fn write_text(&self, text: String) -> Result<()> {
+            self.0.replace(text);
+            Ok(())
+        }
+
+        fn read_text(&self, _: Option<usize>) -> Result<ClipboardRead> {
+            let text = self.0.borrow().clone();
+            Ok(Box::pin(std::future::ready(Ok(Some(text)))))
+        }
+    }
+
+    let size = Size {
+        width: px(800.0),
+        height: px(560.0),
+    };
+    let (mut ui, root) = gallery()?;
+    let clipboard = Rc::new(TestClipboard::default());
+    ui.set_clipboard(clipboard.clone());
+    let view = ui.mount(root)?;
+    ui.set_window_keyboard_focus(view, true)?;
+
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let frame = ui.record_frame(view)?;
+    let mut para_origin = None;
+    visit_live_draws(frame.draws(), &mut |draw| {
+        if let solor::Draw::Text {
+            paragraph, origin, ..
+        } = draw
+            && paragraph.text.starts_with("Friday morning at the harbor.")
+        {
+            para_origin = Some(*origin);
+        }
+    });
+    ui.accept_pointer_frame(frame.into_pointer_frame())?;
+    let origin = para_origin.expect("Notebook preview paragraph visible by default");
+
+    let start_x = origin.x.get() + 4.0;
+    let end_x = origin.x.get() + 120.0;
+    let y = origin.y.get() + 10.0;
+
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_at(start_x, y), PointerButton::Primary),
+    )?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_at(end_x, y)))?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_at(end_x, y), PointerButton::Primary),
+    )?;
+    submit_labels(&mut ui, view)?;
+
+    let modifiers = if cfg!(target_os = "macos") {
+        solor::keyboard::Modifiers {
+            meta: true,
+            ..Default::default()
+        }
+    } else {
+        solor::keyboard::Modifiers {
+            control: true,
+            ..Default::default()
+        }
+    };
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('c'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers,
+        },
+    )?;
+    let copied = clipboard.0.borrow().clone();
+    assert!(
+        copied.starts_with("Friday mor"),
+        "expected copied notebook preview selection, got {copied:?}"
+    );
+    Ok(())
+}
