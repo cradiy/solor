@@ -1,0 +1,504 @@
+//! Backend-agnostic subtree snapshot transitions (`old_snapshot` + live `new_subtree`).
+//!
+//! Wrap any mounted subtree with [`snapshot_transition`] and trigger [`SnapshotTransition::start`]
+//! to freeze the subtree's previous recorded display list, execute a state mutation (such as
+//! switching themes or routes), snap descendant style transitions to their new targets, and
+//! composite the frozen old layer with the live updated subtree using a custom GPU/CPU shader.
+//!
+//! While idle, [`snapshot_transition`] renders its child directly with zero offscreen capture or
+//! extra draw-command allocation.
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+use anyhow::Result;
+
+use crate::{
+    Context, CpuLayerEffect, CpuLayerPair, Div, Draw, IntoElement, LayerShader, NodeId, Signal,
+    Styled, div, element::LayerPairRole,
+};
+
+static NEXT_SNAPSHOT_KEY: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_snapshot_key() -> u64 {
+    NEXT_SNAPSHOT_KEY.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Default cubic ease-out curve used by [`SnapshotTransitionSpec`].
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+type EasingFn = Rc<dyn Fn(f32) -> f32>;
+type ParamsFn = Rc<dyn Fn(f32, f32) -> [f32; 4]>;
+
+/// Configuration for a single [`SnapshotTransition`] run.
+#[derive(Clone)]
+pub struct SnapshotTransitionSpec {
+    /// GPU shader compositing `sample_first` (frozen old snapshot) and `sample_second` (live new UI).
+    pub shader: LayerShader,
+    /// Optional CPU compositor matching `shader` for software rendering parity.
+    pub cpu: Option<CpuLayerPair>,
+    /// Total animation duration. `Duration::ZERO` commits immediately with no snapshot capture.
+    pub duration: Duration,
+    /// Easing curve mapping normalized linear time `0.0..=1.0` to eased progress (may overshoot).
+    pub easing: fn(f32) -> f32,
+    /// Extra shader parameters packed into `params[1..4]` (while `params[0]` is eased progress).
+    pub params: [f32; 3],
+    easing_fn: Option<EasingFn>,
+    params_fn: Option<ParamsFn>,
+}
+
+impl SnapshotTransitionSpec {
+    /// Creates a transition spec driven by `shader` over `duration` using [`ease_out_cubic`].
+    pub fn new(shader: impl Into<LayerShader>, duration: Duration) -> Self {
+        Self {
+            shader: shader.into(),
+            cpu: None,
+            duration,
+            easing: ease_out_cubic,
+            params: [0.5, 0.5, 0.0],
+            easing_fn: None,
+            params_fn: None,
+        }
+    }
+
+    /// Attaches an equivalent CPU compositor for software-rendered views.
+    pub fn with_cpu(mut self, cpu: CpuLayerPair) -> Self {
+        self.cpu = Some(cpu);
+        self
+    }
+
+    /// Sets the easing function applied to normalized progress.
+    ///
+    /// Return values are not clamped so spring and elastic curves may overshoot past `1.0` or
+    /// anticipate below `0.0`.
+    pub fn easing(mut self, easing: fn(f32) -> f32) -> Self {
+        self.easing = easing;
+        self.easing_fn = None;
+        self
+    }
+
+    /// Sets a custom easing closure (for parameterized springs or stateful curves).
+    ///
+    /// Return values are not clamped so spring and elastic curves may overshoot.
+    pub fn easing_fn(mut self, easing: impl Fn(f32) -> f32 + 'static) -> Self {
+        self.easing_fn = Some(Rc::new(easing));
+        self
+    }
+
+    /// Sets the normalized origin `(x, y)` in `0.0..=1.0` packed into `params[1..=2]`.
+    pub fn origin(mut self, x: f32, y: f32) -> Self {
+        self.params[0] = x;
+        self.params[1] = y;
+        self
+    }
+
+    /// Sets the extra shader parameter packed into `params[3]`.
+    pub fn extra(mut self, value: f32) -> Self {
+        self.params[2] = value;
+        self
+    }
+
+    /// Sets all three extra shader parameters (`params[1..4]`).
+    pub fn params(mut self, params: [f32; 3]) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Supplies a dynamic per-frame uniform evaluator receiving `(linear_progress, eased_progress)`
+    /// and returning the full `[f32; 4]` `params` vector passed to both GPU WGSL and CPU compositors.
+    pub fn with_params_fn(mut self, eval: impl Fn(f32, f32) -> [f32; 4] + 'static) -> Self {
+        self.params_fn = Some(Rc::new(eval));
+        self
+    }
+
+    pub(crate) fn eval_easing(&self, t: f32) -> f32 {
+        if let Some(custom) = &self.easing_fn {
+            custom(t)
+        } else {
+            (self.easing)(t)
+        }
+    }
+
+    pub(crate) fn eval_params(&self, linear: f32, eased: f32) -> [f32; 4] {
+        if let Some(custom) = &self.params_fn {
+            custom(linear, eased)
+        } else {
+            [eased, self.params[0], self.params[1], self.params[2]]
+        }
+    }
+}
+
+type CommitFn = Box<dyn FnOnce(&mut Context<'_>) -> Result<()>>;
+
+pub(crate) enum PendingAction {
+    Capture {
+        spec: SnapshotTransitionSpec,
+        commit: CommitFn,
+        interactive: bool,
+    },
+    SnapOnly,
+}
+
+pub(crate) enum TransitionPlayback {
+    Timed {
+        from: f32,
+        to: f32,
+        start_time: Option<Duration>,
+        duration: Duration,
+        rollback: Option<CommitFn>,
+    },
+    Interactive,
+}
+
+pub(crate) struct ActiveSnapshot {
+    pub key: u64,
+    pub old_draws: Vec<Draw>,
+    pub spec: SnapshotTransitionSpec,
+    pub playback: TransitionPlayback,
+    pub linear: f32,
+    pub eased: f32,
+}
+
+pub(crate) struct SnapshotInner {
+    pub mounted: Cell<bool>,
+    pub capturing: Cell<bool>,
+    pub pending: RefCell<Option<PendingAction>>,
+    pub active: RefCell<Option<ActiveSnapshot>>,
+    pub trigger: Signal<u64>,
+    pub active_sig: Signal<bool>,
+    pub animating_sig: Signal<bool>,
+    pub progress_sig: Signal<f32>,
+}
+
+/// Retained controller driving [`snapshot_transition`] for a mounted subtree.
+#[derive(Clone)]
+pub struct SnapshotTransition {
+    pub(crate) inner: Rc<SnapshotInner>,
+}
+
+impl PartialEq for SnapshotTransition {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for SnapshotTransition {}
+
+impl SnapshotTransition {
+    /// Creates a new transition controller scoped to `cx`.
+    pub fn new(cx: &mut Context<'_>) -> Self {
+        Self {
+            inner: Rc::new(SnapshotInner {
+                mounted: Cell::new(false),
+                capturing: Cell::new(false),
+                pending: RefCell::new(None),
+                active: RefCell::new(None),
+                trigger: cx.signal(0_u64),
+                active_sig: cx.signal(false),
+                animating_sig: cx.signal(false),
+                progress_sig: cx.signal(0.0_f32),
+            }),
+        }
+    }
+
+    /// Freezes the wrapped subtree's current rendered frame, executes `commit(cx)` to mutate
+    /// state (such as switching themes), snaps descendant style transitions to their new targets,
+    /// and animates from the frozen old snapshot to the live updated subtree using `spec`.
+    ///
+    /// When `spec.duration` is zero or no [`snapshot_transition`] host is currently mounted,
+    /// `commit(cx)` runs immediately without allocating a snapshot.
+    pub fn start(
+        &self,
+        cx: &mut Context<'_>,
+        spec: SnapshotTransitionSpec,
+        commit: impl FnOnce(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        if spec.duration.is_zero() || !self.inner.mounted.get() {
+            *self.inner.pending.borrow_mut() = None;
+            *self.inner.active.borrow_mut() = None;
+            cx.set(self.inner.animating_sig, false)?;
+            cx.set(self.inner.active_sig, false)?;
+            cx.set(self.inner.progress_sig, 0.0)?;
+            return commit(cx);
+        }
+        *self.inner.pending.borrow_mut() = Some(PendingAction::Capture {
+            spec,
+            commit: Box::new(commit),
+            interactive: false,
+        });
+        cx.update(self.inner.trigger, |rev| *rev = rev.wrapping_add(1))
+    }
+
+    /// Begins an interactive (scrubbable) snapshot transition.
+    ///
+    /// Freezes the current subtree, runs `commit(cx)` to switch to the target state, snaps
+    /// descendant transitions, and holds at progress `0.0` without ticking frame callbacks until
+    /// driven by [`Self::set_progress`], [`Self::finish`], [`Self::revert`], or [`Self::cancel`].
+    ///
+    /// When no [`snapshot_transition`] host is mounted, `commit(cx)` runs immediately.
+    pub fn start_interactive(
+        &self,
+        cx: &mut Context<'_>,
+        spec: SnapshotTransitionSpec,
+        commit: impl FnOnce(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        if !self.inner.mounted.get() {
+            *self.inner.pending.borrow_mut() = None;
+            *self.inner.active.borrow_mut() = None;
+            cx.set(self.inner.animating_sig, false)?;
+            cx.set(self.inner.active_sig, false)?;
+            cx.set(self.inner.progress_sig, 0.0)?;
+            return commit(cx);
+        }
+        *self.inner.pending.borrow_mut() = Some(PendingAction::Capture {
+            spec,
+            commit: Box::new(commit),
+            interactive: true,
+        });
+        cx.update(self.inner.trigger, |rev| *rev = rev.wrapping_add(1))
+    }
+
+    /// Updates progress directly during an interactive transition (e.g. from a pointer drag).
+    ///
+    /// Switches any timed playback into interactive scrubbing mode at `progress` and requests an
+    /// on-demand repaint without starting a frame loop. No-op when idle.
+    pub fn set_progress(&self, cx: &mut Context<'_>, progress: f32) -> Result<()> {
+        {
+            let mut guard = self.inner.active.borrow_mut();
+            let Some(active) = guard.as_mut() else {
+                return Ok(());
+            };
+            active.playback = TransitionPlayback::Interactive;
+            active.linear = progress;
+            active.eased = progress;
+        }
+        cx.set(self.inner.animating_sig, false)?;
+        cx.set(self.inner.progress_sig, progress)
+    }
+
+    /// Smoothly finishes an active transition from its current progress to `1.0` over `duration`.
+    ///
+    /// When `duration` is zero, drops the snapshot immediately and leaves the committed target UI
+    /// visible.
+    pub fn finish(&self, cx: &mut Context<'_>, duration: Duration) -> Result<()> {
+        if duration.is_zero() {
+            *self.inner.pending.borrow_mut() = None;
+            *self.inner.active.borrow_mut() = None;
+            cx.set(self.inner.animating_sig, false)?;
+            cx.set(self.inner.progress_sig, 1.0)?;
+            return cx.set(self.inner.active_sig, false);
+        }
+        let has_active = {
+            let mut guard = self.inner.active.borrow_mut();
+            if let Some(active) = guard.as_mut() {
+                let from = active.eased;
+                active.playback = TransitionPlayback::Timed {
+                    from,
+                    to: 1.0,
+                    start_time: None,
+                    duration,
+                    rollback: None,
+                };
+                true
+            } else {
+                false
+            }
+        };
+        if has_active {
+            cx.set(self.inner.animating_sig, true)?;
+        }
+        Ok(())
+    }
+
+    /// Smoothly animates an active transition back to `0.0` over `duration`, then runs
+    /// `rollback(cx)` to restore the pre-transition state, snaps descendant transitions, and drops
+    /// the retained snapshot.
+    pub fn revert(
+        &self,
+        cx: &mut Context<'_>,
+        duration: Duration,
+        rollback: impl FnOnce(&mut Context<'_>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        if duration.is_zero() || self.inner.active.borrow().is_none() {
+            *self.inner.pending.borrow_mut() = None;
+            *self.inner.active.borrow_mut() = None;
+            cx.set(self.inner.animating_sig, false)?;
+            cx.set(self.inner.progress_sig, 0.0)?;
+            cx.set(self.inner.active_sig, false)?;
+            rollback(cx)?;
+            if self.inner.mounted.get() {
+                *self.inner.pending.borrow_mut() = Some(PendingAction::SnapOnly);
+                cx.update(self.inner.trigger, |rev| *rev = rev.wrapping_add(1))?;
+            }
+            return Ok(());
+        }
+        {
+            let mut guard = self.inner.active.borrow_mut();
+            if let Some(active) = guard.as_mut() {
+                let from = active.eased;
+                active.playback = TransitionPlayback::Timed {
+                    from,
+                    to: 0.0,
+                    start_time: None,
+                    duration,
+                    rollback: Some(Box::new(rollback)),
+                };
+            }
+        }
+        cx.set(self.inner.animating_sig, true)
+    }
+
+    /// Cancels any active or pending transition immediately, releasing its retained snapshot.
+    pub fn cancel(&self, cx: &mut Context<'_>) -> Result<()> {
+        *self.inner.pending.borrow_mut() = None;
+        *self.inner.active.borrow_mut() = None;
+        cx.set(self.inner.animating_sig, false)?;
+        cx.set(self.inner.active_sig, false)?;
+        cx.set(self.inner.progress_sig, 0.0)
+    }
+
+    /// Returns `true` while a snapshot transition is actively animating or scrubbing.
+    pub fn is_active(&self) -> bool {
+        self.inner.active.borrow().is_some()
+    }
+
+    /// Reactive signal reporting whether a transition is currently active.
+    pub fn active_signal(&self) -> Signal<bool> {
+        self.inner.active_sig
+    }
+
+    /// Reactive signal reporting the current linear progress (`0.0..=1.0`, or interactive value).
+    pub fn progress_signal(&self) -> Signal<f32> {
+        self.inner.progress_sig
+    }
+}
+
+pub(crate) struct SnapshotHost {
+    pub inner: Rc<SnapshotInner>,
+}
+
+impl SnapshotHost {
+    pub(crate) fn old_draws_for(&self, key: u64) -> Option<Vec<Draw>> {
+        let active = self.inner.active.borrow();
+        let active = active.as_ref()?;
+        (active.key == key).then(|| active.old_draws.clone())
+    }
+}
+
+impl Drop for SnapshotHost {
+    fn drop(&mut self) {
+        self.inner.mounted.set(false);
+        *self.inner.pending.borrow_mut() = None;
+        *self.inner.active.borrow_mut() = None;
+    }
+}
+
+pub(crate) type SnapshotPending = Rc<RefCell<Vec<(crate::ViewId, NodeId, Rc<SnapshotInner>)>>>;
+
+/// Wraps `content` so [`SnapshotTransition::start`] or [`SnapshotTransition::start_interactive`]
+/// freezes the subtree's previous recorded output and composites it with the live updated subtree
+/// using a custom shader.
+///
+/// While idle, `content` renders directly with zero offscreen capture or wrapper overhead.
+pub fn snapshot_transition(controller: SnapshotTransition, content: impl IntoElement) -> Div {
+    let inner_paint = Rc::clone(&controller.inner);
+    let inner_frame = Rc::clone(&controller.inner);
+    let active_sig = controller.inner.active_sig;
+    let animating_sig = controller.inner.animating_sig;
+    let progress_sig = controller.inner.progress_sig;
+
+    let mut owner = div()
+        .relative()
+        .w_full()
+        .h_full()
+        .overflow_hidden()
+        .items_stretch()
+        .on_frame_when(animating_sig, move |now, cx| {
+            let mut finished_target = None;
+            let mut rollback = None;
+            let next_linear = {
+                let mut guard = inner_frame.active.borrow_mut();
+                let Some(active) = guard.as_mut() else {
+                    cx.set(animating_sig, false)?;
+                    cx.set(active_sig, false)?;
+                    return Ok(());
+                };
+                match &mut active.playback {
+                    TransitionPlayback::Interactive => {
+                        cx.set(animating_sig, false)?;
+                        return Ok(());
+                    }
+                    TransitionPlayback::Timed {
+                        from,
+                        to,
+                        start_time,
+                        duration,
+                        rollback: pending_rollback,
+                    } => {
+                        let start = *start_time.get_or_insert(now);
+                        let elapsed = now.saturating_sub(start).as_secs_f32();
+                        let dur = duration.as_secs_f32().max(f32::EPSILON);
+                        let u = (elapsed / dur).clamp(0.0, 1.0);
+                        let linear = *from + (*to - *from) * u;
+                        let eased_u = active.spec.eval_easing(u);
+                        let eased = *from + (*to - *from) * eased_u;
+                        active.linear = linear;
+                        active.eased = eased;
+                        if u >= 1.0 {
+                            finished_target = Some(*to);
+                            rollback = pending_rollback.take();
+                            *guard = None;
+                        }
+                        linear
+                    }
+                }
+            };
+            if let Some(target) = finished_target {
+                cx.set(progress_sig, target)?;
+                cx.set(animating_sig, false)?;
+                cx.set(active_sig, false)?;
+                if let Some(rollback) = rollback {
+                    rollback(cx)?;
+                    if inner_frame.mounted.get() {
+                        *inner_frame.pending.borrow_mut() = Some(PendingAction::SnapOnly);
+                        cx.update(inner_frame.trigger, |rev| *rev = rev.wrapping_add(1))?;
+                    }
+                }
+            } else {
+                cx.set(progress_sig, next_linear)?;
+            }
+            Ok(())
+        })
+        .paint(move |cx| {
+            // Subscribe to progress_sig and active_sig so owner repaints on every animation frame,
+            // interactive scrub, and Idle <-> Active transition.
+            let _ = cx.read(active_sig)?;
+            let _ = *cx.read(progress_sig)?;
+            if inner_paint.capturing.get() {
+                return Ok(());
+            }
+            let guard = inner_paint.active.borrow();
+            let Some(active) = guard.as_ref() else {
+                return Ok(());
+            };
+            let params = active.spec.eval_params(active.linear, active.eased);
+            cx.push_snapshot_pair(
+                active.spec.shader.clone(),
+                params,
+                active.spec.cpu.clone().map(CpuLayerEffect::Pair),
+                active.key,
+            );
+            Ok(())
+        })
+        .child(content);
+
+    owner.layer_pair_role = LayerPairRole::Owner;
+    owner.snapshot_host = Some(Rc::clone(&controller.inner));
+    owner
+}

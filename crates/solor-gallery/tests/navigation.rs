@@ -701,6 +701,16 @@ fn market_frame_cost() -> Result<()> {
     Ok(())
 }
 
+fn visit_live_draws<'a>(draws: &'a [solor::Draw], f: &mut impl FnMut(&'a solor::Draw)) {
+    for draw in draws {
+        match draw {
+            solor::Draw::LayerPair { inputs, .. } => visit_live_draws(&inputs[1], f),
+            solor::Draw::Group { draws, .. } => visit_live_draws(draws, f),
+            other => f(other),
+        }
+    }
+}
+
 fn submit_labels(ui: &mut solor::Ui, view: solor::ViewId) -> Result<Vec<solor::SharedString>> {
     ui.flush()?;
     ui.layout(
@@ -711,14 +721,12 @@ fn submit_labels(ui: &mut solor::Ui, view: solor::ViewId) -> Result<Vec<solor::S
         },
     )?;
     let frame = ui.record_frame(view)?;
-    let labels = frame
-        .draws()
-        .iter()
-        .filter_map(|draw| match draw {
-            solor::Draw::Text { paragraph, .. } => Some(paragraph.text.clone()),
-            _ => None,
-        })
-        .collect();
+    let mut labels = Vec::new();
+    visit_live_draws(frame.draws(), &mut |draw| {
+        if let solor::Draw::Text { paragraph, .. } = draw {
+            labels.push(paragraph.text.clone());
+        }
+    });
     ui.accept_pointer_frame(frame.into_pointer_frame())?;
     Ok(labels)
 }
@@ -733,7 +741,11 @@ fn mouse_at(x: f32, y: f32) -> PointerSample {
 }
 
 fn label_target(frame: &solor::ViewFrame, name: &str) -> Option<PointerSample> {
-    frame.draws().iter().find_map(|draw| {
+    let mut found = None;
+    visit_live_draws(frame.draws(), &mut |draw| {
+        if found.is_some() {
+            return;
+        }
         let solor::Draw::Text {
             paragraph,
             origin,
@@ -741,10 +753,10 @@ fn label_target(frame: &solor::ViewFrame, name: &str) -> Option<PointerSample> {
             ..
         } = draw
         else {
-            return None;
+            return;
         };
         if paragraph.text.as_str() != name {
-            return None;
+            return;
         }
         let target = mouse_at(origin.x.get() + 3.0, origin.y.get() + 5.0);
         let visible = clip.as_ref().is_none_or(|clip| {
@@ -756,8 +768,11 @@ fn label_target(frame: &solor::ViewFrame, name: &str) -> Option<PointerSample> {
                     .as_ref()
                     .is_none_or(|y| y.contains(&target.position.y))
         });
-        visible.then_some(target)
-    })
+        if visible {
+            found = Some(target);
+        }
+    });
+    found
 }
 
 fn click_label(ui: &mut solor::Ui, view: solor::ViewId, name: &str) -> Result<PointerSample> {
@@ -1697,15 +1712,14 @@ fn design_page_switches_between_neutral_and_material_packs() -> Result<()> {
             .any(|label| label.as_str() == "m3_primary_container")
     );
     let fills = |ui: &mut solor::Ui| -> Result<Vec<solor::Fill>> {
-        Ok(ui
-            .record_frame(view)?
-            .draws()
-            .iter()
-            .filter_map(|draw| match draw {
-                solor::Draw::Fill { fill, .. } => Some(fill.clone()),
-                _ => None,
-            })
-            .collect())
+        let frame = ui.record_frame(view)?;
+        let mut out = Vec::new();
+        visit_live_draws(frame.draws(), &mut |draw| {
+            if let solor::Draw::Fill { fill, .. } = draw {
+                out.push(fill.clone());
+            }
+        });
+        Ok(out)
     };
     let neutral_fills = fills(&mut ui)?;
 
@@ -1727,6 +1741,70 @@ fn design_page_switches_between_neutral_and_material_packs() -> Result<()> {
         !back
             .iter()
             .any(|label| label.as_str() == "m3_primary_container")
+    );
+    Ok(())
+}
+
+#[test]
+fn theme_switch_runs_snapshot_transition_and_respects_instant_preset() -> Result<()> {
+    let (mut ui, root) = gallery()?;
+    let view = ui.mount(root)?;
+    let size = Size {
+        width: px(960.0),
+        height: px(640.0),
+    };
+    let step_frame = |ui: &mut solor::Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, size)?;
+        let frame = ui.record_frame(view)?;
+        ui.accept_pointer_frame(frame.pointer_frame().clone())?;
+        Ok(frame)
+    };
+    let has_snapshot_pair = |frame: &solor::ViewFrame| {
+        frame.draws().iter().any(|draw| {
+            matches!(
+                draw,
+                solor::Draw::LayerPair {
+                    snapshot_key: Some(_),
+                    ..
+                }
+            )
+        })
+    };
+
+    let idle = step_frame(&mut ui)?;
+    assert!(!has_snapshot_pair(&idle));
+
+    // Open Design systems page and switch Neutral -> Material 3 with default Circular reveal.
+    click_label(&mut ui, view, "Design systems")?;
+    step_frame(&mut ui)?;
+    click_label(&mut ui, view, "Material 3")?;
+    let active = step_frame(&mut ui)?;
+    assert!(
+        has_snapshot_pair(&active),
+        "default theme switch should emit a snapshot LayerPair"
+    );
+
+    // Advance past the 420ms duration so the transition completes and returns to zero-overhead idle.
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    step_frame(&mut ui)?;
+    ui.dispatch_frame(view, Duration::from_millis(500))?;
+    let finished = step_frame(&mut ui)?;
+    assert!(
+        !has_snapshot_pair(&finished),
+        "completed transition should drop back to direct rendering"
+    );
+
+    // Select Instant preset and switch to Dark mode -> no snapshot LayerPair emitted.
+    click_label(&mut ui, view, "Circular reveal")?;
+    step_frame(&mut ui)?;
+    click_label(&mut ui, view, "Instant")?;
+    step_frame(&mut ui)?;
+    click_label(&mut ui, view, "Dark")?;
+    let instant = step_frame(&mut ui)?;
+    assert!(
+        !has_snapshot_pair(&instant),
+        "Instant preset should switch immediately without snapshot compositing"
     );
     Ok(())
 }

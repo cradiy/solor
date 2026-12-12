@@ -205,7 +205,23 @@ impl PaintGroups<'_> {
                                 | Draw::ProgressiveBlur { content, .. }
                                 | Draw::Pixelate { content, .. },
                             ) => *content = first,
-                            Some(Draw::LayerPair { inputs, .. }) => *inputs = [first, second],
+                            Some(Draw::LayerPair {
+                                inputs,
+                                snapshot_key,
+                                ..
+                            }) => {
+                                if let Some(key) = *snapshot_key
+                                    && let Some(old_draws) = instance
+                                        .bodies
+                                        .get(&group.owner)
+                                        .and_then(|body| body.snapshot_host.as_ref())
+                                        .and_then(|host| host.old_draws_for(key))
+                                {
+                                    *inputs = [old_draws, first];
+                                } else {
+                                    *inputs = [first, second];
+                                }
+                            }
                             Some(Draw::Masked { mask, content, .. }) => {
                                 *mask = first;
                                 *content = second;
@@ -799,5 +815,63 @@ impl Ui {
             pointer,
             next_frame,
         })
+    }
+
+    /// Records the current laid-out descendants strictly inside a [`LayerPairRole::Owner`] node
+    /// in view coordinates, used to freeze a [`crate::SnapshotTransition`] before committing state.
+    pub(crate) fn record_subtree(&self, view: ViewId, owner: crate::NodeId) -> Result<Vec<Draw>> {
+        let instance = self.instance(view)?;
+        let pointer = self.prepare_pointer_frame(view)?;
+        let events = pointer.group_events();
+        let Some(open_event_idx) = events
+            .iter()
+            .position(|(_, ev)| matches!(ev, GroupEvent::Open { node, .. } if *node == owner))
+        else {
+            return Ok(Vec::new());
+        };
+        let open_paint_idx = events[open_event_idx].0;
+        let mut depth = 1_usize;
+        let mut close_event_idx = None;
+        for (i, (_, ev)) in events.iter().enumerate().skip(open_event_idx + 1) {
+            match ev {
+                GroupEvent::Open { .. } => depth += 1,
+                GroupEvent::Close => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_event_idx = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close_event_idx) = close_event_idx else {
+            return Ok(Vec::new());
+        };
+        let close_paint_idx = events[close_event_idx].0;
+        let mut inner_start = open_event_idx + 1;
+        if matches!(events.get(inner_start), Some((_, GroupEvent::PairInputs))) {
+            inner_start += 1;
+        }
+        let inner_events = &events[inner_start..close_event_idx];
+
+        let mut state = self.state.try_borrow_mut()?;
+        let mut draws = Vec::new();
+        let mut groups = PaintGroups {
+            events: inner_events,
+            stack: Vec::new(),
+            peak: 0,
+        };
+        for (index, (id, offset, clips)) in pointer
+            .paint_order()
+            .enumerate()
+            .take(close_paint_idx)
+            .skip(open_paint_idx + 1)
+        {
+            groups.advance(index, instance, &mut draws);
+            instance.bodies[&id].paint_at(offset, clips, instance, &mut state, &mut draws)?;
+        }
+        groups.advance(usize::MAX, instance, &mut draws);
+        Ok(draws)
     }
 }

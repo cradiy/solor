@@ -13,14 +13,14 @@ mod transitions;
 use anyhow::Result;
 use solor::{
     AbsoluteLength, Context, Div, Fill, Gradient, IntoElement, Render, ResizeEdge, Rgba, Signal,
-    Styled, Ui, checkerboard,
+    SnapshotTransition, Styled, Ui, checkerboard,
     clipboard::Clipboard,
     color_stop, component, diagonal_stripes, div,
     keyboard::{Key, KeyBinding},
     layout::{Origin, Size},
     linear_gradient,
     platform::{TitleBarControls, WindowHandle, WindowInsets},
-    px, rgb, rgba,
+    px, rgb, rgba, snapshot_transition,
     style::Property,
     text,
 };
@@ -29,7 +29,11 @@ use solor_widgets::{
     Divider, ScrollArea, ScrollbarMode, ScrollbarVisibility, Select, SelectOption,
     WidgetThemeRuntime, provide_widget_theme,
 };
-use std::{cell::RefCell, rc::Rc, task::Waker};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    task::Waker,
+};
 
 const PAPER: Rgba = rgb(0xf9f8fc);
 const INK: Rgba = rgb(0x232339);
@@ -634,7 +638,15 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
             });
         }
         let widget_theme = WidgetThemeRuntime::new(cx, NeutralTheme::light());
-        let design = design::DesignControls::new(cx, widget_theme, window.clone());
+        let theme_transition = SnapshotTransition::new(cx);
+        let transition_origin = Rc::new(Cell::new([0.5_f32, 0.5_f32]));
+        let design = design::DesignControls::new(
+            cx,
+            widget_theme,
+            window.clone(),
+            theme_transition.clone(),
+            Rc::clone(&transition_origin),
+        );
         if let Some(handle) = &window {
             design.bind_window(cx, handle);
         }
@@ -669,7 +681,12 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                     let fg = design::themed_color(cx, widget_theme, "foreground");
                     let edge = design::themed_color(cx, widget_theme, "edge");
 
-                    let root = div().items_stretch().bg(canvas_bg).text_color(fg);
+                    let root = div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .items_stretch()
+                        .bg(canvas_bg)
+                        .text_color(fg);
                     let controls = window.as_ref().map_or(
                         TitleBarControls::Application,
                         WindowHandle::title_bar_controls,
@@ -826,7 +843,20 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                     if let Some(rail) = rail {
                         body = body.child(rail);
                     }
-                    shell.child(body.child(root))
+                    let hover_origin = Rc::clone(&transition_origin);
+                    snapshot_transition(theme_transition.clone(), shell.child(body.child(root)))
+                        .on_hover_position(move |pos, _| {
+                            if let Some(pos) = pos
+                                && pos.size.width.get() > 0.0
+                                && pos.size.height.get() > 0.0
+                            {
+                                hover_origin.set([
+                                    (pos.position.x.get() / pos.size.width.get()).clamp(0.0, 1.0),
+                                    (pos.position.y.get() / pos.size.height.get()).clamp(0.0, 1.0),
+                                ]);
+                            }
+                            Ok(())
+                        })
                 }),
             ),
         )

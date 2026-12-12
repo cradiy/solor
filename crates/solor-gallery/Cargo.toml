@@ -27,6 +27,7 @@ solor = { workspace = true, default-features = true }
 solor-widgets.workspace = true
 solor-neutral.workspace = true
 solor-material3.workspace = true
+solor-effects.workspace = true
 solor-io.workspace = true
 solor-platform.workspace = true
 solor-media = { workspace = true, optional = true }
@@ -39,7 +40,6 @@ solor-platform = { workspace = true, features = ["gpu"] }
 clap = { version = "4", default-features = false, features = ["std", "help", "usage"] }
 
 [dev-dependencies]
-solor-effects.workspace = true
 solor-render-cpu.workspace = true
 
 [[example]]

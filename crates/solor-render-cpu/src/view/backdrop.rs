@@ -6,7 +6,7 @@ pub(super) fn needs_full_source(draw: &Draw) -> bool {
     match draw {
         Draw::BackdropBlur { .. }
         | Draw::LayerPair {
-            cpu: Some(solor::CpuLayerEffect::Filter(_)),
+            cpu: Some(solor::CpuLayerEffect::Filter(_) | solor::CpuLayerEffect::Pair(_)),
             ..
         }
         | Draw::ProgressiveBlur { .. }
@@ -22,7 +22,7 @@ pub(super) fn footprint(draw: &Draw, scale: RasterScale, canvas: Clip) -> Option
     if matches!(
         draw,
         Draw::LayerPair {
-            cpu: Some(solor::CpuLayerEffect::Filter(_)),
+            cpu: Some(solor::CpuLayerEffect::Filter(_) | solor::CpuLayerEffect::Pair(_)),
             ..
         } | Draw::ProgressiveBlur { .. }
             | Draw::Pixelate { .. }

@@ -59,6 +59,7 @@ impl ViewRenderer for CpuRenderer {
         if reset {
             self.retained = None;
         }
+        self.caches.begin_frame();
         let physical = scale.buffer_size(size)?;
         let canvas = Clip::canvas(physical);
         // Take ownership before mutating pixels. On a raster error, retry from a clean image.
@@ -115,6 +116,7 @@ impl ViewRenderer for CpuRenderer {
                 RepairIndex::new(frame.draws(), scale, canvas),
             ),
         };
+        self.caches.end_frame();
         let animate = frame.requests_animation_frame();
         let retained = self.retained.insert(RetainedView {
             logical: size,

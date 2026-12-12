@@ -124,12 +124,13 @@ pub use bitmap::{
 };
 pub use element::image::{ImageSource, image};
 pub use element::svg::{Svg, SvgAsset, SvgSource, svg};
+mod snapshot_transition;
 pub use element::{
-    AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuSubtreeFilter, Div, Draw,
-    Element, FillRule, FilterRegion, IntoElement, LayerShader, LineCap, LineJoin, Node,
-    PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode, RefreshPolicy, Render,
-    Stroke, StrokeSide, TextContent, alpha_mask, bloom, div, element, layer_pair, pixelate,
-    progressive_blur, subtree_filter, subtree_filter_with_params, text,
+    AnyElement, BlendMode, Bloom, BlurEdge, Children, CpuLayerEffect, CpuLayerPair,
+    CpuSubtreeFilter, Div, Draw, Element, FillRule, FilterRegion, IntoElement, LayerShader,
+    LineCap, LineJoin, Node, PaintContext, ParentElement, Pixelate, ProgressiveBlur, RefreshMode,
+    RefreshPolicy, Render, Stroke, StrokeSide, TextContent, alpha_mask, bloom, div, element,
+    layer_pair, pixelate, progressive_blur, subtree_filter, subtree_filter_with_params, text,
 };
 pub use fill::{
     Checkerboard, ColorSpace, ColorStop, DiagonalStripes, Fill, Gradient, GradientColor,
@@ -145,6 +146,9 @@ pub use platform::{ResizeEdge, WindowControl};
 pub use pointer::{ScrollHandle, ScrollMetrics};
 pub use scroll_position::{ListScrollPosition, ScrollAxis, ScrollPosition};
 pub use shared_string::SharedString;
+pub use snapshot_transition::{
+    SnapshotTransition, SnapshotTransitionSpec, ease_out_cubic, snapshot_transition,
+};
 pub use style::{Style, StyleRefinement, Styled};
 
 use element::{Child, Factory, Installation, MountedNode, Watch};
@@ -635,6 +639,7 @@ struct Attachment<'a> {
     inert_updates: &'a VisibilityUpdates,
     focus_trap_updates: &'a FocusTrapUpdates,
     semantic_updates: &'a SemanticUpdates,
+    snapshot_pending: &'a snapshot_transition::SnapshotPending,
     engine: &'a TextSystem,
 }
 
@@ -1009,63 +1014,7 @@ impl Instance {
                     {
                         restore_candidates.push(saved);
                     }
-                    for dimension in layout::Dimension::ALL {
-                        if let Some(value) = self.transitions.dimensions.remove((id, dimension)) {
-                            self.scene.set_dimension(id, dimension, value)?;
-                        }
-                    }
-                    if let Some(gap) = self.transitions.gaps.remove(id) {
-                        self.scene.set_flex_gap(id, gap)?;
-                    }
-                    for factor in layout::FlexFactor::ALL {
-                        if let Some(value) = self.transitions.flex_factors.remove((id, factor)) {
-                            self.scene.set_flex_factor(id, factor, value)?;
-                        }
-                    }
-                    for kind in styled_body::BoxEdges::ALL {
-                        if let Some((value, apply)) =
-                            self.transitions.box_edges.remove_with_data((id, kind))
-                        {
-                            if let Some(insets) = apply(&mut self.scene, id, kind, value)?
-                                && let Some(handlers) = body.handlers.as_mut()
-                            {
-                                handlers.padding = insets;
-                            }
-                            if kind == styled_body::BoxEdges::Border {
-                                body.set_border_widths(value);
-                            }
-                        }
-                    }
-                    if let Some((target, apply)) = self.transitions.margins.remove_with_data(id) {
-                        apply(&mut self.scene, id, target)?;
-                    }
-                    if let Some((_, final_radii)) = self.transitions.radii.remove_with_data(id) {
-                        body.set_corner_radii(final_radii);
-                    }
-                    if let Some(layers) = self.transitions.shadows.remove(id) {
-                        body.set_shadows(layers);
-                    }
-                    if let Some((target, displayed)) =
-                        self.transitions.foregrounds.remove_with_data(id)
-                    {
-                        state.set(displayed, Ink::Solid(target))?;
-                    }
-                    if let Some(target) = self.transitions.opacity.remove(id) {
-                        body.opacity = target;
-                    }
-                    for property in TransitionProperty::COLORS {
-                        if let Some(color) = self.transitions.colors.remove((id, property)) {
-                            body.set_transition_color(property, color);
-                        }
-                    }
-                    for property in TransitionProperty::PAINT_LENGTHS {
-                        if let Some(length) = self.transitions.lengths.remove((id, property)) {
-                            body.set_transition_length(property, length);
-                        }
-                    }
-                    if let Some(position) = self.transitions.palette_position.remove(id) {
-                        body.set_palette_position(position);
-                    }
+                    self.snap_node_transitions(id, state)?;
                     self.remove_focus_trap(id);
                     if self.focused == Some(id) {
                         self.set_focus(None, false, state, engine, tasks);
@@ -1091,6 +1040,100 @@ impl Instance {
                     self.pending_focus_restore.extend(restore_candidates);
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn snap_node_transitions(&mut self, id: NodeId, state: &mut Runtime<()>) -> Result<bool> {
+        let Some(body) = self.bodies.get_mut(&id) else {
+            return Ok(false);
+        };
+        let mut snapped = false;
+        for dimension in layout::Dimension::ALL {
+            if let Some(value) = self.transitions.dimensions.remove((id, dimension)) {
+                self.scene.set_dimension(id, dimension, value)?;
+                snapped = true;
+            }
+        }
+        if let Some(gap) = self.transitions.gaps.remove(id) {
+            self.scene.set_flex_gap(id, gap)?;
+            snapped = true;
+        }
+        for factor in layout::FlexFactor::ALL {
+            if let Some(value) = self.transitions.flex_factors.remove((id, factor)) {
+                self.scene.set_flex_factor(id, factor, value)?;
+                snapped = true;
+            }
+        }
+        for kind in styled_body::BoxEdges::ALL {
+            if let Some((value, apply)) = self.transitions.box_edges.remove_with_data((id, kind)) {
+                if let Some(insets) = apply(&mut self.scene, id, kind, value)?
+                    && let Some(handlers) = body.handlers.as_mut()
+                {
+                    handlers.padding = insets;
+                }
+                if kind == styled_body::BoxEdges::Border {
+                    body.set_border_widths(value);
+                }
+                snapped = true;
+            }
+        }
+        if let Some((target, apply)) = self.transitions.margins.remove_with_data(id) {
+            apply(&mut self.scene, id, target)?;
+            snapped = true;
+        }
+        if let Some((_, final_radii)) = self.transitions.radii.remove_with_data(id) {
+            body.set_corner_radii(final_radii);
+            snapped = true;
+        }
+        if let Some(layers) = self.transitions.shadows.remove(id) {
+            body.set_shadows(layers);
+            snapped = true;
+        }
+        if let Some((target, displayed)) = self.transitions.foregrounds.remove_with_data(id) {
+            state.set(displayed, Ink::Solid(target))?;
+            snapped = true;
+        }
+        if let Some(target) = self.transitions.opacity.remove(id) {
+            body.opacity = target;
+            snapped = true;
+        }
+        for property in TransitionProperty::COLORS {
+            if let Some(color) = self.transitions.colors.remove((id, property)) {
+                body.set_transition_color(property, color);
+                snapped = true;
+            }
+        }
+        for property in TransitionProperty::PAINT_LENGTHS {
+            if let Some(length) = self.transitions.lengths.remove((id, property)) {
+                body.set_transition_length(property, length);
+                snapped = true;
+            }
+        }
+        if let Some(position) = self.transitions.palette_position.remove(id) {
+            body.set_palette_position(position);
+            snapped = true;
+        }
+        Ok(snapped)
+    }
+
+    fn snap_subtree_transitions(&mut self, root: NodeId, state: &mut Runtime<()>) -> Result<()> {
+        if !self.transitions.is_active() {
+            return Ok(());
+        }
+        let mut stack = vec![root];
+        let mut any_snapped = false;
+        while let Some(id) = stack.pop() {
+            if self.snap_node_transitions(id, state)? {
+                self.repaints.borrow_mut().invalidate(id);
+                any_snapped = true;
+            }
+            if let Ok(children) = self.scene.children(id) {
+                stack.extend(children);
+            }
+        }
+        if any_snapped {
+            self.fixed_draws = Default::default();
         }
         Ok(())
     }
@@ -1402,12 +1445,50 @@ impl Instance {
             self.tracked_scroll
                 .insert(parent, pointer::TrackedScroll::attach(handle)?);
         }
+        let snapshot_inner = self
+            .bodies
+            .get(&parent)
+            .and_then(|node| node.snapshot_host.as_ref())
+            .map(|host| Rc::clone(&host.inner));
+        if let Some(inner) = snapshot_inner {
+            inner.mounted.set(true);
+            let target = match self.bodies[&parent].binding_target {
+                Some(existing) => existing,
+                None => {
+                    let target = cx.state.append(cx.scope, ())?;
+                    self.bodies
+                        .get_mut(&parent)
+                        .expect("mounted node")
+                        .binding_target = Some(target);
+                    target
+                }
+            };
+            let queue = Rc::clone(cx.snapshot_pending);
+            let view = ViewId(cx.scope);
+            let inner_for_cb = Rc::clone(&inner);
+            cx.state.register_binding(
+                inner.trigger.id(),
+                target,
+                false,
+                Box::new(move |_, _| {
+                    queue
+                        .borrow_mut()
+                        .push((view, parent, Rc::clone(&inner_for_cb)));
+                }),
+            )?;
+        }
         if !watches.is_empty() {
-            let target = cx.state.append(cx.scope, ())?;
-            self.bodies
-                .get_mut(&parent)
-                .expect("mounted node")
-                .binding_target = Some(target);
+            let target = match self.bodies[&parent].binding_target {
+                Some(existing) => existing,
+                None => {
+                    let target = cx.state.append(cx.scope, ())?;
+                    self.bodies
+                        .get_mut(&parent)
+                        .expect("mounted node")
+                        .binding_target = Some(target);
+                    target
+                }
+            };
             let repaints = self.bodies[&parent].visible.then_some(&self.repaints);
             for watch in watches {
                 watch(cx, target, parent, path, repaints)?;
@@ -1897,6 +1978,7 @@ pub struct Ui {
     inert_updates: VisibilityUpdates,
     focus_trap_updates: FocusTrapUpdates,
     semantic_updates: SemanticUpdates,
+    snapshot_pending: snapshot_transition::SnapshotPending,
 }
 
 impl Ui {
@@ -2041,6 +2123,7 @@ impl Ui {
             inert_updates: &self.inert_updates,
             focus_trap_updates: &self.focus_trap_updates,
             semantic_updates: &self.semantic_updates,
+            snapshot_pending: &self.snapshot_pending,
             engine: &self.engine,
         };
         instance.sync_focus_trap(root);
@@ -2115,8 +2198,80 @@ impl Ui {
     /// Applies structural, visibility, label and paint bindings. Returns the number of branch positions visited.
     pub fn flush(&mut self) -> Result<usize> {
         let mut visited = 0;
+        let mut snap_subtrees: Vec<(ViewId, NodeId)> = Vec::new();
         loop {
             self.state.get_mut().flush();
+            let pending_snapshots = std::mem::take(&mut *self.snapshot_pending.borrow_mut());
+            if !pending_snapshots.is_empty() {
+                for (view, owner, inner) in pending_snapshots {
+                    let Some(action) = inner.pending.borrow_mut().take() else {
+                        continue;
+                    };
+                    match action {
+                        snapshot_transition::PendingAction::SnapOnly => {
+                            snap_subtrees.push((view, owner));
+                        }
+                        snapshot_transition::PendingAction::Capture {
+                            spec,
+                            commit,
+                            interactive,
+                        } => {
+                            let has_layout = self
+                                .instances
+                                .get(&view)
+                                .is_some_and(|inst| inst.scene.geometry(owner).is_some());
+                            if has_layout && (interactive || !spec.duration.is_zero()) {
+                                inner.capturing.set(true);
+                                let captured = self.record_subtree(view, owner);
+                                inner.capturing.set(false);
+                                let old_draws = captured?;
+                                let key = snapshot_transition::next_snapshot_key();
+                                let initial_eased = if interactive {
+                                    0.0
+                                } else {
+                                    spec.eval_easing(0.0)
+                                };
+                                let playback = if interactive {
+                                    snapshot_transition::TransitionPlayback::Interactive
+                                } else {
+                                    snapshot_transition::TransitionPlayback::Timed {
+                                        from: 0.0,
+                                        to: 1.0,
+                                        start_time: None,
+                                        duration: spec.duration,
+                                        rollback: None,
+                                    }
+                                };
+                                *inner.active.borrow_mut() =
+                                    Some(snapshot_transition::ActiveSnapshot {
+                                        key,
+                                        old_draws,
+                                        spec,
+                                        playback,
+                                        linear: 0.0,
+                                        eased: initial_eased,
+                                    });
+                                {
+                                    let mut cx = self.context();
+                                    commit(&mut cx)?;
+                                    cx.set(inner.progress_sig, 0.0)?;
+                                    cx.set(inner.active_sig, true)?;
+                                    cx.set(inner.animating_sig, !interactive)?;
+                                }
+                                if let Some(inst) = self.instances.get_mut(&view) {
+                                    inst.repaints.borrow_mut().invalidate(owner);
+                                    inst.fixed_draws = Default::default();
+                                }
+                                snap_subtrees.push((view, owner));
+                            } else {
+                                let mut cx = self.context();
+                                commit(&mut cx)?;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let batch = std::mem::take(&mut *self.pending.borrow_mut());
             let overlay_batch = std::mem::take(&mut *self.overlay_pending.borrow_mut());
             let overlay_points = std::mem::take(&mut *self.overlay_point_updates.borrow_mut());
@@ -2179,6 +2334,16 @@ impl Ui {
                 }
                 self.flush_content_updates()?;
                 if self.state.get_mut().pending_count() == 0 {
+                    if !snap_subtrees.is_empty() {
+                        for (view, owner) in snap_subtrees.drain(..) {
+                            if let Some(instance) = self.instances.get_mut(&view) {
+                                instance.snap_subtree_transitions(owner, self.state.get_mut())?;
+                            }
+                        }
+                        if self.state.get_mut().pending_count() > 0 {
+                            continue;
+                        }
+                    }
                     let state = self.state.get_mut();
                     for instance in self.instances.values_mut() {
                         instance.settle_pending_focus(state, &self.engine, &self.tasks);
@@ -2208,6 +2373,7 @@ impl Ui {
                     inert_updates: &self.inert_updates,
                     focus_trap_updates: &self.focus_trap_updates,
                     semantic_updates: &self.semantic_updates,
+                    snapshot_pending: &self.snapshot_pending,
                     engine: &self.engine,
                 };
                 // Lexicographic paths apply parent removals before updates to their descendants.
@@ -2243,6 +2409,7 @@ impl Ui {
                     inert_updates: &self.inert_updates,
                     focus_trap_updates: &self.focus_trap_updates,
                     semantic_updates: &self.semantic_updates,
+                    snapshot_pending: &self.snapshot_pending,
                     engine: &self.engine,
                 };
                 for (path, open) in updates {
@@ -2451,6 +2618,7 @@ impl Ui {
                 inert_updates: &self.inert_updates,
                 focus_trap_updates: &self.focus_trap_updates,
                 semantic_updates: &self.semantic_updates,
+                snapshot_pending: &self.snapshot_pending,
                 engine: &self.engine,
             };
             instance.update_lists(&mut cx, layout_changed)?;
@@ -2552,6 +2720,9 @@ impl Ui {
         self.semantic_updates
             .borrow_mut()
             .retain(|(view, _)| *view != scope);
+        self.snapshot_pending
+            .borrow_mut()
+            .retain(|(view, _, _)| *view != scope);
         self.styles
             .borrow_mut()
             .retain(|(view, _), _| *view != scope);

@@ -311,12 +311,15 @@ pub struct FilterRegion {
 }
 
 type RasterFilter = dyn Fn(&mut [[u8; 4]], FilterRegion, [f32; 4]);
+type RasterPair = dyn Fn(&[[u8; 4]], &[[u8; 4]], &mut [[u8; 4]], FilterRegion, [f32; 4]);
 
 /// Software representation of a composed layer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CpuLayerEffect {
     /// Filters the captured first input in place.
     Filter(CpuSubtreeFilter),
+    /// Composites two captured inputs (`first`, `second`) into an output buffer.
+    Pair(CpuLayerPair),
     /// Renders the composition directly in the layer's normalized domain.
     Image(crate::CustomImage),
 }
@@ -341,6 +344,47 @@ impl PartialEq for CpuSubtreeFilter {
 impl std::fmt::Debug for CpuSubtreeFilter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CpuSubtreeFilter")
+    }
+}
+
+/// CPU implementation of a two-input layer composition (matching a GPU [`LayerShader`]).
+#[derive(Clone)]
+pub struct CpuLayerPair(Rc<RasterPair>);
+
+impl CpuLayerPair {
+    /// Wraps a premultiplied RGBA8 two-input pixel compositor.
+    ///
+    /// `first`, `second`, and `output` are tightly packed row-major slices of length
+    /// `region.extent.width * region.extent.height`. The callback must write premultiplied
+    /// RGBA8 pixels into `output`.
+    pub fn new(
+        f: impl Fn(&[[u8; 4]], &[[u8; 4]], &mut [[u8; 4]], FilterRegion, [f32; 4]) + 'static,
+    ) -> Self {
+        Self(Rc::new(f))
+    }
+
+    /// Composites `first` and `second` into `output`.
+    pub fn composite(
+        &self,
+        first: &[[u8; 4]],
+        second: &[[u8; 4]],
+        output: &mut [[u8; 4]],
+        region: FilterRegion,
+        params: [f32; 4],
+    ) {
+        (self.0)(first, second, output, region, params)
+    }
+}
+
+impl PartialEq for CpuLayerPair {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for CpuLayerPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CpuLayerPair")
     }
 }
 
@@ -516,6 +560,8 @@ pub enum Draw {
         params: [f32; 4],
         /// Equivalent composition for software rendering.
         cpu: Option<CpuLayerEffect>,
+        /// Optional stable identity for caching the frozen first input across frames.
+        snapshot_key: Option<u64>,
         /// Independent inputs in sampling order.
         inputs: [Vec<Draw>; 2],
     },
@@ -1059,10 +1105,30 @@ impl<'paint> PaintContext<'paint> {
                 shader,
                 params,
                 cpu,
+                snapshot_key: None,
                 inputs: [first, second],
             });
             Ok(())
         })
+    }
+
+    pub(crate) fn push_snapshot_pair(
+        &mut self,
+        shader: LayerShader,
+        params: [f32; 4],
+        cpu: Option<CpuLayerEffect>,
+        snapshot_key: u64,
+    ) {
+        self.commands.push(Draw::LayerPair {
+            clip: self.clip.clone(),
+            origin: self.origin,
+            size: self.size,
+            shader,
+            params,
+            cpu,
+            snapshot_key: Some(snapshot_key),
+            inputs: Default::default(),
+        });
     }
 
     /// Filters the already painted background within the current content box on the GPU.
@@ -1718,7 +1784,7 @@ pub(super) struct TransformSpec {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum LayerPairRole {
+pub(crate) enum LayerPairRole {
     Ordinary,
     Owner,
     SecondInput,
@@ -1726,6 +1792,7 @@ pub(super) enum LayerPairRole {
 
 pub(super) struct MountedNode {
     pub(super) layer_pair_role: LayerPairRole,
+    pub(crate) snapshot_host: Option<crate::snapshot_transition::SnapshotHost>,
     pub(super) id: NodeId,
     pub(super) offset: usize,
     pub(super) frame_paint: FramePaint,
@@ -1949,6 +2016,7 @@ impl MountedNode {
     fn new(
         id: NodeId,
         layer_pair_role: LayerPairRole,
+        snapshot_host: Option<Rc<crate::snapshot_transition::SnapshotInner>>,
         handlers: Option<Box<Handlers>>,
         focusable: bool,
         auto_focus: bool,
@@ -2001,6 +2069,8 @@ impl MountedNode {
         };
         Self {
             layer_pair_role,
+            snapshot_host: snapshot_host
+                .map(|inner| crate::snapshot_transition::SnapshotHost { inner }),
             id,
             offset: 0,
             local_visible: mounted.visible,
@@ -2085,6 +2155,7 @@ impl MountedNode {
     ) -> Self {
         Self {
             layer_pair_role: LayerPairRole::Ordinary,
+            snapshot_host: None,
             id,
             offset: 0,
             local_visible: true,
@@ -2499,6 +2570,7 @@ impl AnyElement {
                 node: MountedNode::new(
                     id,
                     node.layer_pair_role,
+                    node.snapshot_host,
                     node.handlers,
                     node.focusable,
                     node.auto_focus,
@@ -2627,7 +2699,8 @@ pub trait ParentElement: Sized {
 
 /// A primitive and the children, handlers and styles to attach with it.
 pub struct Node<E> {
-    layer_pair_role: LayerPairRole,
+    pub(crate) layer_pair_role: LayerPairRole,
+    pub(crate) snapshot_host: Option<Rc<crate::snapshot_transition::SnapshotInner>>,
     focusable: bool,
     auto_focus: bool,
     disabled: Option<crate::style::Property<bool>>,
@@ -2654,6 +2727,7 @@ pub fn element<E: Element>(body: E) -> Node<E> {
 fn node<E>(body: E, record: Option<Record>) -> Node<E> {
     Node {
         layer_pair_role: LayerPairRole::Ordinary,
+        snapshot_host: None,
         focusable: false,
         auto_focus: false,
         disabled: None,
@@ -3205,6 +3279,7 @@ pub fn layer_pair(
             shader: shader.clone(),
             params,
             cpu: None,
+            snapshot_key: None,
             inputs: Default::default(),
         });
         Ok(())
@@ -3243,6 +3318,7 @@ pub fn subtree_filter_with_params(
             shader: shader.clone(),
             params: cx.read_property(&params)?,
             cpu: Some(CpuLayerEffect::Filter(cpu.clone())),
+            snapshot_key: None,
             inputs: Default::default(),
         });
         Ok(())

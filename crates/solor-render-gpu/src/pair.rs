@@ -2,8 +2,14 @@ use super::*;
 use std::sync::Arc;
 
 #[derive(PartialEq)]
+pub(super) enum CaptureSource {
+    Draws(Box<[Draw]>),
+    Snapshot(u64),
+}
+
+#[derive(PartialEq)]
 pub(super) struct Capture {
-    pub input: Box<[Draw]>,
+    pub source: CaptureSource,
     pub canvas: DeviceSize,
     pub scale: RasterScale,
     pub region: Option<Clip>,
@@ -47,6 +53,41 @@ pub(super) struct Pipeline {
     pub used: bool,
 }
 
+pub(super) fn validate_composition_source(source: &str, backdrop: bool) -> Result<String> {
+    let code = [
+        include_str!("vertex.wgsl"),
+        include_str!("coverage.wgsl"),
+        include_str!("composition_sampling.wgsl"),
+        if backdrop {
+            include_str!("backdrop_effect.wgsl")
+        } else {
+            include_str!("pair.wgsl")
+        },
+        source,
+    ]
+    .join("\n");
+    let module = naga::front::wgsl::parse_str(&code)
+        .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
+    ensure!(
+        module.entry_points.len() == 2
+            && module.overrides.is_empty()
+            && module
+                .global_variables
+                .iter()
+                .filter(|(_, g)| g.binding.is_some())
+                .count()
+                == 5,
+        "composition shader must use the provided texture and parameter bindings"
+    );
+    Ok(code)
+}
+
 impl Renderer {
     fn composition_pipeline(&mut self, source: &Arc<str>, backdrop: bool) -> Result<usize> {
         if let Some(i) = self.pairs.iter().position(|p| {
@@ -55,37 +96,7 @@ impl Renderer {
             self.pairs[i].used = true;
             return Ok(i);
         }
-        let code = [
-            include_str!("vertex.wgsl"),
-            include_str!("coverage.wgsl"),
-            include_str!("composition_sampling.wgsl"),
-            if backdrop {
-                include_str!("backdrop_effect.wgsl")
-            } else {
-                include_str!("pair.wgsl")
-            },
-            source,
-        ]
-        .join("\n");
-        let module = naga::front::wgsl::parse_str(&code)
-            .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
-        ensure!(
-            module.entry_points.len() == 2
-                && module.overrides.is_empty()
-                && module
-                    .global_variables
-                    .iter()
-                    .filter(|(_, g)| g.binding.is_some())
-                    .count()
-                    == 5,
-            "composition shader must use the provided texture and parameter bindings"
-        );
+        let code = validate_composition_source(source, backdrop)?;
         let layouts = [
             Some(&self.bindings),
             Some(self.images.layout()),
@@ -128,7 +139,7 @@ impl Renderer {
         clip_id: u32,
         frame: &mut FrameData,
     ) -> Result<()> {
-        let (clip, origin, size, shader, params, inputs) = match draw {
+        let (clip, origin, size, shader, params, inputs, snapshot_key) = match draw {
             Draw::ProgressiveBlur {
                 clip,
                 origin,
@@ -156,6 +167,7 @@ impl Renderer {
                         0.,
                     ],
                     Some([content.as_slice(), &[][..]]),
+                    None,
                 )
             }
             Draw::Pixelate {
@@ -175,6 +187,7 @@ impl Renderer {
                     shader,
                     [settings.cell_size.get(), settings.strength, 0., 0.],
                     Some([content.as_slice(), &[][..]]),
+                    None,
                 )
             }
             Draw::Bloom {
@@ -195,6 +208,7 @@ impl Renderer {
                     settings.radius.get(),
                 ],
                 Some([content.as_slice(), &[][..]]),
+                None,
             ),
             Draw::LayerPair {
                 clip,
@@ -202,6 +216,7 @@ impl Renderer {
                 size,
                 shader,
                 params,
+                snapshot_key,
                 inputs,
                 ..
             } => (
@@ -211,6 +226,7 @@ impl Renderer {
                 shader,
                 *params,
                 Some([inputs[0].as_slice(), inputs[1].as_slice()]),
+                *snapshot_key,
             ),
             Draw::BackdropEffect {
                 clip,
@@ -218,7 +234,7 @@ impl Renderer {
                 size,
                 params,
                 shader,
-            } => (clip, origin, size, shader, *params, None),
+            } => (clip, origin, size, shader, *params, None, None),
             _ => unreachable!(),
         };
         let domain = scale.bounds(*origin, *size).intersect(Clip::canvas(canvas));
@@ -241,6 +257,26 @@ impl Renderer {
                 continue;
             }
             let target = depth + i + 1;
+            if i == 0
+                && let Some(key) = snapshot_key
+                && !frame.passes.iter().any(|p| p.depth == target)
+                && let Some(cached) = self
+                    .layers
+                    .get(target - 1)
+                    .and_then(|layer| layer.capture.as_ref())
+                && cached.source == CaptureSource::Snapshot(key)
+                && cached.canvas == canvas
+                && cached.scale == scale
+                && let Some(region) = cached.region
+            {
+                let mut reuse = layers::Pass::new(target, wgpu::LoadOp::Load);
+                reuse.region = Some(region);
+                reuse.pair_input = Some(CaptureSource::Snapshot(key));
+                frame.passes.push(reuse);
+                regions[0] =
+                    [region.left, region.top, region.right, region.bottom].map(|x| x as f32);
+                continue;
+            }
             let start = frame.passes.len();
             let first = frame.quads.len();
             if let Some(bounds) = self.capture_layer(input, canvas, scale, target, frame) {
@@ -252,11 +288,20 @@ impl Renderer {
                         bounds,
                         visible,
                     );
-                    if let [pass] = &mut frame.passes[start..]
+                    if i == 0
+                        && let Some(key) = snapshot_key
+                        && let Some(last_target) = frame.passes[start..]
+                            .iter_mut()
+                            .rev()
+                            .find(|p| p.depth == target)
+                        && !last_target.incomplete
+                    {
+                        last_target.pair_input = Some(CaptureSource::Snapshot(key));
+                    } else if let [pass] = &mut frame.passes[start..]
                         && !pass.incomplete
                         && input.iter().all(reusable_input)
                     {
-                        pass.pair_input = Some(input.into());
+                        pass.pair_input = Some(CaptureSource::Draws(input.into()));
                     }
                     regions[i] =
                         [region.left, region.top, region.right, region.bottom].map(|x| x as f32);
@@ -391,3 +436,7 @@ impl Renderer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/pair.rs"]
+mod tests;
