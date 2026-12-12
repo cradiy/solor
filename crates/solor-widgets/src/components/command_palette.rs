@@ -1059,6 +1059,7 @@ fn build_palette_surface(
                             }))
                             .child(
                                 text(shortcut.to_property())
+                                    .whitespace_nowrap()
                                     .text_size(Property::from_signal(row_visual, |v| {
                                         AbsoluteLength::from(v.shortcut_font_size)
                                     }))

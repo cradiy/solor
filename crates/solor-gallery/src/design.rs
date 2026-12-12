@@ -5,6 +5,7 @@ use anyhow::Result;
 use solor::{
     AbsoluteLength, Context, Div, IntoElement, Length, ReadContext, Rgba, SharedString, Signal,
     Styled, TransitionProperty, div,
+    keyboard::{Key, Modifier},
     platform::{ColorScheme, SystemBarAppearance, SystemBarStyle, WindowHandle},
     px, rgb,
     style::BoxShadow,
@@ -17,13 +18,17 @@ use solor_material3::{
 };
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Alert, AlertKind, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button, ButtonGroup,
-    ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
-    CalendarState, Card, Checkbox, DatePicker, Drawer, DrawerSide, FloatingToolbar, IconSource,
-    ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, Progress,
-    ProgressShape, RadioGroup, RadioOption, SearchBar, Segment, Segmented, Select, SelectOption,
-    Slider, SplitButton, Switch, Tab, Tabs, Tag, TextInput, ThemeMode, ThemePalette, ToolbarItem,
-    WidgetTheme, WidgetThemeRuntime, YearMonth,
+    Alert, AlertKind, AlphaSlider, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button,
+    ButtonGroup, ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
+    CalendarState, Card, Checkbox, ColorPicker, ColorPickerState, ColorPickerTrigger, Combobox,
+    ComboboxOption, CommandItem, CommandPalette, ControlSize, DatePicker, Drawer, DrawerSide,
+    FloatingToolbar, IconSource, ListItem, NavigationBar, NavigationBarItem, NavigationRail,
+    NavigationRailItem, NumberInput, Progress, ProgressShape, RadioGroup, RadioOption,
+    ReorderState, ReorderableList, SearchBar, Segment, Segmented, Select, SelectOption, Slider,
+    SplitButton, Switch, Tab, TabItem, TabStrip, Table, TableAlign, TableColumn, TableRow,
+    TableSort, Tabs, Tag, TagsInput, TagsInputState, TextInput, ThemeMode, ThemePalette,
+    ToolbarItem, TreeCheckMode, TreeNode, TreeView, WidgetTheme, WidgetThemeRuntime, YearMonth,
+    apply_reorder,
 };
 
 use crate::label;
@@ -1366,6 +1371,363 @@ fn sampler(
         .child(row("Alerts", caption_color, alerts_wrap, compact))
 }
 
+fn data_workbench(cx: &mut Context<'_>, theme: WidgetThemeRuntime, compact: bool) -> Div {
+    let surface_bg = themed(cx, theme, "surface");
+    let canvas_bg = themed(cx, theme, "canvas");
+    let border_fg = themed(cx, theme, "edge");
+    let fg_color = themed(cx, theme, "foreground");
+    let muted_fg = themed(cx, theme, "foreground_secondary");
+
+    let tabs = cx.signal(vec![
+        TabItem::new("overview", "Overview"),
+        TabItem::new("tokens", "Design Tokens").accent(rgb(0x6750a4)),
+        TabItem::new("metrics", "Performance").dirty(true),
+        TabItem::new("settings", "Settings"),
+    ]);
+    let active_tab = cx.signal(Some(SharedString::from("tokens")));
+    let selected_scheme = cx.signal(Some(SharedString::from("tonal")));
+    let selected_contrast = cx.signal(Some(SharedString::from("medium")));
+    let tags_state = TagsInputState::new(cx);
+    let _ = tags_state.set_tags(cx, ["material3", "expressive", "route-c"]);
+    let color_state = ColorPickerState::new(cx, rgb(0x6750a4));
+    let reorder_state = ReorderState::new(cx);
+    let reorder_items = cx.signal(vec![
+        SharedString::from("Primary Surface"),
+        SharedString::from("Navigation Chrome"),
+        SharedString::from("Data Table Layer"),
+    ]);
+    let last_command = cx.signal(SharedString::from("Select a command below"));
+
+    let panel = |title: &'static str, body: Div| {
+        div()
+            .flex_col()
+            .items_stretch()
+            .min_w(px(0.))
+            .gap(px(10.))
+            .p(px(14.))
+            .rounded(px(12.))
+            .bg(canvas_bg)
+            .border(px(1.))
+            .border_color(border_fg)
+            .child(label(title, 12., 16.).text_color(muted_fg))
+            .child(body)
+    };
+
+    let number_panel = panel(
+        "NumberInput (Outlined & Filled)",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                NumberInput::new()
+                    .default_value(48.0)
+                    .prefix("Gap")
+                    .suffix("dp")
+                    .full_width(true),
+            )
+            .child(
+                NumberInput::new()
+                    .variant("filled")
+                    .default_value(1.25)
+                    .step(0.25)
+                    .precision(2)
+                    .prefix("Scale")
+                    .suffix("x")
+                    .full_width(true),
+            ),
+    );
+
+    let combobox_panel = panel(
+        "Combobox (Searchable Select)",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                Combobox::new(
+                    selected_scheme,
+                    vec![
+                        ComboboxOption::new("tonal", "Tonal Spot"),
+                        ComboboxOption::new("vibrant", "Vibrant"),
+                        ComboboxOption::new("expressive", "Expressive"),
+                    ],
+                )
+                .variant("outlined")
+                .full_width(true),
+            )
+            .child(
+                Combobox::new(
+                    selected_contrast,
+                    vec![
+                        ComboboxOption::new("std", "Standard"),
+                        ComboboxOption::new("medium", "Medium"),
+                        ComboboxOption::new("high", "High"),
+                    ],
+                )
+                .variant("filled")
+                .full_width(true),
+            ),
+    );
+
+    let tags_panel = panel(
+        "TagsInput (Chips & Pill Tags)",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                TagsInput::new(tags_state.clone())
+                    .placeholder("Add tag...")
+                    .full_width(true),
+            )
+            .child(
+                TagsInput::new(tags_state)
+                    .variant("filled")
+                    .pill_tags(true)
+                    .full_width(true),
+            ),
+    );
+
+    let palette_widget = div()
+        .flex_col()
+        .items_stretch()
+        .min_w(px(0.))
+        .gap(px(6.))
+        .child(
+            CommandPalette::inline(vec![
+                CommandItem::new("theme", "Switch Design System")
+                    .description("Toggle between Neutral and Material 3")
+                    .group("Appearance")
+                    .icon(BuiltinIcon::Search)
+                    .shortcut(Key::K.with(Modifier::Secondary)),
+                CommandItem::new("contrast", "Increase Contrast")
+                    .description("Apply HCT Medium or High contrast")
+                    .group("Appearance")
+                    .shortcut(Key::C.with(Modifier::Secondary)),
+                CommandItem::new("export", "Export Theme Tokens")
+                    .description("Write resolved roles snapshot")
+                    .group("Workspace")
+                    .shortcut(Key::E.with(Modifier::Secondary)),
+            ])
+            .variant("compact")
+            .on_invoke(move |item, cx| {
+                cx.set(
+                    last_command,
+                    SharedString::from(format!("Ran command: {}", item.label)),
+                )
+            })
+            .w_full(),
+        )
+        .child(
+            text(solor::style::Property::from_signal(
+                last_command,
+                Clone::clone,
+            ))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(muted_fg),
+        );
+
+    let color_panel = panel(
+        "ColorPicker + AlphaSlider + Trigger",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        ColorPickerTrigger::from_state(color_state)
+                            .size(ControlSize::Sm)
+                            .active(true),
+                    )
+                    .child(ColorPickerTrigger::from_state(color_state).size(ControlSize::Md)),
+            )
+            .child(ColorPicker::new(color_state).size(ControlSize::Sm).w_full())
+            .child(AlphaSlider::new(color_state)),
+    );
+
+    let reorder_panel = panel(
+        "ReorderableList (Drag Handles)",
+        div().w_full().min_w(px(0.)).child(
+            ReorderableList::new(reorder_state, reorder_items, move |id, ctx| {
+                div()
+                    .w_full()
+                    .h(px(42.))
+                    .px(px(10.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(ctx.default_handle())
+                    .child(text(id.clone()).text_size(px(13.)).text_color(fg_color))
+            })
+            .on_reorder(move |ev, cx| {
+                cx.update_in_place(reorder_items, |items| {
+                    apply_reorder(items, ev.from, ev.to);
+                })
+            })
+            .w_full()
+            .h(px(176.)),
+        ),
+    );
+
+    let table_widget = Table::new(
+        if compact {
+            vec![
+                TableColumn::new("service", "Service")
+                    .flex(1.4)
+                    .sortable(true),
+                TableColumn::new("latency", "P95")
+                    .width(px(72.))
+                    .align(TableAlign::Right)
+                    .sortable(true),
+                TableColumn::new("status", "Status").flex(1.0),
+            ]
+        } else {
+            vec![
+                TableColumn::new("service", "Service")
+                    .width(px(190.))
+                    .sortable(true),
+                TableColumn::new("region", "Region")
+                    .width(px(120.))
+                    .sortable(true),
+                TableColumn::new("latency", "P95")
+                    .width(px(86.))
+                    .align(TableAlign::Right)
+                    .sortable(true),
+                TableColumn::new("status", "Status")
+                    .flex(1.0)
+                    .sortable(true),
+            ]
+        },
+        if compact {
+            vec![
+                TableRow::new("r1", ["solor-render-cpu", "4.2 ms", "Healthy"]),
+                TableRow::new("r2", ["solor-widgets", "2.8 ms", "Healthy"]),
+                TableRow::new("r3", ["solor-material3", "6.1 ms", "Active"]),
+                TableRow::new("r4", ["solor-gallery", "3.4 ms", "Healthy"]),
+            ]
+        } else {
+            vec![
+                TableRow::new("r1", ["solor-render-cpu", "us-west-2", "4.2 ms", "Healthy"]),
+                TableRow::new("r2", ["solor-widgets", "eu-central-1", "2.8 ms", "Healthy"]),
+                TableRow::new("r3", ["solor-material3", "ap-east-1", "6.1 ms", "Active"]),
+                TableRow::new("r4", ["solor-gallery", "us-east-1", "3.4 ms", "Healthy"]),
+            ]
+        },
+    )
+    .striped(true)
+    .checkable(true)
+    .default_selected(["r2"])
+    .default_checked(["r1", "r2"])
+    .default_sort(Some(TableSort::asc("service")))
+    .w_full()
+    .h(px(236.));
+
+    let tree_widget = TreeView::new(vec![
+        TreeNode::new("crates", "crates").badge("5").children([
+            TreeNode::new("widgets", "solor-widgets")
+                .badge("M3e")
+                .children([
+                    TreeNode::new("table", "table/mod.rs"),
+                    TreeNode::new("tree", "tree_view/mod.rs"),
+                    TreeNode::new("tabs", "tab_strip.rs"),
+                ]),
+            TreeNode::new("neutral", "solor-neutral"),
+            TreeNode::new("m3", "solor-material3"),
+        ]),
+        TreeNode::new("cargo", "Cargo.toml").badge("ws"),
+    ])
+    .default_expand_all(true)
+    .checkable(TreeCheckMode::Cascade)
+    .default_checked(["table", "tree"])
+    .selected("widgets")
+    .w_full()
+    .h(px(236.));
+
+    let tab_strip_bar = div()
+        .w_full()
+        .min_w(px(0.))
+        .rounded(px(10.))
+        .overflow_hidden()
+        .border(px(1.))
+        .border_color(border_fg)
+        .child(TabStrip::new(tabs).active(active_tab).w_full());
+
+    let (row_inputs, row_pickers, row_data) = if compact {
+        (
+            div()
+                .flex_col()
+                .items_stretch()
+                .gap(px(12.))
+                .child(number_panel)
+                .child(combobox_panel)
+                .child(tags_panel),
+            div()
+                .flex_col()
+                .items_stretch()
+                .gap(px(12.))
+                .child(palette_widget)
+                .child(color_panel)
+                .child(reorder_panel),
+            div()
+                .flex_col()
+                .items_stretch()
+                .gap(px(12.))
+                .child(table_widget)
+                .child(tree_widget),
+        )
+    } else {
+        (
+            div()
+                .flex_row()
+                .flex_wrap()
+                .items_stretch()
+                .gap(px(12.))
+                .child(number_panel.w(px(250.)))
+                .child(combobox_panel.w(px(260.)))
+                .child(tags_panel.flex_1().min_w(px(260.))),
+            div()
+                .flex_row()
+                .flex_wrap()
+                .items_stretch()
+                .gap(px(12.))
+                .child(palette_widget.flex_1().min_w(px(320.)))
+                .child(color_panel.w(px(280.)))
+                .child(reorder_panel.flex_1().min_w(px(240.))),
+            div()
+                .flex_row()
+                .flex_wrap()
+                .items_stretch()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(380.))
+                        .items_stretch()
+                        .child(table_widget),
+                )
+                .child(div().w(px(300.)).items_stretch().child(tree_widget)),
+        )
+    };
+
+    div()
+        .items_stretch()
+        .gap(px(14.))
+        .p(px(if compact { 14. } else { 20. }))
+        .rounded(px(16.))
+        .bg(surface_bg)
+        .text_color(fg_color)
+        .child(tab_strip_bar)
+        .child(row_inputs)
+        .child(row_pickers)
+        .child(row_data)
+}
+
 const SEMANTIC: [(&str, &str); 12] = [
     ("canvas", "foreground"),
     ("surface", "foreground"),
@@ -1754,6 +2116,8 @@ pub(super) fn page(controls: DesignControls, compact: bool) -> impl IntoElement 
             )
             .child(controls.options(cx, compact))
             .child(sampler(cx, theme, controls.material, compact))
+            .child(label("Composite & data widgets", 17., 26.))
+            .child(data_workbench(cx, theme, compact))
             .child_when(controls.material, move || {
                 solor::component(move |cx| {
                     div()
