@@ -13,7 +13,8 @@ use solor::{
     text::{StyledText, TextRuns},
 };
 use solor_widgets::{
-    TextSelectionHandle, TextView, UnstyledTheme, WidgetThemeRuntime, provide_widget_theme,
+    SelectionArea, TextSelectionHandle, TextView, UnstyledTheme, WidgetThemeRuntime,
+    provide_widget_theme,
 };
 
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
@@ -200,5 +201,101 @@ fn text_view_selectable_false_disables_selection_while_keeping_range_geometry() 
         .expect("range geometry available");
     assert_eq!(frags.len(), 1);
     assert!(frags[0].visible_bounds.is_some());
+    Ok(())
+}
+
+#[test]
+fn selection_area_coordinates_multiple_text_views() -> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let clipboard = Rc::new(MockClipboard::default());
+    ui.set_clipboard(clipboard.clone());
+
+    let h1 = TextSelectionHandle::new();
+    let h2 = TextSelectionHandle::new();
+    let (h1_v, h2_v) = (h1.clone(), h2.clone());
+
+    let view = ui.mount(component(move |cx| {
+        let theme = WidgetThemeRuntime::new(cx, UnstyledTheme);
+        let (h1_v, h2_v) = (h1_v.clone(), h2_v.clone());
+        provide_widget_theme(
+            theme,
+            div().w_full().h_full().p(px(16.)).bg(rgb(0xffffff)).child(
+                SelectionArea::new()
+                    .w_full()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        TextView::new("Section heading")
+                            .w_full()
+                            .text_size(px(18.))
+                            .line_height(px(24.))
+                            .selection_handle(&h1_v),
+                    )
+                    .child(
+                        TextView::new("Following body copy")
+                            .w_full()
+                            .text_size(px(15.))
+                            .line_height(px(22.))
+                            .selection_handle(&h2_v),
+                    ),
+            ),
+        )
+    }))?;
+    ui.set_window_keyboard_focus(view, true)?;
+
+    let size = Size {
+        width: px(360.),
+        height: px(160.),
+    };
+    step_frame(&mut ui, view, size)?;
+
+    let r1 = h1.range_geometry(8..15).expect("heading")[0].bounds;
+    let r2 = h2.range_geometry(0..9).expect("Following")[0].bounds;
+
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(
+            mouse(
+                r1.origin.x.get() + 1.0,
+                (r1.origin.y + r1.size.height / 2.0).get(),
+            ),
+            PointerButton::Primary,
+        ),
+    )?;
+    step_frame(&mut ui, view, size)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Move(mouse(
+            (r2.origin.x + r2.size.width).get() - 1.0,
+            (r2.origin.y + r2.size.height / 2.0).get(),
+        )),
+    )?;
+    step_frame(&mut ui, view, size)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(
+            mouse(
+                (r2.origin.x + r2.size.width).get() - 1.0,
+                (r2.origin.y + r2.size.height / 2.0).get(),
+            ),
+            PointerButton::Primary,
+        ),
+    )?;
+    step_frame(&mut ui, view, size)?;
+
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('c'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers: command_modifiers(),
+        },
+    )?;
+    let copied = clipboard.0.borrow().clone();
+    assert!(
+        copied.starts_with("heading\nFollowin"),
+        "expected cross-TextView copy via SelectionArea, got {copied:?}"
+    );
     Ok(())
 }

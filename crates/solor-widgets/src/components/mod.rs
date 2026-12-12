@@ -131,7 +131,7 @@ pub use tags_input::{
     IntoTagSuggestions, TagSuggestion, TagSuggestions, TagsInput, TagsInputError, TagsInputOptions,
     TagsInputState,
 };
-pub use text_view::TextView;
+pub use text_view::{SelectionArea, TextView};
 pub use title_bar::{TitleAlignment, TitleBar, TitleBarPlatform, TitleBarWindowControls};
 pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPlacement};
 pub use tooltip::{Tooltip, TooltipHandle, TooltipSide};

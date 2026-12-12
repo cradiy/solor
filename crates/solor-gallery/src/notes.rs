@@ -115,6 +115,7 @@ fn preview(
 ) -> Div {
     let muted = theme_color(cx, "foreground_secondary", MUTED);
     let mut page = div()
+        .selection_scope(true)
         .items_stretch()
         .p(px(if compact { 16. } else { 22. }))
         .gap(px(9.))

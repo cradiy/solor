@@ -2356,5 +2356,79 @@ fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
         item_copied.starts_with("harge") || item_copied.starts_with("Charge"),
         "expected copied checklist text selection, got {item_copied:?}"
     );
+
+    // Cross-block drag from the heading ("Field recording session") down into the paragraph.
+    let mut heading_origin = None;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let frame = ui.record_frame(view)?;
+    visit_live_draws(frame.draws(), &mut |draw| {
+        if let solor::Draw::Text {
+            paragraph, origin, ..
+        } = draw
+            && paragraph.text.as_str() == "Field recording session"
+        {
+            heading_origin = Some(*origin);
+        }
+    });
+    ui.accept_pointer_frame(frame.into_pointer_frame())?;
+    let heading = heading_origin.expect("Notebook heading visible");
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(
+            mouse_at(heading.x.get() + 4.0, heading.y.get() + 14.0),
+            PointerButton::Primary,
+        ),
+    )?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_at(end_x, y)))?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_at(end_x, y), PointerButton::Primary),
+    )?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('c'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers,
+        },
+    )?;
+    let cross_copied = clipboard.0.borrow().clone();
+    assert!(
+        cross_copied.contains("Field recording session\nFriday"),
+        "expected cross-block Notebook selection spanning heading and paragraph, got {cross_copied:?}"
+    );
+
+    // Ctrl/Cmd+A + Ctrl/Cmd+C copies all participating Notebook preview blocks without "•".
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('a'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers,
+        },
+    )?;
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('c'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers,
+        },
+    )?;
+    let all_copied = clipboard.0.borrow().clone();
+    assert!(all_copied.starts_with("Field recording session\nFriday morning"));
+    assert!(all_copied.contains("Recording plan\nCapture one minute"));
+    assert!(all_copied.ends_with("Format the spare memory card"));
+    assert!(
+        !all_copied.contains('•'),
+        "decorative bullets must not be copied, got {all_copied:?}"
+    );
     Ok(())
 }

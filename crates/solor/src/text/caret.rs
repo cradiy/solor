@@ -531,6 +531,31 @@ impl FrameCaret {
     }
 }
 
+pub(crate) enum FrameSelection {
+    Single(FrameCaret),
+    Scoped(std::collections::HashMap<NodeId, FrameCaret>),
+}
+
+impl FrameSelection {
+    pub(crate) fn record(&mut self, id: NodeId, commands: &mut Vec<Draw>, start: usize) {
+        match self {
+            Self::Single(caret) => caret.record(id, commands, start),
+            Self::Scoped(carets) => {
+                if let Some(caret) = carets.get_mut(&id) {
+                    caret.record(id, commands, start);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn into_bounds(self) -> TextSelectionBounds {
+        match self {
+            Self::Single(caret) => caret.bounds,
+            Self::Scoped(_) => TextSelectionBounds::default(),
+        }
+    }
+}
+
 impl CaretBounds {
     pub(crate) fn clipped(
         self,

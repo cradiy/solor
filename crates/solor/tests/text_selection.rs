@@ -388,3 +388,214 @@ fn range_click_shows_pointer_cursor_and_skips_when_dragging() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn selection_scope_coordinates_cross_node_drag_reverse_shift_copy_and_control_isolation()
+-> Result<()> {
+    let mut ui = Ui::with_font(FONT.to_vec())?;
+    let clipboard = Rc::new(MockClipboard::default());
+    ui.set_clipboard(clipboard.clone());
+
+    let h1 = TextSelectionHandle::new();
+    let h2 = TextSelectionHandle::new();
+    let h3 = TextSelectionHandle::new();
+    let (h1_v, h2_v, h3_v) = (h1.clone(), h2.clone(), h3.clone());
+    let button_clicks = Rc::new(RefCell::new(0usize));
+    let button_clicks_cb = Rc::clone(&button_clicks);
+
+    let view = ui.mount(component(move |_| {
+        let button_clicks_cb = Rc::clone(&button_clicks_cb);
+        div().w_full().h_full().p(px(16.)).bg(rgb(0xffffff)).child(
+            div()
+                .selection_scope(true)
+                .flex_col()
+                .gap(px(12.))
+                .p(px(12.))
+                .child(
+                    text("Alpha heading")
+                        .text_size(px(16.))
+                        .line_height(px(24.))
+                        .selectable(true)
+                        .selection_handle(&h1_v),
+                )
+                .child(
+                    div()
+                        .flex_row()
+                        .gap(px(8.))
+                        .child(text("•").text_size(px(16.)).line_height(px(24.)))
+                        .child(
+                            text("Beta middle paragraph")
+                                .text_size(px(16.))
+                                .line_height(px(24.))
+                                .selectable(true)
+                                .selection_handle(&h2_v),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(80.))
+                        .h(px(24.))
+                        .focusable()
+                        .on_click(move |_| {
+                            *button_clicks_cb.borrow_mut() += 1;
+                            Ok(())
+                        })
+                        .child(text("Action")),
+                )
+                .child(
+                    text("Gamma closing line")
+                        .text_size(px(16.))
+                        .line_height(px(24.))
+                        .selectable(true)
+                        .selection_handle(&h3_v),
+                ),
+        )
+    }))?;
+    ui.set_window_keyboard_focus(view, true)?;
+
+    let size = Size {
+        width: px(420.),
+        height: px(280.),
+    };
+    step_frame(&mut ui, view, size)?;
+
+    let r1 = h1.range_geometry(6..13).expect("heading bounds")[0].bounds;
+    let r2 = h2.range_geometry(5..11).expect("middle bounds")[0].bounds;
+    let r3 = h3.range_geometry(0..5).expect("Gamma bounds")[0].bounds;
+
+    // 1. Cross-frame forward drag from "heading" in h1 through gap + non-selectable bullet + button into "Gamma" in h3.
+    let start_x = r1.origin.x.get() + 1.0;
+    let start_y = (r1.origin.y + r1.size.height / 2.0).get();
+    let gap_y = (r1.origin.y + r1.size.height).get() + 5.0;
+    let end_x = (r3.origin.x + r3.size.width).get() - 1.0;
+    let end_y = (r3.origin.y + r3.size.height / 2.0).get();
+
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse(start_x, start_y, false), PointerButton::Primary),
+    )?;
+    step_frame(&mut ui, view, size)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse(start_x, gap_y, false)))?;
+    step_frame(&mut ui, view, size)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse(end_x, end_y, false)))?;
+    step_frame(&mut ui, view, size)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse(end_x, end_y, false), PointerButton::Primary),
+    )?;
+    step_frame(&mut ui, view, size)?;
+
+    let s1 = h1.selection().expect("h1 selection");
+    let s2 = h2.selection().expect("h2 selection");
+    let s3 = h3.selection().expect("h3 selection");
+    assert_eq!(s1.selected_text(), "heading");
+    assert_eq!(s2.selected_text(), "Beta middle paragraph");
+    assert!(
+        s3.selected_text().starts_with("Gamm"),
+        "expected Gamma prefix, got {:?}",
+        s3.selected_text()
+    );
+
+    // Ctrl/Cmd+C joins participating selected slices with newlines (skipping "•" and "Action").
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('c'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers: command_modifiers(),
+        },
+    )?;
+    let copied = clipboard.0.borrow().clone();
+    assert_eq!(
+        copied,
+        format!(
+            "{}\n{}\n{}",
+            s1.selected_text(),
+            s2.selected_text(),
+            s3.selected_text()
+        )
+    );
+
+    // 2. Reverse drag (upward) from h3 ("Gamma") up into h2 ("middle").
+    let rev_start_x = (r3.origin.x + r3.size.width).get() - 1.0;
+    let rev_end_x = r2.origin.x.get() + 1.0;
+    let rev_end_y = (r2.origin.y + r2.size.height / 2.0).get();
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse(rev_start_x, end_y, false), PointerButton::Primary),
+    )?;
+    step_frame(&mut ui, view, size)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse(rev_end_x, rev_end_y, false)))?;
+    step_frame(&mut ui, view, size)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse(rev_end_x, rev_end_y, false), PointerButton::Primary),
+    )?;
+    step_frame(&mut ui, view, size)?;
+    assert!(h1.selection().unwrap().is_empty());
+    assert!(
+        h2.selection()
+            .unwrap()
+            .selected_text()
+            .ends_with("paragraph")
+    );
+    assert!(h3.selection().unwrap().selected_text().starts_with("Gamm"));
+
+    // 3. Shift+click extends from the scope's anchor in h3 up to h1.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse(start_x, start_y, true), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse(start_x, start_y, true), PointerButton::Primary),
+    )?;
+    assert_eq!(h1.selection().unwrap().selected_text(), "heading");
+    assert_eq!(
+        h2.selection().unwrap().selected_text(),
+        "Beta middle paragraph"
+    );
+
+    // 4. Ctrl/Cmd+A selects all participating labels in the scope.
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('a'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers: command_modifiers(),
+        },
+    )?;
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('c'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers: command_modifiers(),
+        },
+    )?;
+    assert_eq!(
+        clipboard.0.borrow().as_str(),
+        "Alpha heading\nBeta middle paragraph\nGamma closing line"
+    );
+
+    // 5. Clicking the inner interactive button blurs the scope (clearing selection) and fires on_click.
+    let btn_x = r2.origin.x.get();
+    let btn_y = (r2.origin.y + r2.size.height).get() + 20.0;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse(btn_x, btn_y, false), PointerButton::Primary),
+    )?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse(btn_x, btn_y, false), PointerButton::Primary),
+    )?;
+    assert_eq!(*button_clicks.borrow(), 1);
+    assert!(h1.selection().unwrap().is_empty());
+    assert!(h2.selection().unwrap().is_empty());
+    assert!(h3.selection().unwrap().is_empty());
+
+    Ok(())
+}

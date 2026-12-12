@@ -28,6 +28,7 @@ pub(super) enum SelectionGranularity {
 pub(super) struct Recipients<T = Option<NodeId>> {
     pub focus: T,
     pub pointer: T,
+    pub selection_scope: T,
     pub context_menu: T,
     pub scroll: T,
     pub touch_pan: T,
@@ -42,6 +43,7 @@ impl<T> Recipients<T> {
         Recipients {
             focus: map(self.focus),
             pointer: map(self.pointer),
+            selection_scope: map(self.selection_scope),
             context_menu: map(self.context_menu),
             scroll: map(self.scroll),
             touch_pan: map(self.touch_pan),
@@ -169,6 +171,7 @@ pub(super) struct ScrollViewport {
 pub(super) struct HitGeometry {
     fields: HashMap<NodeId, Field>,
     selectables: HashMap<NodeId, SelectableEntry>,
+    selection_scopes: HashMap<NodeId, Vec<NodeId>>,
     frame_listeners: Vec<NodeId>,
     entries: Vec<Entry>,
     hit_ranges: Vec<Range<usize>>,
@@ -191,7 +194,7 @@ impl PointerFrame {
         &self,
         instance: &Instance,
         state: &crate::state::Runtime<()>,
-    ) -> Option<crate::text::FrameCaret> {
+    ) -> Option<crate::text::FrameSelection> {
         let focused = instance.effective_focus()?;
         if let Some(field) = self.geometry.fields.get(&focused) {
             let label = instance.scene.body::<StyledBody<Text>>(field.label).ok()?;
@@ -199,13 +202,44 @@ impl PointerFrame {
             let color = input_label
                 .selection_color
                 .unwrap_or(crate::rgba(0x3684eb60));
-            return Some(crate::text::FrameCaret::new(
-                field.label,
-                state.read(field.source).ok()?,
-                color,
-                input_label.caret_color,
-                input_label.caret_width,
+            return Some(crate::text::FrameSelection::Single(
+                crate::text::FrameCaret::new(
+                    field.label,
+                    state.read(field.source).ok()?,
+                    color,
+                    input_label.caret_color,
+                    input_label.caret_width,
+                ),
             ));
+        }
+        if let Some(labels) = self.geometry.selection_scopes.get(&focused) {
+            let mut carets = HashMap::new();
+            for &label_id in labels {
+                let Ok(label) = instance.scene.body::<StyledBody<Text>>(label_id) else {
+                    continue;
+                };
+                let Some(sel) = label.content.selection.as_ref() else {
+                    continue;
+                };
+                if !sel.selectable {
+                    continue;
+                }
+                let sel_state = sel.state.borrow();
+                if sel_state.anchor == sel_state.head {
+                    continue;
+                }
+                let color = sel.selection_color.unwrap_or(crate::rgba(0x3684eb60));
+                carets.insert(
+                    label_id,
+                    crate::text::FrameCaret::read_only(
+                        label_id,
+                        sel_state.anchor,
+                        sel_state.head,
+                        color,
+                    ),
+                );
+            }
+            return (!carets.is_empty()).then_some(crate::text::FrameSelection::Scoped(carets));
         }
         let selectable = self.geometry.selectables.get(&focused)?;
         if !selectable.selectable {
@@ -218,11 +252,8 @@ impl PointerFrame {
         let sel = label.content.selection.as_ref()?;
         let state = sel.state.borrow();
         let color = sel.selection_color.unwrap_or(crate::rgba(0x3684eb60));
-        Some(crate::text::FrameCaret::read_only(
-            selectable.label,
-            state.anchor,
-            state.head,
-            color,
+        Some(crate::text::FrameSelection::Single(
+            crate::text::FrameCaret::read_only(selectable.label, state.anchor, state.head, color),
         ))
     }
 
@@ -235,6 +266,98 @@ impl PointerFrame {
             .selectables
             .get(&owner)
             .is_some_and(|entry| entry.selectable)
+    }
+
+    pub(crate) fn has_selection_scope(&self, owner: NodeId) -> bool {
+        self.geometry.selection_scopes.contains_key(&owner)
+    }
+
+    pub(crate) fn selection_scope_labels(&self, owner: NodeId) -> &[NodeId] {
+        self.geometry
+            .selection_scopes
+            .get(&owner)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn scope_position_at(
+        &self,
+        scope: NodeId,
+        point: Origin,
+    ) -> Option<(NodeId, usize, usize)> {
+        let labels = self.geometry.selection_scopes.get(&scope)?;
+        if labels.is_empty() {
+            return None;
+        }
+        let hits = self.selectable_hits.as_ref()?;
+        // Exact bounds hit first (reverse order respects stacking).
+        for (index, &label_id) in labels.iter().enumerate().rev() {
+            let Some(hit) = hits.get(&label_id) else {
+                continue;
+            };
+            let entry = &self.geometry.entries[hit.entry];
+            if self.entry_contains(entry, point)
+                && let Some(byte) = self.selectable_closest_caret(label_id, point)
+            {
+                return Some((label_id, index, byte));
+            }
+        }
+        // Outside exact bounds (gaps, margins, above/below): resolve against view-space bands.
+        let mut min_top = f32::INFINITY;
+        let mut max_bottom = f32::NEG_INFINITY;
+        let mut first_valid: Option<(NodeId, usize)> = None;
+        let mut last_valid: Option<(NodeId, usize, usize)> = None;
+        let mut best: Option<(f32, f32, NodeId, usize, SurfaceRect)> = None;
+        for (index, &label_id) in labels.iter().enumerate() {
+            let Some(hit) = hits.get(&label_id) else {
+                continue;
+            };
+            let rect = self.entry_view_bounds(&self.geometry.entries[hit.entry]);
+            let top = rect.origin.y.get();
+            let bottom = (rect.origin.y + rect.size.height).get();
+            let left = rect.origin.x.get();
+            let right = (rect.origin.x + rect.size.width).get();
+            if first_valid.is_none() {
+                first_valid = Some((label_id, index));
+            }
+            last_valid = Some((label_id, index, hit.paragraph.text.len()));
+            min_top = min_top.min(top);
+            max_bottom = max_bottom.max(bottom);
+            let dy = (top - point.y.get()).max(0.0).max(point.y.get() - bottom);
+            let dx = (left - point.x.get()).max(0.0).max(point.x.get() - right);
+            let better = match best {
+                None => true,
+                Some((best_dy, best_dx, ..)) => {
+                    dy + 0.01 < best_dy || ((dy - best_dy).abs() <= 0.01 && dx < best_dx)
+                }
+            };
+            if better {
+                best = Some((dy, dx, label_id, index, rect));
+            }
+        }
+        if point.y.get() < min_top
+            && let Some((label_id, index)) = first_valid
+        {
+            return Some((label_id, index, 0));
+        }
+        if point.y.get() > max_bottom
+            && let Some((label_id, index, len)) = last_valid
+        {
+            return Some((label_id, index, len));
+        }
+        let (_, _, label_id, index, rect) = best?;
+        let top = rect.origin.y.get();
+        let bottom = (rect.origin.y + rect.size.height).get();
+        let clamped_y = if bottom - top <= 1.0 {
+            (top + bottom) * 0.5
+        } else {
+            point.y.get().clamp(top + 0.5, bottom - 0.5)
+        };
+        let target_point = Origin {
+            x: point.x,
+            y: px(clamped_y),
+        };
+        let byte = self.selectable_closest_caret(label_id, target_point)?;
+        Some((label_id, index, byte))
     }
 
     pub(super) fn has_range_click(&self, owner: NodeId) -> bool {
@@ -1029,6 +1152,7 @@ impl HitGeometry {
         let mut frame = Self {
             fields: HashMap::new(),
             selectables: HashMap::new(),
+            selection_scopes: HashMap::new(),
             frame_listeners: Vec::new(),
             group_events: Vec::new(),
             entries: Vec::with_capacity(instance.visible_nodes - indexed),
@@ -1123,6 +1247,14 @@ impl HitGeometry {
             if hit_enabled && body.focusable {
                 recipients.focus = (!body.disabled).then_some(key);
             }
+            if hit_enabled && body.selection_scope {
+                if !body.disabled && !body.inert {
+                    recipients.selection_scope = Some(key);
+                    frame.selection_scopes.entry(id).or_default();
+                } else {
+                    recipients.selection_scope = None;
+                }
+            }
             if hit_enabled && body.cursor.is_some() {
                 recipients.cursor = body.cursor;
                 frame.has_cursor = true;
@@ -1191,6 +1323,11 @@ impl HitGeometry {
                 } else if let Some(sel) = text_body.content.selection.as_ref() {
                     if sel.range_click.is_some() {
                         frame.has_cursor = true;
+                    }
+                    if sel.selectable
+                        && let Some(scope_id) = recipients.selection_scope.map(node_id)
+                    {
+                        frame.selection_scopes.entry(scope_id).or_default().push(id);
                     }
                     frame.selectables.insert(
                         id,

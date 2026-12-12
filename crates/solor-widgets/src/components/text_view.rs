@@ -3,8 +3,8 @@ use std::ops::Range;
 
 use anyhow::Result;
 use solor::{
-    Context, IntoElement, Render, StyleRefinement, Styled, TextContent, TextSelectionHandle, div,
-    rgba, text, text::StyledText,
+    AnyElement, Context, IntoElement, Render, StyleRefinement, Styled, TextContent,
+    TextSelectionHandle, div, rgba, text, text::StyledText,
 };
 
 use crate::appearance::WidgetThemeRuntime;
@@ -121,5 +121,95 @@ impl Render for TextView {
             label = label.on_range_click(ranges, callback);
         }
         surface.child(label)
+    }
+}
+
+/// Container that coordinates cross-node read-only text selection across descendant
+/// [`TextView`]s and selectable [`solor::Label`]s in document order.
+///
+/// Interactive controls inside the area (such as buttons, checkboxes, and text inputs)
+/// keep their normal focus and click behavior, while non-selectable labels (such as
+/// decorative bullets or icons) are skipped during cross-block drag and copy.
+pub struct SelectionArea {
+    style: StyleRefinement,
+    theme: Option<WidgetThemeRuntime>,
+    children: Vec<AnyElement>,
+}
+
+impl Default for SelectionArea {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SelectionArea {
+    /// Creates an empty cross-node selection area.
+    pub fn new() -> Self {
+        Self {
+            style: StyleRefinement::default(),
+            theme: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// Appends one child element inside the selection area.
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_element());
+        self
+    }
+
+    /// Appends multiple child elements inside the selection area.
+    pub fn children<I>(mut self, children: impl IntoIterator<Item = I>) -> Self
+    where
+        I: IntoElement,
+    {
+        self.children
+            .extend(children.into_iter().map(IntoElement::into_element));
+        self
+    }
+
+    /// Binds this selection area to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl Styled for SelectionArea {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl Render for SelectionArea {
+    fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
+        let has_explicit_selection_color = self
+            .style
+            .text
+            .attributes
+            .as_ref()
+            .and_then(|a| a.selection_color.as_ref())
+            .is_some();
+
+        let mut surface = div().selection_scope(true);
+        if !has_explicit_selection_color {
+            if let Some(runtime) = self
+                .theme
+                .or_else(|| cx.use_context::<WidgetThemeRuntime>().copied())
+            {
+                let state = runtime.state_signal();
+                let color = cx
+                    .derived(move |r| Ok(r.read(state)?.theme.palette().selection))
+                    .expect("selection area selection color");
+                surface = surface.selection_color(color);
+            } else {
+                surface = surface.selection_color(DEFAULT_SELECTION_COLOR);
+            }
+        }
+        surface.style().refine(&self.style);
+        for child in self.children {
+            surface = surface.child(child);
+        }
+        surface
     }
 }

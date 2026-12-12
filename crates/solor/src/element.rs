@@ -1815,6 +1815,7 @@ pub(super) struct MountedNode {
     pub(crate) semantics: Option<Box<crate::semantics::NodeSemantics>>,
     pub(crate) semantic_hook: Option<crate::semantics::ElementSemanticHook>,
     pub(super) focusable: bool,
+    pub(crate) selection_scope: bool,
     pub(super) auto_focus: bool,
     paint_mode: RefreshPolicy,
     pub(super) text_style: InheritedText,
@@ -2026,6 +2027,7 @@ impl MountedNode {
         snapshot_host: Option<Rc<crate::snapshot_transition::SnapshotInner>>,
         handlers: Option<Box<Handlers>>,
         focusable: bool,
+        selection_scope: bool,
         auto_focus: bool,
         local_disabled: bool,
         local_inert: bool,
@@ -2091,6 +2093,7 @@ impl MountedNode {
             semantics,
             semantic_hook,
             focusable,
+            selection_scope,
             auto_focus,
             visible: mounted.visible,
             frame_paint,
@@ -2176,6 +2179,7 @@ impl MountedNode {
             semantics: None,
             semantic_hook: None,
             focusable: false,
+            selection_scope: false,
             auto_focus: false,
             visible: true,
             frame_paint: FramePaint::Empty,
@@ -2580,6 +2584,7 @@ impl AnyElement {
                     node.snapshot_host,
                     node.handlers,
                     node.focusable,
+                    node.selection_scope,
                     node.auto_focus,
                     local_disabled,
                     local_inert,
@@ -2709,6 +2714,7 @@ pub struct Node<E> {
     pub(crate) layer_pair_role: LayerPairRole,
     pub(crate) snapshot_host: Option<Rc<crate::snapshot_transition::SnapshotInner>>,
     focusable: bool,
+    selection_scope: bool,
     auto_focus: bool,
     disabled: Option<crate::style::Property<bool>>,
     inert: Option<crate::style::Property<bool>>,
@@ -2736,6 +2742,7 @@ fn node<E>(body: E, record: Option<Record>) -> Node<E> {
         layer_pair_role: LayerPairRole::Ordinary,
         snapshot_host: None,
         focusable: false,
+        selection_scope: false,
         auto_focus: false,
         disabled: None,
         inert: None,
@@ -2776,6 +2783,19 @@ impl<E: Element> Node<E> {
     /// Allows focus by primary press or through `Ui::focus`. Tab navigation is enabled by default.
     pub fn focusable(mut self) -> Self {
         self.focusable = true;
+        self
+    }
+
+    /// Coordinates cross-node read-only text selection across descendant selectable labels.
+    ///
+    /// Dragging, double/triple-clicking, Shift-clicking, `Ctrl/Cmd+A`, and `Ctrl/Cmd+C`
+    /// span all participating selectable labels in document order without interfering with
+    /// nested interactive controls such as buttons, checkboxes, or text inputs.
+    pub fn selection_scope(mut self, enabled: bool) -> Self {
+        self.selection_scope = enabled;
+        if enabled {
+            self.focusable = true;
+        }
         self
     }
 
