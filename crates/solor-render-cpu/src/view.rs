@@ -14,11 +14,20 @@ use solor::{
     style::Corners,
 };
 
+struct SnapshotSurfaceCache {
+    key: u64,
+    domain: Clip,
+    scale: RasterScale,
+    surface: Surface,
+    used: bool,
+}
+
 pub(super) struct ViewCaches {
     pub(super) pixel_budget: Option<u64>,
     images: solor::ImageCache,
     glyphs: GlyphMasks,
     svgs: crate::svg::SvgCache,
+    snapshot: Option<SnapshotSurfaceCache>,
 }
 
 impl Default for ViewCaches {
@@ -34,6 +43,19 @@ impl ViewCaches {
             images: Default::default(),
             glyphs: GlyphMasks::new(64, 32 * 1024),
             svgs: Default::default(),
+            snapshot: None,
+        }
+    }
+
+    pub(super) fn begin_frame(&mut self) {
+        if let Some(cached) = &mut self.snapshot {
+            cached.used = false;
+        }
+    }
+
+    pub(super) fn end_frame(&mut self) {
+        if self.snapshot.as_ref().is_some_and(|cached| !cached.used) {
+            self.snapshot = None;
         }
     }
 }
@@ -44,6 +66,7 @@ struct Replay<'a> {
     svgs: &'a mut crate::svg::SvgCache,
     masks: Option<&'a mut GlyphMasks>,
     text: Option<TextRaster<'a>>,
+    snapshot: &'a mut Option<SnapshotSurfaceCache>,
 }
 
 impl ViewCaches {
@@ -54,6 +77,7 @@ impl ViewCaches {
             svgs: &mut self.svgs,
             masks: Some(&mut self.glyphs),
             text: None,
+            snapshot: &mut self.snapshot,
         }
     }
 }
@@ -361,6 +385,86 @@ impl Surface {
                         for (d, s) in dest[dst..dst + count]
                             .iter_mut()
                             .zip(&source[start..start + count])
+                        {
+                            crate::pixels::blend_premultiplied(d, *s);
+                        }
+                    }
+                }
+                Draw::LayerPair {
+                    origin,
+                    size,
+                    inputs,
+                    cpu: Some(solor::CpuLayerEffect::Pair(pair)),
+                    params,
+                    snapshot_key,
+                    ..
+                } => {
+                    let domain = scale
+                        .bounds(*origin, *size)
+                        .intersect(Clip::canvas(self.size));
+                    if domain.empty() {
+                        return Ok(());
+                    }
+                    let mut owned_first: Option<Surface> = None;
+                    if let Some(key) = *snapshot_key {
+                        let hit = replay.snapshot.as_ref().is_some_and(|c| {
+                            c.key == key && c.domain == domain && c.scale == scale
+                        });
+                        if !hit {
+                            let captured = Self::capture_region(&inputs[0], domain, scale, replay)?;
+                            *replay.snapshot = Some(SnapshotSurfaceCache {
+                                key,
+                                domain,
+                                scale,
+                                surface: captured,
+                                used: true,
+                            });
+                        } else if let Some(cached) = replay.snapshot.as_mut() {
+                            cached.used = true;
+                        }
+                    } else {
+                        owned_first =
+                            Some(Self::capture_region(&inputs[0], domain, scale, replay)?);
+                    }
+                    let second = Self::capture_region(&inputs[1], domain, scale, replay)?;
+                    let first_surface = if let Some(ref owned) = owned_first {
+                        owned
+                    } else if let Some(cached) = replay.snapshot.as_ref().filter(|c| {
+                        Some(c.key) == *snapshot_key && c.domain == domain && c.scale == scale
+                    }) {
+                        &cached.surface
+                    } else {
+                        owned_first =
+                            Some(Self::capture_region(&inputs[0], domain, scale, replay)?);
+                        owned_first.as_ref().unwrap()
+                    };
+                    let first_pixels = first_surface.rgba.as_chunks::<4>().0;
+                    let second_pixels = second.rgba.as_chunks::<4>().0;
+                    let mut output = vec![[0_u8; 4]; first_pixels.len()];
+                    pair.composite(
+                        first_pixels,
+                        second_pixels,
+                        &mut output,
+                        solor::FilterRegion {
+                            extent: second.size,
+                            size: *size,
+                            scale,
+                            offset: [
+                                domain.left as f64 - f64::from(origin.x) * scale.0,
+                                domain.top as f64 - f64::from(origin.y) * scale.0,
+                            ],
+                        },
+                        *params,
+                    );
+                    let dest = self.rgba.as_chunks_mut::<4>().0;
+                    for y in bounds.top..bounds.bottom {
+                        let start = ((y - domain.top) * i64::from(second.size.width) + bounds.left
+                            - domain.left) as usize;
+                        let dst = (y * i64::from(self.size.width) + bounds.left) as usize;
+                        let count = (bounds.right - bounds.left) as usize;
+                        for (d, s) in dest[dst..dst + count]
+                            .iter_mut()
+                            .zip(&output[start..start + count])
                         {
                             crate::pixels::blend_premultiplied(d, *s);
                         }

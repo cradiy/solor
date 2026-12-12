@@ -119,7 +119,7 @@ impl Composite {
 
 pub(super) struct Pass {
     pub incomplete: bool,
-    pub pair_input: Option<Box<[solor::Draw]>>,
+    pub pair_input: Option<super::pair::CaptureSource>,
     pub depth: usize,
     pub downsample: u32,
     pub region: Option<Clip>,

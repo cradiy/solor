@@ -1343,8 +1343,8 @@ impl Renderer {
         for mut layer_pass in passes {
             if let Some(index) = layer_pass.depth.checked_sub(1) {
                 let layer = &mut self.layers[index];
-                let capture = layer_pass.pair_input.take().map(|input| pair::Capture {
-                    input,
+                let capture = layer_pass.pair_input.take().map(|source| pair::Capture {
+                    source,
                     canvas: size,
                     scale,
                     region: layer_pass.region,
