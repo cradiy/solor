@@ -1,8 +1,8 @@
 //! Integration tests for [`ScrollArea`], [`ThemedScrollbar`], and scrollable overlay widgets.
 use anyhow::Result;
 use solor::{
-    Draw, Fill, ListScrollHandle, Rgba, ScrollHandle, SharedString, Styled, Ui, ViewId, component,
-    div,
+    Draw, Edges, Fill, ListScrollHandle, Rgba, ScrollHandle, SharedString, Styled, Ui, ViewId,
+    component, div,
     layout::{Origin, Size},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
     px, rgb,
@@ -10,9 +10,8 @@ use solor::{
     text, uniform_list,
 };
 use solor_widgets::{
-    Button, ControlSize, Dialog, DropdownMenu, MenuItem, Popover, ResolveContext, ScrollArea,
-    ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, Select, SelectOption,
-    ThemedScrollbar, Token, WidgetStyled, default_styles, default_theme,
+    Button, ControlSize, Dialog, DropdownMenu, MenuItem, Popover, ScrollArea, ScrollAreaAxis,
+    ScrollbarMode, ScrollbarVisibility, Select, SelectOption, ThemedScrollbar,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -61,47 +60,27 @@ fn has_thin_vertical_thumb(draws: &[Draw]) -> bool {
 }
 
 #[test]
-fn scroll_area_recipe_validates_parts_variants_sizes_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+fn scroll_area_variants_and_style_hooks_build_cleanly() -> Result<()> {
+    for variant in ["default", "thin", "classic"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let _area = ScrollArea::new(div())
+                .variant(variant)
+                .size(size)
+                .style_with(|s| {
+                    s.viewport_padding = Edges::all(px(8.0));
+                    s.track_size = px(10.0);
+                    s.thumb_radius = px(4.0);
+                    s.corner_bg = Rgba::new(0, 0, 0, 0);
+                });
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "thin", "classic"] {
-            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
-                let area = ScrollArea::new(div())
-                    .variant(variant)
-                    .size(size)
-                    .part(ScrollAreaPart::Viewport, |s| s.p(px(8.0)))
-                    .part(ScrollAreaPart::Track, |s| s.w(px(10.0)))
-                    .part(ScrollAreaPart::Thumb, |s| s.rounded(px(4.0)))
-                    .part(ScrollAreaPart::Corner, |s| s.bg(Rgba::new(0, 0, 0, 0)));
-                area.validate(&ctx, &styles)?;
-
-                let handle = ScrollHandle::new();
-                let bar = ThemedScrollbar::vertical(&handle)
-                    .variant(variant)
-                    .size(size)
-                    .part(ScrollAreaPart::Thumb, |s| s.min_h(px(16.0)));
-                bar.validate(&ctx, &styles)?;
-            }
+            let handle = ScrollHandle::new();
+            let _bar = ThemedScrollbar::vertical(&handle)
+                .variant(variant)
+                .size(size)
+                .style_with(|s| {
+                    s.thumb_min_length = px(16.0);
+                });
         }
-
-        assert!(
-            ScrollArea::new(div())
-                .variant("missing")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-        assert!(
-            ScrollArea::new(div())
-                .part(ScrollAreaPart::Thumb, |s| {
-                    s.bg(Token::new("unknown_token"))
-                })
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
 
     Ok(())
@@ -133,10 +112,10 @@ fn scroll_area_overlay_paints_drags_pages_and_passes_clicks_when_fit() -> Result
         .mode(ScrollbarMode::Overlay)
         .w_full()
         .h_full()
-        .part(ScrollAreaPart::Thumb, move |s| {
-            s.bg(thumb_color)
-                .hover(|h| h.bg(rgb(0x225599)))
-                .pressed(|p| p.bg(rgb(0x114488)))
+        .style_with(move |s| {
+            s.thumb_bg_rest = thumb_color;
+            s.thumb_bg_hover = rgb(0x225599);
+            s.thumb_bg_drag = rgb(0x114488);
         })
     }))?;
 
@@ -212,7 +191,7 @@ fn scroll_area_hover_visibility_and_hidden_mode() -> Result<()> {
                     .visibility(ScrollbarVisibility::Hover)
                     .flex_1()
                     .h_full()
-                    .part(ScrollAreaPart::Thumb, move |s| s.bg(thumb_color)),
+                    .style_with(move |s| s.thumb_bg_rest = thumb_color),
             )
             .child(
                 ScrollArea::new(div().w_full().h(px(500.0)))
@@ -220,7 +199,7 @@ fn scroll_area_hover_visibility_and_hidden_mode() -> Result<()> {
                     .visibility(ScrollbarVisibility::Hidden)
                     .flex_1()
                     .h_full()
-                    .part(ScrollAreaPart::Thumb, move |s| s.bg(thumb_color)),
+                    .style_with(move |s| s.thumb_bg_rest = thumb_color),
             )
     }))?;
 
@@ -296,7 +275,7 @@ fn scroll_area_both_axes_and_gutter_mode_geometry() -> Result<()> {
                     .w_full()
                     .h_full()
                     .flex_1()
-                    .part(ScrollAreaPart::Thumb, move |s| s.bg(thumb_color)),
+                    .style_with(move |s| s.thumb_bg_rest = thumb_color),
             )
             .child(
                 ScrollArea::new(div().min_w(px(400.0)).min_h(px(400.0)))
@@ -306,7 +285,7 @@ fn scroll_area_both_axes_and_gutter_mode_geometry() -> Result<()> {
                     .w_full()
                     .h_full()
                     .flex_1()
-                    .part(ScrollAreaPart::Thumb, move |s| s.bg(thumb_color)),
+                    .style_with(move |s| s.thumb_bg_rest = thumb_color),
             )
     }))?;
 
@@ -376,7 +355,7 @@ fn themed_scrollbar_for_virtual_list_scrolls_uniform_list() -> Result<()> {
                 ThemedScrollbar::for_list(&tracked)
                     .variant("thin")
                     .overlay_vertical(px(4.0), px(4.0), px(2.0))
-                    .part(ScrollAreaPart::Thumb, move |s| s.bg(thumb_color)),
+                    .style_with(move |s| s.thumb_bg_rest = thumb_color),
             )
     }))?;
 

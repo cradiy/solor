@@ -8,8 +8,8 @@ use solor::{
     semantics::{Role, SemanticNodeId},
 };
 use solor_widgets::{
-    ControlSize, Pagination, PaginationPart, ResolveContext, ThemeRuntime, ThemeStore,
-    WidgetStyled, default_styles, default_theme, provide_theme,
+    ControlSize, Pagination, PaginationItemKind, ThemeRuntime, ThemeStore, default_theme,
+    provide_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -75,32 +75,22 @@ fn key_down(key: Key) -> KeyEvent {
 }
 
 #[test]
-fn pagination_recipe_validates_parts_variants_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "outlined", "ghost", "pill"] {
-            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
-                Pagination::new(12)
-                    .variant(variant)
-                    .size(size)
-                    .part(PaginationPart::Item, |s| s.px(px(6.0)))
-                    .part(PaginationPart::ActiveItem, |s| s.font_weight(700))
-                    .part(PaginationPart::NavButton, |s| s.opacity(0.95))
-                    .part(PaginationPart::Ellipsis, |s| s.min_w(px(24.0)))
-                    .part(PaginationPart::Summary, |s| s.text_size(px(12.0)))
-                    .validate(&ctx, &styles)?;
-            }
+fn pagination_variants_and_style_hooks_build_cleanly() -> Result<()> {
+    for variant in ["default", "outlined", "ghost", "pill"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let _pager = Pagination::new(12)
+                .variant(variant)
+                .size(size)
+                .style_with(|s| {
+                    s.summary_font_size = px(12.0);
+                })
+                .item_style_with(|s, kind, _| match kind {
+                    PaginationItemKind::Page => s.padding_x = px(6.0),
+                    PaginationItemKind::ActivePage => s.font_weight = 700,
+                    PaginationItemKind::NavButton => s.opacity = 0.95,
+                    PaginationItemKind::Ellipsis => s.min_width = px(24.0),
+                });
         }
-        assert!(
-            Pagination::new(10)
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }

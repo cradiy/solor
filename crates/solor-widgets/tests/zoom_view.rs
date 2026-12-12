@@ -18,8 +18,8 @@ use solor::{
     style::Background,
 };
 use solor_widgets::{
-    ResolveContext, ScrollArea, ScrollAreaAxis, ThemeRuntime, ThemeStore, WidgetStyled, ZoomState,
-    ZoomView, ZoomViewPart, default_styles, default_theme, provide_theme,
+    ScrollArea, ScrollAreaAxis, ThemeRuntime, ThemeStore, ZoomState, ZoomView, default_theme,
+    provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -123,11 +123,7 @@ fn border_widths(ui: &mut Ui, view: ViewId, node: solor::NodeId) -> Result<Vec<s
 }
 
 #[test]
-fn zoom_view_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
+fn zoom_view_variants_and_style_hooks_build_cleanly() -> Result<()> {
     let mut ui = Ui::new();
     let state = ZoomState::new(
         &mut ui.context(),
@@ -137,18 +133,12 @@ fn zoom_view_recipe_validates_variants_parts_and_modes() -> Result<()> {
         },
     )?;
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "plain"] {
-            let zv = ZoomView::new(state.clone(), div().w_full().h_full())
-                .variant(variant)
-                .part(ZoomViewPart::Viewport, |s| s.opacity(0.98))
-                .part(ZoomViewPart::Content, |s| s.opacity(0.95));
-            zv.validate(&ctx, &styles)?;
-        }
-
-        let unknown = ZoomView::new(state.clone(), div()).variant("unknown");
-        assert!(unknown.validate(&ctx, &styles).is_err());
+    for variant in ["default", "plain"] {
+        let _zv = ZoomView::new(state.clone(), div().w_full().h_full())
+            .variant(variant)
+            .style_with(|s| {
+                s.opacity = 0.98;
+            });
     }
 
     Ok(())

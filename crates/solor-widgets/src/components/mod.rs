@@ -53,21 +53,17 @@ pub mod tooltip;
 pub mod tree_view;
 pub mod zoom_view;
 
-pub use accordion::{
-    Accordion, AccordionItem, AccordionMode, AccordionPart, ChevronPlacement, Disclosure,
-    DisclosurePart,
-};
+pub use accordion::{Accordion, AccordionItem, AccordionMode, ChevronPlacement, Disclosure};
 pub use alert::{Alert, AlertKind};
 pub use app_bar::AppBar;
-pub use avatar::{Avatar, AvatarGroup, AvatarPart, AvatarShape, AvatarStatus};
+pub use avatar::{Avatar, AvatarGroup, AvatarShape, AvatarStatus};
 pub use badge::{
     Badge, BadgeContent, BadgeCorner, BadgeHandle, Badged, IntoBadgeContent, IntoBadgeCount,
     format_badge_content,
 };
 pub use bottom_sheet::{BottomSheet, sheet_gesture_exclusion};
 pub use breadcrumb::{
-    Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbPart, BreadcrumbSeparator,
-    IntoBreadcrumbItems,
+    Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbSeparator, IntoBreadcrumbItems,
 };
 pub use button::Button;
 pub use button_group::{ButtonGroup, ButtonGroupItem, SplitButton};
@@ -91,7 +87,7 @@ pub use command_palette::{
 pub use dialog::{AlertDialog, Dialog};
 pub use divider::{Divider, DividerLabelAlign, DividerOrientation};
 pub use drawer::{Drawer, DrawerSide};
-pub use empty_state::{EmptyState, EmptyStatePart};
+pub use empty_state::EmptyState;
 pub use floating_toolbar::{FloatingToolbar, ToolbarItem};
 pub use input::{
     InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput, TextInputMode,
@@ -102,7 +98,7 @@ pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuTrigger};
 pub use navigation_bar::{NavigationBar, NavigationBarItem};
 pub use navigation_rail::{NavigationRail, NavigationRailItem};
 pub use number_input::{NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle};
-pub use pagination::{Pagination, PaginationBinding, PaginationPart, PaginationSummary};
+pub use pagination::{Pagination, PaginationBinding, PaginationSummary};
 pub use popover::{Popover, PopoverTrigger};
 pub use progress::{IntoProgressValue, Progress, ProgressShape, ProgressValue};
 pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioSelection};
@@ -111,7 +107,7 @@ pub use reorderable_list::{
     ReorderableListPart, apply_reorder,
 };
 pub use scroll_area::{
-    ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
+    ScrollArea, ScrollAreaAxis, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
 };
 pub use search_bar::SearchBar;
 pub use segmented::{Segment, Segmented};
@@ -119,9 +115,9 @@ pub use select::{Select, SelectAction, SelectOption};
 pub use shared::{
     IntoSelectionValue, IntoValueBinding, SelectionValue, ShortcutHint, ValueBinding, key_context,
 };
-pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonPart, SkeletonShape};
+pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonShape};
 pub use slider::{InvalidSliderRange, Slider, SliderRange};
-pub use split_pane::{SplitAxis, SplitPane, SplitPanePart, SplitSizing};
+pub use split_pane::{SplitAxis, SplitPane, SplitSizing};
 pub use switch::{Switch, SwitchContent};
 pub use tab_strip::{
     TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,
@@ -138,9 +134,7 @@ pub use tags_input::{
     IntoTagSuggestions, TagSuggestion, TagSuggestions, TagsInput, TagsInputError, TagsInputOptions,
     TagsInputPart, TagsInputState,
 };
-pub use title_bar::{
-    TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
-};
+pub use title_bar::{TitleAlignment, TitleBar, TitleBarPlatform, TitleBarWindowControls};
 pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPlacement};
 pub use tooltip::{Tooltip, TooltipHandle, TooltipSide};
 pub use tree_view::{
@@ -148,4 +142,4 @@ pub use tree_view::{
     TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeView, TreeViewAction,
     TreeViewPart, apply_tree_drop,
 };
-pub use zoom_view::{ZoomSnapshot, ZoomState, ZoomView, ZoomViewPart};
+pub use zoom_view::{ZoomSnapshot, ZoomState, ZoomView};

@@ -8,6 +8,7 @@
 mod calendar;
 mod controls;
 mod overlays;
+mod structural;
 mod widgets;
 
 use std::rc::Rc;
@@ -36,6 +37,14 @@ pub use overlays::{
     MenuItemState, MenuItemStyle, MenuSpec, MenuStyle, PopoverSpec, PopoverStyle,
     SelectOptionState, SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState,
     SelectTriggerStyle, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle,
+};
+pub use structural::{
+    AccordionItemStyle, AccordionSpec, AccordionStyle, AvatarSpec, AvatarStyle,
+    BreadcrumbItemState, BreadcrumbItemStyle, BreadcrumbSpec, BreadcrumbStyle, DisclosureSpec,
+    DisclosureState, DisclosureStyle, EmptyStateSpec, EmptyStateStyle, PaginationItemKind,
+    PaginationItemState, PaginationItemStyle, PaginationSpec, PaginationStyle, ScrollAreaSpec,
+    ScrollAreaStyle, SkeletonSpec, SkeletonStyle, SplitPaneSpec, SplitPaneStyle,
+    TitleBarButtonStyle, TitleBarSpec, TitleBarStyle, ZoomViewSpec, ZoomViewStyle,
 };
 pub use widgets::{
     ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState, CardStyle, CheckboxSpec,
@@ -485,6 +494,93 @@ pub trait WidgetTheme: 'static {
     /// Resolves typed styles for a 12-month [`crate::YearCalendar`] overview.
     fn year_calendar_style(&self, spec: YearCalendarSpec<'_>) -> YearCalendarStyle {
         YearCalendarStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for [`crate::Avatar`] and [`crate::AvatarGroup`].
+    fn avatar_style(&self, spec: AvatarSpec<'_>) -> AvatarStyle {
+        AvatarStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for [`crate::Skeleton`] placeholders.
+    fn skeleton_style(&self, spec: SkeletonSpec<'_>) -> SkeletonStyle {
+        SkeletonStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for an [`crate::EmptyState`] block.
+    fn empty_state_style(&self, spec: EmptyStateSpec<'_>) -> EmptyStateStyle {
+        EmptyStateStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed container styles for a [`crate::Breadcrumb`] trail.
+    fn breadcrumb_style(&self, spec: BreadcrumbSpec<'_>) -> BreadcrumbStyle {
+        BreadcrumbStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed segment styles for a [`crate::Breadcrumb`] item or ellipsis trigger.
+    fn breadcrumb_item_style(
+        &self,
+        spec: BreadcrumbSpec<'_>,
+        state: BreadcrumbItemState,
+    ) -> BreadcrumbItemStyle {
+        BreadcrumbItemStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a [`crate::Disclosure`] panel.
+    fn disclosure_style(
+        &self,
+        spec: DisclosureSpec<'_>,
+        state: DisclosureState,
+    ) -> DisclosureStyle {
+        DisclosureStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed container styles for an [`crate::Accordion`].
+    fn accordion_style(&self, spec: AccordionSpec<'_>) -> AccordionStyle {
+        AccordionStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed item styles for an [`crate::AccordionItem`].
+    fn accordion_item_style(
+        &self,
+        spec: AccordionSpec<'_>,
+        state: DisclosureState,
+    ) -> AccordionItemStyle {
+        AccordionItemStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed container styles for a [`crate::Pagination`] bar.
+    fn pagination_style(&self, spec: PaginationSpec<'_>) -> PaginationStyle {
+        PaginationStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed item styles for a [`crate::Pagination`] button or ellipsis.
+    fn pagination_item_style(
+        &self,
+        spec: PaginationSpec<'_>,
+        kind: PaginationItemKind,
+        state: PaginationItemState,
+    ) -> PaginationItemStyle {
+        PaginationItemStyle::from_palette(self.palette(), self.mode(), spec, kind, state)
+    }
+
+    /// Resolves typed styles for [`crate::ScrollArea`] and [`crate::ThemedScrollbar`].
+    fn scroll_area_style(&self, spec: ScrollAreaSpec<'_>) -> ScrollAreaStyle {
+        ScrollAreaStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::SplitPane`] container and resize handle.
+    fn split_pane_style(&self, spec: SplitPaneSpec<'_>) -> SplitPaneStyle {
+        SplitPaneStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::TitleBar`] strip and window caption buttons.
+    fn title_bar_style(&self, spec: TitleBarSpec<'_>) -> TitleBarStyle {
+        TitleBarStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::ZoomView`] viewport container.
+    fn zoom_view_style(&self, spec: ZoomViewSpec<'_>) -> ZoomViewStyle {
+        ZoomViewStyle::from_palette(self.palette(), self.mode(), spec)
     }
 }
 

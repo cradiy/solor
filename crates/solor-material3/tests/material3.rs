@@ -2350,3 +2350,137 @@ fn material3_navigation_indicators_animate_horizontal_flip_without_invalid_size(
     );
     Ok(())
 }
+
+#[test]
+fn material3_m3d_structural_widgets_use_expressive_roles_and_switch_live() -> Result<()> {
+    use solor::{Draw, Fill, Styled, component, div, layout::Size, px};
+    use solor_widgets::{
+        Accordion, AccordionItem, Avatar, AvatarGroup, Breadcrumb, BreadcrumbItem, Disclosure,
+        EmptyState, Pagination, ScrollArea, Skeleton, SplitPane, TitleBar, TitleBarPlatform,
+        TitleBarWindowControls, WidgetThemeRuntime, ZoomState, ZoomView, provide_widget_theme,
+    };
+
+    let mut ui = Ui::new();
+    let light = Material3Theme::light();
+    let dark = Material3Theme::dark();
+    let light_primary = light.roles().primary;
+    let light_secondary_container = light.roles().secondary_container;
+    let light_surface_container = light.roles().surface_container;
+    let dark_primary = dark.roles().primary;
+    let dark_secondary_container = dark.roles().secondary_container;
+    let dark_surface_container = dark.roles().surface_container;
+    assert_ne!(light_surface_container, dark_surface_container);
+
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    let zoom_state = ZoomState::new(
+        &mut ui.context(),
+        Size {
+            width: px(400.0),
+            height: px(240.0),
+        },
+    )?;
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(880.0))
+                .p(px(16.0))
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    TitleBar::new()
+                        .platform(TitleBarPlatform::Linux)
+                        .window_controls(TitleBarWindowControls::Always)
+                        .title("Material 3 Studio"),
+                )
+                .child(Breadcrumb::new([
+                    BreadcrumbItem::new("home", "Home"),
+                    BreadcrumbItem::new("design", "Design"),
+                    BreadcrumbItem::new("tokens", "Tokens").current(true),
+                ]))
+                .child(
+                    AvatarGroup::new([
+                        Avatar::from_name("Ada Lovelace"),
+                        Avatar::from_name("Grace Hopper").variant("primary"),
+                        Avatar::from_name("Alan Turing"),
+                    ])
+                    .max_visible(2),
+                )
+                .child(Skeleton::text(2))
+                .child(
+                    EmptyState::new("Nothing scheduled")
+                        .description("Add an event to populate this view.")
+                        .variant("card"),
+                )
+                .child(
+                    Disclosure::new("Appearance", div().child("M3 Expressive surface"))
+                        .variant("card")
+                        .default_open(true),
+                )
+                .child(
+                    Accordion::new([
+                        AccordionItem::new("a", "Color Roles", div().child("HCT tonal palettes")),
+                        AccordionItem::new(
+                            "b",
+                            "Shape Scale",
+                            div().child("16dp Large containers"),
+                        ),
+                    ])
+                    .variant("card")
+                    .default_expanded(["a"]),
+                )
+                .child(Pagination::new(12).default_page(4).show_edges(true))
+                .child(
+                    ScrollArea::new(div().h(px(200.0)).child("Scrollable"))
+                        .h(px(72.0))
+                        .w(px(300.0)),
+                )
+                .child(
+                    div().w(px(360.0)).h(px(72.0)).child(
+                        SplitPane::horizontal(div().child("Left"), div().child("Right"))
+                            .variant("grip"),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(240.0))
+                        .h(px(120.0))
+                        .child(ZoomView::new(zoom_state.clone(), div().w_full().h_full())),
+                ),
+        )
+    }))?;
+
+    let viewport = Size {
+        width: px(880.0),
+        height: px(1200.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        ui.record_frame(view)
+    };
+    fn has_fill(draws: &[Draw], target: solor::Rgba) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Fill {
+                fill: Fill::Solid(c),
+                ..
+            } => *c == target,
+            Draw::Group { draws, .. } => has_fill(draws, target),
+            _ => false,
+        })
+    }
+
+    let f_light = present(&mut ui)?;
+    assert!(has_fill(f_light.draws(), light_primary));
+    assert!(has_fill(f_light.draws(), light_secondary_container));
+    assert!(has_fill(f_light.draws(), light_surface_container));
+
+    runtime.set(&mut ui.context(), dark)?;
+    let f_dark = present(&mut ui)?;
+    assert!(has_fill(f_dark.draws(), dark_primary));
+    assert!(has_fill(f_dark.draws(), dark_secondary_container));
+    assert!(has_fill(f_dark.draws(), dark_surface_container));
+    Ok(())
+}

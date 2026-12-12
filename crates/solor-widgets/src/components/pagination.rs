@@ -2,64 +2,40 @@
 //! page-size selector, quick jumper, item-range summary, and compact simple mode.
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
-use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, IntoElement, Length, Pixels, ReadContext, Render, Rgba,
-    SharedString, Signal, Styled, Transition, TransitionProperty, component, div, px, rgb,
+    AbsoluteLength, AnyElement, Context, Div, IntoElement, Length, ReadContext, Render,
+    SharedString, Signal, StyleRefinement, Styled, Transition, TransitionProperty, component, div,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property},
+    style::{Background, Cursor, Property},
     text,
 };
 
-use super::{
-    NumberInput, NumberStepperStyle, Select, SelectOption,
-    shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_with_layers, resolved_background, resolved_color,
-        resolved_opacity, resolved_px, validate_component_style,
-    },
-};
+use super::{NumberInput, NumberStepperStyle, Select, SelectOption};
 use crate::{
-    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    Interactive, Pressable,
+    appearance::{
+        PaginationItemKind, PaginationItemState, PaginationItemStyle, PaginationSpec,
+        PaginationStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
+    style::{ControlSize, WidgetStyled},
 };
 
 type PageChangeCallback = Rc<dyn Fn(usize, &mut Context<'_>) -> Result<()>>;
 type PageSizeChangeCallback = Rc<dyn Fn(usize, usize, &mut Context<'_>) -> Result<()>>;
 type TotalFormatter = Rc<dyn Fn(PaginationSummary) -> SharedString>;
-
-const PAGINATION_PARTS: &[&str] = &["item", "active_item", "nav_button", "ellipsis", "summary"];
-
-/// Sub-part selectors exposed by [`Pagination`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PaginationPart {
-    /// Inactive numbered page button.
-    Item,
-    /// Currently selected numbered page button.
-    ActiveItem,
-    /// Previous, next, first, or last navigation icon button.
-    NavButton,
-    /// Collapsed range jump trigger (`•••`).
-    Ellipsis,
-    /// Item-range summary or quick-jumper helper text.
-    Summary,
-}
-
-impl Part for PaginationPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Item => "item",
-            Self::ActiveItem => "active_item",
-            Self::NavButton => "nav_button",
-            Self::Ellipsis => "ellipsis",
-            Self::Summary => "summary",
-        }
-    }
-}
+type PaginationStyleHook = Rc<dyn Fn(&mut PaginationStyle, &ReadContext<'_>) -> Result<()>>;
+type PaginationItemStyleHook = Rc<
+    dyn Fn(
+        &mut PaginationItemStyle,
+        PaginationItemKind,
+        PaginationItemState,
+        &ReadContext<'_>,
+    ) -> Result<()>,
+>;
+type PaginationDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 /// Current pagination range snapshot passed to [`Pagination::total_formatter`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,14 +214,6 @@ fn ellipsis_jump_step(sibling_count: usize) -> usize {
     sibling_count.saturating_mul(2).saturating_add(3)
 }
 
-fn control_height_for_size(size: ControlSize) -> Pixels {
-    match size {
-        ControlSize::Sm => px(24.0),
-        ControlSize::Md => px(30.0),
-        ControlSize::Lg => px(36.0),
-    }
-}
-
 trait ReadAccess {
     fn get_usize(&self, sig: Signal<usize>) -> Result<usize>;
     fn get_usize_prop(&self, prop: &Property<usize>) -> Result<usize>;
@@ -271,236 +239,52 @@ impl ReadAccess for Context<'_> {
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct ChromeVisual {
-    container_gap: Pixels,
-    icon_size: Pixels,
-    summary_fg: Rgba,
-    summary_font_size: Pixels,
-    opacity: f32,
-    animations_enabled: bool,
-}
-
-#[derive(Clone, PartialEq)]
-struct PartVisual {
-    width: Length,
-    min_width: Length,
-    height: Length,
-    padding_left: Pixels,
-    padding_right: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    bg: solor::Fill,
-    fg: Rgba,
-    font_size: Pixels,
-    font_weight: u16,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-impl PartVisual {
-    fn error_fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            width: Length::Auto,
-            min_width: Length::from(px(30.0)),
-            height: Length::from(px(30.0)),
-            padding_left: px(6.0),
-            padding_right: px(6.0),
-            gap: px(4.0),
-            radius: px(6.0).into(),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: rgb(0xd92d20),
-            bg: solor::Fill::Solid(transparent),
-            fg: rgb(0xd92d20),
-            font_size: px(13.0),
-            font_weight: 500,
-            opacity: 1.0,
-            outline_style: BorderStyle::Solid,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: transparent,
-        }
-    }
-}
-
 #[derive(Clone)]
-struct PaginationConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct PaginationStyleResolver {
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_hook: Option<PaginationStyleHook>,
+    item_style_hook: Option<PaginationItemStyleHook>,
 }
 
-impl PaginationConfig {
-    fn compute_chrome(&self, r: &ReadContext<'_>, disabled: bool) -> Result<ChromeVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<ChromeVisual, StyleError> {
-            let recipe = state.styles.recipe("pagination")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !PAGINATION_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "pagination.parts",
-                    "unsupported pagination part",
-                ));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                PAGINATION_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, PAGINATION_PARTS)?;
-            }
-            let size_layer = recipe.size(self.size);
-            let root_states = build_state_selector(disabled, false, false, false, false, false);
-            let root = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &root_states,
-                None,
-            )?;
-
-            let summary = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &root_states,
-                Some("summary"),
-            )?;
-
-            let nav = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &root_states,
-                Some("nav_button"),
-            )?;
-            let nav_font = resolved_px(&nav.font_size, 13.0);
-
-            Ok(ChromeVisual {
-                container_gap: resolved_px(&root.gap, 6.0),
-                icon_size: px((nav_font.get() + 1.0).clamp(11.0, 18.0)),
-                summary_fg: resolved_color(&summary.foreground, rgb(0x525b68)),
-                summary_font_size: resolved_px(&summary.font_size, 12.5),
-                opacity: resolved_opacity(&root.opacity, 1.0),
-                animations_enabled: !state.reduced_motion,
-            })
+impl PaginationStyleResolver {
+    fn resolve_chrome(&self, r: &ReadContext<'_>) -> Result<PaginationStyle> {
+        let spec = PaginationSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
         };
-
-        Ok(build().unwrap_or(ChromeVisual {
-            container_gap: px(6.0),
-            icon_size: px(14.0),
-            summary_fg: rgb(0xd92d20),
-            summary_font_size: px(12.5),
-            opacity: 1.0,
-            animations_enabled: true,
-        }))
+        let mut style = match self.runtime {
+            Some(rt) => r.read(rt.state_signal())?.theme.pagination_style(spec),
+            None => UnstyledTheme.pagination_style(spec),
+        };
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, r)?;
+        }
+        Ok(style)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn compute_part(
+    fn resolve_item(
         &self,
         r: &ReadContext<'_>,
-        part: &'static str,
-        disabled: bool,
-        hovered: bool,
-        pressed: bool,
-        focus_visible: bool,
-    ) -> Result<PartVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<PartVisual, StyleError> {
-            let recipe = state.styles.recipe("pagination")?;
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let states = build_state_selector(
-                disabled,
-                !disabled && hovered,
-                !disabled && pressed,
-                !disabled && focus_visible,
-                false,
-                false,
-            );
-            let size_layer = recipe.size(self.size);
-            let style = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some(part),
-            )?;
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(focus_visible, disabled, &style.focus_ring_color);
-
-            Ok(PartVisual {
-                width: match style.width {
-                    Resolved::Value(w) => Length::from(w),
-                    _ => Length::Auto,
-                },
-                min_width: match style.min_width {
-                    Resolved::Value(w) => Length::from(w),
-                    _ => Length::Auto,
-                },
-                height: match style.height {
-                    Resolved::Value(h) => Length::from(h),
-                    _ => Length::from(px(30.0)),
-                },
-                padding_left: resolved_px(&style.padding_left, 0.0),
-                padding_right: resolved_px(&style.padding_right, 0.0),
-                gap: resolved_px(&style.gap, 4.0),
-                radius: resolved_px(&style.radius, 6.0).into(),
-                border_width: resolved_px(&style.border_width, 1.0).into(),
-                border_style: style.border_style.unwrap_or(BorderStyle::Solid),
-                border_color: resolved_color(&style.border_color, transparent),
-                bg: resolved_background(&style, transparent),
-                fg: resolved_color(&style.foreground, rgb(0x3f4754)),
-                font_size: resolved_px(&style.font_size, 13.0),
-                font_weight: style.font_weight.unwrap_or(500),
-                opacity: resolved_opacity(&style.opacity, 1.0),
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-            })
+        kind: PaginationItemKind,
+        state: PaginationItemState,
+    ) -> Result<PaginationItemStyle> {
+        let spec = PaginationSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
         };
-
-        Ok(build().unwrap_or_else(|_| PartVisual::error_fallback()))
+        let mut style = match self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .pagination_item_style(spec, kind, state),
+            None => UnstyledTheme.pagination_item_style(spec, kind, state),
+        };
+        if let Some(hook) = &self.item_style_hook {
+            hook(&mut style, kind, state, r)?;
+        }
+        Ok(style)
     }
 }
 
@@ -512,7 +296,6 @@ enum TotalSource {
 
 /// Interactive page-navigation bar supporting windowed page slots, ellipsis jumps,
 /// page-size switching, quick jump input, item-range summaries, and compact simple mode.
-#[derive(Clone)]
 pub struct Pagination {
     total_source: TotalSource,
     page: Option<PaginationBinding>,
@@ -532,13 +315,14 @@ pub struct Pagination {
     hide_on_single_page: bool,
     disabled: Property<bool>,
     accessible_label: Property<SharedString>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
     icons: WidgetIcons,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<PaginationStyleHook>,
+    item_style_hook: Option<PaginationItemStyleHook>,
+    decorator: Option<PaginationDecorator>,
 }
 
 impl Pagination {
@@ -563,13 +347,14 @@ impl Pagination {
             hide_on_single_page: false,
             disabled: Property::from(false),
             accessible_label: Property::from(SharedString::from("Pagination")),
-            size: None,
+            size: ControlSize::Md,
             variant: None,
             icons: WidgetIcons::default(),
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            item_style_hook: None,
+            decorator: None,
         }
     }
 
@@ -697,13 +482,13 @@ impl Pagination {
         self
     }
 
-    /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
+    /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"outlined"`, `"ghost"`, or `"pill"`).
+    /// Selects a named variant (`"default"`, `"outlined"`, `"ghost"`, or `"pill"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -715,54 +500,62 @@ impl Pagination {
         self
     }
 
-    /// Appends a theme scope layer applied when resolving this component's recipe.
-    pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
-        self.scopes.push(scope.into());
-        self
-    }
-
-    /// Overrides the theme runtime used by this component and its embedded controls.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] layered on top of static instance styling.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`PaginationStyle`] container chrome.
+    pub fn style_with(mut self, f: impl Fn(&mut PaginationStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates the recipe, parts, variant, and instance patches against the active theme.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "pagination",
-            PAGINATION_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`PaginationStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut PaginationStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each resolved [`PaginationItemStyle`] by kind and state.
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut PaginationItemStyle, PaginationItemKind, PaginationItemState) + 'static,
+    ) -> Self {
+        self.item_style_hook = Some(Rc::new(move |style, kind, state, _| {
+            f(style, kind, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Pagination {
-    type Part = PaginationPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Pagination {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 fn render_nav_button(
     direction: NavDirection,
-    cfg: PaginationConfig,
-    chrome: Signal<ChromeVisual>,
+    resolver: PaginationStyleResolver,
+    chrome: Signal<PaginationStyle>,
     timing: Transition,
     resolved_icons: Rc<WidgetIcons>,
     button_disabled_sig: Signal<bool>,
@@ -775,16 +568,18 @@ fn render_nav_button(
 
         let visual = cx
             .derived({
-                let cfg = cfg.clone();
+                let resolver = resolver.clone();
                 move |r| {
                     let disabled = *r.read(button_disabled_sig)?;
-                    cfg.compute_part(
+                    resolver.resolve_item(
                         r,
-                        "nav_button",
-                        disabled,
-                        *r.read(hovered)?,
-                        *r.read(pressed)?,
-                        *r.read(focus_visible)?,
+                        PaginationItemKind::NavButton,
+                        PaginationItemState {
+                            hovered: !disabled && *r.read(hovered)?,
+                            pressed: !disabled && *r.read(pressed)?,
+                            focused: !disabled && *r.read(focus_visible)?,
+                            disabled,
+                        },
                     )
                 }
             })
@@ -868,21 +663,31 @@ fn render_nav_button(
             .flex_shrink(0.0)
             .items_center()
             .justify_center()
-            .w(Property::from_signal(visual, |v| v.width))
-            .min_w(Property::from_signal(visual, |v| v.min_width))
-            .h(Property::from_signal(visual, |v| v.height))
-            .rounded(Property::from_signal(visual, |v| v.radius))
-            .border(Property::from_signal(visual, |v| v.border_width))
+            .w(Property::from_signal(visual, |v| {
+                v.width.map(Length::from).unwrap_or(Length::Auto)
+            }))
+            .min_w(Property::from_signal(visual, |v| Length::from(v.min_width)))
+            .h(Property::from_signal(visual, |v| Length::from(v.height)))
+            .rounded(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.radius)
+            }))
+            .border(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.border_width)
+            }))
             .border_style(Property::from_signal(visual, |v| v.border_style))
             .border_color(Property::from_signal(visual, |v| v.border_color))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.bg.clone())
             }))
             .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
+            .outline_style(Property::from_signal(visual, |v| v.focus_ring.style))
+            .outline_width(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.focus_ring.width)
+            }))
+            .outline_offset(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.focus_ring.offset)
+            }))
+            .outline_color(Property::from_signal(visual, |v| v.focus_ring.color))
             .transition(
                 [
                     TransitionProperty::Opacity,
@@ -911,51 +716,63 @@ fn render_nav_button(
 
 impl Render for Pagination {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let cfg = PaginationConfig {
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
+        let resolver = PaginationStyleResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes.clone(),
-            variant: self.variant.clone(),
+            variant: self.variant,
             size: self.size,
-            instance_patch: self.style.clone(),
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_hook: self.style_hook,
+            item_style_hook: self.item_style_hook,
         };
 
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
-        let disabled_prop = self.disabled.clone();
+        let disabled_prop = self.disabled;
         let is_disabled = cx
             .derived(move |r| Ok(r.read_prop(&disabled_prop)?))
             .expect("pagination disabled");
 
         let chrome = cx
             .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute_chrome(r, *r.read(is_disabled)?)
+                let resolver = resolver.clone();
+                move |r| resolver.resolve_chrome(r)
             })
             .expect("pagination chrome visual");
 
-        let anim_duration = cx
-            .read(chrome)
-            .map(|c| {
-                if c.animations_enabled {
-                    Duration::from_millis(120)
-                } else {
-                    Duration::ZERO
-                }
-            })
-            .unwrap_or(Duration::ZERO);
+        let reduced_motion = runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
+            .unwrap_or(false);
+        let anim_duration = if reduced_motion {
+            Duration::ZERO
+        } else {
+            cx.read(chrome)
+                .map(|c| c.transition_duration)
+                .unwrap_or(Duration::from_millis(120))
+        };
         let timing = Transition::new(anim_duration).ease_out();
+        let control_h = cx
+            .read(chrome)
+            .map(|c| c.control_height)
+            .unwrap_or_else(|_| px(30.0));
+
+        let summary_fg = cx
+            .derived(move |r| {
+                let c = r.read(chrome)?;
+                Ok(if *r.read(is_disabled)? {
+                    c.summary_disabled_fg
+                } else {
+                    c.summary_fg
+                })
+            })
+            .expect("pagination summary fg");
 
         let internal_page = cx.signal(self.default_page.max(1));
-        let page_binding = self.page.clone();
+        let page_binding = self.page;
 
         let internal_page_size = cx.signal(self.default_page_size.max(1));
-        let page_size_binding = self.page_size.clone();
+        let page_size_binding = self.page_size;
 
-        let total_source = self.total_source.clone();
+        let total_source = self.total_source;
 
         let read_page_size_now = {
             let page_size_binding = page_size_binding.clone();
@@ -1043,8 +860,8 @@ impl Render for Pagination {
             })
             .expect("pagination active page");
 
-        let on_page_change = self.on_page_change.clone();
-        let on_page_size_change = self.on_page_size_change.clone();
+        let on_page_change = self.on_page_change;
+        let on_page_size_change = self.on_page_size_change;
 
         let apply_page = Rc::new({
             let page_binding = page_binding.clone();
@@ -1139,21 +956,19 @@ impl Render for Pagination {
         let simple = self.simple;
         let show_quick_jumper = self.show_quick_jumper;
         let show_total = self.show_total;
-        let total_formatter = self.total_formatter.clone();
-        let page_size_options = self.page_size_options.clone();
-        let effective_size = self.size.unwrap_or(ControlSize::Md);
-        let control_h = control_height_for_size(effective_size);
-        let instance_scopes = self.scopes.clone();
-        let accessible_label = self.accessible_label.clone();
+        let total_formatter = self.total_formatter;
+        let page_size_options = self.page_size_options;
+        let effective_size = self.size;
+        let accessible_label = self.accessible_label;
 
-        div()
+        let mut root = div()
             .flex()
             .flex_row()
             .items_center()
             .role(Role::Region)
             .label(accessible_label)
             .keyed_children(visible_keys, move |()| {
-                let cfg = cfg.clone();
+                let resolver = resolver.clone();
                 let resolved_icons = Rc::clone(&resolved_icons);
                 let apply_page = Rc::clone(&apply_page);
                 let apply_page_size = Rc::clone(&apply_page_size);
@@ -1162,7 +977,6 @@ impl Render for Pagination {
                 let read_total_items_now = read_total_items_now.clone();
                 let total_formatter = total_formatter.clone();
                 let page_size_options = page_size_options.clone();
-                let instance_scopes = instance_scopes.clone();
 
                 component(move |cx| {
                     let mut row = div()
@@ -1171,7 +985,7 @@ impl Render for Pagination {
                         .flex_wrap()
                         .items_center()
                         .gap(Property::from_signal(chrome, |c| {
-                            AbsoluteLength::from(c.container_gap)
+                            AbsoluteLength::from(c.gap)
                         }))
                         .opacity(Property::from_signal(chrome, |c| c.opacity));
 
@@ -1216,7 +1030,7 @@ impl Render for Pagination {
                             div().flex().flex_row().items_center().mr(px(2.0)).child(
                                 text(Property::from_signal(summary_text, Clone::clone))
                                     .whitespace_nowrap()
-                                    .text_color(Property::from_signal(chrome, |c| c.summary_fg))
+                                    .text_color(Property::from_signal(summary_fg, |&c| c))
                                     .text_size(Property::from_signal(chrome, |c| {
                                         AbsoluteLength::from(c.summary_font_size)
                                     })),
@@ -1228,7 +1042,7 @@ impl Render for Pagination {
                         let apply_page = Rc::clone(&apply_page);
                         row = row.child(render_nav_button(
                             NavDirection::First,
-                            cfg.clone(),
+                            resolver.clone(),
                             chrome,
                             timing,
                             Rc::clone(&resolved_icons),
@@ -1242,7 +1056,7 @@ impl Render for Pagination {
                         let read_clamped_page_now = read_clamped_page_now.clone();
                         row = row.child(render_nav_button(
                             NavDirection::Prev,
-                            cfg.clone(),
+                            resolver.clone(),
                             chrome,
                             timing,
                             Rc::clone(&resolved_icons),
@@ -1257,7 +1071,7 @@ impl Render for Pagination {
                     if simple {
                         let apply_page = Rc::clone(&apply_page);
                         let read_total_pages_now = read_total_pages_now.clone();
-                        let mut input = NumberInput::new()
+                        let input = NumberInput::new()
                             .value(Property::from_signal(active_page_sig, |&p| p as f64))
                             .min(1.0)
                             .precision(0)
@@ -1266,7 +1080,6 @@ impl Render for Pagination {
                             .disabled(Property::from_signal(is_disabled, |&d| d))
                             .accessible_label("Current page")
                             .icons((*resolved_icons).clone())
-                            .theme(runtime)
                             .min_w(px(44.0))
                             .w(px(52.0))
                             .h(control_h)
@@ -1279,9 +1092,6 @@ impl Render for Pagination {
                                 };
                                 apply_page(target, cx)
                             });
-                        for scope in &instance_scopes {
-                            input = input.scope(scope.clone());
-                        }
 
                         let total_label = cx
                             .derived(move |r| {
@@ -1302,7 +1112,7 @@ impl Render for Pagination {
                                 .child(
                                     text(Property::from_signal(total_label, Clone::clone))
                                         .whitespace_nowrap()
-                                        .text_color(Property::from_signal(chrome, |c| c.summary_fg))
+                                        .text_color(Property::from_signal(summary_fg, |&c| c))
                                         .text_size(Property::from_signal(chrome, |c| {
                                             AbsoluteLength::from(c.summary_font_size)
                                         })),
@@ -1327,14 +1137,14 @@ impl Render for Pagination {
                             .flex_row()
                             .items_center()
                             .gap(Property::from_signal(chrome, |c| {
-                                AbsoluteLength::from(c.container_gap)
+                                AbsoluteLength::from(c.gap)
                             }))
                             .keyed_children(slots_sig, {
-                                let cfg = cfg.clone();
+                                let resolver = resolver.clone();
                                 let apply_page = Rc::clone(&apply_page);
                                 let read_clamped_page_now = read_clamped_page_now.clone();
                                 move |slot| {
-                                    let cfg = cfg.clone();
+                                    let resolver = resolver.clone();
                                     let apply_page = Rc::clone(&apply_page);
                                     let read_clamped_page_now = read_clamped_page_now.clone();
 
@@ -1352,22 +1162,28 @@ impl Render for Pagination {
                                                     .expect("pagination page active");
                                                 let visual = cx
                                                     .derived({
-                                                        let cfg = cfg.clone();
+                                                        let resolver = resolver.clone();
                                                         move |r| {
                                                             let disabled = *r.read(is_disabled)?;
                                                             let active = *r.read(is_active)?;
-                                                            let part = if active {
-                                                                "active_item"
+                                                            let kind = if active {
+                                                                PaginationItemKind::ActivePage
                                                             } else {
-                                                                "item"
+                                                                PaginationItemKind::Page
                                                             };
-                                                            cfg.compute_part(
+                                                            resolver.resolve_item(
                                                                 r,
-                                                                part,
-                                                                disabled,
-                                                                *r.read(hovered)?,
-                                                                *r.read(pressed)?,
-                                                                *r.read(focus_visible)?,
+                                                                kind,
+                                                                PaginationItemState {
+                                                                    hovered: !disabled
+                                                                        && *r.read(hovered)?,
+                                                                    pressed: !disabled
+                                                                        && *r.read(pressed)?,
+                                                                    focused: !disabled
+                                                                        && *r
+                                                                            .read(focus_visible)?,
+                                                                    disabled,
+                                                                },
                                                             )
                                                         }
                                                     })
@@ -1391,20 +1207,22 @@ impl Render for Pagination {
                                                     .items_center()
                                                     .justify_center()
                                                     .min_w(Property::from_signal(visual, |v| {
-                                                        v.min_width
+                                                        Length::from(v.min_width)
                                                     }))
-                                                    .h(Property::from_signal(visual, |v| v.height))
+                                                    .h(Property::from_signal(visual, |v| {
+                                                        Length::from(v.height)
+                                                    }))
                                                     .pl(Property::from_signal(visual, |v| {
-                                                        AbsoluteLength::from(v.padding_left)
+                                                        AbsoluteLength::from(v.padding_x)
                                                     }))
                                                     .pr(Property::from_signal(visual, |v| {
-                                                        AbsoluteLength::from(v.padding_right)
+                                                        AbsoluteLength::from(v.padding_x)
                                                     }))
                                                     .rounded(Property::from_signal(visual, |v| {
-                                                        v.radius
+                                                        AbsoluteLength::from(v.radius)
                                                     }))
                                                     .border(Property::from_signal(visual, |v| {
-                                                        v.border_width
+                                                        AbsoluteLength::from(v.border_width)
                                                     }))
                                                     .border_style(Property::from_signal(
                                                         visual,
@@ -1422,19 +1240,25 @@ impl Render for Pagination {
                                                     }))
                                                     .outline_style(Property::from_signal(
                                                         visual,
-                                                        |v| v.outline_style,
+                                                        |v| v.focus_ring.style,
                                                     ))
                                                     .outline_width(Property::from_signal(
                                                         visual,
-                                                        |v| v.outline_width,
+                                                        |v| {
+                                                            AbsoluteLength::from(v.focus_ring.width)
+                                                        },
                                                     ))
                                                     .outline_offset(Property::from_signal(
                                                         visual,
-                                                        |v| v.outline_offset,
+                                                        |v| {
+                                                            AbsoluteLength::from(
+                                                                v.focus_ring.offset,
+                                                            )
+                                                        },
                                                     ))
                                                     .outline_color(Property::from_signal(
                                                         visual,
-                                                        |v| v.outline_color,
+                                                        |v| v.focus_ring.color,
                                                     ))
                                                     .cursor(Property::from_signal(
                                                         is_disabled,
@@ -1492,16 +1316,22 @@ impl Render for Pagination {
                                                 let step = ellipsis_jump_step(sibling_count);
                                                 let visual = cx
                                                     .derived({
-                                                        let cfg = cfg.clone();
+                                                        let resolver = resolver.clone();
                                                         move |r| {
                                                             let disabled = *r.read(is_disabled)?;
-                                                            cfg.compute_part(
+                                                            resolver.resolve_item(
                                                                 r,
-                                                                "ellipsis",
-                                                                disabled,
-                                                                *r.read(hovered)?,
-                                                                *r.read(pressed)?,
-                                                                *r.read(focus_visible)?,
+                                                                PaginationItemKind::Ellipsis,
+                                                                PaginationItemState {
+                                                                    hovered: !disabled
+                                                                        && *r.read(hovered)?,
+                                                                    pressed: !disabled
+                                                                        && *r.read(pressed)?,
+                                                                    focused: !disabled
+                                                                        && *r
+                                                                            .read(focus_visible)?,
+                                                                    disabled,
+                                                                },
                                                             )
                                                         }
                                                     })
@@ -1555,17 +1385,19 @@ impl Render for Pagination {
                                                     .items_center()
                                                     .justify_center()
                                                     .min_w(Property::from_signal(visual, |v| {
-                                                        v.min_width
+                                                        Length::from(v.min_width)
                                                     }))
-                                                    .h(Property::from_signal(visual, |v| v.height))
+                                                    .h(Property::from_signal(visual, |v| {
+                                                        Length::from(v.height)
+                                                    }))
                                                     .pl(Property::from_signal(visual, |v| {
-                                                        AbsoluteLength::from(v.padding_left)
+                                                        AbsoluteLength::from(v.padding_x)
                                                     }))
                                                     .pr(Property::from_signal(visual, |v| {
-                                                        AbsoluteLength::from(v.padding_right)
+                                                        AbsoluteLength::from(v.padding_x)
                                                     }))
                                                     .rounded(Property::from_signal(visual, |v| {
-                                                        v.radius
+                                                        AbsoluteLength::from(v.radius)
                                                     }))
                                                     .bg(Property::from_signal(visual, |v| {
                                                         Background::Fixed(v.bg.clone())
@@ -1575,19 +1407,25 @@ impl Render for Pagination {
                                                     }))
                                                     .outline_style(Property::from_signal(
                                                         visual,
-                                                        |v| v.outline_style,
+                                                        |v| v.focus_ring.style,
                                                     ))
                                                     .outline_width(Property::from_signal(
                                                         visual,
-                                                        |v| v.outline_width,
+                                                        |v| {
+                                                            AbsoluteLength::from(v.focus_ring.width)
+                                                        },
                                                     ))
                                                     .outline_offset(Property::from_signal(
                                                         visual,
-                                                        |v| v.outline_offset,
+                                                        |v| {
+                                                            AbsoluteLength::from(
+                                                                v.focus_ring.offset,
+                                                            )
+                                                        },
                                                     ))
                                                     .outline_color(Property::from_signal(
                                                         visual,
-                                                        |v| v.outline_color,
+                                                        |v| v.focus_ring.color,
                                                     ))
                                                     .transition(
                                                         [
@@ -1653,7 +1491,7 @@ impl Render for Pagination {
                         let read_total_pages_now = read_total_pages_now.clone();
                         row = row.child(render_nav_button(
                             NavDirection::Next,
-                            cfg.clone(),
+                            resolver.clone(),
                             chrome,
                             timing,
                             Rc::clone(&resolved_icons),
@@ -1671,7 +1509,7 @@ impl Render for Pagination {
                         let read_total_pages_now = read_total_pages_now.clone();
                         row = row.child(render_nav_button(
                             NavDirection::Last,
-                            cfg.clone(),
+                            resolver.clone(),
                             chrome,
                             timing,
                             Rc::clone(&resolved_icons),
@@ -1695,7 +1533,7 @@ impl Render for Pagination {
                             .expect("pagination page size value");
                         let apply_page_size = Rc::clone(&apply_page_size);
 
-                        let select = Select::new(
+                        let mut select = Select::new(
                             Property::from_signal(selected_label_sig, Clone::clone),
                             options,
                         )
@@ -1714,13 +1552,16 @@ impl Render for Pagination {
                             }
                             Ok(())
                         });
+                        if let Some(rt) = explicit_theme {
+                            select = select.theme(rt);
+                        }
                         row = row.child(select);
                     }
 
                     if !simple && show_quick_jumper {
                         let apply_page = Rc::clone(&apply_page);
                         let read_total_pages_now = read_total_pages_now.clone();
-                        let mut jumper = NumberInput::new()
+                        let jumper = NumberInput::new()
                             .value(Property::from_signal(active_page_sig, |&p| p as f64))
                             .min(1.0)
                             .precision(0)
@@ -1729,7 +1570,6 @@ impl Render for Pagination {
                             .disabled(Property::from_signal(is_disabled, |&d| d))
                             .accessible_label("Jump to page")
                             .icons((*resolved_icons).clone())
-                            .theme(runtime)
                             .min_w(px(46.0))
                             .w(px(54.0))
                             .h(control_h)
@@ -1742,9 +1582,6 @@ impl Render for Pagination {
                                 };
                                 apply_page(target, cx)
                             });
-                        for scope in &instance_scopes {
-                            jumper = jumper.scope(scope.clone());
-                        }
 
                         row = row.child(
                             div()
@@ -1756,7 +1593,7 @@ impl Render for Pagination {
                                 .child(
                                     text("Go to")
                                         .whitespace_nowrap()
-                                        .text_color(Property::from_signal(chrome, |c| c.summary_fg))
+                                        .text_color(Property::from_signal(summary_fg, |&c| c))
                                         .text_size(Property::from_signal(chrome, |c| {
                                             AbsoluteLength::from(c.summary_font_size)
                                         })),
@@ -1767,7 +1604,13 @@ impl Render for Pagination {
 
                     row
                 })
-            })
+            });
+
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element());
+        }
+        root.into_element()
     }
 }
 

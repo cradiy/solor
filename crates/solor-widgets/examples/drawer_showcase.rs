@@ -13,7 +13,7 @@ use solor::{
 use solor_platform::{WindowOptions, current_platform};
 use solor_widgets::{
     Button, ControlSize, Drawer, DrawerSide, ResolveContext, TextInput, ThemeRuntime, ThemeStore,
-    TitleBar, Token, WidgetStyled, default_theme, provide_theme,
+    TitleBar, Token, default_theme, provide_theme,
 };
 
 fn token_color(

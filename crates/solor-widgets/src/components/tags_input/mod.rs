@@ -3086,7 +3086,6 @@ impl Render for TagsInput {
                                 .child(
                                     ThemedScrollbar::for_list(&popup_ctrl.scroll)
                                         .variant("thin")
-                                        .theme(style_cfg.runtime)
                                         .overlay_vertical(px(2.0), px(2.0), px(2.0)),
                                 );
 

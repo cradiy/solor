@@ -1434,7 +1434,6 @@ fn build_palette_surface(
         .child(
             ThemedScrollbar::for_list(&list_scroll)
                 .variant("thin")
-                .theme(spec.cfg.runtime)
                 .overlay_vertical(px(4.0), px(4.0), px(2.0)),
         );
 

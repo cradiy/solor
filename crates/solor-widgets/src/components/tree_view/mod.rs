@@ -2371,11 +2371,7 @@ impl Render for TreeView {
             .flex()
             .flex_row()
             .items_stretch()
-            .child(
-                ThemedScrollbar::for_list(&scroll_handle)
-                    .variant("thin")
-                    .theme(cfg.runtime),
-            );
+            .child(ThemedScrollbar::for_list(&scroll_handle).variant("thin"));
         if let Some(overflow_sig) = has_overflow {
             scrollbar_slot = scrollbar_slot.display(Property::from_signal(overflow_sig, |&show| {
                 if show { Display::Flex } else { Display::None }

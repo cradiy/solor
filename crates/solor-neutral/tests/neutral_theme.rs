@@ -7,13 +7,15 @@ use solor::{
 };
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Alert, AppBar, Badge, BottomSheet, Button, ButtonGroup, ButtonGroupItem, Calendar,
-    CalendarState, Card, Checkbox, DatePicker, Dialog, Divider, DropdownMenu, FloatingToolbar,
-    ListItem, MenuItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem,
-    Progress, ProgressShape, RadioGroup, RadioOption, SearchBar, Segment, Segmented, Select,
-    SelectOption, Slider, SplitButton, Switch, Tab, Tabs, Tag, TextArea, TextInput, ThemeMode,
-    Toast, ToastHandle, ToastHost, ToolbarItem, WidgetTheme, WidgetThemeRuntime, YearCalendar,
-    YearMonth, provide_widget_theme,
+    Accordion, AccordionItem, Alert, AppBar, Avatar, AvatarGroup, Badge, BottomSheet, Breadcrumb,
+    BreadcrumbItem, Button, ButtonGroup, ButtonGroupItem, Calendar, CalendarState, Card, Checkbox,
+    DatePicker, Dialog, Disclosure, Divider, DropdownMenu, EmptyState, FloatingToolbar, ListItem,
+    MenuItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, Pagination,
+    Progress, ProgressShape, RadioGroup, RadioOption, ScrollArea, SearchBar, Segment, Segmented,
+    Select, SelectOption, Skeleton, Slider, SplitButton, SplitPane, Switch, Tab, Tabs, Tag,
+    TextArea, TextInput, ThemeMode, TitleBar, TitleBarPlatform, TitleBarWindowControls, Toast,
+    ToastHandle, ToastHost, ToolbarItem, WidgetTheme, WidgetThemeRuntime, YearCalendar, YearMonth,
+    ZoomState, ZoomView, provide_widget_theme,
 };
 
 #[test]
@@ -325,5 +327,124 @@ fn neutral_theme_renders_m3c_calendar_widgets_and_switches_live() -> Result<()> 
     runtime.set(&mut ui.context(), dark)?;
     let f_dark = present(&mut ui)?;
     assert!(has_fill(f_dark.draws(), dark_surface));
+    Ok(())
+}
+
+#[test]
+fn neutral_theme_renders_m3d_structural_widgets_and_switches_live() -> Result<()> {
+    let mut ui = Ui::new();
+    let light = NeutralTheme::light();
+    let dark = NeutralTheme::dark();
+    let light_primary = light.palette().primary;
+    let dark_primary = dark.palette().primary;
+    let light_surface = light.palette().surface;
+    let dark_surface = dark.palette().surface;
+    assert_ne!(light_surface, dark_surface);
+
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    let zoom_state = ZoomState::new(
+        &mut ui.context(),
+        Size {
+            width: px(400.0),
+            height: px(240.0),
+        },
+    )?;
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(880.0))
+                .p(px(16.0))
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    TitleBar::new()
+                        .platform(TitleBarPlatform::Linux)
+                        .window_controls(TitleBarWindowControls::Always)
+                        .title("Workspace"),
+                )
+                .child(Breadcrumb::new([
+                    BreadcrumbItem::new("home", "Home"),
+                    BreadcrumbItem::new("docs", "Docs"),
+                    BreadcrumbItem::new("api", "API").current(true),
+                ]))
+                .child(
+                    AvatarGroup::new([
+                        Avatar::from_name("Ada Lovelace").variant("primary"),
+                        Avatar::from_name("Grace Hopper"),
+                        Avatar::from_name("Alan Turing"),
+                    ])
+                    .max_visible(2),
+                )
+                .child(Skeleton::text(2))
+                .child(
+                    EmptyState::new("No items")
+                        .description("Create one to begin.")
+                        .variant("card"),
+                )
+                .child(
+                    Disclosure::new("Details", div().child("Expanded body"))
+                        .variant("card")
+                        .default_open(true),
+                )
+                .child(
+                    Accordion::new([
+                        AccordionItem::new("a", "Section A", div().child("Body A")),
+                        AccordionItem::new("b", "Section B", div().child("Body B")),
+                    ])
+                    .variant("bordered")
+                    .default_expanded(["a"]),
+                )
+                .child(Pagination::new(10).default_page(3).show_edges(true))
+                .child(
+                    ScrollArea::new(div().h(px(200.0)).child("Scrollable"))
+                        .h(px(72.0))
+                        .w(px(300.0)),
+                )
+                .child(
+                    div().w(px(360.0)).h(px(72.0)).child(
+                        SplitPane::horizontal(div().child("Left"), div().child("Right"))
+                            .variant("grip"),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(240.0))
+                        .h(px(120.0))
+                        .child(ZoomView::new(zoom_state.clone(), div().w_full().h_full())),
+                ),
+        )
+    }))?;
+
+    let viewport = Size {
+        width: px(880.0),
+        height: px(1200.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        ui.record_frame(view)
+    };
+    fn has_fill(draws: &[Draw], target: solor::Rgba) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Fill {
+                fill: Fill::Solid(c),
+                ..
+            } => *c == target,
+            Draw::Group { draws, .. } => has_fill(draws, target),
+            _ => false,
+        })
+    }
+
+    let f_light = present(&mut ui)?;
+    assert!(has_fill(f_light.draws(), light_surface));
+    assert!(has_fill(f_light.draws(), light_primary));
+
+    runtime.set(&mut ui.context(), dark)?;
+    let f_dark = present(&mut ui)?;
+    assert!(has_fill(f_dark.draws(), dark_surface));
+    assert!(has_fill(f_dark.draws(), dark_primary));
     Ok(())
 }

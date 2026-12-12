@@ -2,30 +2,36 @@
 //!
 //! Provides light and dark modes with zero heap-allocated token/recipe tables and direct
 //! palette customization via [`NeutralTheme::with_palette`].
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use solor::{
     Checked, Edges, Fill, Length, Pixels, Rgba, percent, px, rgb, rgba,
     style::{BorderStyle, BoxShadow, Corners, Cursor, Transform},
 };
 use solor_widgets::{
-    AlertKind, AlertSpec, AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle,
-    BottomSheetSpec, BottomSheetStyle, ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot,
+    AccordionItemStyle, AccordionSpec, AccordionStyle, AlertKind, AlertSpec, AlertStyle,
+    AppBarSpec, AppBarState, AppBarStyle, AvatarShape, AvatarSpec, AvatarStyle, BadgeSpec,
+    BadgeStyle, BottomSheetSpec, BottomSheetStyle, BreadcrumbItemState, BreadcrumbItemStyle,
+    BreadcrumbSpec, BreadcrumbStyle, ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot,
     ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState, ButtonStyle, CalendarSpec,
     CalendarStyle, CardSpec, CardState, CardStyle, CheckboxSpec, CheckboxState, CheckboxStyle,
     ControlSize, DatePickerSpec, DatePickerState, DatePickerStyle, DialogSpec, DialogStyle,
-    DividerSpec, DividerStyle, DrawerSide, DrawerSpec, DrawerStyle, FeedbackSpec, FieldChrome,
+    DisclosureSpec, DisclosureState, DisclosureStyle, DividerSpec, DividerStyle, DrawerSide,
+    DrawerSpec, DrawerStyle, EmptyStateSpec, EmptyStateStyle, FeedbackSpec, FieldChrome,
     FloatingToolbarItemStyle, FloatingToolbarStyle, FocusRingStyle, InputSpec, InputState,
     InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle, MenuItemState,
     MenuItemStyle, MenuSpec, MenuStyle, NavigationBarItemStyle, NavigationBarStyle,
-    NavigationItemState, NavigationRailItemStyle, NavigationRailStyle, PopoverSpec, PopoverStyle,
-    ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState, RadioStyle,
-    SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SelectOptionState,
-    SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle,
-    SliderSpec, SliderState, SliderStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState,
+    NavigationItemState, NavigationRailItemStyle, NavigationRailStyle, PaginationItemKind,
+    PaginationItemState, PaginationItemStyle, PaginationSpec, PaginationStyle, PopoverSpec,
+    PopoverStyle, ProgressShape, ProgressSpec, ProgressState, ProgressStyle, RadioSpec, RadioState,
+    RadioStyle, ScrollAreaSpec, ScrollAreaStyle, SegmentItemStyle, SegmentState, SegmentedSpec,
+    SegmentedStyle, SelectOptionState, SelectOptionStyle, SelectPopupStyle, SelectSpec,
+    SelectTriggerState, SelectTriggerStyle, SkeletonSpec, SkeletonStyle, SliderSpec, SliderState,
+    SliderStyle, SplitPaneSpec, SplitPaneStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState,
     TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState, TagStyle, ThemeMode, ThemePalette,
-    ToastKind, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, WidgetTheme, YearCalendarSpec,
-    YearCalendarStyle, color_mix, color_with_alpha,
+    TitleBarButtonStyle, TitleBarPlatform, TitleBarSpec, TitleBarStyle, ToastKind, ToastSpec,
+    ToastStyle, TooltipSpec, TooltipStyle, WidgetTheme, YearCalendarSpec, YearCalendarStyle,
+    ZoomViewSpec, ZoomViewStyle, color_mix, color_with_alpha,
 };
 
 const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
@@ -2290,6 +2296,860 @@ impl WidgetTheme for NeutralTheme {
                 style.card_radius = px(10.0);
             }
             _ => {}
+        }
+
+        style
+    }
+
+    fn avatar_style(&self, spec: AvatarSpec<'_>) -> AvatarStyle {
+        let p = &self.palette;
+        let (side, fallback_font_size, status_size, overflow_font_size) = match spec.size {
+            ControlSize::Sm => (px(26.0), px(10.5), px(8.0), px(10.0)),
+            ControlSize::Md => (px(34.0), px(13.0), px(10.0), px(12.0)),
+            ControlSize::Lg => (px(44.0), px(16.0), px(12.0), px(13.5)),
+        };
+        let radius = match spec.shape {
+            AvatarShape::Circle => px(999.0),
+            AvatarShape::Rounded => px((side.get() * 0.24).clamp(6.0, 14.0)),
+        };
+        let icon_size = px((side.get() * 0.48).clamp(12.0, 24.0));
+
+        let (bg, border_width, border_color, fallback_fg) = match spec.variant {
+            Some("subtle") => (
+                p.surface_sunken,
+                px(1.0),
+                p.edge_subtle,
+                p.foreground_secondary,
+            ),
+            Some("primary") => (
+                p.primary_subtle,
+                px(1.0),
+                p.primary_edge,
+                p.primary_foreground,
+            ),
+            Some("accent") => (
+                color_with_alpha(p.accent, 0.16),
+                px(1.0),
+                color_with_alpha(p.accent, 0.35),
+                p.accent,
+            ),
+            Some("bordered") => (p.surface, px(1.5), p.edge_strong, p.foreground),
+            _ => (p.fill_hover, px(1.0), TRANSPARENT, p.foreground_secondary),
+        };
+
+        AvatarStyle {
+            size: side,
+            radius,
+            bg: Fill::Solid(bg),
+            border_width,
+            border_style: if border_width.get() > 0.0 && border_color.alpha > 0 {
+                BorderStyle::Solid
+            } else {
+                BorderStyle::None
+            },
+            border_color,
+            opacity: 1.0,
+            fallback_fg,
+            fallback_font_size,
+            fallback_font_weight: 600,
+            icon_size,
+            image_opacity: 1.0,
+            status_size,
+            status_ring_width: px(2.0),
+            status_ring_color: p.surface,
+            status_online: p.success,
+            status_busy: p.error,
+            status_away: p.warning,
+            status_offline: p.foreground_muted,
+            overflow_bg: Fill::Solid(p.muted_surface),
+            overflow_fg: p.foreground_secondary,
+            overflow_font_size,
+            overflow_font_weight: 600,
+            group_ring_width: px(2.0),
+            group_ring_color: p.surface,
+        }
+    }
+
+    fn skeleton_style(&self, spec: SkeletonSpec<'_>) -> SkeletonStyle {
+        let p = &self.palette;
+        let (gap, line_height, line_radius) = match spec.size {
+            ControlSize::Sm => (px(6.0), px(10.0), px(5.0)),
+            ControlSize::Md => (px(8.0), px(13.0), px(6.0)),
+            ControlSize::Lg => (px(10.0), px(16.0), px(7.0)),
+        };
+        let (base_color, highlight_color) = match spec.variant {
+            Some("subtle") => (p.surface_sunken, p.fill_hover),
+            _ => (p.fill_hover, p.surface_raised),
+        };
+        SkeletonStyle {
+            gap,
+            block_radius: px(8.0),
+            line_height,
+            line_radius,
+            base_color,
+            highlight_color,
+            opacity: 1.0,
+        }
+    }
+
+    fn empty_state_style(&self, spec: EmptyStateSpec<'_>) -> EmptyStateStyle {
+        let p = &self.palette;
+        let (pad_x, pad_y, gap, icon_box, title_size, desc_size) = match spec.size {
+            ControlSize::Sm => (px(18.0), px(20.0), px(10.0), px(36.0), px(14.0), px(12.0)),
+            ControlSize::Md => (px(28.0), px(32.0), px(14.0), px(48.0), px(15.0), px(13.0)),
+            ControlSize::Lg => (px(36.0), px(42.0), px(16.0), px(58.0), px(16.5), px(13.5)),
+        };
+        let (bg, border_width, border_style, border_color) = match spec.variant {
+            Some("card") => (p.surface, px(1.0), BorderStyle::Solid, p.edge),
+            Some("dashed") => (
+                p.surface_sunken,
+                px(1.0),
+                BorderStyle::Dashed,
+                p.edge_strong,
+            ),
+            _ => (TRANSPARENT, px(0.0), BorderStyle::None, TRANSPARENT),
+        };
+        EmptyStateStyle {
+            padding: Edges {
+                top: pad_y,
+                right: pad_x,
+                bottom: pad_y,
+                left: pad_x,
+            },
+            gap,
+            radius: px(12.0),
+            bg: Fill::Solid(bg),
+            border_width,
+            border_style,
+            border_color,
+            opacity: 1.0,
+            icon_box_size: icon_box,
+            icon_radius: px(icon_box.get() * 0.5),
+            icon_bg: Fill::Solid(p.muted_surface),
+            icon_border_width: px(1.0),
+            icon_border_color: p.edge_subtle,
+            icon_fg: p.foreground_secondary,
+            icon_glyph_size: px((icon_box.get() * 0.45).clamp(16.0, 28.0)),
+            title_fg: p.foreground,
+            title_font_size: title_size,
+            title_font_weight: 600,
+            description_fg: p.foreground_secondary,
+            description_font_size: desc_size,
+            description_font_weight: 400,
+            actions_gap: px(8.0),
+        }
+    }
+
+    fn breadcrumb_style(&self, spec: BreadcrumbSpec<'_>) -> BreadcrumbStyle {
+        let p = &self.palette;
+        let (gap, separator_size, icon_size) = match spec.size {
+            ControlSize::Sm => (px(2.0), px(11.0), px(12.0)),
+            ControlSize::Md => (px(4.0), px(12.0), px(14.0)),
+            ControlSize::Lg => (px(6.0), px(13.5), px(16.0)),
+        };
+        BreadcrumbStyle {
+            gap,
+            opacity: 1.0,
+            separator_size,
+            separator_fg: p.foreground_muted,
+            icon_size,
+            transition_duration: Duration::from_millis(120),
+        }
+    }
+
+    fn breadcrumb_item_style(
+        &self,
+        spec: BreadcrumbSpec<'_>,
+        state: BreadcrumbItemState,
+    ) -> BreadcrumbItemStyle {
+        let p = &self.palette;
+        let (height, padding_x, font_size, ellipsis_font) = match spec.size {
+            ControlSize::Sm => (px(22.0), px(5.0), px(12.0), px(12.0)),
+            ControlSize::Md => (px(26.0), px(6.0), px(13.5), px(13.0)),
+            ControlSize::Lg => (px(30.0), px(8.0), px(14.5), px(14.0)),
+        };
+        let subtle = spec.variant == Some("subtle");
+        let (bg, fg, font_weight, opacity) = if state.current {
+            (TRANSPARENT, p.foreground, 600, 1.0)
+        } else if state.disabled {
+            (TRANSPARENT, p.foreground_disabled, 400, 0.6)
+        } else if state.pressed {
+            (
+                p.fill_pressed,
+                p.foreground,
+                if state.ellipsis { 500 } else { 400 },
+                1.0,
+            )
+        } else if state.hovered {
+            (
+                p.fill_hover,
+                p.foreground,
+                if state.ellipsis { 500 } else { 400 },
+                1.0,
+            )
+        } else {
+            let rest_fg = if subtle && !state.ellipsis {
+                p.foreground_muted
+            } else {
+                p.foreground_secondary
+            };
+            (
+                TRANSPARENT,
+                rest_fg,
+                if state.ellipsis { 500 } else { 400 },
+                1.0,
+            )
+        };
+
+        BreadcrumbItemStyle {
+            height,
+            min_width: state.ellipsis.then_some(height),
+            padding_x,
+            gap: px(5.0),
+            radius: px(6.0),
+            bg: Fill::Solid(bg),
+            fg,
+            font_size: if state.ellipsis {
+                ellipsis_font
+            } else {
+                font_size
+            },
+            font_weight,
+            opacity,
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(p.focus, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+        }
+    }
+
+    fn disclosure_style(
+        &self,
+        spec: DisclosureSpec<'_>,
+        state: DisclosureState,
+    ) -> DisclosureStyle {
+        let p = &self.palette;
+        let (trigger_h, trigger_px, trigger_gap, icon_sz, title_sz, content_p) = match spec.size {
+            ControlSize::Sm => (px(32.0), px(10.0), px(6.0), px(14.0), px(13.0), px(10.0)),
+            ControlSize::Md => (px(40.0), px(12.0), px(8.0), px(16.0), px(14.0), px(12.0)),
+            ControlSize::Lg => (px(50.0), px(18.0), px(10.0), px(18.0), px(15.0), px(16.0)),
+        };
+
+        let (root_bg, root_bw, root_bc, divider_color, shadows) = match spec.variant {
+            Some("ghost") => (
+                TRANSPARENT,
+                px(0.0),
+                TRANSPARENT,
+                TRANSPARENT,
+                Rc::clone(&self.empty_shadows),
+            ),
+            Some("card") => (
+                p.surface_raised,
+                px(1.0),
+                p.edge,
+                p.edge_subtle,
+                Rc::clone(&self.control_shadow),
+            ),
+            _ => (
+                p.surface,
+                px(1.0),
+                p.edge,
+                p.edge_subtle,
+                Rc::clone(&self.empty_shadows),
+            ),
+        };
+
+        let trigger_bg = if state.disabled {
+            TRANSPARENT
+        } else if state.pressed {
+            p.fill_pressed
+        } else if state.hovered {
+            p.fill_hover
+        } else {
+            TRANSPARENT
+        };
+
+        DisclosureStyle {
+            root_radius: px(8.0),
+            root_bg: Fill::Solid(root_bg),
+            root_border_width: root_bw,
+            root_border_style: if root_bw.get() > 0.0 {
+                BorderStyle::Solid
+            } else {
+                BorderStyle::None
+            },
+            root_border_color: root_bc,
+            root_gap: px(0.0),
+            root_shadows: shadows,
+            trigger_height: trigger_h,
+            trigger_padding_x: trigger_px,
+            trigger_gap,
+            trigger_radius: px(8.0),
+            trigger_bg: Fill::Solid(trigger_bg),
+            trigger_opacity: if state.disabled { 0.45 } else { 1.0 },
+            trigger_cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(p.focus, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            chevron_size: icon_sz,
+            chevron_fg: if !state.disabled && (state.hovered || state.open) {
+                p.foreground
+            } else {
+                p.foreground_muted
+            },
+            icon_size: icon_sz,
+            icon_fg: p.foreground_secondary,
+            title_fg: p.foreground,
+            title_font_size: title_sz,
+            title_font_weight: 500,
+            content_padding_x: content_p,
+            content_padding_y: content_p,
+            content_bg: Fill::Solid(TRANSPARENT),
+            content_divider_color: divider_color,
+            content_fg: p.foreground_secondary,
+            content_font_size: title_sz,
+        }
+    }
+
+    fn accordion_style(&self, spec: AccordionSpec<'_>) -> AccordionStyle {
+        let p = &self.palette;
+        match spec.variant {
+            Some("bordered") => AccordionStyle {
+                gap: px(0.0),
+                radius: px(8.0),
+                bg: Fill::Solid(p.surface),
+                border_width: px(1.0),
+                border_style: BorderStyle::Solid,
+                border_color: p.edge,
+            },
+            Some("card") => AccordionStyle {
+                gap: px(8.0),
+                radius: px(0.0),
+                bg: Fill::Solid(TRANSPARENT),
+                border_width: px(0.0),
+                border_style: BorderStyle::None,
+                border_color: TRANSPARENT,
+            },
+            Some("ghost") => AccordionStyle {
+                gap: px(2.0),
+                radius: px(0.0),
+                bg: Fill::Solid(TRANSPARENT),
+                border_width: px(0.0),
+                border_style: BorderStyle::None,
+                border_color: TRANSPARENT,
+            },
+            _ => AccordionStyle {
+                gap: px(0.0),
+                radius: px(0.0),
+                bg: Fill::Solid(TRANSPARENT),
+                border_width: px(0.0),
+                border_style: BorderStyle::None,
+                border_color: TRANSPARENT,
+            },
+        }
+    }
+
+    fn accordion_item_style(
+        &self,
+        spec: AccordionSpec<'_>,
+        state: DisclosureState,
+    ) -> AccordionItemStyle {
+        let p = &self.palette;
+        let (trigger_h, trigger_px, trigger_gap, icon_sz, title_sz, content_px, content_py) =
+            match spec.size {
+                ControlSize::Sm => (
+                    px(34.0),
+                    px(12.0),
+                    px(8.0),
+                    px(14.0),
+                    px(13.0),
+                    px(12.0),
+                    px(8.0),
+                ),
+                ControlSize::Md => (
+                    px(44.0),
+                    px(16.0),
+                    px(10.0),
+                    px(16.0),
+                    px(14.0),
+                    px(16.0),
+                    px(12.0),
+                ),
+                ControlSize::Lg => (
+                    px(52.0),
+                    px(20.0),
+                    px(12.0),
+                    px(18.0),
+                    px(15.0),
+                    px(20.0),
+                    px(14.0),
+                ),
+            };
+
+        let (item_radius, item_bg, item_bw, item_bc, item_divider_w, trigger_radius, shadows) =
+            match spec.variant {
+                Some("card") => (
+                    px(8.0),
+                    p.surface_raised,
+                    px(1.0),
+                    p.edge,
+                    px(0.0),
+                    px(8.0),
+                    Rc::clone(&self.control_shadow),
+                ),
+                Some("ghost") => (
+                    px(8.0),
+                    TRANSPARENT,
+                    px(0.0),
+                    TRANSPARENT,
+                    px(0.0),
+                    px(8.0),
+                    Rc::clone(&self.empty_shadows),
+                ),
+                _ => (
+                    px(0.0),
+                    TRANSPARENT,
+                    px(0.0),
+                    p.edge_subtle,
+                    px(1.0),
+                    px(0.0),
+                    Rc::clone(&self.empty_shadows),
+                ),
+            };
+
+        let trigger_bg = if state.disabled {
+            TRANSPARENT
+        } else if state.pressed {
+            p.fill_pressed
+        } else if state.hovered {
+            p.fill_hover
+        } else {
+            TRANSPARENT
+        };
+
+        AccordionItemStyle {
+            item_radius,
+            item_bg: Fill::Solid(item_bg),
+            item_border_width: item_bw,
+            item_border_style: if item_bw.get() > 0.0 {
+                BorderStyle::Solid
+            } else {
+                BorderStyle::None
+            },
+            item_border_color: item_bc,
+            item_divider_width: item_divider_w,
+            item_shadows: shadows,
+            trigger_height: trigger_h,
+            trigger_padding_x: trigger_px,
+            trigger_gap,
+            trigger_radius,
+            trigger_bg: Fill::Solid(trigger_bg),
+            trigger_opacity: if state.disabled { 0.45 } else { 1.0 },
+            trigger_cursor: if state.disabled {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            },
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(p.focus, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+            chevron_size: icon_sz,
+            chevron_fg: if !state.disabled && (state.hovered || state.open) {
+                p.foreground
+            } else {
+                p.foreground_muted
+            },
+            icon_size: icon_sz,
+            icon_fg: p.foreground_secondary,
+            title_fg: p.foreground,
+            title_font_size: title_sz,
+            title_font_weight: 500,
+            content_padding_x: content_px,
+            content_padding_y: content_py,
+            content_bg: Fill::Solid(TRANSPARENT),
+            content_fg: p.foreground_secondary,
+            content_font_size: title_sz,
+        }
+    }
+
+    fn pagination_style(&self, spec: PaginationSpec<'_>) -> PaginationStyle {
+        let p = &self.palette;
+        let (gap, control_height, summary_font_size, icon_size) = match spec.size {
+            ControlSize::Sm => (px(4.0), px(24.0), px(12.0), px(13.0)),
+            ControlSize::Md => (px(6.0), px(30.0), px(12.5), px(14.0)),
+            ControlSize::Lg => (px(8.0), px(36.0), px(13.5), px(15.0)),
+        };
+        PaginationStyle {
+            gap,
+            icon_size,
+            summary_fg: p.foreground_secondary,
+            summary_disabled_fg: p.foreground_disabled,
+            summary_font_size,
+            control_height,
+            opacity: 1.0,
+            transition_duration: Duration::from_millis(120),
+        }
+    }
+
+    fn pagination_item_style(
+        &self,
+        spec: PaginationSpec<'_>,
+        kind: PaginationItemKind,
+        state: PaginationItemState,
+    ) -> PaginationItemStyle {
+        let p = &self.palette;
+        let (dim, pad_x, font_size, ellipsis_min_w) = match spec.size {
+            ControlSize::Sm => (px(24.0), px(6.0), px(12.0), px(22.0)),
+            ControlSize::Md => (px(30.0), px(8.0), px(13.0), px(28.0)),
+            ControlSize::Lg => (px(36.0), px(10.0), px(14.0), px(32.0)),
+        };
+        let radius = if spec.variant == Some("pill") {
+            px(999.0)
+        } else {
+            px(6.0)
+        };
+        let is_outlined = spec.variant == Some("outlined");
+        let is_ghost = spec.variant == Some("ghost");
+
+        let (bg, fg, border_color, font_weight, opacity) = match kind {
+            PaginationItemKind::ActivePage => {
+                let (base_bg, base_fg, base_bc, hov_bg, hov_bc) = if is_outlined {
+                    (
+                        p.primary_subtle,
+                        p.primary_foreground,
+                        p.primary,
+                        p.primary_subtle,
+                        p.primary_hover,
+                    )
+                } else if is_ghost {
+                    (
+                        p.primary_subtle,
+                        p.primary_foreground,
+                        TRANSPARENT,
+                        p.primary_subtle,
+                        TRANSPARENT,
+                    )
+                } else {
+                    (
+                        p.primary,
+                        p.on_primary,
+                        p.primary,
+                        p.primary_hover,
+                        p.primary_hover,
+                    )
+                };
+                if state.disabled {
+                    (base_bg, base_fg, base_bc, 600, 0.6)
+                } else if state.hovered || state.pressed {
+                    (hov_bg, base_fg, hov_bc, 600, 1.0)
+                } else {
+                    (base_bg, base_fg, base_bc, 600, 1.0)
+                }
+            }
+            PaginationItemKind::NavButton => {
+                let rest_bg = if is_outlined { p.surface } else { TRANSPARENT };
+                let rest_bc = if is_ghost {
+                    TRANSPARENT
+                } else if is_outlined {
+                    p.edge
+                } else {
+                    p.edge_subtle
+                };
+                if state.disabled {
+                    (rest_bg, p.foreground_disabled, rest_bc, 500, 0.45)
+                } else if state.pressed {
+                    (p.fill_pressed, p.foreground, p.edge, 500, 1.0)
+                } else if state.hovered {
+                    (
+                        p.fill_hover,
+                        p.foreground,
+                        if is_ghost { TRANSPARENT } else { p.edge },
+                        500,
+                        1.0,
+                    )
+                } else {
+                    (rest_bg, p.foreground_secondary, rest_bc, 500, 1.0)
+                }
+            }
+            PaginationItemKind::Ellipsis => {
+                if state.disabled {
+                    (TRANSPARENT, p.foreground_disabled, TRANSPARENT, 500, 0.5)
+                } else if state.pressed {
+                    (p.fill_pressed, p.foreground, TRANSPARENT, 500, 1.0)
+                } else if state.hovered {
+                    (p.fill_hover, p.foreground, TRANSPARENT, 500, 1.0)
+                } else {
+                    (TRANSPARENT, p.foreground_muted, TRANSPARENT, 500, 1.0)
+                }
+            }
+            PaginationItemKind::Page => {
+                let rest_bg = if is_outlined { p.surface } else { TRANSPARENT };
+                let rest_bc = if is_outlined { p.edge } else { TRANSPARENT };
+                if state.disabled {
+                    (rest_bg, p.foreground_disabled, rest_bc, 500, 0.55)
+                } else if state.pressed {
+                    (p.fill_pressed, p.foreground, rest_bc, 500, 1.0)
+                } else if state.hovered {
+                    (p.fill_hover, p.foreground, rest_bc, 500, 1.0)
+                } else {
+                    (rest_bg, p.foreground_secondary, rest_bc, 500, 1.0)
+                }
+            }
+        };
+
+        let is_ellipsis = kind == PaginationItemKind::Ellipsis;
+        let is_nav = kind == PaginationItemKind::NavButton;
+        let border_width = if is_ellipsis { px(0.0) } else { px(1.0) };
+
+        PaginationItemStyle {
+            width: is_nav.then_some(dim),
+            min_width: if is_ellipsis { ellipsis_min_w } else { dim },
+            height: dim,
+            padding_x: if is_nav {
+                px(0.0)
+            } else if is_ellipsis {
+                px(4.0)
+            } else {
+                pad_x
+            },
+            radius,
+            border_width,
+            border_style: if border_width.get() > 0.0 && border_color.alpha > 0 {
+                BorderStyle::Solid
+            } else {
+                BorderStyle::None
+            },
+            border_color,
+            bg: Fill::Solid(bg),
+            fg,
+            font_size,
+            font_weight,
+            opacity,
+            focus_ring: if state.focused && !state.disabled {
+                FocusRingStyle::solid(p.focus, px(2.0), px(2.0))
+            } else {
+                FocusRingStyle::NONE
+            },
+        }
+    }
+
+    fn scroll_area_style(&self, spec: ScrollAreaSpec<'_>) -> ScrollAreaStyle {
+        let p = &self.palette;
+        let mut style = ScrollAreaStyle {
+            shell_bg: Fill::Solid(TRANSPARENT),
+            shell_border_width: px(0.0),
+            shell_border_style: BorderStyle::None,
+            shell_border_color: TRANSPARENT,
+            shell_radius: px(0.0),
+            viewport_padding: Edges::all(px(0.0)),
+            track_size: px(10.0),
+            track_padding: px(2.0),
+            track_radius: px(5.0),
+            track_bg: TRANSPARENT,
+            track_hover_bg: color_with_alpha(p.fill_hover, 0.55),
+            thumb_width_rest: px(4.0),
+            thumb_width_active: px(6.0),
+            thumb_min_length: px(24.0),
+            thumb_radius: px(4.0),
+            thumb_bg_rest: color_with_alpha(p.foreground_muted, 0.42),
+            thumb_bg_hover: color_with_alpha(p.foreground_muted, 0.72),
+            thumb_bg_drag: color_with_alpha(p.primary, 0.85),
+            corner_bg: TRANSPARENT,
+        };
+
+        match spec.size {
+            ControlSize::Sm => {
+                style.track_size = px(8.0);
+                style.track_padding = px(1.5);
+                style.track_radius = px(4.0);
+                style.thumb_width_rest = px(3.0);
+                style.thumb_width_active = px(5.0);
+                style.thumb_min_length = px(20.0);
+                style.thumb_radius = px(3.0);
+            }
+            ControlSize::Md => {}
+            ControlSize::Lg => {
+                style.track_size = px(12.0);
+                style.track_padding = px(2.0);
+                style.track_radius = px(6.0);
+                style.thumb_width_rest = px(5.0);
+                style.thumb_width_active = px(8.0);
+                style.thumb_min_length = px(28.0);
+                style.thumb_radius = px(5.0);
+            }
+        }
+
+        match spec.variant {
+            Some("thin") => {
+                style.track_size = px(8.0);
+                style.track_padding = px(1.5);
+                style.track_radius = px(4.0);
+                style.thumb_width_rest = px(3.0);
+                style.thumb_width_active = px(5.0);
+                style.thumb_min_length = px(20.0);
+                style.thumb_radius = px(3.0);
+            }
+            Some("classic") => {
+                style.track_size = px(12.0);
+                style.track_padding = px(2.0);
+                style.track_radius = px(6.0);
+                style.track_bg = color_with_alpha(p.fill_hover, 0.45);
+                style.track_hover_bg = color_with_alpha(p.fill_hover, 0.85);
+                style.thumb_width_rest = px(6.0);
+                style.thumb_width_active = px(8.0);
+                style.thumb_min_length = px(28.0);
+            }
+            _ => {}
+        }
+
+        style
+    }
+
+    fn split_pane_style(&self, spec: SplitPaneSpec<'_>) -> SplitPaneStyle {
+        let p = &self.palette;
+        let mut style = SplitPaneStyle {
+            root_bg: Fill::Solid(TRANSPARENT),
+            first_bg: Fill::Solid(TRANSPARENT),
+            second_bg: Fill::Solid(TRANSPARENT),
+            handle_thickness: px(1.0),
+            handle_active_thickness: px(3.0),
+            handle_rest_bg: p.edge,
+            handle_hover_bg: p.primary,
+            handle_pressed_bg: p.primary_pressed,
+            handle_focus_bg: p.focus,
+            handle_focus_ring: p.focus,
+            handle_disabled_opacity: 0.45,
+            grip_thickness: px(4.0),
+            grip_length: px(28.0),
+            grip_radius: px(2.0),
+            grip_rest_bg: p.edge_strong,
+            grip_hover_bg: p.primary,
+            grip_pressed_bg: p.primary_pressed,
+        };
+
+        match spec.variant {
+            Some("ghost") => {
+                style.handle_rest_bg = TRANSPARENT;
+            }
+            Some("grip") => {
+                style.handle_thickness = px(6.0);
+                style.handle_active_thickness = px(6.0);
+                style.handle_rest_bg = p.canvas;
+                style.handle_hover_bg = p.fill_hover;
+                style.handle_pressed_bg = p.fill_pressed;
+            }
+            _ => {}
+        }
+
+        style
+    }
+
+    fn title_bar_style(&self, spec: TitleBarSpec<'_>) -> TitleBarStyle {
+        let p = &self.palette;
+        let is_compact = spec.variant == Some("compact") || spec.size == ControlSize::Sm;
+        let is_lg = spec.size == ControlSize::Lg && spec.variant != Some("compact");
+        let is_transparent = spec.variant == Some("transparent");
+        let is_windows = spec.platform == TitleBarPlatform::Windows;
+
+        let (height, pad_x, gap, title_size, btn_dim) = if is_compact {
+            (px(34.0), px(6.0), px(6.0), px(12.0), px(24.0))
+        } else if is_lg {
+            (px(48.0), px(12.0), px(10.0), px(14.0), px(32.0))
+        } else {
+            (px(40.0), px(8.0), px(8.0), px(13.0), px(28.0))
+        };
+
+        let (bg, border_width, border_style, border_color) = if is_transparent {
+            (TRANSPARENT, px(0.0), BorderStyle::None, TRANSPARENT)
+        } else {
+            (p.surface, px(1.0), BorderStyle::Solid, p.edge_subtle)
+        };
+
+        let (btn_w, btn_h, btn_r, controls_px, controls_gap) = if is_windows {
+            (
+                px(46.0),
+                px((height.get() - border_width.get()).max(0.0)),
+                px(0.0),
+                px(0.0),
+                px(0.0),
+            )
+        } else {
+            (btn_dim, btn_dim, px(6.0), px(4.0), px(4.0))
+        };
+
+        TitleBarStyle {
+            height,
+            bg: Fill::Solid(bg),
+            border_width,
+            border_style,
+            border_color,
+            padding_left: pad_x,
+            padding_right: pad_x,
+            gap,
+            leading_padding_x: px(2.0),
+            leading_gap: px(6.0),
+            center_padding_x: px(4.0),
+            center_gap: px(6.0),
+            title_fg: p.foreground,
+            title_muted_fg: p.foreground_muted,
+            title_font_size: title_size,
+            title_font_weight: 600,
+            trailing_padding_x: px(2.0),
+            trailing_gap: px(6.0),
+            controls_padding_x: controls_px,
+            controls_gap,
+            control_button: TitleBarButtonStyle {
+                width: btn_w,
+                height: btn_h,
+                radius: btn_r,
+                bg_rest: Fill::Solid(TRANSPARENT),
+                fg_rest: p.foreground,
+                bg_hover: Fill::Solid(p.fill_hover),
+                fg_hover: p.foreground,
+                bg_pressed: Fill::Solid(p.fill_pressed),
+                fg_pressed: p.foreground,
+            },
+            close_button: TitleBarButtonStyle {
+                width: btn_w,
+                height: btn_h,
+                radius: btn_r,
+                bg_rest: Fill::Solid(TRANSPARENT),
+                fg_rest: p.foreground,
+                bg_hover: Fill::Solid(p.error),
+                fg_hover: p.on_error,
+                bg_pressed: Fill::Solid(p.error_pressed),
+                fg_pressed: p.on_error,
+            },
+        }
+    }
+
+    fn zoom_view_style(&self, spec: ZoomViewSpec<'_>) -> ZoomViewStyle {
+        let p = &self.palette;
+        let mut style = ZoomViewStyle {
+            radius: px(12.0),
+            bg: Fill::Solid(p.surface_sunken),
+            border_width: px(1.0),
+            border_style: BorderStyle::Solid,
+            border_color: p.edge,
+            opacity: 1.0,
+            focus_ring: FocusRingStyle::solid(p.focus, px(2.0), px(2.0)),
+        };
+
+        if spec.variant == Some("plain") {
+            style.radius = px(0.0);
+            style.bg = Fill::Solid(TRANSPARENT);
+            style.border_width = px(0.0);
+            style.border_style = BorderStyle::None;
+            style.border_color = TRANSPARENT;
         }
 
         style

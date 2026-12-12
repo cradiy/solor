@@ -1,15 +1,14 @@
 //! Interactive ScrollArea & ThemedScrollbar Studio.
 use anyhow::Result;
 use solor::{
-    ListScrollHandle, Rgba, ScrollHandle, SharedString, Styled, component, div, px,
-    style::{Background, Property},
+    Edges, ListScrollHandle, Rgba, ScrollHandle, SharedString, Styled, component, div, px,
+    style::{Background, BorderStyle, Property},
     text, uniform_list,
 };
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    Button, ControlSize, ResolveContext, ScrollArea, ScrollAreaPart, ScrollbarMode,
-    ScrollbarVisibility, ThemeRuntime, ThemeStore, ThemedScrollbar, Token, WidgetStyled,
-    default_theme, provide_theme,
+    Button, ControlSize, ResolveContext, ScrollArea, ScrollbarMode, ScrollbarVisibility,
+    ThemeRuntime, ThemeStore, ThemedScrollbar, Token, default_theme, provide_theme,
 };
 
 fn token_color(
@@ -136,9 +135,10 @@ fn main() -> Result<()> {
                 .scroll_handle(&v_handle)
                 .h(px(180.0))
                 .border(px(1.0))
-                .border_color(Token::new("edge_subtle"))
+                .border_style(BorderStyle::Solid)
+                .border_color(Property::from_signal(border_col, |&c| c))
                 .rounded(px(8.0))
-                .part(ScrollAreaPart::Viewport, |p| p.p(px(10.0)))
+                .style_with(|s| s.viewport_padding = Edges::all(px(10.0)))
         });
 
         let compare_card = card(
@@ -163,9 +163,10 @@ fn main() -> Result<()> {
                         .flex_1()
                         .h(px(150.0))
                         .border(px(1.0))
-                        .border_color(Token::new("edge_subtle"))
+                        .border_style(BorderStyle::Solid)
+                        .border_color(Property::from_signal(border_col, |&c| c))
                         .rounded(px(8.0))
-                        .part(ScrollAreaPart::Viewport, |p| p.p(px(10.0)))
+                        .style_with(|s| s.viewport_padding = Edges::all(px(10.0)))
                 })
                 .child({
                     let mut rows = div().flex().flex_col().gap(px(6.0));
@@ -178,9 +179,10 @@ fn main() -> Result<()> {
                         .flex_1()
                         .h(px(150.0))
                         .border(px(1.0))
-                        .border_color(Token::new("edge_subtle"))
+                        .border_style(BorderStyle::Solid)
+                        .border_color(Property::from_signal(border_col, |&c| c))
                         .rounded(px(8.0))
-                        .part(ScrollAreaPart::Viewport, |p| p.p(px(10.0)))
+                        .style_with(|s| s.viewport_padding = Edges::all(px(10.0)))
                 }),
         );
 
@@ -215,9 +217,10 @@ fn main() -> Result<()> {
                 .both()
                 .h(px(180.0))
                 .border(px(1.0))
-                .border_color(Token::new("edge_subtle"))
+                .border_style(BorderStyle::Solid)
+                .border_color(Property::from_signal(border_col, |&c| c))
                 .rounded(px(8.0))
-                .part(ScrollAreaPart::Viewport, |p| p.p(px(10.0)))
+                .style_with(|s| s.viewport_padding = Edges::all(px(10.0)))
         });
 
         let list_handle = ListScrollHandle::new();

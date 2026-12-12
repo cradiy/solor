@@ -2583,11 +2583,7 @@ impl Render for Table {
                     .flex()
                     .flex_row()
                     .items_stretch()
-                    .child(
-                        ThemedScrollbar::for_list(&v_scroll)
-                            .variant("thin")
-                            .theme(cfg.runtime),
-                    ),
+                    .child(ThemedScrollbar::for_list(&v_scroll).variant("thin")),
             );
         if !show_scrollbar {
             v_gutter = v_gutter.display(Display::None);
@@ -2604,11 +2600,7 @@ impl Render for Table {
             .flex()
             .flex_row()
             .items_stretch()
-            .child(
-                ThemedScrollbar::horizontal(&h_scroll)
-                    .variant("thin")
-                    .theme(cfg.runtime),
-            );
+            .child(ThemedScrollbar::horizontal(&h_scroll).variant("thin"));
         if !show_scrollbar {
             h_gutter = h_gutter.display(Display::None);
         } else if let Some(overflow_sig) = has_h_overflow {

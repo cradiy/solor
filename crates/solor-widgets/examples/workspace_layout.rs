@@ -11,7 +11,7 @@ use solor::{
 use solor_platform::{WindowOptions, current_platform};
 use solor_widgets::{
     Button, ControlSize, ResolveContext, SplitAxis, SplitPane, SplitSizing, ThemeRuntime,
-    ThemeStore, TitleBar, Token, WidgetStyled, default_theme, provide_theme,
+    ThemeStore, TitleBar, Token, default_theme, provide_theme,
 };
 
 fn token_color(

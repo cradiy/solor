@@ -1,34 +1,37 @@
 //! Accessible collapsible [`Disclosure`] panel and [`Accordion`] group widgets.
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use crate::{Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels,
-    ReadContext, Render, Rgba, SemanticHandle, SharedString, Signal, Styled, Transition,
+    AbsoluteLength, AnyElement, Context, Div, FocusHandle, IntoElement, Length, ReadContext,
+    Render, Rgba, SemanticHandle, SharedString, Signal, StyleRefinement, Styled, Transition,
     TransitionProperty, div,
     layout::Size,
-    px, rgb,
+    px,
     semantics::{Role, SemanticAction, SemanticActionKind},
-    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property, Transform},
+    style::{Background, BorderStyle, Display, Property, Transform},
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, StyleLayers, ValueTransition, build_resolve_context,
-    build_state_selector, focus_ring, read_dynamic_style, resolved_color, resolved_opacity,
-    resolved_px, resolved_shadows,
-};
+use super::shared::ValueTransition;
 use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, Part, Recipe, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation,
+    appearance::{
+        AccordionItemStyle, AccordionSpec, AccordionStyle, DisclosureSpec, DisclosureState,
+        DisclosureStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type AccordionChangeCallback = Rc<dyn Fn(&[SharedString], &mut Context<'_>) -> Result<()>>;
+type DisclosureStyleHook =
+    Rc<dyn Fn(&mut DisclosureStyle, DisclosureState, &ReadContext<'_>) -> Result<()>>;
+type AccordionStyleHook = Rc<dyn Fn(&mut AccordionStyle, &ReadContext<'_>) -> Result<()>>;
+type AccordionItemStyleHook =
+    Rc<dyn Fn(&mut AccordionItemStyle, DisclosureState, &ReadContext<'_>) -> Result<()>>;
+type ContainerDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 /// Placement of the expand/collapse chevron indicator in a [`Disclosure`] or [`Accordion`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -52,598 +55,10 @@ pub enum AccordionMode {
     Multiple,
 }
 
-/// Sub-part selectors exposed by [`Disclosure`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DisclosurePart {
-    /// Interactive header button (`Role::Button`).
-    Trigger,
-    /// Animated expand/collapse chevron indicator.
-    Chevron,
-    /// Optional leading icon inside the header.
-    Icon,
-    /// Header title text.
-    Title,
-    /// Collapsible region body (`Role::Region`).
-    Content,
-}
-
-impl Part for DisclosurePart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Trigger => "trigger",
-            Self::Chevron => "chevron",
-            Self::Icon => "icon",
-            Self::Title => "title",
-            Self::Content => "content",
-        }
-    }
-}
-
-/// Sub-part selectors exposed by [`Accordion`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AccordionPart {
-    /// Per-item wrapper enclosing a header trigger and its collapsible region.
-    Item,
-    /// Interactive item header button (`Role::Button`).
-    Trigger,
-    /// Animated expand/collapse chevron indicator.
-    Chevron,
-    /// Optional leading icon inside each header.
-    Icon,
-    /// Header title text.
-    Title,
-    /// Collapsible region body (`Role::Region`).
-    Content,
-}
-
-impl Part for AccordionPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Item => "item",
-            Self::Trigger => "trigger",
-            Self::Chevron => "chevron",
-            Self::Icon => "icon",
-            Self::Title => "title",
-            Self::Content => "content",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct ComponentStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-struct StyleResolveContext<'a> {
-    recipe: &'a Recipe,
-    variant: Option<&'a str>,
-    layers: &'a StyleLayers<'a>,
-    context: &'a ResolveContext<'a>,
-}
-
-impl<'a> StyleResolveContext<'a> {
-    fn resolve(
-        &self,
-        states: &crate::style::StateSelector,
-        part: Option<&str>,
-    ) -> Result<ComputedStyle, StyleError> {
-        self.layers
-            .resolve(self.recipe, self.variant, self.context, states, part)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct ChevronVisual {
     size: Length,
     fg: Rgba,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct DisclosureVisual {
-    root_radius: AbsoluteLength,
-    root_bg: Fill,
-    root_border_width: AbsoluteLength,
-    root_border_style: BorderStyle,
-    root_border_color: Rgba,
-    root_gap: AbsoluteLength,
-    root_shadows: Rc<[BoxShadow]>,
-
-    trigger_height: Length,
-    trigger_padding_x: AbsoluteLength,
-    trigger_gap: AbsoluteLength,
-    trigger_radius: AbsoluteLength,
-    trigger_bg: Fill,
-    trigger_fg: Rgba,
-    trigger_opacity: f32,
-    trigger_cursor: Cursor,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    touch_min_target: Pixels,
-
-    chevron_size: Length,
-    chevron_fg: Rgba,
-    icon_size: Length,
-    icon_fg: Rgba,
-
-    title_fg: Rgba,
-    title_font_size: AbsoluteLength,
-    title_font_weight: u16,
-
-    content_padding_x: AbsoluteLength,
-    content_padding_y: AbsoluteLength,
-    content_bg: Fill,
-    content_divider_color: Rgba,
-    content_fg: Rgba,
-    content_font_size: AbsoluteLength,
-    animations_enabled: bool,
-}
-
-impl DisclosureVisual {
-    fn error_fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            root_radius: px(8.0).into(),
-            root_bg: Fill::Solid(rgb(0xffffff)),
-            root_border_width: px(1.0).into(),
-            root_border_style: BorderStyle::Solid,
-            root_border_color: rgb(0xd9d9d9),
-            root_gap: px(0.0).into(),
-            root_shadows: Rc::from([]),
-
-            trigger_height: px(40.0).into(),
-            trigger_padding_x: px(12.0).into(),
-            trigger_gap: px(8.0).into(),
-            trigger_radius: px(8.0).into(),
-            trigger_bg: Fill::Solid(transparent),
-            trigger_fg: rgb(0x202126),
-            trigger_opacity: 1.0,
-            trigger_cursor: Cursor::Pointer,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: transparent,
-            touch_min_target: px(44.0),
-
-            chevron_size: px(16.0).into(),
-            chevron_fg: rgb(0x626c7b),
-            icon_size: px(16.0).into(),
-            icon_fg: rgb(0x505866),
-
-            title_fg: rgb(0x202126),
-            title_font_size: px(14.0).into(),
-            title_font_weight: 500,
-
-            content_padding_x: px(12.0).into(),
-            content_padding_y: px(12.0).into(),
-            content_bg: Fill::Solid(transparent),
-            content_divider_color: rgb(0xe7e9ee),
-            content_fg: rgb(0x505866),
-            content_font_size: px(14.0).into(),
-            animations_enabled: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct AccordionRootVisual {
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-}
-
-impl AccordionRootVisual {
-    fn error_fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            gap: px(0.0).into(),
-            radius: px(0.0).into(),
-            bg: Fill::Solid(transparent),
-            border_width: px(0.0).into(),
-            border_style: BorderStyle::None,
-            border_color: transparent,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct AccordionItemVisual {
-    item_radius: AbsoluteLength,
-    item_bg: Fill,
-    item_border_width: AbsoluteLength,
-    item_border_style: BorderStyle,
-    item_border_color: Rgba,
-    item_divider_width: AbsoluteLength,
-    item_shadows: Rc<[BoxShadow]>,
-
-    trigger_height: Length,
-    trigger_padding_x: AbsoluteLength,
-    trigger_gap: AbsoluteLength,
-    trigger_radius: AbsoluteLength,
-    trigger_bg: Fill,
-    trigger_fg: Rgba,
-    trigger_opacity: f32,
-    trigger_cursor: Cursor,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    touch_min_target: Pixels,
-
-    chevron_size: Length,
-    chevron_fg: Rgba,
-    icon_size: Length,
-    icon_fg: Rgba,
-
-    title_fg: Rgba,
-    title_font_size: AbsoluteLength,
-    title_font_weight: u16,
-
-    content_padding_x: AbsoluteLength,
-    content_padding_y: AbsoluteLength,
-    content_bg: Fill,
-    content_fg: Rgba,
-    content_font_size: AbsoluteLength,
-    animations_enabled: bool,
-}
-
-impl AccordionItemVisual {
-    fn error_fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            item_radius: px(0.0).into(),
-            item_bg: Fill::Solid(transparent),
-            item_border_width: px(0.0).into(),
-            item_border_style: BorderStyle::None,
-            item_border_color: rgb(0xe7e9ee),
-            item_divider_width: px(1.0).into(),
-            item_shadows: Rc::from([]),
-
-            trigger_height: px(44.0).into(),
-            trigger_padding_x: px(16.0).into(),
-            trigger_gap: px(10.0).into(),
-            trigger_radius: px(0.0).into(),
-            trigger_bg: Fill::Solid(transparent),
-            trigger_fg: rgb(0x202126),
-            trigger_opacity: 1.0,
-            trigger_cursor: Cursor::Pointer,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: transparent,
-            touch_min_target: px(44.0),
-
-            chevron_size: px(16.0).into(),
-            chevron_fg: rgb(0x626c7b),
-            icon_size: px(16.0).into(),
-            icon_fg: rgb(0x505866),
-
-            title_fg: rgb(0x202126),
-            title_font_size: px(14.0).into(),
-            title_font_weight: 500,
-
-            content_padding_x: px(16.0).into(),
-            content_padding_y: px(12.0).into(),
-            content_bg: Fill::Solid(transparent),
-            content_fg: rgb(0x505866),
-            content_font_size: px(14.0).into(),
-            animations_enabled: false,
-        }
-    }
-}
-
-fn fill_from_computed(style: &ComputedStyle, fallback: Rgba) -> Fill {
-    if let Some(grad) = &style.background_gradient {
-        Fill::Gradient(grad.to_solor(0.0))
-    } else {
-        Fill::Solid(resolved_color(&style.background, fallback))
-    }
-}
-
-fn with_component_resolve<T>(
-    r: &ReadContext<'_>,
-    cfg: &ComponentStyleConfig,
-    recipe_name: &str,
-    part_names: &[&str],
-    build: impl FnOnce(&StyleResolveContext<'_>, bool) -> Result<T, StyleError>,
-) -> anyhow::Result<Option<T>> {
-    let state = r.read(cfg.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
-
-    let res = (|| -> Result<T, StyleError> {
-        let recipe = state.styles.recipe(recipe_name)?;
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !part_names.contains(&part.as_str()))
-        {
-            return Err(StyleError::new(
-                format!("{recipe_name}.parts"),
-                format!("unsupported {recipe_name} part"),
-            ));
-        }
-
-        let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        if let Some(variant) = cfg.variant.as_deref()
-            && !recipe.variants.contains_key(variant)
-        {
-            return Err(StyleError::new(
-                format!("variants.{variant}"),
-                "unknown variant",
-            ));
-        }
-        cfg.validation_cache
-            .validate(state.revision, &cfg.instance_patch, &context, part_names)?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, part_names)?;
-        }
-
-        let layers =
-            StyleLayers::from_parts(recipe.size(cfg.size), &cfg.instance_patch, dynamic_style);
-
-        let resolver = StyleResolveContext {
-            recipe,
-            variant: cfg.variant.as_deref(),
-            layers: &layers,
-            context: &context,
-        };
-        build(&resolver, state.reduced_motion)
-    })();
-
-    match res {
-        Ok(value) => Ok(Some(value)),
-        Err(err) => {
-            log::warn!("{recipe_name} style error: {err}");
-            Ok(None)
-        }
-    }
-}
-
-fn compute_disclosure_visual(
-    r: &ReadContext<'_>,
-    cfg: &ComponentStyleConfig,
-    state_signals: (Signal<bool>, Signal<bool>, Signal<bool>, Signal<bool>),
-    disabled_sig: Signal<bool>,
-    transition_duration: Duration,
-) -> anyhow::Result<DisclosureVisual> {
-    let (is_open_sig, hovered_sig, pressed_sig, focus_visible_sig) = state_signals;
-    let is_open = *r.read(is_open_sig)?;
-    let is_disabled = *r.read(disabled_sig)?;
-    let is_hovered = *r.read(hovered_sig)?;
-    let is_pressed = *r.read(pressed_sig)?;
-    let is_focus_visible = *r.read(focus_visible_sig)?;
-
-    let resolved = with_component_resolve(
-        r,
-        cfg,
-        "disclosure",
-        &["trigger", "chevron", "icon", "title", "content"],
-        |resolver, reduced_motion| {
-            let neutral = build_state_selector(is_disabled, false, false, false, false, false);
-            let interactive = build_state_selector(
-                is_disabled,
-                is_hovered,
-                is_pressed,
-                is_focus_visible,
-                is_open,
-                false,
-            );
-
-            let root = resolver.resolve(&neutral, None)?;
-            let trigger = resolver.resolve(&interactive, Some("trigger"))?;
-            let chevron = resolver.resolve(&interactive, Some("chevron"))?;
-            let icon = resolver.resolve(&interactive, Some("icon"))?;
-            let title = resolver.resolve(&interactive, Some("title"))?;
-            let content = resolver.resolve(&neutral, Some("content"))?;
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let root_fg = resolved_color(&root.foreground, rgb(0x202126));
-            let trigger_fg = resolved_color(&trigger.foreground, root_fg);
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(is_focus_visible, is_disabled, &trigger.focus_ring_color);
-
-            Ok(DisclosureVisual {
-                root_radius: resolved_px(&root.radius, 8.0).into(),
-                root_bg: fill_from_computed(&root, rgb(0xffffff)),
-                root_border_width: resolved_px(&root.border_width, 1.0).into(),
-                root_border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-                root_border_color: resolved_color(&root.border_color, rgb(0xd9d9d9)),
-                root_gap: resolved_px(&root.gap, 0.0).into(),
-                root_shadows: resolved_shadows(&root.shadows),
-
-                trigger_height: resolved_px(&trigger.height, 40.0).into(),
-                trigger_padding_x: resolved_px(&trigger.padding_left, 12.0).into(),
-                trigger_gap: resolved_px(&trigger.gap, 8.0).into(),
-                trigger_radius: resolved_px(&trigger.radius, 8.0).into(),
-                trigger_bg: fill_from_computed(&trigger, transparent),
-                trigger_fg,
-                trigger_opacity: resolved_opacity(
-                    &trigger.opacity,
-                    if is_disabled { 0.45 } else { 1.0 },
-                ),
-                trigger_cursor: if is_disabled {
-                    Cursor::NotAllowed
-                } else {
-                    Cursor::Pointer
-                },
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-                touch_min_target: px(44.0),
-
-                chevron_size: resolved_px(&chevron.width, 16.0).into(),
-                chevron_fg: resolved_color(&chevron.foreground, rgb(0x626c7b)),
-                icon_size: resolved_px(&icon.width, 16.0).into(),
-                icon_fg: resolved_color(&icon.foreground, rgb(0x505866)),
-
-                title_fg: resolved_color(&title.foreground, trigger_fg),
-                title_font_size: resolved_px(&title.font_size, 14.0).into(),
-                title_font_weight: title.font_weight.unwrap_or(500),
-
-                content_padding_x: resolved_px(&content.padding_left, 12.0).into(),
-                content_padding_y: resolved_px(&content.padding_top, 12.0).into(),
-                content_bg: fill_from_computed(&content, transparent),
-                content_divider_color: resolved_color(&content.border_color, rgb(0xe7e9ee)),
-                content_fg: resolved_color(&content.foreground, rgb(0x505866)),
-                content_font_size: resolved_px(&content.font_size, 14.0).into(),
-                animations_enabled: !reduced_motion && !transition_duration.is_zero(),
-            })
-        },
-    )?;
-
-    Ok(resolved.unwrap_or_else(DisclosureVisual::error_fallback))
-}
-
-fn compute_accordion_root_visual(
-    r: &ReadContext<'_>,
-    cfg: &ComponentStyleConfig,
-) -> anyhow::Result<AccordionRootVisual> {
-    let resolved = with_component_resolve(
-        r,
-        cfg,
-        "accordion",
-        &["item", "trigger", "chevron", "icon", "title", "content"],
-        |resolver, _| {
-            let neutral = build_state_selector(false, false, false, false, false, false);
-            let root = resolver.resolve(&neutral, None)?;
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let border_width = resolved_px(&root.border_width, 0.0);
-            Ok(AccordionRootVisual {
-                gap: resolved_px(&root.gap, 0.0).into(),
-                radius: resolved_px(&root.radius, 0.0).into(),
-                bg: fill_from_computed(&root, transparent),
-                border_width: border_width.into(),
-                border_style: if border_width.get() > 0.0 {
-                    root.border_style.unwrap_or(BorderStyle::Solid)
-                } else {
-                    BorderStyle::None
-                },
-                border_color: resolved_color(&root.border_color, transparent),
-            })
-        },
-    )?;
-
-    Ok(resolved.unwrap_or_else(AccordionRootVisual::error_fallback))
-}
-
-fn compute_accordion_item_visual(
-    r: &ReadContext<'_>,
-    cfg: &ComponentStyleConfig,
-    state_signals: (Signal<bool>, Signal<bool>, Signal<bool>, Signal<bool>),
-    disabled_sig: Signal<bool>,
-    transition_duration: Duration,
-) -> anyhow::Result<AccordionItemVisual> {
-    let (is_open_sig, hovered_sig, pressed_sig, focus_visible_sig) = state_signals;
-    let is_open = *r.read(is_open_sig)?;
-    let is_disabled = *r.read(disabled_sig)?;
-    let is_hovered = *r.read(hovered_sig)?;
-    let is_pressed = *r.read(pressed_sig)?;
-    let is_focus_visible = *r.read(focus_visible_sig)?;
-
-    let resolved = with_component_resolve(
-        r,
-        cfg,
-        "accordion",
-        &["item", "trigger", "chevron", "icon", "title", "content"],
-        |resolver, reduced_motion| {
-            let neutral = build_state_selector(is_disabled, false, false, false, is_open, false);
-            let interactive = build_state_selector(
-                is_disabled,
-                is_hovered,
-                is_pressed,
-                is_focus_visible,
-                is_open,
-                false,
-            );
-
-            let root = resolver.resolve(&neutral, None)?;
-            let item = resolver.resolve(&neutral, Some("item"))?;
-            let trigger = resolver.resolve(&interactive, Some("trigger"))?;
-            let chevron = resolver.resolve(&interactive, Some("chevron"))?;
-            let icon = resolver.resolve(&interactive, Some("icon"))?;
-            let title = resolver.resolve(&interactive, Some("title"))?;
-            let content = resolver.resolve(&neutral, Some("content"))?;
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let root_fg = resolved_color(&root.foreground, rgb(0x202126));
-            let trigger_fg = resolved_color(&trigger.foreground, root_fg);
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(is_focus_visible, is_disabled, &trigger.focus_ring_color);
-            let item_bw = resolved_px(&item.border_width, 0.0);
-            let item_border_color = resolved_color(&item.border_color, rgb(0xe7e9ee));
-            let item_divider_width: AbsoluteLength =
-                if item_bw.get() <= 0.0 && item_border_color.alpha > 0 {
-                    px(1.0).into()
-                } else {
-                    px(0.0).into()
-                };
-
-            Ok(AccordionItemVisual {
-                item_radius: resolved_px(&item.radius, 0.0).into(),
-                item_bg: fill_from_computed(&item, transparent),
-                item_border_width: item_bw.into(),
-                item_border_style: if item_bw.get() > 0.0 {
-                    item.border_style.unwrap_or(BorderStyle::Solid)
-                } else {
-                    BorderStyle::None
-                },
-                item_border_color,
-                item_divider_width,
-                item_shadows: resolved_shadows(&item.shadows),
-
-                trigger_height: resolved_px(&trigger.height, 44.0).into(),
-                trigger_padding_x: resolved_px(&trigger.padding_left, 16.0).into(),
-                trigger_gap: resolved_px(&trigger.gap, 10.0).into(),
-                trigger_radius: resolved_px(&trigger.radius, 0.0).into(),
-                trigger_bg: fill_from_computed(&trigger, transparent),
-                trigger_fg,
-                trigger_opacity: resolved_opacity(
-                    &trigger.opacity,
-                    if is_disabled { 0.45 } else { 1.0 },
-                ),
-                trigger_cursor: if is_disabled {
-                    Cursor::NotAllowed
-                } else {
-                    Cursor::Pointer
-                },
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-                touch_min_target: px(44.0),
-
-                chevron_size: resolved_px(&chevron.width, 16.0).into(),
-                chevron_fg: resolved_color(&chevron.foreground, rgb(0x626c7b)),
-                icon_size: resolved_px(&icon.width, 16.0).into(),
-                icon_fg: resolved_color(&icon.foreground, rgb(0x505866)),
-
-                title_fg: resolved_color(&title.foreground, trigger_fg),
-                title_font_size: resolved_px(&title.font_size, 14.0).into(),
-                title_font_weight: title.font_weight.unwrap_or(500),
-
-                content_padding_x: resolved_px(&content.padding_left, 16.0).into(),
-                content_padding_y: resolved_px(&content.padding_top, 12.0).into(),
-                content_bg: fill_from_computed(&content, transparent),
-                content_fg: resolved_color(&content.foreground, rgb(0x505866)),
-                content_font_size: resolved_px(&content.font_size, 14.0).into(),
-                animations_enabled: !reduced_motion && !transition_duration.is_zero(),
-            })
-        },
-    )?;
-
-    Ok(resolved.unwrap_or_else(AccordionItemVisual::error_fallback))
 }
 
 fn default_chevron_spec(
@@ -787,10 +202,13 @@ fn attach_expand_collapse_semantics(
         })
 }
 
-fn timing_for_runtime(runtime: ThemeRuntime, duration: Duration, cx: &Context<'_>) -> Transition {
-    let reduced = cx
-        .read(runtime.state_signal())
-        .map(|s| s.reduced_motion)
+fn timing_for_runtime(
+    runtime: Option<WidgetThemeRuntime>,
+    duration: Duration,
+    cx: &Context<'_>,
+) -> Transition {
+    let reduced = runtime
+        .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
         .unwrap_or(false);
     let effective = if reduced { Duration::ZERO } else { duration };
     Transition::new(effective).ease_out()
@@ -882,14 +300,14 @@ pub struct Disclosure {
     chevron_placement: ChevronPlacement,
     extra: Option<AnyElement>,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     focus_handle: Option<FocusHandle>,
     accessible_label: Option<Property<SharedString>>,
     transition_duration: Duration,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<DisclosureStyleHook>,
+    decorator: Option<ContainerDecorator>,
 }
 
 impl Disclosure {
@@ -907,14 +325,14 @@ impl Disclosure {
             chevron_placement: ChevronPlacement::Leading,
             extra: None,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             focus_handle: None,
             accessible_label: None,
             transition_duration: Duration::from_millis(160),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -969,7 +387,7 @@ impl Disclosure {
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"ghost"`, or `"card"`).
+    /// Selects a named variant (`"default"`, `"ghost"`, or `"card"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -977,7 +395,7 @@ impl Disclosure {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -999,48 +417,53 @@ impl Disclosure {
         self
     }
 
-    /// Applies an instance-level theme scope stack entry.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Binds an explicit [`ThemeRuntime`] instead of looking up the context runtime.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive instance-level [`StylePatch`] signal.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`DisclosureStyle`] for the current [`DisclosureState`].
+    pub fn style_with(
+        mut self,
+        f: impl Fn(&mut DisclosureStyle, DisclosureState) + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`DisclosureStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut DisclosureStyle, DisclosureState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
         self
     }
 }
 
-impl WidgetStyled for Disclosure {
-    type Part = DisclosurePart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Disclosure {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Disclosure {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let runtime = resolve_widget_theme(cx, self.theme);
         let icons = resolve_icons(cx, &WidgetIcons::default());
-        let cfg = Rc::new(ComponentStyleConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        });
 
         let open_sig = self.open.unwrap_or_else(|| cx.signal(self.default_open));
         let hovered = cx.signal(false);
@@ -1055,36 +478,61 @@ impl Render for Disclosure {
             })
             .expect("disclosure disabled signal");
 
-        let transition_duration = self.transition_duration;
+        let variant = self.variant;
+        let size = self.size;
+        let style_hook = self.style_hook;
         let visual = cx
-            .derived({
-                let cfg = Rc::clone(&cfg);
-                move |r| {
-                    compute_disclosure_visual(
-                        r,
-                        &cfg,
-                        (open_sig, hovered, pressed, focus_visible),
-                        disabled_sig,
-                        transition_duration,
-                    )
+            .derived(move |r| {
+                let disabled = *r.read(disabled_sig)?;
+                let state = DisclosureState {
+                    open: *r.read(open_sig)?,
+                    hovered: !disabled && *r.read(hovered)?,
+                    pressed: !disabled && *r.read(pressed)?,
+                    focused: !disabled && *r.read(focus_visible)?,
+                    disabled,
+                };
+                let spec = DisclosureSpec {
+                    variant: variant.as_deref(),
+                    size,
+                };
+                let mut style = match runtime {
+                    Some(rt) => r
+                        .read(rt.state_signal())?
+                        .theme
+                        .disclosure_style(spec, state),
+                    None => UnstyledTheme.disclosure_style(spec, state),
+                };
+                if let Some(hook) = &style_hook {
+                    hook(&mut style, state, r)?;
                 }
+                Ok(style)
             })
             .expect("disclosure visual signal");
 
-        let initial_touch = cx
-            .read(visual)
-            .map(|v| v.touch_min_target)
-            .unwrap_or_else(|_| px(44.0));
+        let transition_duration = self.transition_duration;
+        let initial_touch = runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.touch_min_target))
+            .unwrap_or_else(|| px(44.0));
         let timing = timing_for_runtime(runtime, transition_duration, cx);
 
         let animations_enabled = cx
-            .derived(move |r| Ok(r.read(visual)?.animations_enabled))
+            .derived(move |r| {
+                if transition_duration.is_zero() {
+                    return Ok(false);
+                }
+                let reduced = match runtime {
+                    Some(rt) => r.read(rt.state_signal())?.reduced_motion,
+                    None => false,
+                };
+                Ok(!reduced)
+            })
             .expect("disclosure animations_enabled");
+
         let chevron_visual = cx
             .derived(move |r| {
                 let v = r.read(visual)?;
                 Ok(ChevronVisual {
-                    size: v.chevron_size,
+                    size: Length::from(v.chevron_size),
                     fg: v.chevron_fg,
                 })
             })
@@ -1138,20 +586,34 @@ impl Render for Disclosure {
             .flex()
             .flex_row()
             .items_center()
-            .min_h(Property::from_signal(visual, |v| v.trigger_height))
-            .pl(Property::from_signal(visual, |v| v.trigger_padding_x))
-            .pr(Property::from_signal(visual, |v| v.trigger_padding_x))
-            .gap(Property::from_signal(visual, |v| v.trigger_gap))
-            .rounded(Property::from_signal(visual, |v| v.trigger_radius))
+            .min_h(Property::from_signal(visual, |v| {
+                Length::from(v.trigger_height)
+            }))
+            .pl(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.trigger_padding_x)
+            }))
+            .pr(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.trigger_padding_x)
+            }))
+            .gap(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.trigger_gap)
+            }))
+            .rounded(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.trigger_radius)
+            }))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.trigger_bg.clone())
             }))
             .opacity(Property::from_signal(visual, |v| v.trigger_opacity))
             .cursor(Property::from_signal(visual, |v| v.trigger_cursor))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
+            .outline_style(Property::from_signal(visual, |v| v.focus_ring.style))
+            .outline_width(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.focus_ring.width)
+            }))
+            .outline_offset(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.focus_ring.offset)
+            }))
+            .outline_color(Property::from_signal(visual, |v| v.focus_ring.color))
             .transition(
                 [
                     TransitionProperty::BackgroundColor,
@@ -1200,7 +662,7 @@ impl Render for Disclosure {
                 .derived(move |r| Ok(r.read(visual)?.icon_fg))
                 .expect("disclosure icon_fg");
             let icon_cx = IconContext {
-                size: Property::from_signal(visual, |v| v.icon_size),
+                size: Property::from_signal(visual, |v| Length::from(v.icon_size)),
                 color: icon_fg,
             };
             trigger = trigger.child(icon.render(&icon_cx, cx));
@@ -1210,7 +672,9 @@ impl Render for Disclosure {
             div().flex_1().min_w(px(0.0)).child(
                 text(self.title)
                     .text_color(Property::from_signal(visual, |v| v.title_fg))
-                    .text_size(Property::from_signal(visual, |v| v.title_font_size))
+                    .text_size(Property::from_signal(visual, |v| {
+                        AbsoluteLength::from(v.title_font_size)
+                    }))
                     .font_weight(Property::from_signal(visual, |v| v.title_font_weight)),
             ),
         );
@@ -1243,36 +707,52 @@ impl Render for Disclosure {
             .border_t(Property::from_signal(content_border_w, |&w| w))
             .border_top_style(BorderStyle::Solid)
             .border_top_color(Property::from_signal(visual, |v| v.content_divider_color))
-            .pl(Property::from_signal(visual, |v| v.content_padding_x))
-            .pr(Property::from_signal(visual, |v| v.content_padding_x))
-            .pt(Property::from_signal(visual, |v| v.content_padding_y))
-            .pb(Property::from_signal(visual, |v| v.content_padding_y))
+            .pl(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.content_padding_x)
+            }))
+            .pr(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.content_padding_x)
+            }))
+            .pt(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.content_padding_y)
+            }))
+            .pb(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.content_padding_y)
+            }))
             .bg(Property::from_signal(visual, |v| {
                 Background::Fixed(v.content_bg.clone())
             }))
             .text_color(Property::from_signal(visual, |v| v.content_fg))
-            .text_size(Property::from_signal(visual, |v| v.content_font_size))
+            .text_size(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.content_font_size)
+            }))
             .role(Role::Region)
             .track_semantics(content_sem)
             .labelled_by(trigger_sem)
             .child(self.content);
 
-        div()
+        let mut root = div()
             .w_full()
             .flex()
             .flex_col()
             .items_stretch()
-            .gap(Property::from_signal(visual, |v| v.root_gap))
-            .rounded(Property::from_signal(visual, |v| v.root_radius))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.root_bg.clone())
-            }))
-            .border(Property::from_signal(visual, |v| v.root_border_width))
-            .border_style(Property::from_signal(visual, |v| v.root_border_style))
-            .border_color(Property::from_signal(visual, |v| v.root_border_color))
-            .shadow(Property::from_signal(visual, |v| v.root_shadows.clone()))
+            .bind_base_style(visual, true, |v, s| {
+                s.gap(v.root_gap)
+                    .rounded(v.root_radius)
+                    .bg(Background::Fixed(v.root_bg.clone()))
+                    .border(v.root_border_width)
+                    .border_style(v.root_border_style)
+                    .border_color(v.root_border_color)
+                    .shadow(v.root_shadows.clone())
+            })
             .child(trigger)
-            .child(region)
+            .child(region);
+        root.style().refine(&self.user_style);
+
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element());
+        }
+        root.into_element()
     }
 }
 
@@ -1346,14 +826,15 @@ pub struct Accordion {
     chevron_placement: ChevronPlacement,
     chevron_icon: Option<IconSource>,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     focus_handles: Vec<Option<FocusHandle>>,
     accessible_label: Option<Property<SharedString>>,
     transition_duration: Duration,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<AccordionStyleHook>,
+    item_style_hook: Option<AccordionItemStyleHook>,
+    decorator: Option<ContainerDecorator>,
 }
 
 impl Accordion {
@@ -1371,14 +852,15 @@ impl Accordion {
             chevron_placement: ChevronPlacement::Trailing,
             chevron_icon: None,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             focus_handles,
             accessible_label: None,
             transition_duration: Duration::from_millis(160),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            item_style_hook: None,
+            decorator: None,
         }
     }
 
@@ -1430,7 +912,7 @@ impl Accordion {
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"bordered"`, `"card"`, or `"ghost"`).
+    /// Selects a named variant (`"default"`, `"bordered"`, `"card"`, or `"ghost"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -1438,7 +920,7 @@ impl Accordion {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -1462,53 +944,83 @@ impl Accordion {
         self
     }
 
-    /// Applies an instance-level theme scope stack entry.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Binds an explicit [`ThemeRuntime`] instead of looking up the context runtime.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive instance-level [`StylePatch`] signal.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`AccordionStyle`] container chrome.
+    pub fn style_with(mut self, f: impl Fn(&mut AccordionStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`AccordionStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut AccordionStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each resolved [`AccordionItemStyle`] for its [`DisclosureState`].
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut AccordionItemStyle, DisclosureState) + 'static,
+    ) -> Self {
+        self.item_style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
         self
     }
 }
 
-impl WidgetStyled for Accordion {
-    type Part = AccordionPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Accordion {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Accordion {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let runtime = resolve_widget_theme(cx, self.theme);
         let icons = resolve_icons(cx, &WidgetIcons::default());
-        let cfg = Rc::new(ComponentStyleConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        });
 
+        let variant = self.variant;
+        let size = self.size;
+        let style_hook = self.style_hook;
         let root_visual = cx
             .derived({
-                let cfg = Rc::clone(&cfg);
-                move |r| compute_accordion_root_visual(r, &cfg)
+                let variant = variant.clone();
+                move |r| {
+                    let spec = AccordionSpec {
+                        variant: variant.as_deref(),
+                        size,
+                    };
+                    let mut style = match runtime {
+                        Some(rt) => r.read(rt.state_signal())?.theme.accordion_style(spec),
+                        None => UnstyledTheme.accordion_style(spec),
+                    };
+                    if let Some(hook) = &style_hook {
+                        hook(&mut style, r)?;
+                    }
+                    Ok(style)
+                }
             })
             .expect("accordion root visual signal");
 
@@ -1583,24 +1095,41 @@ impl Render for Accordion {
 
         let transition_duration = self.transition_duration;
         let timing = timing_for_runtime(runtime, transition_duration, cx);
+        let initial_touch = runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.touch_min_target))
+            .unwrap_or_else(|| px(44.0));
+        let animations_enabled = cx
+            .derived(move |r| {
+                if transition_duration.is_zero() {
+                    return Ok(false);
+                }
+                let reduced = match runtime {
+                    Some(rt) => r.read(rt.state_signal())?.reduced_motion,
+                    None => false,
+                };
+                Ok(!reduced)
+            })
+            .expect("accordion animations_enabled");
+
         let mode = self.mode;
         let collapsible = self.collapsible;
         let on_change = self.on_change;
-        let has_outer_border = cfg.variant.as_deref() == Some("bordered");
+        let has_outer_border = variant.as_deref() == Some("bordered");
+        let item_style_hook = self.item_style_hook;
 
         let mut container = div()
             .w_full()
             .flex()
             .flex_col()
             .items_stretch()
-            .gap(Property::from_signal(root_visual, |v| v.gap))
-            .rounded(Property::from_signal(root_visual, |v| v.radius))
-            .bg(Property::from_signal(root_visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .border(Property::from_signal(root_visual, |v| v.border_width))
-            .border_style(Property::from_signal(root_visual, |v| v.border_style))
-            .border_color(Property::from_signal(root_visual, |v| v.border_color))
+            .bind_base_style(root_visual, true, |v, s| {
+                s.gap(v.gap)
+                    .rounded(v.radius)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .border(v.border_width)
+                    .border_style(v.border_style)
+                    .border_color(v.border_color)
+            })
             .role(Role::Group);
 
         if let Some(label) = self.accessible_label {
@@ -1629,31 +1158,41 @@ impl Render for Accordion {
 
             let visual = cx
                 .derived({
-                    let cfg = Rc::clone(&cfg);
+                    let variant = variant.clone();
+                    let item_style_hook = item_style_hook.clone();
                     move |r| {
-                        compute_accordion_item_visual(
-                            r,
-                            &cfg,
-                            (is_open, hovered, pressed, focus_visible),
-                            disabled_sig,
-                            transition_duration,
-                        )
+                        let disabled = *r.read(disabled_sig)?;
+                        let state = DisclosureState {
+                            open: *r.read(is_open)?,
+                            hovered: !disabled && *r.read(hovered)?,
+                            pressed: !disabled && *r.read(pressed)?,
+                            focused: !disabled && *r.read(focus_visible)?,
+                            disabled,
+                        };
+                        let spec = AccordionSpec {
+                            variant: variant.as_deref(),
+                            size,
+                        };
+                        let mut style = match runtime {
+                            Some(rt) => r
+                                .read(rt.state_signal())?
+                                .theme
+                                .accordion_item_style(spec, state),
+                            None => UnstyledTheme.accordion_item_style(spec, state),
+                        };
+                        if let Some(hook) = &item_style_hook {
+                            hook(&mut style, state, r)?;
+                        }
+                        Ok(style)
                     }
                 })
                 .expect("accordion item visual signal");
 
-            let initial_touch = cx
-                .read(visual)
-                .map(|v| v.touch_min_target)
-                .unwrap_or_else(|_| px(44.0));
-            let animations_enabled = cx
-                .derived(move |r| Ok(r.read(visual)?.animations_enabled))
-                .expect("accordion item animations_enabled");
             let chevron_visual = cx
                 .derived(move |r| {
                     let v = r.read(visual)?;
                     Ok(ChevronVisual {
-                        size: v.chevron_size,
+                        size: Length::from(v.chevron_size),
                         fg: v.chevron_fg,
                     })
                 })
@@ -1723,20 +1262,34 @@ impl Render for Accordion {
                 .flex()
                 .flex_row()
                 .items_center()
-                .min_h(Property::from_signal(visual, |v| v.trigger_height))
-                .pl(Property::from_signal(visual, |v| v.trigger_padding_x))
-                .pr(Property::from_signal(visual, |v| v.trigger_padding_x))
-                .gap(Property::from_signal(visual, |v| v.trigger_gap))
-                .rounded(Property::from_signal(visual, |v| v.trigger_radius))
+                .min_h(Property::from_signal(visual, |v| {
+                    Length::from(v.trigger_height)
+                }))
+                .pl(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.trigger_padding_x)
+                }))
+                .pr(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.trigger_padding_x)
+                }))
+                .gap(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.trigger_gap)
+                }))
+                .rounded(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.trigger_radius)
+                }))
                 .bg(Property::from_signal(visual, |v| {
                     Background::Fixed(v.trigger_bg.clone())
                 }))
                 .opacity(Property::from_signal(visual, |v| v.trigger_opacity))
                 .cursor(Property::from_signal(visual, |v| v.trigger_cursor))
-                .outline_style(Property::from_signal(visual, |v| v.outline_style))
-                .outline_width(Property::from_signal(visual, |v| v.outline_width))
-                .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-                .outline_color(Property::from_signal(visual, |v| v.outline_color))
+                .outline_style(Property::from_signal(visual, |v| v.focus_ring.style))
+                .outline_width(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.focus_ring.width)
+                }))
+                .outline_offset(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.focus_ring.offset)
+                }))
+                .outline_color(Property::from_signal(visual, |v| v.focus_ring.color))
                 .transition(
                     [
                         TransitionProperty::BackgroundColor,
@@ -1781,7 +1334,7 @@ impl Render for Accordion {
                     .derived(move |r| Ok(r.read(visual)?.icon_fg))
                     .expect("accordion icon_fg");
                 let icon_cx = IconContext {
-                    size: Property::from_signal(visual, |v| v.icon_size),
+                    size: Property::from_signal(visual, |v| Length::from(v.icon_size)),
                     color: icon_fg,
                 };
                 trigger = trigger.child(icon.render(&icon_cx, cx));
@@ -1796,7 +1349,9 @@ impl Render for Accordion {
                 .child(
                     text(item.title)
                         .text_color(Property::from_signal(visual, |v| v.title_fg))
-                        .text_size(Property::from_signal(visual, |v| v.title_font_size))
+                        .text_size(Property::from_signal(visual, |v| {
+                            AbsoluteLength::from(v.title_font_size)
+                        }))
                         .font_weight(Property::from_signal(visual, |v| v.title_font_weight)),
                 );
 
@@ -1804,7 +1359,9 @@ impl Render for Accordion {
                 text_col = text_col.child(
                     text(subtitle)
                         .text_color(Property::from_signal(visual, |v| v.content_fg))
-                        .text_size(Property::from_signal(visual, |v| v.content_font_size)),
+                        .text_size(Property::from_signal(visual, |v| {
+                            AbsoluteLength::from(v.content_font_size)
+                        })),
                 );
             }
 
@@ -1824,15 +1381,25 @@ impl Render for Accordion {
                 .display(Property::from_signal(is_open, |&open| {
                     if open { Display::Flex } else { Display::None }
                 }))
-                .pl(Property::from_signal(visual, |v| v.content_padding_x))
-                .pr(Property::from_signal(visual, |v| v.content_padding_x))
-                .pt(Property::from_signal(visual, |v| v.content_padding_y))
-                .pb(Property::from_signal(visual, |v| v.content_padding_y))
+                .pl(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.content_padding_x)
+                }))
+                .pr(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.content_padding_x)
+                }))
+                .pt(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.content_padding_y)
+                }))
+                .pb(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.content_padding_y)
+                }))
                 .bg(Property::from_signal(visual, |v| {
                     Background::Fixed(v.content_bg.clone())
                 }))
                 .text_color(Property::from_signal(visual, |v| v.content_fg))
-                .text_size(Property::from_signal(visual, |v| v.content_font_size))
+                .text_size(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.content_font_size)
+                }))
                 .role(Role::Region)
                 .track_semantics(content_sem)
                 .labelled_by(trigger_sem)
@@ -1846,11 +1413,15 @@ impl Render for Accordion {
                 .flex()
                 .flex_col()
                 .items_stretch()
-                .rounded(Property::from_signal(visual, |v| v.item_radius))
+                .rounded(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.item_radius)
+                }))
                 .bg(Property::from_signal(visual, |v| {
                     Background::Fixed(v.item_bg.clone())
                 }))
-                .border(Property::from_signal(visual, |v| v.item_border_width))
+                .border(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.item_border_width)
+                }))
                 .border_style(Property::from_signal(visual, |v| v.item_border_style))
                 .border_color(Property::from_signal(visual, |v| v.item_border_color))
                 .shadow(Property::from_signal(visual, |v| v.item_shadows.clone()))
@@ -1859,7 +1430,9 @@ impl Render for Accordion {
 
             if show_bottom_divider {
                 item_box = item_box
-                    .border_b(Property::from_signal(visual, |v| v.item_divider_width))
+                    .border_b(Property::from_signal(visual, |v| {
+                        AbsoluteLength::from(v.item_divider_width)
+                    }))
                     .border_bottom_style(BorderStyle::Solid)
                     .border_bottom_color(Property::from_signal(visual, |v| v.item_border_color));
             }
@@ -1867,6 +1440,10 @@ impl Render for Accordion {
             container = container.child(item_box);
         }
 
-        container
+        container.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(container, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element());
+        }
+        container.into_element()
     }
 }

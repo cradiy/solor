@@ -34,8 +34,8 @@ use solor_platform::{
 use solor_platform::{DragSourceWindowPolicy, SystemDragEnd, SystemDragOptions};
 use solor_widgets::{
     Button, ControlSize, ResolveContext, TabDetachOutcome, TabDetachRequest, TabItem, TabStrip,
-    TabStripHandle, TabStripPart, ThemeRuntime, ThemeStore, TitleBar, TitleBarPart, Token,
-    WidgetStyled, default_theme, provide_theme,
+    TabStripHandle, TabStripPart, ThemeRuntime, ThemeStore, TitleBar, Token, WidgetStyled,
+    default_theme, provide_theme,
 };
 
 const PALETTE: [u32; 6] = [0x3b82f6, 0x8b5cf6, 0x06b6d4, 0x22c55e, 0xf59e0b, 0xec4899];
@@ -535,9 +535,9 @@ fn open_browser_window(
                 .window(handle_ui.clone())
                 .top_resize_edge(true)
                 .h(px(42.0))
-                .bg(Token::new("canvas"))
-                .border(px(0.0))
-                .part(TitleBarPart::Center, |s| s.px(px(0.0)))
+                .bg(Property::from_signal(canvas_bg, |&c| Background::from(c)))
+                .border_b(px(0.0))
+                .style_with(|s| s.center_padding_x = px(0.0))
                 .center(tab_strip);
 
             let pin_btn = Button::new(Property::from_signal(active_item_sig, |item| {

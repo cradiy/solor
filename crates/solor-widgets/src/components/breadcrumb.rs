@@ -2,62 +2,32 @@
 //! and automatic middle-segment overflow collapsing into a [`DropdownMenu`].
 use std::{ops::Range, rc::Rc, time::Duration};
 
-use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pixels, ReadContext, Render,
-    Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, component, div, px, rgb,
+    AbsoluteLength, AnyElement, Context, Div, IntoElement, Length, ReadContext, Render,
+    SharedString, Signal, StyleRefinement, Styled, Transition, TransitionProperty, component, div,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property},
+    style::{Background, Cursor, Property},
     text,
 };
 
-use super::{
-    DropdownMenu, MenuItem,
-    shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_with_layers, resolved_background, resolved_color,
-        resolved_opacity, resolved_px, validate_component_style,
-    },
-};
+use super::{DropdownMenu, MenuItem};
 use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    Interactive, Pressable,
+    appearance::{
+        BreadcrumbItemState, BreadcrumbItemStyle, BreadcrumbSpec, BreadcrumbStyle, UnstyledTheme,
+        WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 type NavigateCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
-
-const BREADCRUMB_PARTS: &[&str] = &["item", "current", "separator", "icon", "ellipsis"];
-
-/// Sub-part selectors exposed by [`Breadcrumb`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BreadcrumbPart {
-    /// Interactive ancestor navigation segment.
-    Item,
-    /// Terminal non-interactive current location segment.
-    Current,
-    /// Divider glyph or label rendered between adjacent segments.
-    Separator,
-    /// Optional leading icon inside a breadcrumb item.
-    Icon,
-    /// Overflow trigger button shown when middle items collapse under [`Breadcrumb::max_items`].
-    Ellipsis,
-}
-
-impl Part for BreadcrumbPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Item => "item",
-            Self::Current => "current",
-            Self::Separator => "separator",
-            Self::Icon => "icon",
-            Self::Ellipsis => "ellipsis",
-        }
-    }
-}
+type BreadcrumbStyleHook = Rc<dyn Fn(&mut BreadcrumbStyle, &ReadContext<'_>) -> Result<()>>;
+type BreadcrumbItemStyleHook =
+    Rc<dyn Fn(&mut BreadcrumbItemStyle, BreadcrumbItemState, &ReadContext<'_>) -> Result<()>>;
+type BreadcrumbDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 /// Visual separator placed between consecutive [`Breadcrumb`] segments.
 #[derive(Clone, Debug, Default)]
@@ -259,249 +229,74 @@ enum SegmentKey {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct SegmentChrome {
-    container_gap: Pixels,
-    opacity: f32,
-    sep_size: Pixels,
-    sep_fg: Rgba,
-    icon_size: Pixels,
-    animations_enabled: bool,
-}
-
-impl SegmentChrome {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            container_gap: px(4.0),
-            opacity: 1.0,
-            sep_size: px(12.0),
-            sep_fg: err,
-            icon_size: px(14.0),
-            animations_enabled: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ItemVisual {
-    height: Length,
-    min_width: Length,
-    padding_right: Pixels,
-    padding_left: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    font_size: Pixels,
-    font_weight: u16,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-impl ItemVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            height: Length::from(px(26.0)),
-            min_width: Length::Auto,
-            padding_right: px(6.0),
-            padding_left: px(6.0),
-            gap: px(5.0),
-            radius: px(6.0).into(),
-            bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            fg: err,
-            font_size: px(13.5),
-            font_weight: 400,
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-        }
-    }
-}
-
 #[derive(Clone)]
-struct BreadcrumbStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct BreadcrumbStyleResolver {
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_hook: Option<BreadcrumbStyleHook>,
+    item_style_hook: Option<BreadcrumbItemStyleHook>,
 }
 
-impl BreadcrumbStyleConfig {
-    fn compute_chrome(&self, r: &ReadContext<'_>, disabled: bool) -> Result<SegmentChrome> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<SegmentChrome, StyleError> {
-            let recipe = state.styles.recipe("breadcrumb")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !BREADCRUMB_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "breadcrumb.parts",
-                    "unsupported breadcrumb part",
-                ));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                BREADCRUMB_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, BREADCRUMB_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let states = build_state_selector(disabled, false, false, false, false, false);
-            let root = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                None,
-            )?;
-            let sep = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some("separator"),
-            )?;
-            let icon = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some("icon"),
-            )?;
-
-            Ok(SegmentChrome {
-                container_gap: resolved_px(&root.gap, 4.0),
-                opacity: resolved_opacity(&root.opacity, 1.0),
-                sep_size: resolved_px(&sep.font_size, 12.0),
-                sep_fg: resolved_color(&sep.foreground, rgb(0x626c7b)),
-                icon_size: resolved_px(&icon.width, 14.0),
-                animations_enabled: !state.reduced_motion,
-            })
+impl BreadcrumbStyleResolver {
+    fn resolve_chrome(&self, r: &ReadContext<'_>) -> Result<BreadcrumbStyle> {
+        let spec = BreadcrumbSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
         };
-
-        Ok(build().unwrap_or_else(|_| SegmentChrome::error_fallback()))
+        let mut style = match self.runtime {
+            Some(rt) => r.read(rt.state_signal())?.theme.breadcrumb_style(spec),
+            None => UnstyledTheme.breadcrumb_style(spec),
+        };
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, r)?;
+        }
+        Ok(style)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn compute_part(
+    fn resolve_item(
         &self,
         r: &ReadContext<'_>,
-        part: &'static str,
-        disabled: bool,
-        hovered: bool,
-        pressed: bool,
-        focus_visible: bool,
-    ) -> Result<ItemVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<ItemVisual, StyleError> {
-            let recipe = state.styles.recipe("breadcrumb")?;
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let states = build_state_selector(
-                disabled,
-                !disabled && hovered,
-                !disabled && pressed,
-                !disabled && focus_visible,
-                false,
-                false,
-            );
-            let size_layer = recipe.size(self.size);
-            let style = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some(part),
-            )?;
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(focus_visible, disabled, &style.focus_ring_color);
-
-            Ok(ItemVisual {
-                height: match style.height {
-                    crate::style::Resolved::Value(h) => Length::from(h),
-                    _ => Length::from(px(26.0)),
-                },
-                min_width: match style.min_width {
-                    crate::style::Resolved::Value(w) => Length::from(w),
-                    _ => Length::Auto,
-                },
-                padding_right: resolved_px(&style.padding_right, 6.0),
-                padding_left: resolved_px(&style.padding_left, 6.0),
-                gap: resolved_px(&style.gap, 5.0),
-                radius: resolved_px(&style.radius, 6.0).into(),
-                bg: resolved_background(&style, transparent),
-                fg: resolved_color(&style.foreground, rgb(0x505866)),
-                font_size: resolved_px(&style.font_size, 13.5),
-                font_weight: style.font_weight.unwrap_or(400),
-                opacity: resolved_opacity(&style.opacity, 1.0),
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-            })
+        state: BreadcrumbItemState,
+    ) -> Result<BreadcrumbItemStyle> {
+        let spec = BreadcrumbSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
         };
-
-        Ok(build().unwrap_or_else(|_| ItemVisual::error_fallback()))
+        let mut style = match self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .breadcrumb_item_style(spec, state),
+            None => UnstyledTheme.breadcrumb_item_style(spec, state),
+        };
+        if let Some(hook) = &self.item_style_hook {
+            hook(&mut style, state, r)?;
+        }
+        Ok(style)
     }
 }
 
 fn render_separator(
     sep: &BreadcrumbSeparator,
-    chrome: Signal<SegmentChrome>,
+    chrome: Signal<BreadcrumbStyle>,
     icons: &WidgetIcons,
     cx: &mut Context<'_>,
 ) -> AnyElement {
     let sep_fg = cx
-        .derived(move |r| Ok(r.read(chrome)?.sep_fg))
+        .derived(move |r| Ok(r.read(chrome)?.separator_fg))
         .expect("breadcrumb sep fg");
     match sep {
         BreadcrumbSeparator::Chevron => icons.resolve(BuiltinIcon::ChevronRight).render(
             &IconContext {
-                size: Property::from_signal(chrome, |c| Length::from(c.sep_size)),
+                size: Property::from_signal(chrome, |c| Length::from(c.separator_size)),
                 color: sep_fg,
             },
             cx,
         ),
         BreadcrumbSeparator::Icon(source) => source.render(
             &IconContext {
-                size: Property::from_signal(chrome, |c| Length::from(c.sep_size)),
+                size: Property::from_signal(chrome, |c| Length::from(c.separator_size)),
                 color: sep_fg,
             },
             cx,
@@ -509,22 +304,21 @@ fn render_separator(
         BreadcrumbSeparator::Slash => text("/")
             .whitespace_nowrap()
             .text_size(Property::from_signal(chrome, |c| {
-                AbsoluteLength::from(c.sep_size)
+                AbsoluteLength::from(c.separator_size)
             }))
-            .text_color(Property::from_signal(chrome, |c| c.sep_fg))
+            .text_color(Property::from_signal(chrome, |c| c.separator_fg))
             .into_element(),
         BreadcrumbSeparator::Text(label) => text(label.clone())
             .whitespace_nowrap()
             .text_size(Property::from_signal(chrome, |c| {
-                AbsoluteLength::from(c.sep_size)
+                AbsoluteLength::from(c.separator_size)
             }))
-            .text_color(Property::from_signal(chrome, |c| c.sep_fg))
+            .text_color(Property::from_signal(chrome, |c| c.separator_fg))
             .into_element(),
     }
 }
 
 /// Hierarchical path navigation trail supporting dynamic items and automatic middle collapsing.
-#[derive(Clone)]
 pub struct Breadcrumb {
     items: BreadcrumbItems,
     separator: BreadcrumbSeparator,
@@ -534,13 +328,14 @@ pub struct Breadcrumb {
     on_navigate: Option<NavigateCallback>,
     accessible_label: Property<SharedString>,
     disabled: Property<bool>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
     icons: WidgetIcons,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<BreadcrumbStyleHook>,
+    item_style_hook: Option<BreadcrumbItemStyleHook>,
+    decorator: Option<BreadcrumbDecorator>,
 }
 
 impl Breadcrumb {
@@ -555,13 +350,14 @@ impl Breadcrumb {
             on_navigate: None,
             accessible_label: Property::from(SharedString::from_static("Breadcrumb")),
             disabled: Property::from(false),
-            size: None,
+            size: ControlSize::Md,
             variant: None,
             icons: WidgetIcons::default(),
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            item_style_hook: None,
+            decorator: None,
         }
     }
 
@@ -612,11 +408,11 @@ impl Breadcrumb {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named recipe variant (`"default"` or `"subtle"`).
+    /// Selects a named variant (`"default"` or `"subtle"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -628,54 +424,62 @@ impl Breadcrumb {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`BreadcrumbStyle`] container chrome.
+    pub fn style_with(mut self, f: impl Fn(&mut BreadcrumbStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates this breadcrumb's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "breadcrumb",
-            BREADCRUMB_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`BreadcrumbStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut BreadcrumbStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each resolved [`BreadcrumbItemStyle`] for its interactive [`BreadcrumbItemState`].
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut BreadcrumbItemStyle, BreadcrumbItemState) + 'static,
+    ) -> Self {
+        self.item_style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Breadcrumb {
-    type Part = BreadcrumbPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Breadcrumb {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Breadcrumb {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
 
         let disabled_prop = self.disabled;
@@ -686,21 +490,18 @@ impl Render for Breadcrumb {
             })
             .expect("breadcrumb disabled signal");
 
-        let cfg = BreadcrumbStyleConfig {
+        let resolver = BreadcrumbStyleResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_hook: self.style_hook,
+            item_style_hook: self.item_style_hook,
         };
 
         let chrome = cx
             .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute_chrome(r, *r.read(is_disabled)?)
+                let resolver = resolver.clone();
+                move |r| resolver.resolve_chrome(r)
             })
             .expect("breadcrumb chrome signal");
 
@@ -765,16 +566,16 @@ impl Render for Breadcrumb {
             })
             .expect("breadcrumb segment keys");
 
-        let anim_duration = cx
-            .read(chrome)
-            .map(|c| {
-                if c.animations_enabled {
-                    Duration::from_millis(120)
-                } else {
-                    Duration::ZERO
-                }
-            })
-            .unwrap_or(Duration::ZERO);
+        let reduced_motion = runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
+            .unwrap_or(false);
+        let anim_duration = if reduced_motion {
+            Duration::ZERO
+        } else {
+            cx.read(chrome)
+                .map(|c| c.transition_duration)
+                .unwrap_or(Duration::from_millis(120))
+        };
         let timing = Transition::new(anim_duration).ease_out();
 
         let separator = self.separator;
@@ -786,19 +587,19 @@ impl Render for Breadcrumb {
             .flex_wrap()
             .items_center()
             .gap(Property::from_signal(chrome, |c| {
-                AbsoluteLength::from(c.container_gap)
+                AbsoluteLength::from(c.gap)
             }))
             .opacity(Property::from_signal(chrome, |c| c.opacity))
             .role(Role::List)
             .keyed_children(segment_keys, {
-                let cfg = cfg.clone();
+                let resolver = resolver.clone();
                 let items_source = items_source.clone();
                 let resolved_icons = Rc::clone(&resolved_icons);
                 let separator = separator.clone();
                 let on_navigate = on_navigate.clone();
                 let disabled_prop = disabled_prop.clone();
                 move |seg| {
-                    let cfg = cfg.clone();
+                    let resolver = resolver.clone();
                     let items_source = items_source.clone();
                     let resolved_icons = Rc::clone(&resolved_icons);
                     let separator = separator.clone();
@@ -812,7 +613,7 @@ impl Render for Breadcrumb {
                             .flex_row()
                             .items_center()
                             .gap(Property::from_signal(chrome, |c| {
-                                AbsoluteLength::from(c.container_gap)
+                                AbsoluteLength::from(c.gap)
                             }))
                             .role(Role::ListItem);
 
@@ -847,16 +648,20 @@ impl Render for Breadcrumb {
                                 if is_current {
                                     let current_vis = cx
                                         .derived({
-                                            let cfg = cfg.clone();
+                                            let resolver = resolver.clone();
                                             move |r| {
-                                                let disabled = *r.read(is_disabled)?;
-                                                cfg.compute_part(
+                                                let disabled =
+                                                    *r.read(is_disabled)? || item_disabled;
+                                                resolver.resolve_item(
                                                     r,
-                                                    "current",
-                                                    disabled || item_disabled,
-                                                    false,
-                                                    false,
-                                                    false,
+                                                    BreadcrumbItemState {
+                                                        current: true,
+                                                        ellipsis: false,
+                                                        hovered: false,
+                                                        pressed: false,
+                                                        focused: false,
+                                                        disabled,
+                                                    },
                                                 )
                                             }
                                         })
@@ -880,18 +685,20 @@ impl Render for Breadcrumb {
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .h(Property::from_signal(current_vis, |v| v.height))
+                                            .h(Property::from_signal(current_vis, |v| {
+                                                Length::from(v.height)
+                                            }))
                                             .pr(Property::from_signal(current_vis, |v| {
-                                                AbsoluteLength::from(v.padding_right)
+                                                AbsoluteLength::from(v.padding_x)
                                             }))
                                             .pl(Property::from_signal(current_vis, |v| {
-                                                AbsoluteLength::from(v.padding_left)
+                                                AbsoluteLength::from(v.padding_x)
                                             }))
                                             .gap(Property::from_signal(current_vis, |v| {
                                                 AbsoluteLength::from(v.gap)
                                             }))
                                             .rounded(Property::from_signal(current_vis, |v| {
-                                                v.radius
+                                                AbsoluteLength::from(v.radius)
                                             }))
                                             .bg(Property::from_signal(current_vis, |v| {
                                                 Background::Fixed(v.bg.clone())
@@ -930,16 +737,20 @@ impl Render for Breadcrumb {
                                         .expect("breadcrumb item disabled");
                                     let item_vis = cx
                                         .derived({
-                                            let cfg = cfg.clone();
+                                            let resolver = resolver.clone();
                                             move |r| {
                                                 let disabled = *r.read(item_disabled_sig)?;
-                                                cfg.compute_part(
+                                                resolver.resolve_item(
                                                     r,
-                                                    "item",
-                                                    disabled,
-                                                    *r.read(hovered)?,
-                                                    *r.read(pressed)?,
-                                                    *r.read(focus_visible)?,
+                                                    BreadcrumbItemState {
+                                                        current: false,
+                                                        ellipsis: false,
+                                                        hovered: !disabled && *r.read(hovered)?,
+                                                        pressed: !disabled && *r.read(pressed)?,
+                                                        focused: !disabled
+                                                            && *r.read(focus_visible)?,
+                                                        disabled,
+                                                    },
                                                 )
                                             }
                                         })
@@ -978,32 +789,36 @@ impl Render for Breadcrumb {
                                             .flex()
                                             .flex_row()
                                             .items_center()
-                                            .h(Property::from_signal(item_vis, |v| v.height))
+                                            .h(Property::from_signal(item_vis, |v| {
+                                                Length::from(v.height)
+                                            }))
                                             .pr(Property::from_signal(item_vis, |v| {
-                                                AbsoluteLength::from(v.padding_right)
+                                                AbsoluteLength::from(v.padding_x)
                                             }))
                                             .pl(Property::from_signal(item_vis, |v| {
-                                                AbsoluteLength::from(v.padding_left)
+                                                AbsoluteLength::from(v.padding_x)
                                             }))
                                             .gap(Property::from_signal(item_vis, |v| {
                                                 AbsoluteLength::from(v.gap)
                                             }))
-                                            .rounded(Property::from_signal(item_vis, |v| v.radius))
+                                            .rounded(Property::from_signal(item_vis, |v| {
+                                                AbsoluteLength::from(v.radius)
+                                            }))
                                             .bg(Property::from_signal(item_vis, |v| {
                                                 Background::Fixed(v.bg.clone())
                                             }))
                                             .opacity(Property::from_signal(item_vis, |v| v.opacity))
                                             .outline_style(Property::from_signal(item_vis, |v| {
-                                                v.outline_style
+                                                v.focus_ring.style
                                             }))
                                             .outline_width(Property::from_signal(item_vis, |v| {
-                                                v.outline_width
+                                                AbsoluteLength::from(v.focus_ring.width)
                                             }))
                                             .outline_offset(Property::from_signal(item_vis, |v| {
-                                                v.outline_offset
+                                                AbsoluteLength::from(v.focus_ring.offset)
                                             }))
                                             .outline_color(Property::from_signal(item_vis, |v| {
-                                                v.outline_color
+                                                v.focus_ring.color
                                             }))
                                             .transition(
                                                 [
@@ -1086,9 +901,9 @@ impl Render for Breadcrumb {
                                     menu_items.push(entry);
                                 }
 
-                                let cfg_btn = cfg.clone();
+                                let resolver_btn = resolver.clone();
                                 let disabled_menu = disabled_prop.clone();
-                                let ellipsis_menu =
+                                let mut ellipsis_menu =
                                     DropdownMenu::custom(menu_items, move |trigger| {
                                         component(move |cx| {
                                             let hovered = cx.signal(false);
@@ -1097,18 +912,23 @@ impl Render for Breadcrumb {
                                             let open_sig = trigger.open();
                                             let btn_vis = cx
                                                 .derived({
-                                                    let cfg_btn = cfg_btn.clone();
+                                                    let resolver_btn = resolver_btn.clone();
                                                     move |r| {
                                                         let disabled = *r.read(is_disabled)?;
                                                         let active = *r.read(pressed)?
                                                             || *r.read(open_sig)?;
-                                                        cfg_btn.compute_part(
+                                                        resolver_btn.resolve_item(
                                                             r,
-                                                            "ellipsis",
-                                                            disabled,
-                                                            *r.read(hovered)?,
-                                                            active,
-                                                            *r.read(focus_visible)?,
+                                                            BreadcrumbItemState {
+                                                                current: false,
+                                                                ellipsis: true,
+                                                                hovered: !disabled
+                                                                    && *r.read(hovered)?,
+                                                                pressed: !disabled && active,
+                                                                focused: !disabled
+                                                                    && *r.read(focus_visible)?,
+                                                                disabled,
+                                                            },
                                                         )
                                                     }
                                                 })
@@ -1130,18 +950,22 @@ impl Render for Breadcrumb {
                                                 .flex_row()
                                                 .items_center()
                                                 .justify_center()
-                                                .h(Property::from_signal(btn_vis, |v| v.height))
+                                                .h(Property::from_signal(btn_vis, |v| {
+                                                    Length::from(v.height)
+                                                }))
                                                 .min_w(Property::from_signal(btn_vis, |v| {
                                                     v.min_width
+                                                        .map(Length::from)
+                                                        .unwrap_or(Length::Auto)
                                                 }))
                                                 .pr(Property::from_signal(btn_vis, |v| {
-                                                    AbsoluteLength::from(v.padding_right)
+                                                    AbsoluteLength::from(v.padding_x)
                                                 }))
                                                 .pl(Property::from_signal(btn_vis, |v| {
-                                                    AbsoluteLength::from(v.padding_left)
+                                                    AbsoluteLength::from(v.padding_x)
                                                 }))
                                                 .rounded(Property::from_signal(btn_vis, |v| {
-                                                    v.radius
+                                                    AbsoluteLength::from(v.radius)
                                                 }))
                                                 .bg(Property::from_signal(btn_vis, |v| {
                                                     Background::Fixed(v.bg.clone())
@@ -1151,19 +975,19 @@ impl Render for Breadcrumb {
                                                 }))
                                                 .outline_style(Property::from_signal(
                                                     btn_vis,
-                                                    |v| v.outline_style,
+                                                    |v| v.focus_ring.style,
                                                 ))
                                                 .outline_width(Property::from_signal(
                                                     btn_vis,
-                                                    |v| v.outline_width,
+                                                    |v| AbsoluteLength::from(v.focus_ring.width),
                                                 ))
                                                 .outline_offset(Property::from_signal(
                                                     btn_vis,
-                                                    |v| v.outline_offset,
+                                                    |v| AbsoluteLength::from(v.focus_ring.offset),
                                                 ))
                                                 .outline_color(Property::from_signal(
                                                     btn_vis,
-                                                    |v| v.outline_color,
+                                                    |v| v.focus_ring.color,
                                                 ))
                                                 .cursor(Property::from_signal(is_disabled, |&d| {
                                                     if d {
@@ -1207,6 +1031,10 @@ impl Render for Breadcrumb {
                                     })
                                     .disabled(disabled_menu);
 
+                                if let Some(rt) = explicit_theme {
+                                    ellipsis_menu = ellipsis_menu.theme(rt);
+                                }
+
                                 wrapper = wrapper.child(ellipsis_menu);
                             }
                         }
@@ -1216,10 +1044,16 @@ impl Render for Breadcrumb {
                 }
             });
 
-        div()
+        let mut root = div()
             .role(Role::Region)
             .label(self.accessible_label)
-            .child(list)
+            .child(list);
+        root.style().refine(&self.user_style);
+
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element());
+        }
+        root.into_element()
     }
 }
 
@@ -1265,7 +1099,6 @@ mod tests {
 
     #[test]
     fn collapse_breadcrumb_indices_splits_leading_collapsed_and_trailing() {
-        // 6 items with max 4, default before=1 => leading 0..1, collapsed 1..3, trailing 3..6.
         assert_eq!(
             collapse_breadcrumb_indices(6, Some(4), 1, None),
             CollapsedBreadcrumbs {
@@ -1274,7 +1107,6 @@ mod tests {
                 trailing: 3..6,
             }
         );
-        // Custom before=2, after=2 on 7 items => collapsed 2..5.
         assert_eq!(
             collapse_breadcrumb_indices(7, Some(5), 2, Some(2)),
             CollapsedBreadcrumbs {
@@ -1283,7 +1115,6 @@ mod tests {
                 trailing: 5..7,
             }
         );
-        // Before/after meeting total collapses nothing.
         assert_eq!(
             collapse_breadcrumb_indices(4, Some(3), 2, Some(2)),
             CollapsedBreadcrumbs {

@@ -1,52 +1,27 @@
 //! Theme-aware scroll viewports ([`ScrollArea`]) and standalone scrollbars ([`ThemedScrollbar`]).
 use std::rc::Rc;
 
-use crate::{Scrollbar, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar};
+use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, ListScrollHandle, Pixels,
-    ReadContext, Render, Rgba, ScrollAxis, ScrollHandle, Signal, StyleRefinement, Styled,
-    component, div,
+    AbsoluteLength, AnyElement, Context, Div, IntoElement, Length, ListScrollHandle, Pixels,
+    ReadContext, Render, ScrollAxis, ScrollHandle, Signal, StyleRefinement, Styled, component, div,
     layout::{Origin, Size},
     px,
-    style::{Background, BorderStyle, Property},
+    style::{Background, Property},
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_with_layers, resolved_color, resolved_px, validate_component_style,
-};
 use crate::{
-    style::{ComputedStyle, ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    Scrollbar, ScrollbarThumbStyle,
+    appearance::{
+        ScrollAreaSpec, ScrollAreaStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
+        resolve_widget_theme,
     },
+    horizontal_scrollbar, scrollbar,
+    style::ControlSize,
 };
 
-const SCROLL_AREA_PARTS: &[&str] = &["viewport", "track", "thumb", "corner"];
-
-/// Sub-part selectors exposed by [`ScrollArea`] and [`ThemedScrollbar`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ScrollAreaPart {
-    /// Clipped scrollable viewport area.
-    Viewport,
-    /// Interactive rail/track hosting a scrollbar thumb.
-    Track,
-    /// Draggable scrollbar thumb pill.
-    Thumb,
-    /// Corner intersection box shown between vertical and horizontal tracks in gutter mode.
-    Corner,
-}
-
-impl Part for ScrollAreaPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Viewport => "viewport",
-            Self::Track => "track",
-            Self::Thumb => "thumb",
-            Self::Corner => "corner",
-        }
-    }
-}
+type ScrollAreaStyleHook = Rc<dyn Fn(&mut ScrollAreaStyle, &ReadContext<'_>) -> Result<()>>;
+type ScrollAreaDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 /// Scrollable axes enabled on a [`ScrollArea`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -93,239 +68,29 @@ pub enum ScrollbarMode {
 }
 
 #[derive(Clone)]
-struct ScrollStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct ScrollStyleResolver {
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_hook: Option<ScrollAreaStyleHook>,
 }
 
-struct ResolvedScrollParts {
-    shell: ComputedStyle,
-    viewport: ComputedStyle,
-    thumbs: [ComputedStyle; 3],
-    tracks: [ComputedStyle; 2],
-    corner: ComputedStyle,
-}
-
-impl ScrollStyleContext {
-    fn resolve(
-        &self,
-        r: &ReadContext<'_>,
-    ) -> anyhow::Result<Result<ResolvedScrollParts, StyleError>> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> Result<_, StyleError> {
-            let recipe = state.styles.recipe("scroll_area")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|p| !SCROLL_AREA_PARTS.contains(&p.as_str()))
-            {
-                return Err(StyleError::new(
-                    "scroll_area.parts",
-                    "unsupported scroll_area part",
-                ));
-            }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                SCROLL_AREA_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, SCROLL_AREA_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let variant = self.variant.as_deref();
-            let rest_state = build_state_selector(false, false, false, false, false, false);
-            let hover_state = build_state_selector(false, true, false, false, false, false);
-            let press_state = build_state_selector(false, true, true, false, false, false);
-
-            let resolve_part = |part_name: Option<&str>, selector: &crate::style::StateSelector| {
-                resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    selector,
-                    part_name,
-                )
-            };
-
-            let shell = resolve_part(None, &rest_state)?;
-            let viewport = resolve_part(Some("viewport"), &rest_state)?;
-            let thumb_rest = resolve_part(Some("thumb"), &rest_state)?;
-            let thumb_hover = resolve_part(Some("thumb"), &hover_state)?;
-            let thumb_drag = resolve_part(Some("thumb"), &press_state)?;
-            let track_rest = resolve_part(Some("track"), &rest_state)?;
-            let track_hover = resolve_part(Some("track"), &hover_state)?;
-            let corner = resolve_part(Some("corner"), &rest_state)?;
-
-            Ok(ResolvedScrollParts {
-                shell,
-                viewport,
-                thumbs: [thumb_rest, thumb_hover, thumb_drag],
-                tracks: [track_rest, track_hover],
-                corner,
-            })
+impl ScrollStyleResolver {
+    fn resolve(&self, r: &ReadContext<'_>) -> Result<ScrollAreaStyle> {
+        let spec = ScrollAreaSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
         };
-
-        Ok(build())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ScrollbarVisual {
-    shell_width: Length,
-    shell_height: Length,
-    shell_min_width: Length,
-    shell_min_height: Length,
-    shell_bg: Fill,
-    shell_border_width: AbsoluteLength,
-    shell_border_style: BorderStyle,
-    shell_border_color: Rgba,
-    shell_radius: AbsoluteLength,
-    viewport_padding_top: AbsoluteLength,
-    viewport_padding_right: AbsoluteLength,
-    viewport_padding_bottom: AbsoluteLength,
-    viewport_padding_left: AbsoluteLength,
-    track_size: Pixels,
-    track_padding: Pixels,
-    track_radius: Pixels,
-    track_bg: Rgba,
-    track_hover_bg: Rgba,
-    thumb_width_rest: Pixels,
-    thumb_width_active: Pixels,
-    thumb_min_length: Pixels,
-    thumb_radius: Pixels,
-    thumb_bg_rest: Rgba,
-    thumb_bg_hover: Rgba,
-    thumb_bg_drag: Rgba,
-    corner_bg: Rgba,
-}
-
-impl ScrollbarVisual {
-    fn fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            shell_width: Length::Auto,
-            shell_height: Length::Auto,
-            shell_min_width: Length::from(px(0.0)),
-            shell_min_height: Length::from(px(0.0)),
-            shell_bg: Fill::from(transparent),
-            shell_border_width: px(0.0).into(),
-            shell_border_style: BorderStyle::None,
-            shell_border_color: transparent,
-            shell_radius: px(0.0).into(),
-            viewport_padding_top: px(0.0).into(),
-            viewport_padding_right: px(0.0).into(),
-            viewport_padding_bottom: px(0.0).into(),
-            viewport_padding_left: px(0.0).into(),
-            track_size: px(10.0),
-            track_padding: px(2.0),
-            track_radius: px(5.0),
-            track_bg: transparent,
-            track_hover_bg: Rgba::new(120, 128, 140, 38),
-            thumb_width_rest: px(4.0),
-            thumb_width_active: px(6.0),
-            thumb_min_length: px(24.0),
-            thumb_radius: px(4.0),
-            thumb_bg_rest: Rgba::new(120, 128, 140, 108),
-            thumb_bg_hover: Rgba::new(120, 128, 140, 184),
-            thumb_bg_drag: Rgba::new(40, 102, 199, 217),
-            corner_bg: transparent,
+        let mut style = match self.runtime {
+            Some(rt) => r.read(rt.state_signal())?.theme.scroll_area_style(spec),
+            None => UnstyledTheme.scroll_area_style(spec),
+        };
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, r)?;
         }
+        style.thumb_width_active = style.thumb_width_active.max(style.thumb_width_rest);
+        Ok(style)
     }
-}
-
-fn resolved_length_or_auto(prop: &Resolved<Pixels>) -> Length {
-    match prop {
-        Resolved::Value(v) => Length::from(*v),
-        Resolved::Clear | Resolved::Unset => Length::Auto,
-    }
-}
-
-fn compute_scrollbar_visual(
-    r: &ReadContext<'_>,
-    style_cx: &ScrollStyleContext,
-) -> anyhow::Result<ScrollbarVisual> {
-    let parts = match style_cx.resolve(r)? {
-        Ok(resolved) => resolved,
-        Err(_) => return Ok(ScrollbarVisual::fallback()),
-    };
-
-    let [thumb_rest, thumb_hover, thumb_drag] = parts.thumbs;
-    let [track_rest, track_hover] = parts.tracks;
-    let shell = parts.shell;
-    let viewport = parts.viewport;
-    let corner = parts.corner;
-
-    let transparent = Rgba::new(0, 0, 0, 0);
-    let shell_bg_color = resolved_color(&shell.background, transparent);
-    let shell_border_width = resolved_px(&shell.border_width, 0.0);
-    let shell_border_style = shell
-        .border_style
-        .unwrap_or(if shell_border_width > px(0.0) {
-            BorderStyle::Solid
-        } else {
-            BorderStyle::None
-        });
-
-    let track_size = resolved_px(&track_rest.width, 10.0);
-    let track_padding = resolved_px(&track_rest.padding_left, 2.0);
-    let track_radius = resolved_px(&track_rest.radius, 5.0);
-    let track_bg = resolved_color(&track_rest.background, transparent);
-    let track_hover_bg = resolved_color(&track_hover.background, Rgba::new(120, 128, 140, 38));
-
-    let thumb_width_rest = resolved_px(&thumb_rest.width, 4.0);
-    let thumb_width_active = resolved_px(&thumb_hover.width, 6.0).max(thumb_width_rest);
-    let thumb_min_length = resolved_px(&thumb_rest.min_height, 24.0);
-    let thumb_radius = resolved_px(&thumb_rest.radius, 4.0);
-    let thumb_bg_rest = resolved_color(&thumb_rest.background, Rgba::new(120, 128, 140, 108));
-    let thumb_bg_hover = resolved_color(&thumb_hover.background, Rgba::new(120, 128, 140, 184));
-    let thumb_bg_drag = resolved_color(&thumb_drag.background, Rgba::new(40, 102, 199, 217));
-    let corner_bg = resolved_color(&corner.background, transparent);
-
-    Ok(ScrollbarVisual {
-        shell_width: resolved_length_or_auto(&shell.width),
-        shell_height: resolved_length_or_auto(&shell.height),
-        shell_min_width: Length::from(resolved_px(&shell.min_width, 0.0)),
-        shell_min_height: Length::from(resolved_px(&shell.min_height, 0.0)),
-        shell_bg: Fill::from(shell_bg_color),
-        shell_border_width: shell_border_width.into(),
-        shell_border_style,
-        shell_border_color: resolved_color(&shell.border_color, transparent),
-        shell_radius: resolved_px(&shell.radius, 0.0).into(),
-        viewport_padding_top: resolved_px(&viewport.padding_top, 0.0).into(),
-        viewport_padding_right: resolved_px(&viewport.padding_right, 0.0).into(),
-        viewport_padding_bottom: resolved_px(&viewport.padding_bottom, 0.0).into(),
-        viewport_padding_left: resolved_px(&viewport.padding_left, 0.0).into(),
-        track_size,
-        track_padding,
-        track_radius,
-        track_bg,
-        track_hover_bg,
-        thumb_width_rest,
-        thumb_width_active,
-        thumb_min_length,
-        thumb_radius,
-        thumb_bg_rest,
-        thumb_bg_hover,
-        thumb_bg_drag,
-        corner_bg,
-    })
 }
 
 #[derive(Clone)]
@@ -354,8 +119,8 @@ impl ThemedScrollbarSource {
 
 fn build_themed_scrollbar(
     source: ThemedScrollbarSource,
-    visual: Signal<ScrollbarVisual>,
-    fallback: ScrollbarVisual,
+    visual: Signal<ScrollAreaStyle>,
+    fallback: ScrollAreaStyle,
     auto_hide: bool,
     reveal: Option<Signal<bool>>,
     track_style: Option<&StyleRefinement>,
@@ -463,12 +228,10 @@ pub struct ThemedScrollbar {
     auto_hide: bool,
     reveal: Option<Signal<bool>>,
     track_style: StyleRefinement,
-    theme: Option<ThemeRuntime>,
-    scopes: Vec<ThemeScope>,
+    theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_hook: Option<ScrollAreaStyleHook>,
 }
 
 impl ThemedScrollbar {
@@ -479,11 +242,9 @@ impl ThemedScrollbar {
             reveal: None,
             track_style: StyleRefinement::default(),
             theme: None,
-            scopes: Vec::new(),
             variant: None,
-            size: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            size: ControlSize::Md,
+            style_hook: None,
         }
     }
 
@@ -514,7 +275,7 @@ impl ThemedScrollbar {
         self
     }
 
-    /// Refines the underlying [`solor::Scrollbar`] track layout styling (for example positioning or sizing).
+    /// Refines the underlying [`Scrollbar`] track layout styling (for example positioning or sizing).
     pub fn track_style(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
         self.track_style = f(self.track_style);
         self
@@ -525,19 +286,13 @@ impl ThemedScrollbar {
         self.track_style(|s| s.absolute().top(top).bottom(bottom).right(right))
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading it from ancestor `provide_theme`.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"thin"`, `"classic"`).
+    /// Selects a named variant (`"default"`, `"thin"`, `"classic"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
@@ -545,62 +300,47 @@ impl ThemedScrollbar {
 
     /// Applies a semantic control size (`Sm`, `Md`, `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ScrollAreaStyle`].
+    pub fn style_with(mut self, f: impl Fn(&mut ScrollAreaStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates style patches against the resolved theme and `"scroll_area"` recipe.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "scroll_area",
-            SCROLL_AREA_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`ScrollAreaStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ScrollAreaStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
     }
 }
 
-impl WidgetStyled for ThemedScrollbar {
-    type Part = ScrollAreaPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for ThemedScrollbar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.track_style
     }
 }
 
 impl Render for ThemedScrollbar {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let style_cx = Rc::new(ScrollStyleContext {
+        let runtime = resolve_widget_theme(cx, self.theme);
+        let resolver = ScrollStyleResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        });
+            style_hook: self.style_hook,
+        };
 
         let visual = cx
-            .derived({
-                let style_cx = Rc::clone(&style_cx);
-                move |r| compute_scrollbar_visual(r, &style_cx)
-            })
+            .derived(move |r| resolver.resolve(r))
             .expect("scrollbar visual");
         let initial = cx.read(visual).expect("scrollbar visual").clone();
 
@@ -623,12 +363,11 @@ pub struct ScrollArea {
     mode: ScrollbarMode,
     handle: Option<ScrollHandle>,
     outer_style: StyleRefinement,
-    theme: Option<ThemeRuntime>,
-    scopes: Vec<ThemeScope>,
+    theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_hook: Option<ScrollAreaStyleHook>,
+    decorator: Option<ScrollAreaDecorator>,
 }
 
 impl ScrollArea {
@@ -642,11 +381,10 @@ impl ScrollArea {
             handle: None,
             outer_style: StyleRefinement::default(),
             theme: None,
-            scopes: Vec::new(),
             variant: None,
-            size: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            size: ControlSize::Md,
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -689,24 +427,6 @@ impl ScrollArea {
         self
     }
 
-    /// Expands the scroll area width to fill its parent.
-    pub fn w_full(mut self) -> Self {
-        self.outer_style = self.outer_style.w_full();
-        self
-    }
-
-    /// Expands the scroll area height to fill its parent.
-    pub fn h_full(mut self) -> Self {
-        self.outer_style = self.outer_style.h_full();
-        self
-    }
-
-    /// Allows the scroll area to grow and shrink as a flexible item in a flex container.
-    pub fn flex_1(mut self) -> Self {
-        self.outer_style = self.outer_style.flex_1();
-        self
-    }
-
     /// Limits the outer scroll area height.
     pub fn max_height(mut self, value: impl Into<Length>) -> Self {
         self.outer_style = self.outer_style.max_h(value);
@@ -725,19 +445,13 @@ impl ScrollArea {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading it from ancestor `provide_theme`.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"thin"`, `"classic"`).
+    /// Selects a named variant (`"default"`, `"thin"`, `"classic"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
@@ -745,56 +459,53 @@ impl ScrollArea {
 
     /// Applies a semantic control size (`Sm`, `Md`, `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ScrollAreaStyle`].
+    pub fn style_with(mut self, f: impl Fn(&mut ScrollAreaStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates style patches against the resolved theme and `"scroll_area"` recipe.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "scroll_area",
-            SCROLL_AREA_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`ScrollAreaStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ScrollAreaStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for ScrollArea {
-    type Part = ScrollAreaPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for ScrollArea {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.outer_style
     }
 }
 
 impl Render for ScrollArea {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let style_cx = Rc::new(ScrollStyleContext {
+        let runtime = resolve_widget_theme(cx, self.theme);
+        let resolver = ScrollStyleResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        });
+            style_hook: self.style_hook,
+        };
 
         let handle = self.handle.unwrap_or_default();
         let axis = self.axis;
@@ -802,14 +513,15 @@ impl Render for ScrollArea {
         let mode = self.mode;
         let outer_style = self.outer_style;
         let content = self.content;
+        let mut decorator_cell = self.decorator;
 
         // Move `content` into the mounted inner viewport once on initial component mount.
         let mut cell = Some(content);
         component(move |cx| {
             let visual = cx
                 .derived({
-                    let style_cx = Rc::clone(&style_cx);
-                    move |r| compute_scrollbar_visual(r, &style_cx)
+                    let resolver = resolver.clone();
+                    move |r| resolver.resolve(r)
                 })
                 .expect("scroll_area visual");
             let initial = cx.read(visual).expect("scroll_area visual").clone();
@@ -822,10 +534,18 @@ impl Render for ScrollArea {
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .pt(Property::from_signal(visual, |v| v.viewport_padding_top))
-                .pr(Property::from_signal(visual, |v| v.viewport_padding_right))
-                .pb(Property::from_signal(visual, |v| v.viewport_padding_bottom))
-                .pl(Property::from_signal(visual, |v| v.viewport_padding_left))
+                .pt(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.viewport_padding.top)
+                }))
+                .pr(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.viewport_padding.right)
+                }))
+                .pb(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.viewport_padding.bottom)
+                }))
+                .pl(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.viewport_padding.left)
+                }))
                 .track_scroll(&handle);
             viewport = match axis {
                 ScrollAreaAxis::Vertical => viewport.overflow_y_scroll(),
@@ -841,20 +561,18 @@ impl Render for ScrollArea {
             let show_bars = visibility != ScrollbarVisibility::Hidden;
 
             let mut shell = div()
-                .w(Property::from_signal(visual, |v| v.shell_width))
-                .h(Property::from_signal(visual, |v| v.shell_height))
-                .min_w(Property::from_signal(visual, |v| v.shell_min_width))
-                .min_h(Property::from_signal(visual, |v| v.shell_min_height))
-                .bg(Property::from_signal(visual, |v| {
-                    Background::Fixed(v.shell_bg.clone())
-                }))
-                .border(Property::from_signal(visual, |v| v.shell_border_width))
-                .border_style(Property::from_signal(visual, |v| v.shell_border_style))
-                .border_color(Property::from_signal(visual, |v| v.shell_border_color))
-                .rounded(Property::from_signal(visual, |v| v.shell_radius))
+                .min_w(px(0.0))
+                .min_h(px(0.0))
                 .flex()
                 .flex_col()
-                .items_stretch();
+                .items_stretch()
+                .bind_base_style(visual, true, |v, s| {
+                    s.bg(Background::Fixed(v.shell_bg.clone()))
+                        .border(v.shell_border_width)
+                        .border_style(v.shell_border_style)
+                        .border_color(v.shell_border_color)
+                        .rounded(v.shell_radius)
+                });
             if mode == ScrollbarMode::Overlay {
                 shell = shell.relative();
             }
@@ -863,7 +581,7 @@ impl Render for ScrollArea {
                 shell = shell.on_hover(move |entered, cx| cx.set(container_hovered, entered));
             }
 
-            match mode {
+            let shell = match mode {
                 ScrollbarMode::Overlay => {
                     shell = shell.child(viewport);
                     if show_bars {
@@ -970,7 +688,12 @@ impl Render for ScrollArea {
                     }
                     shell
                 }
+            };
+
+            if let Some(decorator) = decorator_cell.take() {
+                return decorator(shell, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element());
             }
+            shell.into_element()
         })
     }
 }

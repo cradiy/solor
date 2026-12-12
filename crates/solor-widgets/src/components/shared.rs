@@ -226,7 +226,7 @@ impl<'a> StyleLayers<'a> {
         &out[..count]
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn resolve(
         &self,
         recipe: &crate::style::Recipe,

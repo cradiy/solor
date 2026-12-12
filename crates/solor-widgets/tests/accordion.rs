@@ -18,9 +18,8 @@ use solor::{
     text::{TextInputEvent, TextInputState},
 };
 use solor_widgets::{
-    Accordion, AccordionItem, AccordionMode, AccordionPart, BuiltinIcon, ChevronPlacement,
-    ControlSize, Disclosure, DisclosurePart, ResolveContext, TextInput, ThemeRuntime, ThemeStore,
-    default_styles, default_theme, provide_theme,
+    Accordion, AccordionItem, AccordionMode, BuiltinIcon, ChevronPlacement, ControlSize,
+    Disclosure, TextInput, ThemeRuntime, ThemeStore, default_theme, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -116,55 +115,8 @@ fn has_rotated_group(draws: &[Draw]) -> bool {
 }
 
 #[test]
-fn disclosure_and_accordion_recipes_validate_parts_variants_and_modes() -> Result<()> {
+fn disclosure_and_accordion_variants_and_modes_render_cleanly() -> Result<()> {
     let theme = default_theme();
-    let styles = default_styles();
-
-    let disclosure_recipe = styles.recipe("disclosure")?;
-    for part in [
-        DisclosurePart::Trigger,
-        DisclosurePart::Chevron,
-        DisclosurePart::Icon,
-        DisclosurePart::Title,
-        DisclosurePart::Content,
-    ] {
-        assert!(
-            disclosure_recipe
-                .parts
-                .contains(solor_widgets::Part::name(&part))
-        );
-    }
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        disclosure_recipe.validate(&ctx)?;
-        for variant in ["default", "ghost", "card"] {
-            assert!(disclosure_recipe.variants.contains_key(variant));
-        }
-    }
-
-    let accordion_recipe = styles.recipe("accordion")?;
-    for part in [
-        AccordionPart::Item,
-        AccordionPart::Trigger,
-        AccordionPart::Chevron,
-        AccordionPart::Icon,
-        AccordionPart::Title,
-        AccordionPart::Content,
-    ] {
-        assert!(
-            accordion_recipe
-                .parts
-                .contains(solor_widgets::Part::name(&part))
-        );
-    }
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        accordion_recipe.validate(&ctx)?;
-        for variant in ["default", "bordered", "card", "ghost"] {
-            assert!(accordion_recipe.variants.contains_key(variant));
-        }
-    }
-
     let store = ThemeStore::new(theme, "light")?;
     let mut ui = Ui::new();
     let runtime_sig = ui.context().signal(None::<ThemeRuntime>);

@@ -13,7 +13,7 @@ use solor_platform::{WindowOptions, current_platform};
 use solor_widgets::{
     Accordion, AccordionItem, AccordionMode, BuiltinIcon, Button, ChevronPlacement, ControlSize,
     Disclosure, ResolveContext, ScrollArea, TextInput, ThemeRuntime, ThemeStore, TitleBar, Token,
-    WidgetStyled, default_theme, provide_theme,
+    default_theme, provide_theme,
 };
 
 fn token_color(

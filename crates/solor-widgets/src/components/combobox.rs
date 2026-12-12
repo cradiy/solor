@@ -1771,7 +1771,6 @@ impl Render for Combobox {
                         .child(
                             ThemedScrollbar::for_list(&list_scroll)
                                 .variant("thin")
-                                .theme(cfg.runtime)
                                 .overlay_vertical(px(2.0), px(2.0), px(2.0)),
                         );
 

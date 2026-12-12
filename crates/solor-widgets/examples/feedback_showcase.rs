@@ -15,7 +15,7 @@ use solor_platform::{WindowOptions, current_platform};
 use solor_widgets::{
     Badge, BadgeCorner, BadgeHandle, Badged, Button, ControlSize, ResolveContext, ThemeRuntime,
     ThemeStore, TitleBar, Toast, ToastHandle, ToastHost, ToastKind, ToastPlacement, Token, Tooltip,
-    TooltipSide, WidgetStyled, default_theme, provide_theme,
+    TooltipSide, default_theme, provide_theme,
 };
 
 fn token_color(
