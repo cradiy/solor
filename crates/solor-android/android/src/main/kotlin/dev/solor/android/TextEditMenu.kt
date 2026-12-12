@@ -19,6 +19,7 @@ internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2(
     private var mode: ActionMode? = null
     private var unregisterBack: (() -> Unit)? = null
     private var dragging = false
+    private var readOnly = false
     private var hasSelection = false
     private var canSelectAll = false
     private var canPaste = false
@@ -46,6 +47,7 @@ internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2(
         session = 0L
         view.clipboard.removePrimaryClipChangedListener(clipboardChanged)
         hasSelection = false
+        readOnly = false
         canSelectAll = false
         content.setEmpty()
         finishMode()
@@ -69,9 +71,11 @@ internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2(
     fun update(state: AndroidTextHandles, editor: RectF?) {
         if (session == 0L || dragging) return
         val selection = state.direction != 0
+        val ro = state.readOnly
         val selectAll = state.hasText && !state.allSelected
-        val actionsChanged = selection != hasSelection || selectAll != canSelectAll
+        val actionsChanged = selection != hasSelection || selectAll != canSelectAll || ro != readOnly
         hasSelection = selection
+        readOnly = ro
         canSelectAll = selectAll
         if (editor == null || !hasActions()) {
             finishMode()
@@ -112,7 +116,7 @@ internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2(
         return true
     }
 
-    private fun hasActions() = hasSelection || canSelectAll || canPaste
+    private fun hasActions() = if (readOnly) hasSelection else (hasSelection || canSelectAll || canPaste)
 
     private fun includeVisibleEndpoint(edges: FloatArray, editor: RectF) {
         val (left, top, right, bottom) = edges
@@ -136,10 +140,10 @@ internal class TextEditMenu(private val view: SolorView) : ActionMode.Callback2(
             menu.add(Menu.NONE, id, Menu.NONE, title).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
         }
         if (hasSelection) {
-            item(android.R.id.cut, android.R.string.cut)
+            if (!readOnly) item(android.R.id.cut, android.R.string.cut)
             item(android.R.id.copy, android.R.string.copy)
         }
-        if (canPaste) item(android.R.id.paste, android.R.string.paste)
+        if (!readOnly && canPaste) item(android.R.id.paste, android.R.string.paste)
         if (canSelectAll) item(android.R.id.selectAll, android.R.string.selectAll)
         return hasActions()
     }

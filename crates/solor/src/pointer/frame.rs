@@ -214,6 +214,8 @@ impl PointerFrame {
         }
         if let Some(labels) = self.geometry.selection_scopes.get(&focused) {
             let mut carets = HashMap::new();
+            let mut first_selected: Option<(NodeId, bool)> = None;
+            let mut last_selected: Option<NodeId> = None;
             for &label_id in labels {
                 let Ok(label) = instance.scene.body::<StyledBody<Text>>(label_id) else {
                     continue;
@@ -228,6 +230,11 @@ impl PointerFrame {
                 if sel_state.anchor == sel_state.head {
                     continue;
                 }
+                let forward = sel_state.anchor <= sel_state.head;
+                if first_selected.is_none() {
+                    first_selected = Some((label_id, forward));
+                }
+                last_selected = Some(label_id);
                 let color = sel.selection_color.unwrap_or(crate::rgba(0x3684eb60));
                 carets.insert(
                     label_id,
@@ -239,7 +246,19 @@ impl PointerFrame {
                     ),
                 );
             }
-            return (!carets.is_empty()).then_some(crate::text::FrameSelection::Scoped(carets));
+            if let (Some((first_id, forward)), Some(last_id)) = (first_selected, last_selected) {
+                let (anchor_label, head_label) = if first_id == last_id || forward {
+                    (first_id, last_id)
+                } else {
+                    (last_id, first_id)
+                };
+                return Some(crate::text::FrameSelection::Scoped {
+                    carets,
+                    anchor_label,
+                    head_label,
+                });
+            }
+            return None;
         }
         let selectable = self.geometry.selectables.get(&focused)?;
         if !selectable.selectable {
@@ -927,6 +946,103 @@ impl PointerFrame {
             above,
             below,
             horizontal: horizontal.map(|(_, scroll)| (field.label, scroll)),
+        })
+    }
+
+    pub(super) fn readonly_text_scroll(&self, owner: NodeId) -> Option<TextInputScroll> {
+        let entry_idx = if let Some(sel) = self.geometry.selectables.get(&owner) {
+            sel.entry
+        } else if self.geometry.selection_scopes.contains_key(&owner) {
+            if let Some(target) = self.geometry.interactive.get(&owner) {
+                target.entry
+            } else {
+                let idx = self
+                    .geometry
+                    .focus_only
+                    .binary_search_by_key(&owner.sort_key(), |&i| {
+                        self.geometry.entries[i].node.sort_key()
+                    })
+                    .ok()?;
+                self.geometry.focus_only[idx]
+            }
+        } else {
+            return None;
+        };
+        let entry = &self.geometry.entries[entry_idx];
+        let editor = self.entry_view_bounds(entry);
+        let clip = self.geometry.clips[entry.clips].inherited.as_ref();
+        let y = clip.and_then(|clip| clip.y.as_ref());
+        let x = clip.and_then(|clip| clip.x.as_ref());
+        let (mut top, mut bottom) = (editor.origin.y, editor.origin.y + editor.size.height);
+        if let Some(y) = y {
+            top = top.max(y.start);
+            bottom = bottom.min(y.end);
+        }
+        let (mut left, mut right) = (editor.origin.x, editor.origin.x + editor.size.width);
+        if let Some(x) = x {
+            left = left.max(x.start);
+            right = right.min(x.end);
+        }
+        let bounds = SurfaceRect::new(
+            left,
+            top,
+            right.saturating_sub(left),
+            bottom.saturating_sub(top),
+        );
+        if left >= right || top >= bottom {
+            return Some(TextInputScroll {
+                bounds: TextInputScrollBounds {
+                    bounds,
+                    left: false,
+                    right: false,
+                    above: false,
+                    below: false,
+                },
+                above: None,
+                below: None,
+                horizontal: None,
+            });
+        }
+        let mut above = None;
+        let mut below = None;
+        let scroll = y
+            .and(entry.recipients.scroll)
+            .map(|key| entry.node.in_same_tree(key));
+        for node in std::iter::successors(scroll, |node| self.scroll_parent(*node)) {
+            let Some(viewport) = self
+                .scroll_viewport(node)
+                .filter(|v| v.limit.height.get() > 0.)
+            else {
+                continue;
+            };
+            let [start, end] = viewport.vertical_bounds;
+            if above.is_none() && top == start && editor.origin.y < top {
+                above = Some(TextInputScrollTarget {
+                    node,
+                    viewport,
+                    distance: top - editor.origin.y,
+                });
+            }
+            let editor_bottom = editor.origin.y + editor.size.height;
+            if below.is_none() && bottom == end && editor_bottom > bottom {
+                below = Some(TextInputScrollTarget {
+                    node,
+                    viewport,
+                    distance: editor_bottom - bottom,
+                });
+            }
+        }
+        Some(TextInputScroll {
+            bounds: TextInputScrollBounds {
+                bounds,
+                left: false,
+                right: false,
+                above: above.is_some(),
+                below: below.is_some(),
+            },
+            above,
+            below,
+            horizontal: None,
         })
     }
 

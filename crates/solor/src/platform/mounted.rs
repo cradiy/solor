@@ -157,6 +157,99 @@ impl<R: ViewRenderer> UiWindow<R> {
         self.ui.edit_text_input(self.view, session, edit)
     }
 
+    /// Returns the active read-only text selection session token when a selectable `Label`
+    /// or `selection_scope` holds focus. Mutually exclusive with `text_input_session`.
+    pub fn readonly_text_selection_session(&self) -> Option<u64> {
+        self.ui
+            .readonly_text_selection_session(self.view)
+            .expect("mounted window view")
+    }
+
+    /// Checks whether `position` hits selectable text belonging to the focused read-only session.
+    pub fn focused_readonly_text_hit(&self, position: crate::layout::Origin) -> bool {
+        self.ui.focused_readonly_text_hit(self.view, position)
+    }
+
+    /// Summarizes the focused read-only selection for platform handles and floating menus.
+    pub fn readonly_text_selection_state(
+        &self,
+        session: u64,
+    ) -> Option<crate::text::ReadOnlySelectionState> {
+        self.ui.readonly_text_selection_state(self.view, session)
+    }
+
+    /// Returns the matching read-only selection's endpoint bounds from the last submitted frame.
+    pub fn readonly_text_selection_bounds(
+        &self,
+        session: u64,
+    ) -> Option<crate::text::TextSelectionBounds> {
+        let (presented_session, bounds) = self.text_selection?;
+        (presented_session == session && self.readonly_text_selection_session() == Some(session))
+            .then_some(bounds)
+    }
+
+    /// Returns the matching read-only text or scope bounds from the last submitted frame.
+    pub fn readonly_text_bounds(&self, session: u64) -> Option<super::SurfaceRect> {
+        if self.readonly_text_selection_session() != Some(session) {
+            return None;
+        }
+        self.ui.focused_readonly_text_bounds(self.view)
+    }
+
+    /// Returns visible clipped bounds and vertical scroll flags for the focused read-only selection.
+    pub fn readonly_text_scroll_bounds(
+        &self,
+        session: u64,
+    ) -> Option<super::TextInputScrollBounds> {
+        if self.readonly_text_selection_session() != Some(session) {
+            return None;
+        }
+        self.ui.focused_readonly_text_scroll_bounds(self.view)
+    }
+
+    /// Scrolls an ancestor layout viewport clipping the focused read-only selection.
+    pub fn scroll_readonly_text(
+        &mut self,
+        session: u64,
+        delta: crate::pointer::ScrollDelta,
+    ) -> Result<bool> {
+        if self.readonly_text_selection_session() != Some(session)
+            || !delta.x.get().is_finite()
+            || !delta.y.get().is_finite()
+            || delta == Default::default()
+        {
+            return Ok(false);
+        }
+        self.ui.scroll_focused_readonly_text(self.view, delta)
+    }
+
+    /// Applies a platform touch gesture (long-press word select or anchor/head handle drag)
+    /// to the focused read-only text or selection scope.
+    pub fn readonly_text_select_at(
+        &mut self,
+        session: u64,
+        position: crate::layout::Origin,
+        op: crate::text::ReadOnlySelectionOp,
+    ) -> Result<bool> {
+        self.ui
+            .readonly_text_select_at(self.view, session, position, op)
+    }
+
+    /// Returns the selected text for the focused read-only label or selection scope.
+    pub fn readonly_text_selected_text(&self, session: u64) -> Option<String> {
+        self.ui.readonly_text_selected_text(self.view, session)
+    }
+
+    /// Selects all text in the focused read-only label or selection scope.
+    pub fn readonly_text_select_all(&mut self, session: u64) -> Result<bool> {
+        self.ui.readonly_text_select_all(self.view, session)
+    }
+
+    /// Clears the selection in the focused read-only label or selection scope.
+    pub fn readonly_text_clear_selection(&mut self, session: u64) -> Result<bool> {
+        self.ui.readonly_text_clear_selection(self.view, session)
+    }
+
     /// Dispatches keyboard input in an embedded host. Tab can leave the view at
     /// either end of its focus order. Returns whether Solor consumed the event,
     /// allowing the host to retain its default action for unconsumed keys.
@@ -364,10 +457,13 @@ impl<R: ViewRenderer> WindowHandler<R::Target> for UiWindow<R> {
         self.ui.flush()?;
         self.ui.layout(self.view, size)?;
         let frame = self.ui.record_frame(self.view)?;
+        let selection_session = self
+            .text_input_session()
+            .or_else(|| self.readonly_text_selection_session());
         let prepared = PreparedFrame {
             pointer: frame.pointer_frame().clone(),
             animate: frame.requests_animation_frame(),
-            text_selection: self.text_input_session().zip(frame.text_selection_bounds()),
+            text_selection: selection_session.zip(frame.text_selection_bounds()),
         };
         let reset = self.prepared.take().is_some();
         let output = self.renderer.render(frame, size, scale, reset)?;

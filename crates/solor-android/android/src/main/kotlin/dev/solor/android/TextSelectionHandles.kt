@@ -18,6 +18,7 @@ import kotlin.math.roundToInt
 
 internal class AndroidTextHandles(
     val direction: Int,
+    val readOnly: Boolean,
     val hasText: Boolean,
     val allSelected: Boolean,
     val scrollLeft: Boolean,
@@ -100,6 +101,11 @@ internal class TextSelectionHandles(private val view: SolorView) {
             return state
         }
         editor = bounds
+        if (state.readOnly && state.direction == 0) {
+            anchor.hide()
+            head.hide()
+            return state
+        }
         scrollLeft = state.scrollLeft
         scrollRight = state.scrollRight
         scrollAbove = state.scrollAbove

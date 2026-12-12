@@ -82,6 +82,8 @@ internal object Bridge {
     @JvmStatic external fun key(name: String?, character: Int, modifiers: Int, down: Boolean, repeat: Boolean): Boolean
     @JvmStatic external fun imeSession(): Long
     @JvmStatic external fun imeHit(x: Float, y: Float): Boolean
+    @JvmStatic external fun textSelectionSession(): Long
+    @JvmStatic external fun textSelectionHit(x: Float, y: Float): Boolean
     @JvmStatic external fun imeSelection(session: Long): IntArray?
     @JvmStatic external fun imeTextRevision(session: Long): Long
     @JvmStatic external fun imeEditor(session: Long, includeText: Boolean): AndroidImeEditor?
@@ -321,6 +323,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     private var attached = false
     private var queued = false
     private var imeSession = 0L
+    private var readonlySelectionSession = 0L
     private var inputConnection: SolorInputConnection? = null
     private val selectionHandles = TextSelectionHandles(this)
     private val textEditMenu = TextEditMenu(this)
@@ -339,12 +342,13 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
 
     private val delayedFrame = Runnable { requestFrame() }
     private val longPress = Runnable {
-        if (!tap || imeSession == 0L || !canAcceptIme() ||
-            !selectionHandles.selectWord(imeSession, tapX, tapY)) return@Runnable
+        val active = activeSelectionSession()
+        if (!tap || active == 0L || !canAcceptIme() ||
+            !selectionHandles.selectWord(active, tapX, tapY)) return@Runnable
         longPressed = true
         cancelTouches()
-        selectionHandles.open(imeSession)
-        openTextEditMenu(imeSession)
+        selectionHandles.open(active)
+        openTextEditMenu(active)
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         selectionChanged()
     }
@@ -762,9 +766,18 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         selectionChanged()
     }
 
+    private fun activeSelectionSession(): Long =
+        if (imeSession != 0L) imeSession else readonlySelectionSession
+
     internal fun closeTextEditing() {
+        val clearReadonly = readonlySelectionSession != 0L &&
+            (selectionHandles.isOpen() || textEditMenu.isShowing())
         textEditMenu.close()
         selectionHandles.close()
+        if (clearReadonly) {
+            Bridge.imeTextAction(readonlySelectionSession, 4)
+            requestFrame()
+        }
     }
 
     internal fun dismissTextEditMenu(): Boolean {
@@ -774,7 +787,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     }
 
     internal fun openTextEditMenu(session: Long) {
-        if (session != 0L && session == imeSession && canAcceptIme()) {
+        if (session != 0L && session == activeSelectionSession() && canAcceptIme()) {
             textEditMenu.open(session)
             requestFrame()
         }
@@ -783,7 +796,7 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
     internal fun textHandleDragging(dragging: Boolean) = textEditMenu.setDragging(dragging)
 
     internal fun performTextAction(session: Long, item: Int): Boolean {
-        if (session == 0L || session != imeSession || !canAcceptIme()) return false
+        if (session == 0L || session != activeSelectionSession() || !canAcceptIme()) return false
         val operation = when (item) {
             android.R.id.selectAll -> 0
             android.R.id.copy -> 1
@@ -812,6 +825,12 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
             inputConnection = null
             inputManager().restartInput(this)
             if (next == 0L) windowToken?.let { inputManager().hideSoftInputFromWindow(it, 0) }
+        }
+        val nextReadonly = if (canAcceptIme() && next == 0L) Bridge.textSelectionSession() else 0L
+        if (readonlySelectionSession != nextReadonly) {
+            handler.removeCallbacks(longPress)
+            closeTextEditing()
+            readonlySelectionSession = nextReadonly
         }
         if (next != 0L) {
             inputConnection?.let { connection ->
@@ -933,7 +952,10 @@ internal class SolorView(private val activity: SolorActivity) : SurfaceView(acti
         } else {
             syncIme(show = showIme, updateSelection = true)
             if (showIme && imeSession != 0L) selectionHandles.open(imeSession)
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && imeSession != 0L && Bridge.imeHit(tapX, tapY)) {
+            val active = activeSelectionSession()
+            val hit = (imeSession != 0L && Bridge.imeHit(tapX, tapY)) ||
+                (readonlySelectionSession != 0L && Bridge.textSelectionHit(tapX, tapY))
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && active != 0L && hit) {
                 handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
             }
         }

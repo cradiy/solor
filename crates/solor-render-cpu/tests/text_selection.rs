@@ -244,3 +244,154 @@ fn selection_scope_paints_highlights_across_multiple_labels() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn ui_window_readonly_touch_long_press_and_handles_never_open_ime() -> Result<()> {
+    use solor::{
+        platform::{WindowEvent, WindowHandler},
+        text::ReadOnlySelectionOp,
+    };
+    use solor_render_cpu::CpuWindow;
+
+    let ui = Ui::with_font(FONT.to_vec())?;
+    let h1 = TextSelectionHandle::new();
+    let h2 = TextSelectionHandle::new();
+    let (h1_v, h2_v) = (h1.clone(), h2.clone());
+
+    let root = component(move |_| {
+        div()
+            .w_full()
+            .h_full()
+            .p(px(16.))
+            .bg(rgb(0xffffff))
+            .text_color(rgb(0x111111))
+            .child(
+                div()
+                    .selection_scope(true)
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        text("Morning harbor breeze")
+                            .text_size(px(18.))
+                            .line_height(px(26.))
+                            .selectable(true)
+                            .selection_handle(&h1_v),
+                    )
+                    .child(
+                        text("Evening ferry lights")
+                            .text_size(px(18.))
+                            .line_height(px(26.))
+                            .selectable(true)
+                            .selection_handle(&h2_v),
+                    ),
+            )
+    });
+
+    let mut window = CpuWindow::mount(ui, root)?;
+    window.event(WindowEvent::KeyboardFocus(true))?;
+    let size = Size {
+        width: px(320.),
+        height: px(140.),
+    };
+    let step = |w: &mut CpuWindow| -> Result<()> {
+        let _ = w.frame(size, RasterScale::ONE)?;
+        w.frame_submitted()
+    };
+    step(&mut window)?;
+
+    let touch = |x: f32, y: f32| PointerSample {
+        id: PointerId(7),
+        kind: PointerKind::Touch,
+        position: Origin { x: px(x), y: px(y) },
+        modifiers: Modifiers::default(),
+    };
+
+    let harbor = h1.range_geometry(8..14).expect("harbor bounds")[0].bounds;
+    let hx = (harbor.origin.x + harbor.size.width / 2.0).get();
+    let hy = (harbor.origin.y + harbor.size.height / 2.0).get();
+
+    // Touch down focuses the read-only scope WITHOUT opening an editable IME session.
+    window.event(WindowEvent::Pointer(PointerInput::Down(
+        touch(hx, hy),
+        PointerButton::Primary,
+    )))?;
+    assert!(window.text_input_session().is_none());
+    let session = window
+        .readonly_text_selection_session()
+        .expect("read-only selection session active");
+    assert!(window.focused_readonly_text_hit(Origin {
+        x: px(hx),
+        y: px(hy),
+    }));
+
+    // Android long-press selects the word "harbor".
+    assert!(window.readonly_text_select_at(
+        session,
+        Origin {
+            x: px(hx),
+            y: px(hy),
+        },
+        ReadOnlySelectionOp::Word,
+    )?);
+    step(&mut window)?;
+    assert_eq!(
+        window.readonly_text_selected_text(session).as_deref(),
+        Some("harbor")
+    );
+    let state = window
+        .readonly_text_selection_state(session)
+        .expect("readonly state");
+    assert_eq!(state.direction, 1);
+    assert!(state.has_text);
+    assert!(!state.all_selected);
+    let bounds = window
+        .readonly_text_selection_bounds(session)
+        .expect("handle bounds after word select");
+    assert!(bounds.anchor.is_some() && bounds.head.is_some());
+    assert!(window.text_input_session().is_none());
+
+    // Dragging the head handle down into "ferry" in the second block extends across nodes.
+    let ferry = h2.range_geometry(8..13).expect("ferry bounds")[0].bounds;
+    let fx = (ferry.origin.x + ferry.size.width).get() - 1.0;
+    let fy = (ferry.origin.y + ferry.size.height / 2.0).get();
+    assert!(window.readonly_text_select_at(
+        session,
+        Origin {
+            x: px(fx),
+            y: px(fy),
+        },
+        ReadOnlySelectionOp::Head,
+    )?);
+    step(&mut window)?;
+    let cross = window
+        .readonly_text_selected_text(session)
+        .expect("cross-block selection");
+    assert!(
+        cross.starts_with("harbor breeze\nEvening ferr"),
+        "expected cross-block head drag selection, got {cross:?}"
+    );
+    let cross_bounds = window
+        .readonly_text_selection_bounds(session)
+        .expect("cross-block handle bounds");
+    let anchor_b = cross_bounds.anchor.expect("anchor handle");
+    let head_b = cross_bounds.head.expect("head handle");
+    assert!(
+        head_b.origin.y > anchor_b.origin.y,
+        "head handle should be in lower block than anchor handle"
+    );
+
+    // Select All selects both blocks; Clear clears both blocks cleanly.
+    assert!(window.readonly_text_select_all(session)?);
+    let all_state = window
+        .readonly_text_selection_state(session)
+        .expect("all selected state");
+    assert!(all_state.all_selected);
+    assert_eq!(
+        window.readonly_text_selected_text(session).as_deref(),
+        Some("Morning harbor breeze\nEvening ferry lights")
+    );
+    assert!(window.readonly_text_clear_selection(session)?);
+    assert!(window.readonly_text_selected_text(session).is_none());
+    assert!(window.text_input_session().is_none());
+    Ok(())
+}

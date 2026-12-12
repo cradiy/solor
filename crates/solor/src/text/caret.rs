@@ -533,14 +533,18 @@ impl FrameCaret {
 
 pub(crate) enum FrameSelection {
     Single(FrameCaret),
-    Scoped(std::collections::HashMap<NodeId, FrameCaret>),
+    Scoped {
+        carets: std::collections::HashMap<NodeId, FrameCaret>,
+        anchor_label: NodeId,
+        head_label: NodeId,
+    },
 }
 
 impl FrameSelection {
     pub(crate) fn record(&mut self, id: NodeId, commands: &mut Vec<Draw>, start: usize) {
         match self {
             Self::Single(caret) => caret.record(id, commands, start),
-            Self::Scoped(carets) => {
+            Self::Scoped { carets, .. } => {
                 if let Some(caret) = carets.get_mut(&id) {
                     caret.record(id, commands, start);
                 }
@@ -551,7 +555,14 @@ impl FrameSelection {
     pub(crate) fn into_bounds(self) -> TextSelectionBounds {
         match self {
             Self::Single(caret) => caret.bounds,
-            Self::Scoped(_) => TextSelectionBounds::default(),
+            Self::Scoped {
+                carets,
+                anchor_label,
+                head_label,
+            } => TextSelectionBounds {
+                anchor: carets.get(&anchor_label).and_then(|c| c.bounds.anchor),
+                head: carets.get(&head_label).and_then(|c| c.bounds.head),
+            },
         }
     }
 }

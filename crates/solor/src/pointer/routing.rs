@@ -1769,6 +1769,509 @@ impl Ui {
         )
     }
 
+    /// Returns the focus generation token when the view's focused node is read-only
+    /// selectable text (either a selectable `Label` or a `selection_scope` container).
+    /// Always mutually exclusive with [`Self::text_input_session`].
+    pub fn readonly_text_selection_session(&self, view: ViewId) -> Result<Option<u64>> {
+        let instance = self.instance(view)?;
+        let Some(focus) = instance.effective_focus() else {
+            return Ok(None);
+        };
+        if instance.text_input_signal().is_some() {
+            return Ok(None);
+        }
+        let is_scope = instance
+            .bodies
+            .get(&focus)
+            .is_some_and(|b| b.selection_scope);
+        let is_label = instance
+            .scene
+            .body::<crate::styled_body::StyledBody<crate::text::Text>>(focus)
+            .ok()
+            .and_then(|b| b.content.selection.as_ref())
+            .is_some_and(|s| s.selectable);
+        Ok((is_scope || is_label).then(|| instance.focus_generation.get()))
+    }
+
+    pub(crate) fn focused_readonly_text_hit(
+        &self,
+        view: ViewId,
+        position: crate::layout::Origin,
+    ) -> bool {
+        let Some(instance) = self.instances.get(&view) else {
+            return false;
+        };
+        let Some(focus) = instance.effective_focus() else {
+            return false;
+        };
+        if instance.text_input_signal().is_some() {
+            return false;
+        }
+        let Some(frame) = instance.pointer.frame.as_ref() else {
+            return false;
+        };
+        let Some((leaf, recipients)) = frame.hit(position) else {
+            return false;
+        };
+        if instance
+            .bodies
+            .get(&focus)
+            .is_some_and(|b| b.selection_scope)
+        {
+            recipients.selection_scope == Some(focus) && frame.has_selectable_text(leaf)
+        } else {
+            leaf == focus && frame.has_selectable_text(focus)
+        }
+    }
+
+    pub(crate) fn focused_readonly_text_bounds(&self, view: ViewId) -> Option<SurfaceRect> {
+        let instance = self.instances.get(&view)?;
+        let focus = instance.effective_focus()?;
+        instance.pointer.frame.as_ref()?.bounds(focus)
+    }
+
+    pub(crate) fn focused_readonly_text_scroll_bounds(
+        &self,
+        view: ViewId,
+    ) -> Option<TextInputScrollBounds> {
+        let instance = self.instances.get(&view)?;
+        let focus = instance.effective_focus()?;
+        Some(
+            instance
+                .pointer
+                .frame
+                .as_ref()?
+                .readonly_text_scroll(focus)?
+                .bounds,
+        )
+    }
+
+    pub(crate) fn scroll_focused_readonly_text(
+        &mut self,
+        view: ViewId,
+        delta: ScrollDelta,
+    ) -> Result<bool> {
+        let (instance, state) = self.instance_and_state(view)?;
+        let Some(scroll) = instance
+            .effective_focus()
+            .and_then(|focus| instance.pointer.frame.as_ref()?.readonly_text_scroll(focus))
+        else {
+            return Ok(false);
+        };
+        let y = delta.y;
+        let target = if y < crate::px(0.) {
+            scroll.above
+        } else {
+            scroll.below
+        };
+        let Some(target) = target.filter(|_| y != crate::px(0.)) else {
+            return Ok(false);
+        };
+        if !instance
+            .bodies
+            .get(&target.node)
+            .is_some_and(|body| body.visible)
+            || instance.scene.is_pending()
+        {
+            return Ok(false);
+        }
+        let delta = ScrollDelta {
+            x: crate::px(0.),
+            y: y.max(crate::px(0.) - target.distance).min(target.distance),
+        };
+        Ok(instance.scroll_children(target.node, target.viewport, delta, false, state)? != delta)
+    }
+
+    /// Summarizes the focused read-only selection for platform handles and floating menus.
+    pub fn readonly_text_selection_state(
+        &self,
+        view: ViewId,
+        session: u64,
+    ) -> Option<crate::text::ReadOnlySelectionState> {
+        if self.readonly_text_selection_session(view).ok()? != Some(session) {
+            return None;
+        }
+        let instance = self.instances.get(&view)?;
+        let focus = instance.effective_focus()?;
+        if instance
+            .bodies
+            .get(&focus)
+            .is_some_and(|b| b.selection_scope)
+        {
+            let labels = instance.selection_scope_labels(focus);
+            let mut has_text = false;
+            let mut all_selected = true;
+            let mut direction = 0i8;
+            for label_id in labels {
+                let Ok(text_body) = instance
+                    .scene
+                    .body::<crate::styled_body::StyledBody<crate::text::Text>>(label_id)
+                else {
+                    continue;
+                };
+                let Some(sel) = text_body.content.selection.as_ref() else {
+                    continue;
+                };
+                if !sel.selectable {
+                    continue;
+                }
+                let state = sel.state.borrow();
+                if !state.text.is_empty() {
+                    has_text = true;
+                    if state.range().len() != state.text.len() {
+                        all_selected = false;
+                    }
+                }
+                if direction == 0 && state.anchor != state.head {
+                    direction = if state.anchor < state.head { 1 } else { -1 };
+                }
+            }
+            return Some(crate::text::ReadOnlySelectionState {
+                direction,
+                has_text,
+                all_selected: has_text && all_selected,
+            });
+        }
+        let text_body = instance
+            .scene
+            .body::<crate::styled_body::StyledBody<crate::text::Text>>(focus)
+            .ok()?;
+        let sel = text_body.content.selection.as_ref()?;
+        let state = sel.state.borrow();
+        let has_text = !state.text.is_empty();
+        let all_selected = has_text && state.range().len() == state.text.len();
+        let direction = match state.anchor.cmp(&state.head) {
+            std::cmp::Ordering::Less => 1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => -1,
+        };
+        Some(crate::text::ReadOnlySelectionState {
+            direction,
+            has_text,
+            all_selected,
+        })
+    }
+
+    /// Returns the currently selected read-only text (joined with `\n` across a selection scope),
+    /// or `None` when the session is stale or nothing is selected.
+    pub fn readonly_text_selected_text(&self, view: ViewId, session: u64) -> Option<String> {
+        if self.readonly_text_selection_session(view).ok()? != Some(session) {
+            return None;
+        }
+        let instance = self.instances.get(&view)?;
+        let focus = instance.effective_focus()?;
+        if instance
+            .bodies
+            .get(&focus)
+            .is_some_and(|b| b.selection_scope)
+        {
+            let labels = instance.selection_scope_labels(focus);
+            let mut parts = Vec::new();
+            for label_id in labels {
+                if let Ok(text_body) = instance
+                    .scene
+                    .body::<crate::styled_body::StyledBody<crate::text::Text>>(label_id)
+                    && let Some(sel) = text_body.content.selection.as_ref()
+                    && sel.selectable
+                {
+                    let snap = sel.snapshot();
+                    if !snap.is_empty() {
+                        parts.push(snap.selected_text().to_owned());
+                    }
+                }
+            }
+            return (!parts.is_empty()).then(|| parts.join("\n"));
+        }
+        let text_body = instance
+            .scene
+            .body::<crate::styled_body::StyledBody<crate::text::Text>>(focus)
+            .ok()?;
+        let sel = text_body.content.selection.as_ref()?;
+        let snap = sel.snapshot();
+        (!snap.is_empty()).then(|| snap.selected_text().to_owned())
+    }
+
+    /// Selects all text in the focused read-only label or selection scope.
+    pub fn readonly_text_select_all(&mut self, view: ViewId, session: u64) -> Result<bool> {
+        if self.readonly_text_selection_session(view)? != Some(session) {
+            return Ok(false);
+        }
+        let (instance, state) = self.instance_and_state(view)?;
+        let Some(focus) = instance.effective_focus() else {
+            return Ok(false);
+        };
+        if instance
+            .bodies
+            .get(&focus)
+            .is_some_and(|b| b.selection_scope)
+        {
+            let labels = instance.selection_scope_labels(focus);
+            let mut has_text = false;
+            for label_id in labels {
+                if let Ok(text_body) = instance
+                    .scene
+                    .body::<crate::styled_body::StyledBody<crate::text::Text>>(label_id)
+                    && let Some(sel) = text_body.content.selection.as_ref()
+                    && sel.selectable
+                {
+                    if !sel.state.borrow().text.is_empty() {
+                        has_text = true;
+                    }
+                    if sel.select_all(Some(state)) {
+                        instance.repaints.borrow_mut().invalidate(label_id);
+                    }
+                }
+            }
+            return Ok(has_text);
+        }
+        if let Ok(text_body) = instance
+            .scene
+            .body::<crate::styled_body::StyledBody<crate::text::Text>>(focus)
+            && let Some(sel) = text_body.content.selection.as_ref()
+            && sel.selectable
+        {
+            let has_text = !sel.state.borrow().text.is_empty();
+            if sel.select_all(Some(state)) {
+                instance.repaints.borrow_mut().invalidate(focus);
+            }
+            return Ok(has_text);
+        }
+        Ok(false)
+    }
+
+    /// Clears the selection in the focused read-only label or selection scope.
+    pub fn readonly_text_clear_selection(&mut self, view: ViewId, session: u64) -> Result<bool> {
+        if self.readonly_text_selection_session(view)? != Some(session) {
+            return Ok(false);
+        }
+        let (instance, state) = self.instance_and_state(view)?;
+        let Some(focus) = instance.effective_focus() else {
+            return Ok(false);
+        };
+        if instance
+            .bodies
+            .get(&focus)
+            .is_some_and(|b| b.selection_scope)
+        {
+            return Ok(instance.clear_selection_scope(focus, state));
+        }
+        if let Ok(text_body) = instance
+            .scene
+            .body::<crate::styled_body::StyledBody<crate::text::Text>>(focus)
+            && let Some(sel) = text_body.content.selection.as_ref()
+            && sel.selectable
+            && sel.clear_selection(Some(state))
+        {
+            instance.repaints.borrow_mut().invalidate(focus);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Updates the focused read-only selection via a platform touch gesture (long-press word
+    /// selection or anchor/head handle dragging).
+    pub fn readonly_text_select_at(
+        &mut self,
+        view: ViewId,
+        session: u64,
+        position: crate::layout::Origin,
+        op: crate::text::ReadOnlySelectionOp,
+    ) -> Result<bool> {
+        if self.readonly_text_selection_session(view)? != Some(session) {
+            return Ok(false);
+        }
+        self.with_pointer_delivery(view, |delivery| {
+            let Some(focus) = delivery.instance.effective_focus() else {
+                return Ok(false);
+            };
+            let is_scope = delivery
+                .instance
+                .bodies
+                .get(&focus)
+                .is_some_and(|b| b.selection_scope);
+            if is_scope {
+                match op {
+                    crate::text::ReadOnlySelectionOp::Word => {
+                        let hit = delivery.instance.pointer.frame.as_ref().and_then(|frame| {
+                            let (leaf, recipients) = frame.hit(position)?;
+                            if recipients.selection_scope != Some(focus)
+                                || !frame.has_selectable_text(leaf)
+                            {
+                                return None;
+                            }
+                            let byte = frame.selectable_closest_caret(leaf, position)?;
+                            Some((leaf, byte))
+                        });
+                        let Some((leaf, byte)) = hit else {
+                            return Ok(false);
+                        };
+                        let range = {
+                            let Ok(text_body) = delivery
+                                .instance
+                                .scene
+                                .body::<crate::styled_body::StyledBody<crate::text::Text>>(
+                                leaf,
+                            ) else {
+                                return Ok(false);
+                            };
+                            let Some(sel) = text_body.content.selection.as_ref() else {
+                                return Ok(false);
+                            };
+                            let current = sel.state.borrow();
+                            let text = current.text.as_str();
+                            let clamped = text.floor_char_boundary(byte.min(text.len()));
+                            crate::text::word_range_at(text, clamped)
+                        };
+                        if range.is_empty() {
+                            return Ok(false);
+                        }
+                        delivery.instance.pointer.scope_anchor = Some((focus, leaf, range.start));
+                        delivery.apply_scope_selection(
+                            focus,
+                            leaf,
+                            range.clone(),
+                            leaf,
+                            byte,
+                            super::frame::SelectionGranularity::Word,
+                        );
+                        return Ok(true);
+                    }
+                    crate::text::ReadOnlySelectionOp::Anchor
+                    | crate::text::ReadOnlySelectionOp::Head => {
+                        let target = delivery
+                            .instance
+                            .pointer
+                            .frame
+                            .as_ref()
+                            .and_then(|frame| frame.scope_position_at(focus, position));
+                        let Some((target_label, _, target_byte)) = target else {
+                            return Ok(false);
+                        };
+                        let labels = delivery.instance.selection_scope_labels(focus);
+                        let mut first: Option<(NodeId, usize, usize)> = None;
+                        let mut last: Option<(NodeId, usize, usize)> = None;
+                        for label_id in labels {
+                            let Ok(text_body) = delivery
+                                .instance
+                                .scene
+                                .body::<crate::styled_body::StyledBody<crate::text::Text>>(
+                                label_id,
+                            ) else {
+                                continue;
+                            };
+                            let Some(sel) = text_body.content.selection.as_ref() else {
+                                continue;
+                            };
+                            let st = sel.state.borrow();
+                            if st.anchor != st.head {
+                                if first.is_none() {
+                                    first = Some((label_id, st.anchor, st.head));
+                                }
+                                last = Some((label_id, st.anchor, st.head));
+                            }
+                        }
+                        let (Some((f_id, f_a, f_h)), Some((l_id, l_a, l_h))) = (first, last) else {
+                            return Ok(false);
+                        };
+                        let (cur_anchor, cur_head) = if f_id == l_id {
+                            ((f_id, f_a), (f_id, f_h))
+                        } else if f_a <= f_h {
+                            ((f_id, f_a), (l_id, l_h))
+                        } else {
+                            ((l_id, l_a), (f_id, f_h))
+                        };
+                        let (new_anchor, new_head) = match op {
+                            crate::text::ReadOnlySelectionOp::Anchor => {
+                                if (target_label, target_byte) == cur_head {
+                                    return Ok(false);
+                                }
+                                ((target_label, target_byte), cur_head)
+                            }
+                            crate::text::ReadOnlySelectionOp::Head => {
+                                if (target_label, target_byte) == cur_anchor {
+                                    return Ok(false);
+                                }
+                                (cur_anchor, (target_label, target_byte))
+                            }
+                            crate::text::ReadOnlySelectionOp::Word => unreachable!(),
+                        };
+                        delivery.instance.pointer.scope_anchor =
+                            Some((focus, new_anchor.0, new_anchor.1));
+                        return Ok(delivery.apply_scope_selection(
+                            focus,
+                            new_anchor.0,
+                            new_anchor.1..new_anchor.1,
+                            new_head.0,
+                            new_head.1,
+                            super::frame::SelectionGranularity::Character,
+                        ));
+                    }
+                }
+            }
+            let Some(byte) = delivery.instance.pointer.frame.as_ref().and_then(|frame| {
+                if op == crate::text::ReadOnlySelectionOp::Word {
+                    let (leaf, _) = frame.hit(position)?;
+                    if leaf != focus {
+                        return None;
+                    }
+                }
+                frame.selectable_closest_caret(focus, position)
+            }) else {
+                return Ok(false);
+            };
+            let Ok(text_body) = delivery
+                .instance
+                .scene
+                .body::<crate::styled_body::StyledBody<crate::text::Text>>(focus)
+            else {
+                return Ok(false);
+            };
+            let Some(sel) = text_body.content.selection.as_ref() else {
+                return Ok(false);
+            };
+            let next_selection = {
+                let current = sel.state.borrow();
+                let text = current.text.as_str();
+                let byte = text.floor_char_boundary(byte.min(text.len()));
+                match op {
+                    crate::text::ReadOnlySelectionOp::Word => {
+                        let range = crate::text::word_range_at(text, byte);
+                        if range.is_empty() {
+                            return Ok(false);
+                        }
+                        crate::text::TextSelection {
+                            anchor: range.start,
+                            head: range.end,
+                        }
+                    }
+                    crate::text::ReadOnlySelectionOp::Anchor => {
+                        if current.anchor == current.head || byte == current.head {
+                            return Ok(false);
+                        }
+                        crate::text::TextSelection {
+                            anchor: byte,
+                            head: current.head,
+                        }
+                    }
+                    crate::text::ReadOnlySelectionOp::Head => {
+                        if current.anchor == current.head || byte == current.anchor {
+                            return Ok(false);
+                        }
+                        crate::text::TextSelection {
+                            anchor: current.anchor,
+                            head: byte,
+                        }
+                    }
+                }
+            };
+            let changed = sel.set_selection(next_selection, Some(delivery.state));
+            if changed {
+                delivery.instance.repaints.borrow_mut().invalidate(focus);
+            }
+            Ok(changed || op == crate::text::ReadOnlySelectionOp::Word)
+        })
+    }
+
     pub(crate) fn focused_text_input_offset(
         &self,
         view: ViewId,

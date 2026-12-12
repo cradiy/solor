@@ -48,6 +48,29 @@ pub struct TextRangeFragment {
     pub visible_bounds: Option<SurfaceRect>,
 }
 
+/// Summary of the focused read-only text selection (single label or selection scope)
+/// for platform selection handles and floating menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadOnlySelectionState {
+    /// Selection direction: `1` forward (`anchor < head`), `-1` backward (`anchor > head`), `0` empty.
+    pub direction: i8,
+    /// Whether the focused selectable label or scope contains any non-empty text.
+    pub has_text: bool,
+    /// Whether all participating text is currently selected.
+    pub all_selected: bool,
+}
+
+/// Platform touch-handle selection operation on read-only selectable text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadOnlySelectionOp {
+    /// Select the word at the given view position.
+    Word,
+    /// Move the anchor endpoint to the given view position while preserving head.
+    Anchor,
+    /// Move the head endpoint to the given view position while preserving anchor.
+    Head,
+}
+
 pub(crate) struct PublishedClip {
     pub(crate) transform: Transform2D,
     pub(crate) x: Option<Range<crate::Pixels>>,

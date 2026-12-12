@@ -29,7 +29,10 @@ pub(crate) use selection::{
     PublishedClip, PublishedTextGeometry, SelectableLabel, TextRangeClick, clipped_viewport,
     line_range_at, word_range_at,
 };
-pub use selection::{TextRangeFragment, TextSelectionHandle, TextSelectionSnapshot};
+pub use selection::{
+    ReadOnlySelectionOp, ReadOnlySelectionState, TextRangeFragment, TextSelectionHandle,
+    TextSelectionSnapshot,
+};
 pub use surrounding::SurroundingText;
 
 use std::borrow::Cow;
