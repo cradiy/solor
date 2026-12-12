@@ -1,5 +1,6 @@
 //! AppKit `NSWindow`, `NSView`, input routing, IME, file drop, and CPU presentation.
 use crate::{
+    accessibility::AccessibilityBridge,
     buffer::CpuLayerPresenter,
     clipboard::MacClipboard,
     cursor::CursorState,
@@ -23,14 +24,14 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject, Sel},
 };
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSButton, NSColor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
-    NSEventModifierFlags, NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardReadingOptionKey,
-    NSPasteboardTypeFileURL, NSPopUpMenuWindowLevel, NSScreen, NSTextInputClient, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
-    NSWindowDelegate, NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask,
-    NSWindowTitleVisibility,
+    NSAccessibilityGroupRole, NSAccessibilityRole, NSAppearanceCustomization, NSApplication,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSDragOperation,
+    NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel,
+    NSNormalWindowLevel, NSPasteboardReadingOptionKey, NSPasteboardTypeFileURL,
+    NSPopUpMenuWindowLevel, NSScreen, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions,
+    NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowDelegate,
+    NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotFound, NSNotification,
@@ -168,6 +169,26 @@ impl WindowView {
     fn next_redraw(&self) -> Option<Instant> {
         dispatch_view_ref!(self, h => h.next_redraw())
     }
+
+    fn set_semantics_enabled(&mut self, enabled: bool) -> Result<()> {
+        dispatch_view_mut!(self, h => h.set_semantics_enabled(enabled))
+    }
+
+    fn semantic_tree(&mut self) -> Result<Option<solor::SemanticTree>> {
+        dispatch_view_mut!(self, h => h.semantic_tree())
+    }
+
+    fn take_semantic_updates(&mut self) -> Result<Option<solor::SemanticUpdate>> {
+        dispatch_view_mut!(self, h => h.take_semantic_updates())
+    }
+
+    fn dispatch_semantic_action(
+        &mut self,
+        target: solor::SemanticNodeId,
+        action: solor::SemanticAction,
+    ) -> Result<bool> {
+        dispatch_view_mut!(self, h => h.dispatch_semantic_action(target, action))
+    }
 }
 
 struct PendingPresentation {
@@ -259,6 +280,7 @@ pub(crate) struct WindowRecord {
     blur_views: Vec<Retained<NSVisualEffectView>>,
     file_drop_hover: Option<solor::NodeId>,
     internal_drag_hover: Option<SystemDragId>,
+    pub(crate) accessibility: AccessibilityBridge,
     presented_once: bool,
     revisit: Rc<Cell<bool>>,
     wake: Arc<MacWake>,
@@ -659,6 +681,33 @@ define_class!(
                 WindowRecord::dispatch_event(&record, WindowEvent::Key(key_event));
                 invoke_main_tick();
             }
+        }
+
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_accessibility_element(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method_id(accessibilityRole))]
+        fn accessibility_role(&self) -> Option<Retained<NSAccessibilityRole>> {
+            #[allow(unsafe_code)]
+            // SAFETY: `NSAccessibilityGroupRole` is an immutable AppKit constant.
+            Some(unsafe { NSAccessibilityGroupRole }.retain())
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray>> {
+            self.impl_accessibility_children()
+        }
+
+        #[unsafe(method_id(accessibilityFocusedUIElement))]
+        fn accessibility_focused_ui_element(&self) -> Option<Retained<AnyObject>> {
+            self.impl_accessibility_focused_ui_element()
+        }
+
+        #[unsafe(method_id(accessibilityHitTest:))]
+        fn accessibility_hit_test(&self, point: NSPoint) -> Option<Retained<AnyObject>> {
+            self.impl_accessibility_hit_test(point)
         }
     }
 
@@ -1247,6 +1296,39 @@ impl SolorView {
         invoke_main_tick();
         handled
     }
+
+    fn impl_accessibility_children(&self) -> Option<Retained<NSArray>> {
+        let record = self.ivars().record.borrow().upgrade()?;
+        let mtm = MainThreadMarker::from(self);
+        WindowRecord::ensure_accessibility_enabled(&record, mtm);
+        let rec = record.borrow();
+        Some(rec.accessibility.root_children_array())
+    }
+
+    fn impl_accessibility_focused_ui_element(&self) -> Option<Retained<AnyObject>> {
+        let record = self.ivars().record.borrow().upgrade()?;
+        let mtm = MainThreadMarker::from(self);
+        WindowRecord::ensure_accessibility_enabled(&record, mtm);
+        let rec = record.borrow();
+        if let Some(elem) = rec.accessibility.focused_element() {
+            return Some((&*elem as &AnyObject).retain());
+        }
+        let self_obj: &AnyObject = self;
+        Some(self_obj.retain())
+    }
+
+    fn impl_accessibility_hit_test(&self, point: NSPoint) -> Option<Retained<AnyObject>> {
+        let record = self.ivars().record.borrow().upgrade()?;
+        let mtm = MainThreadMarker::from(self);
+        WindowRecord::ensure_accessibility_enabled(&record, mtm);
+        let rec = record.borrow();
+        let solor_pt = rec.screen_point_to_solor(point);
+        if let Some(elem) = rec.accessibility.hit_test_element(solor_pt) {
+            return Some((&*elem as &AnyObject).retain());
+        }
+        let self_obj: &AnyObject = self;
+        Some(self_obj.retain())
+    }
 }
 
 impl WindowRecord {
@@ -1572,6 +1654,7 @@ impl WindowRecord {
             blur_views: Vec::new(),
             file_drop_hover: None,
             internal_drag_hover: None,
+            accessibility: AccessibilityBridge::default(),
             presented_once: false,
             revisit,
             wake,
@@ -1748,6 +1831,145 @@ impl WindowRecord {
     pub(crate) fn ns_view(&self) -> Retained<NSView> {
         let view: &NSView = &self.ns_view;
         view.retain()
+    }
+
+    pub(crate) fn ns_window(&self) -> Retained<NSWindow> {
+        let window: &NSWindow = &self.ns_window;
+        window.retain()
+    }
+
+    pub(crate) fn semantic_rect_to_screen(&self, rect: SurfaceRect) -> NSRect {
+        let view_h = f64::from(self.size.height);
+        let w = f64::from(rect.size.width).max(0.0);
+        let h = f64::from(rect.size.height).max(0.0);
+        let x = f64::from(rect.origin.x);
+        let y = view_h - f64::from(rect.origin.y) - h;
+        let view_rect = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let win_rect = self.ns_view.convertRect_toView(view_rect, None);
+        self.ns_window.convertRectToScreen(win_rect)
+    }
+
+    pub(crate) fn screen_point_to_solor(&self, screen_point: NSPoint) -> Origin {
+        let win_point = self.ns_window.convertPointFromScreen(screen_point);
+        let local = self.ns_view.convertPoint_fromView(win_point, None);
+        view_point_to_solor(local, f64::from(self.size.height))
+    }
+
+    pub(crate) fn ensure_accessibility_enabled(record: &Rc<RefCell<Self>>, mtm: MainThreadMarker) {
+        let (already_enabled, open, mut view) = {
+            let mut rec = record.borrow_mut();
+            let already = rec.accessibility.is_enabled();
+            let open = rec.life.is_open() && rec.failure.is_none();
+            let view = if !already && open {
+                rec.view.take()
+            } else {
+                None
+            };
+            (already, open, view)
+        };
+        if already_enabled || !open {
+            return;
+        }
+        let Some(ref mut v) = view else {
+            return;
+        };
+        let tree_result = v
+            .set_semantics_enabled(true)
+            .and_then(|()| v.semantic_tree());
+        let (pending, view_obj) = {
+            let mut rec = record.borrow_mut();
+            rec.view = view;
+            match tree_result {
+                Ok(Some(tree)) => {
+                    let pending =
+                        rec.accessibility
+                            .apply_initial(tree, &Rc::downgrade(record), mtm);
+                    (Some(pending), Some(rec.ns_view()))
+                }
+                Ok(None) => (None, None),
+                Err(error) => {
+                    rec.record_failure(error.context("enabling accessibility semantics"));
+                    (None, None)
+                }
+            }
+        };
+        if let (Some(pending), Some(ns_view)) = (pending, view_obj) {
+            pending.post(&ns_view);
+        }
+    }
+
+    pub(crate) fn sync_accessibility(record: &Rc<RefCell<Self>>, mtm: MainThreadMarker) {
+        let mut view = {
+            let mut rec = record.borrow_mut();
+            if !rec.accessibility.is_enabled() || !rec.life.is_open() || rec.failure.is_some() {
+                return;
+            }
+            rec.view.take()
+        };
+        let Some(ref mut v) = view else {
+            return;
+        };
+        let update_result = v.take_semantic_updates();
+        let (pending, view_obj) = {
+            let mut rec = record.borrow_mut();
+            rec.view = view;
+            match update_result {
+                Ok(Some(update)) => {
+                    let pending =
+                        rec.accessibility
+                            .apply_update(update, &Rc::downgrade(record), mtm);
+                    (Some(pending), Some(rec.ns_view()))
+                }
+                Ok(None) => (None, None),
+                Err(error) => {
+                    rec.record_failure(error.context("syncing accessibility updates"));
+                    (None, None)
+                }
+            }
+        };
+        if let (Some(pending), Some(ns_view)) = (pending, view_obj) {
+            pending.post(&ns_view);
+        }
+    }
+
+    pub(crate) fn dispatch_semantic_action(
+        record: &Rc<RefCell<Self>>,
+        target: solor::SemanticNodeId,
+        action: solor::SemanticAction,
+        mtm: MainThreadMarker,
+    ) -> bool {
+        let mut view = {
+            let mut rec = record.borrow_mut();
+            if !rec.life.is_open() || rec.life.blocked() || rec.failure.is_some() {
+                return false;
+            }
+            rec.view.take()
+        };
+        let Some(ref mut v) = view else {
+            return false;
+        };
+        let result = v.dispatch_semantic_action(target, action);
+        let handled = {
+            let mut rec = record.borrow_mut();
+            rec.view = view;
+            match result {
+                Ok(handled) => {
+                    if handled {
+                        rec.dirty = true;
+                    }
+                    handled
+                }
+                Err(error) => {
+                    rec.record_failure(error.context("dispatching accessibility action"));
+                    false
+                }
+            }
+        };
+        if handled {
+            Self::sync_accessibility(record, mtm);
+            invoke_main_tick();
+        }
+        handled
     }
 
     pub(crate) fn raster_scale(&self) -> RasterScale {
@@ -2084,6 +2306,7 @@ impl WindowRecord {
         let (ns_window, ns_view, view, display_link, blur_views, popup_child, popup_parent) = {
             let mut rec = record.borrow_mut();
             rec.life.close();
+            rec.accessibility.clear();
             (
                 rec.ns_window.clone(),
                 rec.ns_view.clone(),

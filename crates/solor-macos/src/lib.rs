@@ -1,6 +1,7 @@
 //! macOS platform implementation for Solor using AppKit, Core Graphics, and optional Metal.
 #![cfg(target_os = "macos")]
 
+mod accessibility;
 mod app;
 mod buffer;
 mod clipboard;
