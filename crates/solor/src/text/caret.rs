@@ -240,6 +240,40 @@ impl Paragraph {
         Some(line.closest_caret(&self.text, point.x.get()))
     }
 
+    /// Returns the UTF-8 byte offset of the character directly beneath a paragraph-local point,
+    /// or `None` when the point lies outside all line/glyph boxes.
+    pub fn character_at(&self, point: Origin) -> Option<usize> {
+        let x = point.x.get();
+        let y = point.y.get();
+        let line = self
+            .lines
+            .iter()
+            .find(|line| y >= line.top && y < line.top + line.height)?;
+        for Cluster {
+            bytes,
+            leading,
+            trailing,
+            ..
+        } in line.caret_clusters()
+        {
+            let left = leading.min(trailing);
+            let right = leading.max(trailing);
+            if x >= left
+                && x < right
+                && let Some(slice) = self.text.get(bytes.clone())
+            {
+                let count = slice.graphemes(true).count().max(1);
+                let fraction = ((x - leading) / (trailing - leading)).clamp(0.0, 0.9999);
+                let index = ((fraction * count as f32).floor() as usize).min(count - 1);
+                return slice
+                    .grapheme_indices(true)
+                    .nth(index)
+                    .map(|(i, _)| bytes.start + i);
+            }
+        }
+        None
+    }
+
     /// Returns the paragraph-local caret rectangle at a UTF-8 byte boundary.
     /// A shared soft-wrap boundary belongs to the following line. The width must
     /// be positive and finite. Offsets outside the shaped text have no rectangle.
@@ -392,6 +426,25 @@ impl FrameCaret {
             head,
             anchor,
             visible: selection.is_some(),
+            bounds: TextSelectionBounds::default(),
+        }
+    }
+
+    pub(crate) fn read_only(
+        label: NodeId,
+        anchor: usize,
+        head: usize,
+        selection_color: crate::Rgba,
+    ) -> Self {
+        Self {
+            selected: head.min(anchor)..head.max(anchor),
+            selection_color,
+            caret_color: None,
+            caret_width: px(1.),
+            label,
+            head,
+            anchor,
+            visible: false,
             bounds: TextSelectionBounds::default(),
         }
     }

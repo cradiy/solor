@@ -8,6 +8,7 @@ mod fonts;
 mod input;
 mod monospace;
 mod platform;
+mod selection;
 mod surrounding;
 use decoration::Decorations;
 pub(crate) use decoration::Stroke;
@@ -24,6 +25,11 @@ pub use platform::{
     PlatformText, PlatformTextLayout, PlatformTextRaster, PlatformTextRequest, TextMaskSink,
     TextMaskSource,
 };
+pub(crate) use selection::{
+    PublishedClip, PublishedTextGeometry, SelectableLabel, TextRangeClick, clipped_viewport,
+    line_range_at, word_range_at,
+};
+pub use selection::{TextRangeFragment, TextSelectionHandle, TextSelectionSnapshot};
 pub use surrounding::SurroundingText;
 
 use std::borrow::Cow;
@@ -1219,6 +1225,7 @@ struct Cached {
 pub struct Text {
     pub(crate) runs: Option<std::sync::Arc<TextRuns>>,
     pub(crate) input: Option<Box<InputLabel>>,
+    pub(crate) selection: Option<Box<SelectableLabel>>,
     engine: SharedEngine,
     content: SharedString,
     style: TextStyle,
@@ -1322,6 +1329,7 @@ impl Text {
         style.validate()?;
         Ok(Self {
             input: None,
+            selection: None,
             runs: None,
             engine,
             content: content.into(),
@@ -1348,6 +1356,9 @@ impl Text {
 
     pub(crate) fn replace_content(&mut self, content: SharedString) {
         self.content = content;
+        if let Some(sel) = &self.selection {
+            sel.sync_text(self.content.clone());
+        }
         self.release_cache();
     }
 

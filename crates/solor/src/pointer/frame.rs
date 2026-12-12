@@ -97,6 +97,24 @@ pub struct PointerFrame {
     pub(super) view: ViewId,
     geometry: Arc<HitGeometry>,
     text_hits: Option<Rc<HashMap<NodeId, TextHit>>>,
+    selectable_hits: Option<Rc<HashMap<NodeId, SelectableHit>>>,
+}
+
+struct SelectableEntry {
+    label: NodeId,
+    origin: Origin,
+    size: Size,
+    entry: usize,
+    selectable: bool,
+    has_handle: bool,
+    has_range_click: bool,
+}
+
+struct SelectableHit {
+    paragraph: Rc<crate::text::Paragraph>,
+    origin: Origin,
+    entry: usize,
+    ranges: Vec<Range<usize>>,
 }
 
 struct Field {
@@ -150,6 +168,7 @@ pub(super) struct ScrollViewport {
 
 pub(super) struct HitGeometry {
     fields: HashMap<NodeId, Field>,
+    selectables: HashMap<NodeId, SelectableEntry>,
     frame_listeners: Vec<NodeId>,
     entries: Vec<Entry>,
     hit_ranges: Vec<Range<usize>>,
@@ -173,23 +192,77 @@ impl PointerFrame {
         instance: &Instance,
         state: &crate::state::Runtime<()>,
     ) -> Option<crate::text::FrameCaret> {
-        let field = self.geometry.fields.get(&instance.effective_focus()?)?;
-        let label = instance.scene.body::<StyledBody<Text>>(field.label).ok()?;
-        let input_label = label.content.input.as_ref()?;
-        let color = input_label
-            .selection_color
-            .unwrap_or(crate::rgba(0x3684eb60));
-        Some(crate::text::FrameCaret::new(
-            field.label,
-            state.read(field.source).ok()?,
+        let focused = instance.effective_focus()?;
+        if let Some(field) = self.geometry.fields.get(&focused) {
+            let label = instance.scene.body::<StyledBody<Text>>(field.label).ok()?;
+            let input_label = label.content.input.as_ref()?;
+            let color = input_label
+                .selection_color
+                .unwrap_or(crate::rgba(0x3684eb60));
+            return Some(crate::text::FrameCaret::new(
+                field.label,
+                state.read(field.source).ok()?,
+                color,
+                input_label.caret_color,
+                input_label.caret_width,
+            ));
+        }
+        let selectable = self.geometry.selectables.get(&focused)?;
+        if !selectable.selectable {
+            return None;
+        }
+        let label = instance
+            .scene
+            .body::<StyledBody<Text>>(selectable.label)
+            .ok()?;
+        let sel = label.content.selection.as_ref()?;
+        let state = sel.state.borrow();
+        let color = sel.selection_color.unwrap_or(crate::rgba(0x3684eb60));
+        Some(crate::text::FrameCaret::read_only(
+            selectable.label,
+            state.anchor,
+            state.head,
             color,
-            input_label.caret_color,
-            input_label.caret_width,
         ))
     }
 
     pub(super) fn has_text_field(&self, owner: NodeId) -> bool {
         self.geometry.fields.contains_key(&owner)
+    }
+
+    pub(super) fn has_selectable_text(&self, owner: NodeId) -> bool {
+        self.geometry
+            .selectables
+            .get(&owner)
+            .is_some_and(|entry| entry.selectable)
+    }
+
+    pub(super) fn has_range_click(&self, owner: NodeId) -> bool {
+        self.geometry
+            .selectables
+            .get(&owner)
+            .is_some_and(|entry| entry.has_range_click)
+    }
+
+    fn selectable_local_point(&self, hit: &SelectableHit, point: Origin) -> Option<Origin> {
+        let entry = &self.geometry.entries[hit.entry];
+        let local = self.map_view_point(entry.transform, point)?;
+        Some(Origin {
+            x: local.x - hit.origin.x,
+            y: local.y - hit.origin.y,
+        })
+    }
+
+    pub(super) fn selectable_closest_caret(&self, owner: NodeId, point: Origin) -> Option<usize> {
+        let hit = self.selectable_hits.as_ref()?.get(&owner)?;
+        let local = self.selectable_local_point(hit, point)?;
+        hit.paragraph.closest_caret(local)
+    }
+
+    pub(super) fn selectable_character_at(&self, owner: NodeId, point: Origin) -> Option<usize> {
+        let hit = self.selectable_hits.as_ref()?.get(&owner)?;
+        let local = self.selectable_local_point(hit, point)?;
+        hit.paragraph.character_at(local)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -592,9 +665,20 @@ impl PointerFrame {
 
     pub(super) fn mouse_target(&self, at: Origin, live: impl Fn(NodeId) -> bool) -> Recipients {
         if (self.geometry.has_cursor || !self.geometry.hover_parents.is_empty())
-            && let Some((leaf, target)) = self.hit(at)
+            && let Some((leaf, mut target)) = self.hit(at)
             && live(leaf)
         {
+            if let Some(hit) = self
+                .selectable_hits
+                .as_ref()
+                .and_then(|hits| hits.get(&leaf))
+                && !hit.ranges.is_empty()
+                && let Some(local) = self.selectable_local_point(hit, at)
+                && let Some(byte) = hit.paragraph.character_at(local)
+                && hit.ranges.iter().any(|range| range.contains(&byte))
+            {
+                target.cursor = Some(crate::style::Cursor::Pointer);
+            }
             return target;
         }
         Recipients::default()
@@ -804,48 +888,136 @@ impl Ui {
             view,
             geometry: geometry.clone(),
             text_hits: None,
+            selectable_hits: None,
         };
-        if geometry.fields.is_empty() {
-            return Ok(frame);
-        }
-        let state = self.state.try_borrow()?;
-        let mut hits = HashMap::with_capacity(geometry.fields.len());
-        for (&owner, field) in &geometry.fields {
-            let hit = (|| -> Result<TextHit> {
-                let body = instance.scene.body::<StyledBody<Text>>(field.label)?;
-                let size = body.content_size(field.size);
-                let paragraph = body
-                    .content
-                    .resolve(crate::layout::Query::Exact(size.width))?;
-                let input = state.read(field.source)?;
-                let position = input.reveal_offset();
-                let horizontal = body
-                    .content
-                    .scroll_for_caret(&paragraph, size.width, position);
-                let mut origin = field
-                    .origin
-                    .checked_add(body.origin())
-                    .context("invalid text origin")?;
-                if let Some(scroll) = horizontal {
-                    origin.x = origin.x - scroll.offset;
-                }
-                Ok(TextHit {
-                    paragraph,
-                    origin,
-                    composing: input.preedit().is_some(),
-                    horizontal,
-                })
-            })();
-            match hit {
-                Ok(hit) => {
-                    hits.insert(owner, hit);
-                }
-                Err(error) => {
-                    log::warn!("preparing text geometry for element {owner:?}: {error:#}")
+        if !geometry.fields.is_empty() {
+            let state = self.state.try_borrow()?;
+            let mut hits = HashMap::with_capacity(geometry.fields.len());
+            for (&owner, field) in &geometry.fields {
+                let hit = (|| -> Result<TextHit> {
+                    let body = instance.scene.body::<StyledBody<Text>>(field.label)?;
+                    let size = body.content_size(field.size);
+                    let paragraph = body
+                        .content
+                        .resolve(crate::layout::Query::Exact(size.width))?;
+                    let input = state.read(field.source)?;
+                    let position = input.reveal_offset();
+                    let horizontal = body
+                        .content
+                        .scroll_for_caret(&paragraph, size.width, position);
+                    let mut origin = field
+                        .origin
+                        .checked_add(body.origin())
+                        .context("invalid text origin")?;
+                    if let Some(scroll) = horizontal {
+                        origin.x = origin.x - scroll.offset;
+                    }
+                    Ok(TextHit {
+                        paragraph,
+                        origin,
+                        composing: input.preedit().is_some(),
+                        horizontal,
+                    })
+                })();
+                match hit {
+                    Ok(hit) => {
+                        hits.insert(owner, hit);
+                    }
+                    Err(error) => {
+                        log::warn!("preparing text geometry for element {owner:?}: {error:#}")
+                    }
                 }
             }
+            frame.text_hits = Some(Rc::new(hits));
         }
-        frame.text_hits = Some(Rc::new(hits));
+        if !geometry.selectables.is_empty() {
+            let viewport = crate::text::clipped_viewport(
+                geometry
+                    .entries
+                    .first()
+                    .map_or(Size::default(), |e| e.area.size),
+            );
+            let mut hits = HashMap::with_capacity(geometry.selectables.len());
+            for (&owner, sel_entry) in &geometry.selectables {
+                let prepared = (|| -> Result<()> {
+                    let body = instance.scene.body::<StyledBody<Text>>(sel_entry.label)?;
+                    let Some(sel) = body.content.selection.as_ref() else {
+                        return Ok(());
+                    };
+                    let content_size = body.content_size(sel_entry.size);
+                    let paragraph = body
+                        .content
+                        .resolve(crate::layout::Query::Exact(content_size.width))?;
+                    let origin = sel_entry
+                        .origin
+                        .checked_add(body.origin())
+                        .context("invalid selectable text origin")?;
+                    if sel_entry.has_handle
+                        && let Some(handle) = &sel.handle
+                    {
+                        let entry = &geometry.entries[sel_entry.entry];
+                        let world = geometry.transforms[entry.transform].world;
+                        let mut clips = Vec::new();
+                        if let Some(content) = &geometry.clips[entry.clips].content
+                            && (content.x.is_some() || content.y.is_some())
+                        {
+                            clips.push(crate::text::PublishedClip {
+                                transform: world,
+                                x: content.x.clone(),
+                                y: content.y.clone(),
+                            });
+                        }
+                        let mut cur = entry.transform;
+                        while cur != 0 {
+                            let node = &geometry.transforms[cur];
+                            let parent_world = geometry.transforms[node.parent].world;
+                            if let Some(content) = &geometry.clips[node.clip].content
+                                && (content.x.is_some() || content.y.is_some())
+                            {
+                                clips.push(crate::text::PublishedClip {
+                                    transform: parent_world,
+                                    x: content.x.clone(),
+                                    y: content.y.clone(),
+                                });
+                            }
+                            cur = node.parent;
+                        }
+                        let snapshot = sel.selectable.then(|| sel.snapshot());
+                        handle.publish_geometry(
+                            crate::text::PublishedTextGeometry {
+                                paragraph: Rc::clone(&paragraph),
+                                origin,
+                                content_size,
+                                world,
+                                clips,
+                                viewport,
+                                selectable: sel.selectable,
+                            },
+                            snapshot,
+                            None,
+                        );
+                    }
+                    let ranges = sel
+                        .range_click
+                        .as_ref()
+                        .map_or_else(Vec::new, |rc| rc.ranges.clone());
+                    hits.insert(
+                        owner,
+                        SelectableHit {
+                            paragraph,
+                            origin,
+                            entry: sel_entry.entry,
+                            ranges,
+                        },
+                    );
+                    Ok(())
+                })();
+                if let Err(error) = prepared {
+                    log::warn!("preparing selectable text for element {owner:?}: {error:#}");
+                }
+            }
+            frame.selectable_hits = Some(Rc::new(hits));
+        }
         Ok(frame)
     }
 }
@@ -856,6 +1028,7 @@ impl HitGeometry {
         let indexed = row_indices.indexed();
         let mut frame = Self {
             fields: HashMap::new(),
+            selectables: HashMap::new(),
             frame_listeners: Vec::new(),
             group_events: Vec::new(),
             entries: Vec::with_capacity(instance.visible_nodes - indexed),
@@ -995,25 +1168,43 @@ impl HitGeometry {
             }
             if !body.disabled
                 && !body.inert
-                && let Some(owner) = recipients.focus.map(node_id)
-                && let Some(input) = instance.bodies[&owner]
-                    .handlers
-                    .as_deref()
-                    .and_then(|h| h.text_input.as_ref())
-                && let Ok(body) = instance.scene.body::<StyledBody<Text>>(id)
-                && body
-                    .content
-                    .input
-                    .as_ref()
-                    .is_some_and(|i| i.source == input.state)
+                && let Ok(text_body) = instance.scene.body::<StyledBody<Text>>(id)
             {
-                frame.fields.entry(owner).or_insert(Field {
-                    label: id,
-                    source: input.state,
-                    origin,
-                    size: area.size,
-                    entry: frame.entries.len(),
-                });
+                if let Some(owner) = recipients.focus.map(node_id)
+                    && let Some(input) = instance.bodies[&owner]
+                        .handlers
+                        .as_deref()
+                        .and_then(|h| h.text_input.as_ref())
+                    && text_body
+                        .content
+                        .input
+                        .as_ref()
+                        .is_some_and(|i| i.source == input.state)
+                {
+                    frame.fields.entry(owner).or_insert(Field {
+                        label: id,
+                        source: input.state,
+                        origin,
+                        size: area.size,
+                        entry: frame.entries.len(),
+                    });
+                } else if let Some(sel) = text_body.content.selection.as_ref() {
+                    if sel.range_click.is_some() {
+                        frame.has_cursor = true;
+                    }
+                    frame.selectables.insert(
+                        id,
+                        SelectableEntry {
+                            label: id,
+                            origin,
+                            size: area.size,
+                            entry: frame.entries.len(),
+                            selectable: sel.selectable,
+                            has_handle: sel.handle.is_some(),
+                            has_range_click: sel.range_click.is_some(),
+                        },
+                    );
+                }
             }
             let children = instance.scene.children(id)?;
             let mut child_origin = origin;

@@ -358,7 +358,7 @@ pub(super) struct Tasks {
     pub(super) clipboard: crate::clipboard::Clipboard,
     pub(super) completions: OnceCell<Rc<RefCell<Vec<UiCompletion>>>>,
     driver: OnceCell<Box<Driver>>,
-    app: TaskScope,
+    pub(crate) app: TaskScope,
     host: Option<Waker>,
 }
 

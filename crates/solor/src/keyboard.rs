@@ -378,6 +378,16 @@ impl Instance {
         }
         let mut request = None;
         if previous != current {
+            if let Some(prev_id) = previous
+                && let Ok(text_body) = self
+                    .scene
+                    .body::<crate::styled_body::StyledBody<crate::text::Text>>(prev_id)
+                && let Some(sel) = text_body.content.selection.as_ref()
+                && sel.selectable
+                && sel.clear_selection(Some(state))
+            {
+                self.repaints.borrow_mut().invalidate(prev_id);
+            }
             for (target, entering) in [(previous, false), (current, true)] {
                 let Some(node) = target.and_then(|id| self.bodies.get_mut(&id)) else {
                     continue;
@@ -765,6 +775,53 @@ impl Ui {
             return Ok(KeyDispatch::Consumed);
         }
         let mods = event.modifiers;
+        if event.state == KeyState::Down
+            && let Some(focused) = instance.effective_focus()
+            && let Ok(text_body) = instance
+                .scene
+                .body::<crate::styled_body::StyledBody<crate::text::Text>>(focused)
+            && let Some(sel) = text_body.content.selection.as_ref()
+            && sel.selectable
+        {
+            let command = if cfg!(target_family = "wasm") {
+                mods.meta != mods.control
+            } else if cfg!(target_os = "macos") {
+                mods.meta && !mods.control
+            } else {
+                mods.control && !mods.meta
+            };
+            if command && !mods.alt && !mods.shift {
+                match &event.key {
+                    Key::Character(ch) if ch.eq_ignore_ascii_case(&'a') => {
+                        if sel.select_all(Some(self.state.get_mut())) {
+                            instance.repaints.borrow_mut().invalidate(focused);
+                        }
+                        return Ok(KeyDispatch::Consumed);
+                    }
+                    Key::Character(ch) if ch.eq_ignore_ascii_case(&'c') => {
+                        let snapshot = sel.snapshot();
+                        if !snapshot.is_empty() {
+                            let write = self
+                                .tasks
+                                .clipboard
+                                .write_text_async(snapshot.selected_text().to_owned());
+                            self.tasks.spawn_in(&self.tasks.app, move |_| async move {
+                                let _ = write.await;
+                                Ok(())
+                            });
+                            return Ok(KeyDispatch::Consumed);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if event.key == Key::Named(NamedKey::Escape)
+                && mods == Modifiers::default()
+                && sel.clear_selection(Some(self.state.get_mut()))
+            {
+                instance.repaints.borrow_mut().invalidate(focused);
+                return Ok(KeyDispatch::Consumed);
+            }
+        }
         if event.state == KeyState::Down
             && event.key == Key::Named(NamedKey::Escape)
             && mods == Modifiers::default()

@@ -116,6 +116,14 @@ struct TextSelectionDrag {
     anchor_start: usize,
     anchor_end: usize,
     granularity: super::frame::SelectionGranularity,
+    readonly: bool,
+}
+
+#[derive(Clone, Copy)]
+struct RangeClickPress {
+    owner: NodeId,
+    down_byte: usize,
+    dragged: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +153,7 @@ pub(crate) struct PointerRouter {
     pub(super) geometry: OnceCell<Arc<HitGeometry>>,
     presses: HashMap<PointerId, Vec<Press>>,
     text_drags: HashMap<PointerId, TextSelectionDrag>,
+    range_clicks: HashMap<PointerId, RangeClickPress>,
     last_text_click: Option<TextClickStreak>,
     touch_pan: Option<ActiveTouchPan>,
     touch_scroll: Option<TouchScroll>,
@@ -185,6 +194,7 @@ impl PointerRouter {
             !presses.is_empty()
         });
         self.text_drags.retain(|_, drag| drag.owner != node);
+        self.range_clicks.retain(|_, click| click.owner != node);
         if self
             .last_text_click
             .is_some_and(|click| click.owner == node)
@@ -322,6 +332,41 @@ impl Delivery<'_> {
         Ok(event)
     }
 
+    fn next_text_click_count(
+        &mut self,
+        owner: NodeId,
+        sample: PointerSample,
+        allow_drag: bool,
+    ) -> u8 {
+        if sample.modifiers.shift || !allow_drag {
+            self.instance.pointer.last_text_click = None;
+            return 1;
+        }
+        let now = Instant::now();
+        let next = match self.instance.pointer.last_text_click {
+            Some(prev)
+                if prev.owner == owner
+                    && now.saturating_duration_since(prev.at) <= MULTI_CLICK_INTERVAL
+                    && (sample.position.x - prev.position.x).get().abs() <= MULTI_CLICK_SLOP_PX
+                    && (sample.position.y - prev.position.y).get().abs() <= MULTI_CLICK_SLOP_PX =>
+            {
+                match prev.count {
+                    1 => 2,
+                    2 => 3,
+                    _ => 1,
+                }
+            }
+            _ => 1,
+        };
+        self.instance.pointer.last_text_click = Some(TextClickStreak {
+            owner,
+            position: sample.position,
+            at: now,
+            count: next,
+        });
+        next
+    }
+
     fn press_target(
         &mut self,
         sample: PointerSample,
@@ -351,37 +396,7 @@ impl Delivery<'_> {
             if let Some(owner) = focus_target.filter(|&owner| frame.has_text_field(owner)) {
                 let already_focused = self.instance.focused == Some(owner);
                 let allow_drag = sample.kind != super::PointerKind::Touch;
-                let click_count = if sample.modifiers.shift || !allow_drag {
-                    self.instance.pointer.last_text_click = None;
-                    1
-                } else {
-                    let now = Instant::now();
-                    let next = match self.instance.pointer.last_text_click {
-                        Some(prev)
-                            if prev.owner == owner
-                                && now.saturating_duration_since(prev.at)
-                                    <= MULTI_CLICK_INTERVAL
-                                && (sample.position.x - prev.position.x).get().abs()
-                                    <= MULTI_CLICK_SLOP_PX
-                                && (sample.position.y - prev.position.y).get().abs()
-                                    <= MULTI_CLICK_SLOP_PX =>
-                        {
-                            match prev.count {
-                                1 => 2,
-                                2 => 3,
-                                _ => 1,
-                            }
-                        }
-                        _ => 1,
-                    };
-                    self.instance.pointer.last_text_click = Some(TextClickStreak {
-                        owner,
-                        position: sample.position,
-                        at: now,
-                        count: next,
-                    });
-                    next
-                };
+                let click_count = self.next_text_click_count(owner, sample, allow_drag);
                 if let Some(frame) = self.instance.pointer.frame.as_ref()
                     && let Some((anchor_range, granularity)) = frame.begin_text_selection(
                         owner,
@@ -400,11 +415,114 @@ impl Delivery<'_> {
                             anchor_start: anchor_range.start,
                             anchor_end: anchor_range.end,
                             granularity,
+                            readonly: false,
                         },
                     );
                 }
+            } else if let Some(owner) =
+                focus_target.filter(|&owner| frame.has_selectable_text(owner))
+            {
+                let already_focused = self.instance.focused == Some(owner);
+                let allow_drag = sample.kind != super::PointerKind::Touch;
+                let click_count = self.next_text_click_count(owner, sample, allow_drag);
+                let (down_byte, closest, has_range_click) = self
+                    .instance
+                    .pointer
+                    .frame
+                    .as_ref()
+                    .map_or((None, None, false), |frame| {
+                        (
+                            frame.selectable_character_at(owner, sample.position),
+                            frame.selectable_closest_caret(owner, sample.position),
+                            frame.has_range_click(owner),
+                        )
+                    });
+                if has_range_click && let Some(down_byte) = down_byte {
+                    self.instance.pointer.range_clicks.insert(
+                        sample.id,
+                        RangeClickPress {
+                            owner,
+                            down_byte,
+                            dragged: sample.modifiers.shift || click_count >= 2,
+                        },
+                    );
+                }
+                if let Some(byte) = closest
+                    && let Ok(text_body) = self
+                        .instance
+                        .scene
+                        .body::<crate::styled_body::StyledBody<crate::text::Text>>(owner)
+                    && let Some(sel) = text_body.content.selection.as_ref()
+                {
+                    let (selection, anchor_range, granularity) = {
+                        let current = sel.state.borrow();
+                        let text = current.text.as_str();
+                        let byte = text.floor_char_boundary(byte.min(text.len()));
+                        if sample.modifiers.shift && already_focused {
+                            let anchor = current.anchor.min(text.len());
+                            (
+                                crate::text::TextSelection { anchor, head: byte },
+                                anchor..anchor,
+                                super::frame::SelectionGranularity::Character,
+                            )
+                        } else if click_count == 2 {
+                            let range = crate::text::word_range_at(text, byte);
+                            (
+                                crate::text::TextSelection {
+                                    anchor: range.start,
+                                    head: range.end,
+                                },
+                                range,
+                                super::frame::SelectionGranularity::Word,
+                            )
+                        } else if click_count >= 3 {
+                            let range = crate::text::line_range_at(text, byte);
+                            (
+                                crate::text::TextSelection {
+                                    anchor: range.start,
+                                    head: range.end,
+                                },
+                                range,
+                                super::frame::SelectionGranularity::Line,
+                            )
+                        } else {
+                            (
+                                crate::text::TextSelection::caret(byte),
+                                byte..byte,
+                                super::frame::SelectionGranularity::Character,
+                            )
+                        }
+                    };
+                    if sel.set_selection(selection, Some(self.state)) {
+                        self.instance.repaints.borrow_mut().invalidate(owner);
+                    }
+                    if allow_drag {
+                        self.instance.pointer.text_drags.insert(
+                            sample.id,
+                            TextSelectionDrag {
+                                owner,
+                                anchor_start: anchor_range.start,
+                                anchor_end: anchor_range.end,
+                                granularity,
+                                readonly: true,
+                            },
+                        );
+                    }
+                }
             } else {
                 self.instance.pointer.last_text_click = None;
+                if frame.has_range_click(leaf)
+                    && let Some(down_byte) = frame.selectable_character_at(leaf, sample.position)
+                {
+                    self.instance.pointer.range_clicks.insert(
+                        sample.id,
+                        RangeClickPress {
+                            owner: leaf,
+                            down_byte,
+                            dragged: false,
+                        },
+                    );
+                }
             }
             self.instance
                 .set_focus(focus_target, false, self.state, self.engine, self.tasks);
@@ -776,13 +894,79 @@ impl Delivery<'_> {
                     .get(&drag.owner)
                     .is_some_and(|b| b.visible && b.can_focus());
             if valid && let Some(frame) = self.instance.pointer.frame.as_ref() {
-                frame.extend_text_selection(
-                    drag.owner,
-                    sample.position,
-                    drag.anchor_start..drag.anchor_end,
-                    drag.granularity,
-                    self.state,
-                )?;
+                if drag.readonly {
+                    if let Some(byte) = frame.selectable_closest_caret(drag.owner, sample.position)
+                        && let Ok(text_body) = self
+                            .instance
+                            .scene
+                            .body::<crate::styled_body::StyledBody<crate::text::Text>>(drag.owner)
+                        && let Some(sel) = text_body.content.selection.as_ref()
+                    {
+                        let selection = {
+                            let current = sel.state.borrow();
+                            let text = current.text.as_str();
+                            let len = text.len();
+                            let byte = text.floor_char_boundary(byte.min(len));
+                            let anchor_start = text.floor_char_boundary(drag.anchor_start.min(len));
+                            let anchor_end = text
+                                .floor_char_boundary(drag.anchor_end.min(len))
+                                .max(anchor_start);
+                            match drag.granularity {
+                                super::frame::SelectionGranularity::Character => {
+                                    crate::text::TextSelection {
+                                        anchor: anchor_start,
+                                        head: byte,
+                                    }
+                                }
+                                super::frame::SelectionGranularity::Word
+                                | super::frame::SelectionGranularity::Line => {
+                                    let target = match drag.granularity {
+                                        super::frame::SelectionGranularity::Word => {
+                                            crate::text::word_range_at(text, byte)
+                                        }
+                                        super::frame::SelectionGranularity::Line => {
+                                            crate::text::line_range_at(text, byte)
+                                        }
+                                        super::frame::SelectionGranularity::Character => {
+                                            unreachable!()
+                                        }
+                                    };
+                                    if target.start < anchor_start {
+                                        crate::text::TextSelection {
+                                            anchor: anchor_end,
+                                            head: target.start,
+                                        }
+                                    } else if target.end > anchor_end {
+                                        crate::text::TextSelection {
+                                            anchor: anchor_start,
+                                            head: target.end,
+                                        }
+                                    } else {
+                                        crate::text::TextSelection {
+                                            anchor: anchor_start,
+                                            head: anchor_end,
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                        if sel.set_selection(selection, Some(self.state)) {
+                            self.instance.repaints.borrow_mut().invalidate(drag.owner);
+                            if let Some(rc) = self.instance.pointer.range_clicks.get_mut(&sample.id)
+                            {
+                                rc.dragged = true;
+                            }
+                        }
+                    }
+                } else {
+                    frame.extend_text_selection(
+                        drag.owner,
+                        sample.position,
+                        drag.anchor_start..drag.anchor_end,
+                        drag.granularity,
+                        self.state,
+                    )?;
+                }
                 return Ok(());
             }
             self.instance.pointer.text_drags.remove(&sample.id);
@@ -886,6 +1070,42 @@ impl Delivery<'_> {
         }
         if button == PointerButton::Primary {
             self.instance.pointer.text_drags.remove(&sample.id);
+            if let Some(rc) = self.instance.pointer.range_clicks.remove(&sample.id)
+                && !rc.dragged
+                && self.instance.is_pointer_active(rc.owner)
+                && let Some(up_byte) = self
+                    .instance
+                    .pointer
+                    .frame
+                    .as_ref()
+                    .and_then(|frame| frame.selectable_character_at(rc.owner, sample.position))
+                && let Ok(text_body) = self
+                    .instance
+                    .scene
+                    .body::<crate::styled_body::StyledBody<crate::text::Text>>(rc.owner)
+                && let Some(sel) = text_body.content.selection.as_ref()
+                && (!sel.selectable || sel.state.borrow().range().is_empty())
+                && let Some(down_idx) = sel.range_index_at(rc.down_byte)
+                && sel.range_index_at(up_byte) == Some(down_idx)
+                && let Some(range_click) = sel.range_click.as_ref()
+            {
+                let mut cx = Context {
+                    focus: Some(
+                        self.instance
+                            .pointer
+                            .callback_focus(self.instance.focused, &mut self.focus_request),
+                    ),
+                    tasks: self.tasks,
+                    state: self.state,
+                    engine: self.engine,
+                    owned: self
+                        .instance
+                        .bodies
+                        .get_mut(&rc.owner)
+                        .map(|node| &mut node.owned),
+                };
+                (range_click.callback)(down_idx, &mut cx)?;
+            }
         }
         let capture = self.instance.pointer.capture(sample.id);
         let Some(press) = self.instance.pointer.release(sample.id, button) else {
@@ -956,6 +1176,7 @@ impl Delivery<'_> {
 
     fn cancel_presses_only(&mut self, id: PointerId) -> Result<()> {
         self.instance.pointer.text_drags.remove(&id);
+        self.instance.pointer.range_clicks.remove(&id);
         let Some(presses) = self.instance.pointer.presses.remove(&id) else {
             return Ok(());
         };
@@ -1479,6 +1700,7 @@ impl Ui {
         self.with_pointer_delivery(view, |delivery| {
             let ids = delivery.instance.pointer.presses.keys().copied().collect();
             delivery.instance.pointer.text_drags.clear();
+            delivery.instance.pointer.range_clicks.clear();
             delivery.instance.pointer.last_text_click = None;
             if let Some(tp) = delivery.instance.pointer.touch_pan.take() {
                 let _ = delivery.invoke_touch_pan(
