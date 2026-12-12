@@ -1,5 +1,10 @@
 //! `NSApplication` lifecycle, main run-loop integration, and window orchestration.
 use crate::{
+    drag::{
+        ActiveNativeDrag, INTERNAL_DRAG_PASTEBOARD_TYPE, MacDragSession, PendingSystemDrag,
+        SolorDragSource, drag_frame_in_view, encode_internal_drag_payload, render_drag_icon_image,
+        resolve_drag_end, update_session_icon_image, validate_drag_options,
+    },
     life::WindowLife,
     menu::{MenuController, install_prepared_menu_bar},
     popup::{InputRegion, compute_popup_frame},
@@ -8,18 +13,24 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
-    runtime::ProtocolObject,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
+    NSApplicationTerminateReply, NSDragOperation, NSDraggingItem, NSDraggingSource, NSEvent,
+    NSEventModifierFlags, NSEventType, NSPasteboardItem,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect};
+use objc2_foundation::{
+    NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSString,
+};
 use solor::{
+    layout::Origin,
     platform::{
-        ApplicationSender, Platform, PlatformWindow, PopupOptions, SurfaceRect, WindowHandle,
-        WindowHandler, WindowOptions,
+        ApplicationSender, DragSourceWindowPolicy, Platform, PlatformWindow, PopupOptions,
+        SurfaceRect, SystemDragEnd, SystemDragEvent, SystemDragId, SystemDragOptions,
+        SystemDragSession, WindowHandle, WindowHandler, WindowOptions,
         channel::{self, Inbox, Poll},
     },
     raster::Rgba8,
@@ -51,6 +62,9 @@ pub(crate) struct AppState {
     menu_controller: MenuController,
     host: AppHostHooks,
     grabbing_root: Option<Weak<RefCell<WindowRecord>>>,
+    next_drag_id: u64,
+    pending_drag: Option<PendingSystemDrag>,
+    active_drag: Option<ActiveNativeDrag>,
     stopping: bool,
     ticking: bool,
 }
@@ -454,15 +468,26 @@ impl AppState {
             windows.clear();
 
             Self::sync_app_menu(state);
+            Self::begin_pending_drag(state);
+            if let Some(drag_deadline) = Self::sync_active_drag(state, &waker) {
+                earliest_redraw = Some(match earliest_redraw {
+                    Some(old) if old <= drag_deadline => old,
+                    _ => drag_deadline,
+                });
+            }
 
             let should_continue = {
                 let st = state.borrow();
-                st.revisit.get() || !st.pending.is_empty()
+                st.revisit.get() || !st.pending.is_empty() || st.pending_drag.is_some()
             };
             if !should_continue {
                 let mut st = state.borrow_mut();
                 st.redraw_timer.update(earliest_redraw, mtm);
-                let empty = st.windows.is_empty() && st.pending.is_empty() && st.inboxes.is_empty();
+                let empty = st.windows.is_empty()
+                    && st.pending.is_empty()
+                    && st.inboxes.is_empty()
+                    && st.pending_drag.is_none()
+                    && st.active_drag.is_none();
                 st.ticking = false;
                 if empty {
                     st.stopping = true;
@@ -502,6 +527,360 @@ impl AppState {
         }
         let mut st = state.borrow_mut();
         st.first_error.get_or_insert(error);
+    }
+
+    fn begin_pending_drag(state: &Rc<RefCell<Self>>) {
+        let Some(mut pending) = state.borrow_mut().pending_drag.take() else {
+            return;
+        };
+        let (source_record, mtm) = {
+            let st = state.borrow();
+            if st.active_drag.is_some() {
+                drop(st);
+                pending.session.deactivate();
+                (pending.on_end)(SystemDragEnd::Cancelled);
+                return;
+            }
+            let Some(record) = st.find_open_record(&pending.source) else {
+                drop(st);
+                pending.session.deactivate();
+                (pending.on_end)(SystemDragEnd::Cancelled);
+                return;
+            };
+            (record, st.mtm)
+        };
+        if source_record.borrow().life.blocked() {
+            pending.session.deactivate();
+            (pending.on_end)(SystemDragEnd::Cancelled);
+            return;
+        }
+        let (source_view, source_scale) = {
+            let rec = source_record.borrow();
+            (rec.ns_view(), rec.raster_scale())
+        };
+        let size = pending.session.icon_size();
+        let hotspot = pending.session.icon_hotspot();
+        let visible = pending.session.icon_visible();
+        let image = match render_drag_icon_image(pending.icon.as_mut(), size, source_scale, visible)
+        {
+            Ok(image) => image,
+            Err(error) => {
+                log::warn!("initial macOS drag icon render failed: {error:#}");
+                pending.session.deactivate();
+                (pending.on_end)(SystemDragEnd::Cancelled);
+                return;
+            }
+        };
+        let _ = pending.session.take_icon_dirty();
+
+        let pasteboard_item = NSPasteboardItem::new();
+        let payload = encode_internal_drag_payload(std::process::id(), pending.id);
+        pasteboard_item.setString_forType(
+            &NSString::from_str(&payload),
+            &NSString::from_str(INTERNAL_DRAG_PASTEBOARD_TYPE),
+        );
+        let dragging_item = NSDraggingItem::initWithPasteboardWriter(
+            NSDraggingItem::alloc(),
+            ProtocolObject::from_ref(&*pasteboard_item),
+        );
+        let pointer_view =
+            source_view.convertPoint_fromView(pending.trigger_event.locationInWindow(), None);
+        let frame = drag_frame_in_view(pointer_view, size, hotspot);
+        let contents: &AnyObject = &image;
+        #[allow(unsafe_code)]
+        // SAFETY: `contents` is a retained `NSImage` valid for setting the dragging item image.
+        unsafe {
+            dragging_item.setDraggingFrame_contents(frame, Some(contents));
+        }
+        let items = NSArray::from_slice(&[&*dragging_item]);
+
+        let moved_state = Rc::downgrade(state);
+        let ended_state = Rc::downgrade(state);
+        let ns_source = SolorDragSource::new(
+            pending.id,
+            Rc::new(move || {
+                if let Some(state) = moved_state.upgrade() {
+                    wake_tick_if_idle(&state);
+                }
+            }),
+            Rc::new(move |id, operation, ended_by_escape| {
+                if let Some(state) = ended_state.upgrade() {
+                    AppState::finish_active_drag(&state, id, operation, ended_by_escape, false);
+                }
+            }),
+            mtm,
+        );
+        let source_proto: &ProtocolObject<dyn NSDraggingSource> =
+            ProtocolObject::from_ref(&*ns_source);
+        let ns_session = source_view.beginDraggingSessionWithItems_event_source(
+            &items,
+            &pending.trigger_event,
+            source_proto,
+        );
+        ns_session.setAnimatesToStartingPositionsOnCancelOrFail(false);
+
+        let hidden_source =
+            pending.options.source_window == DragSourceWindowPolicy::HideWhileNative;
+        if hidden_source {
+            source_record.borrow().set_hidden_for_drag(true);
+        }
+
+        state.borrow_mut().active_drag = Some(ActiveNativeDrag {
+            id: pending.id,
+            source_handle: pending.source,
+            source_record: Rc::downgrade(&source_record),
+            hidden_source,
+            ns_session,
+            ns_source,
+            icon: pending.icon,
+            scale: source_scale,
+            session: pending.session,
+            hovered_target: None,
+            last_target_accepted: false,
+            dropped_target: None,
+            on_end: Some(pending.on_end),
+        });
+    }
+
+    fn sync_active_drag(state: &Rc<RefCell<Self>>, waker: &Waker) -> Option<std::time::Instant> {
+        let cancel_id = {
+            let st = state.borrow();
+            let active = st.active_drag.as_ref()?;
+            let source_closed = active
+                .source_record
+                .upgrade()
+                .is_none_or(|r| !r.borrow().life.is_open());
+            (active.session.cancel_requested() || source_closed).then_some(active.id)
+        };
+        if let Some(id) = cancel_id {
+            Self::finish_active_drag(state, id, NSDragOperation::None, false, true);
+            return None;
+        }
+
+        let (mut icon, scale, session, source_record) = {
+            let mut st = state.borrow_mut();
+            let active = st.active_drag.as_mut()?;
+            if !active.session.take_icon_dirty() {
+                return active.icon.as_ref().and_then(|v| v.next_redraw());
+            }
+            (
+                active.icon.take(),
+                active.scale,
+                active.session.clone(),
+                active.source_record.upgrade(),
+            )
+        };
+
+        let mut next_redraw = None;
+        let rendered = if let Some(ref mut view) = icon {
+            if let Err(error) = view.poll_tasks(waker) {
+                log::warn!("macOS drag icon poll_tasks failed: {error:#}");
+            }
+            next_redraw = view.next_redraw();
+            render_drag_icon_image(
+                Some(view),
+                session.icon_size(),
+                scale,
+                session.icon_visible(),
+            )
+        } else {
+            render_drag_icon_image(None, session.icon_size(), scale, session.icon_visible())
+        };
+
+        let ns_session = {
+            let mut st = state.borrow_mut();
+            if let Some(active) = st.active_drag.as_mut() {
+                active.icon = icon;
+                Some(active.ns_session.clone())
+            } else {
+                None
+            }
+        };
+
+        if let (Ok(image), Some(ns_session), Some(source_rec)) =
+            (rendered, ns_session, source_record)
+        {
+            let source_view = source_rec.borrow().ns_view();
+            update_session_icon_image(
+                &ns_session,
+                &source_view,
+                &image,
+                session.icon_size(),
+                session.icon_hotspot(),
+            );
+        }
+        next_redraw
+    }
+
+    fn handle_internal_drag_motion(
+        state: &Rc<RefCell<Self>>,
+        id: SystemDragId,
+        target: &Rc<RefCell<WindowRecord>>,
+        position: Origin,
+        is_enter: bool,
+    ) -> bool {
+        let (source_handle, prev_hovered, target_life, emit_enter) = {
+            let mut st = state.borrow_mut();
+            let Some(active) = st.active_drag.as_mut().filter(|d| d.id == id) else {
+                return false;
+            };
+            let prev = active.hovered_target.as_ref().and_then(Weak::upgrade);
+            let same_window = prev.as_ref().is_some_and(|p| Rc::ptr_eq(p, target));
+            let leave_prev = if !same_window { prev } else { None };
+            active.hovered_target = Some(Rc::downgrade(target));
+            (
+                active.source_handle.clone(),
+                leave_prev,
+                target.borrow().life.clone(),
+                is_enter || !same_window,
+            )
+        };
+
+        if let Some(prev) = prev_hovered {
+            let prev_life = prev.borrow().life.clone();
+            let _ = prev_life.dispatch_system_drag(SystemDragEvent::Leave {
+                id,
+                source: source_handle.clone(),
+            });
+        }
+
+        let event = if emit_enter {
+            SystemDragEvent::Enter {
+                id,
+                source: source_handle,
+                position,
+            }
+        } else {
+            SystemDragEvent::Move {
+                id,
+                source: source_handle,
+                position,
+            }
+        };
+        let response = target_life.dispatch_system_drag(event);
+        if let Some(active) = state
+            .borrow_mut()
+            .active_drag
+            .as_mut()
+            .filter(|d| d.id == id)
+        {
+            active.last_target_accepted = response.accept;
+        }
+        response.accept
+    }
+
+    fn handle_internal_drag_leave(
+        state: &Rc<RefCell<Self>>,
+        id: SystemDragId,
+        target: &Rc<RefCell<WindowRecord>>,
+    ) {
+        let (source_handle, target_life) = {
+            let mut st = state.borrow_mut();
+            let Some(active) = st.active_drag.as_mut().filter(|d| d.id == id) else {
+                return;
+            };
+            let matches_hovered = active
+                .hovered_target
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|h| Rc::ptr_eq(&h, target));
+            if !matches_hovered {
+                return;
+            }
+            active.hovered_target = None;
+            active.last_target_accepted = false;
+            (active.source_handle.clone(), target.borrow().life.clone())
+        };
+        let _ = target_life.dispatch_system_drag(SystemDragEvent::Leave {
+            id,
+            source: source_handle,
+        });
+    }
+
+    fn handle_internal_drag_drop(
+        state: &Rc<RefCell<Self>>,
+        id: SystemDragId,
+        target: &Rc<RefCell<WindowRecord>>,
+        position: Origin,
+    ) -> bool {
+        let (source_handle, target_life, target_handle) = {
+            let st = state.borrow();
+            let Some(active) = st.active_drag.as_ref().filter(|d| d.id == id) else {
+                return false;
+            };
+            let life = target.borrow().life.clone();
+            let handle = life.handle();
+            (active.source_handle.clone(), life, handle)
+        };
+        let response = target_life.dispatch_system_drag(SystemDragEvent::Drop {
+            id,
+            source: source_handle,
+            position,
+        });
+        if let Some(active) = state
+            .borrow_mut()
+            .active_drag
+            .as_mut()
+            .filter(|d| d.id == id)
+        {
+            active.hovered_target = None;
+            active.last_target_accepted = response.accept;
+            if response.accept {
+                active.dropped_target = Some((target_handle, position));
+            }
+        }
+        response.accept
+    }
+
+    fn finish_active_drag(
+        state: &Rc<RefCell<Self>>,
+        id: SystemDragId,
+        operation: NSDragOperation,
+        ended_by_escape: bool,
+        cancelled_by_app: bool,
+    ) {
+        let Some(mut active) = ({
+            let mut st = state.borrow_mut();
+            if st.active_drag.as_ref().is_some_and(|d| d.id == id) {
+                st.active_drag.take()
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+
+        active.session.deactivate();
+        active.ns_source.clear_handlers();
+
+        if active.hidden_source
+            && let Some(source_rec) = active.source_record.upgrade()
+        {
+            source_rec.borrow().set_hidden_for_drag(false);
+        }
+
+        if active.dropped_target.is_none()
+            && let Some(hovered) = active.hovered_target.take().and_then(|w| w.upgrade())
+        {
+            let hovered_life = hovered.borrow().life.clone();
+            let _ = hovered_life.dispatch_system_drag(SystemDragEvent::Leave {
+                id: active.id,
+                source: active.source_handle.clone(),
+            });
+        }
+
+        drop(active.icon.take());
+        let outcome = resolve_drag_end(
+            operation,
+            active.dropped_target.take(),
+            active.last_target_accepted,
+            ended_by_escape,
+            cancelled_by_app,
+        );
+        if let Some(on_end) = active.on_end.take() {
+            on_end(outcome);
+        }
+        invoke_main_tick();
     }
 }
 
@@ -712,6 +1091,70 @@ impl MacApplication {
         let (record, _) = state.borrow().find_popup(popup)?;
         WindowRecord::set_popup_input_region(&record, region)
     }
+
+    /// Starts an in-process native cross-window drag session from `source` while a pointer button is pressed.
+    pub fn start_system_drag(
+        &self,
+        source: &WindowHandle,
+        options: SystemDragOptions,
+        icon: Option<Box<dyn WindowHandler<Rgba8>>>,
+        on_end: impl FnOnce(SystemDragEnd) + 'static,
+    ) -> Result<SystemDragSession> {
+        validate_drag_options(&options)?;
+        let state = self.0.upgrade().context("application has exited")?;
+        let mut st = state.borrow_mut();
+        ensure!(
+            st.pending_drag.is_none() && st.active_drag.is_none(),
+            "a system drag session is already active"
+        );
+        let source_record = st
+            .find_open_record(source)
+            .context("drag source must be an open window in this application")?;
+        ensure!(
+            !source_record.borrow().life.blocked(),
+            "drag source window is blocked by a modal dialog"
+        );
+        let trigger_event = st
+            .app
+            .currentEvent()
+            .context("starting a system drag requires an active pointer event")?;
+        ensure!(
+            matches!(
+                trigger_event.r#type(),
+                NSEventType::LeftMouseDown
+                    | NSEventType::LeftMouseDragged
+                    | NSEventType::RightMouseDown
+                    | NSEventType::RightMouseDragged
+                    | NSEventType::OtherMouseDown
+                    | NSEventType::OtherMouseDragged
+            ),
+            "starting a system drag requires a pressed pointer event"
+        );
+
+        let raw_id = st.next_drag_id;
+        st.next_drag_id = raw_id.wrapping_add(1).max(1);
+        let id = SystemDragId::new(raw_id);
+        let wake = st.wake.clone();
+        let session = MacDragSession::new(
+            id,
+            &options,
+            st.revisit.clone(),
+            Rc::new(move || wake.schedule_tick()),
+        );
+        let handle = session.handle();
+        st.pending_drag = Some(PendingSystemDrag {
+            id,
+            source: source.clone(),
+            options,
+            trigger_event,
+            icon,
+            session,
+            on_end: Box::new(on_end),
+        });
+        drop(st);
+        wake_tick_if_idle(&state);
+        Ok(handle)
+    }
 }
 
 impl Platform for MacOs {
@@ -758,12 +1201,19 @@ impl MacOs {
             menu_controller: MenuController::new(mtm),
             host: AppHostHooks::default(),
             grabbing_root: None,
+            next_drag_id: 1,
+            pending_drag: None,
+            active_drag: None,
             stopping: false,
             ticking: false,
         }));
         {
             let weak_state = Rc::downgrade(&state);
             let menu_weak = weak_state.clone();
+            let enter_weak = weak_state.clone();
+            let move_weak = weak_state.clone();
+            let leave_weak = weak_state.clone();
+            let drop_weak = weak_state.clone();
             state
                 .borrow()
                 .menu_controller
@@ -777,12 +1227,32 @@ impl MacOs {
                         invoke_main_tick();
                     }
                 }));
-            *state.borrow().host.dismiss_grabbing_popups.borrow_mut() =
-                Some(Rc::new(move |active_window| {
-                    if let Some(state) = weak_state.upgrade() {
-                        AppState::dismiss_grabbing_if_outside(&state, active_window);
-                    }
-                }));
+            let host = &state.borrow().host;
+            *host.dismiss_grabbing_popups.borrow_mut() = Some(Rc::new(move |active_window| {
+                if let Some(state) = weak_state.upgrade() {
+                    AppState::dismiss_grabbing_if_outside(&state, active_window);
+                }
+            }));
+            *host.on_internal_drag_enter.borrow_mut() = Some(Rc::new(move |id, target, pos| {
+                enter_weak.upgrade().is_some_and(|state| {
+                    AppState::handle_internal_drag_motion(&state, id, target, pos, true)
+                })
+            }));
+            *host.on_internal_drag_move.borrow_mut() = Some(Rc::new(move |id, target, pos| {
+                move_weak.upgrade().is_some_and(|state| {
+                    AppState::handle_internal_drag_motion(&state, id, target, pos, false)
+                })
+            }));
+            *host.on_internal_drag_leave.borrow_mut() = Some(Rc::new(move |id, target| {
+                if let Some(state) = leave_weak.upgrade() {
+                    AppState::handle_internal_drag_leave(&state, id, target);
+                }
+            }));
+            *host.on_internal_drag_drop.borrow_mut() = Some(Rc::new(move |id, target, pos| {
+                drop_weak.upgrade().is_some_and(|state| {
+                    AppState::handle_internal_drag_drop(&state, id, target, pos)
+                })
+            }));
         }
 
         let tick_state = Rc::downgrade(&state);
@@ -829,10 +1299,22 @@ impl MacOs {
 
         delegate.ivars().setup.set(std::ptr::null_mut());
         app.setDelegate(None);
+        let active_drag_id = state.borrow().active_drag.as_ref().map(|d| d.id);
+        if let Some(id) = active_drag_id {
+            AppState::finish_active_drag(&state, id, NSDragOperation::None, false, true);
+        }
+        if let Some(pending) = state.borrow_mut().pending_drag.take() {
+            pending.session.deactivate();
+            (pending.on_end)(SystemDragEnd::Cancelled);
+        }
         {
             let st = state.borrow();
             st.menu_controller.clear_handler();
             *st.host.dismiss_grabbing_popups.borrow_mut() = None;
+            *st.host.on_internal_drag_enter.borrow_mut() = None;
+            *st.host.on_internal_drag_move.borrow_mut() = None;
+            *st.host.on_internal_drag_leave.borrow_mut() = None;
+            *st.host.on_internal_drag_drop.borrow_mut() = None;
         }
 
         let remaining_windows = std::mem::take(&mut state.borrow_mut().windows);

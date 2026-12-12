@@ -6,6 +6,7 @@ mod buffer;
 mod clipboard;
 mod cursor;
 mod display_link;
+mod drag;
 mod events;
 mod file_picker;
 mod font;

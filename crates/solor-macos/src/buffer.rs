@@ -60,7 +60,6 @@ impl CpuLayerPresenter {
 }
 
 /// Builds an immutable Core Graphics image wrapping tightly packed RGBA8 pixel bytes.
-#[cfg(test)]
 pub(crate) fn create_cg_image(
     rgba: &[u8],
     size: DeviceSize,

@@ -11,14 +11,17 @@ use objc2_foundation::NSArray;
 use solor::{
     Rgba,
     platform::{
-        AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, TitleBarControls,
-        WindowHandle, WindowListeners, WindowState, WindowSubscription,
+        AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, SystemDragEvent,
+        SystemDragResponse, TitleBarControls, WindowHandle, WindowListeners, WindowState,
+        WindowSubscription,
     },
 };
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
+
+type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragResponse>>;
 
 /// Shared UI-thread lifecycle and modal tracking for a macOS window.
 pub struct WindowLife {
@@ -49,6 +52,8 @@ pub struct WindowLife {
     app_menu_presentation: Cell<AppMenuPresentation>,
     app_menu_presentation_listeners: WindowListeners<AppMenuPresentation>,
     app_menu_action_listeners: WindowListeners<String>,
+    system_drag_handler: Rc<RefCell<Option<(u64, DragEventHandler)>>>,
+    next_drag_handler_token: Cell<u64>,
     revisit: Rc<Cell<bool>>,
     on_wake: Rc<dyn Fn()>,
 }
@@ -103,6 +108,8 @@ impl WindowLife {
             app_menu_presentation: Cell::default(),
             app_menu_presentation_listeners: WindowListeners::default(),
             app_menu_action_listeners: WindowListeners::default(),
+            system_drag_handler: Rc::default(),
+            next_drag_handler_token: Cell::new(1),
             revisit,
             on_wake,
         })
@@ -287,6 +294,24 @@ impl WindowLife {
         self.is_popup
     }
 
+    pub(crate) fn dispatch_system_drag(&self, event: SystemDragEvent) -> SystemDragResponse {
+        if !self.is_open() || self.blocked() {
+            return SystemDragResponse::reject();
+        }
+        let handler = self
+            .system_drag_handler
+            .borrow()
+            .as_ref()
+            .map(|(_, cb)| cb.clone());
+        match handler {
+            Some(cb) => {
+                self.mark_revisit();
+                (cb.borrow_mut())(event)
+            }
+            None => SystemDragResponse::reject(),
+        }
+    }
+
     /// Consumes pending background blur rectangles requested for this window.
     pub fn take_blur_region(&self) -> Option<Vec<SurfaceRect>> {
         self.blur_region.borrow_mut().take()
@@ -449,6 +474,26 @@ impl PlatformWindow for WindowLife {
         self.app_menu_action_listeners.observe(listener)
     }
 
+    fn set_system_drag_handler(
+        &self,
+        handler: Box<dyn FnMut(SystemDragEvent) -> SystemDragResponse>,
+    ) -> WindowSubscription {
+        if !self.is_open() {
+            return WindowSubscription::default();
+        }
+        let token = self.next_drag_handler_token.get();
+        self.next_drag_handler_token
+            .set(token.wrapping_add(1).max(1));
+        *self.system_drag_handler.borrow_mut() = Some((token, Rc::new(RefCell::new(handler))));
+        let slot = self.system_drag_handler.clone();
+        WindowSubscription::new(move || {
+            let mut guard = slot.borrow_mut();
+            if guard.as_ref().is_some_and(|(t, _)| *t == token) {
+                *guard = None;
+            }
+        })
+    }
+
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.should_close.replace(Some(handler));
     }
@@ -465,6 +510,7 @@ impl PlatformWindow for WindowLife {
             self.accent_color_listeners.clear();
             self.app_menu_presentation_listeners.clear();
             self.app_menu_action_listeners.clear();
+            *self.system_drag_handler.borrow_mut() = None;
             self.motion_observer.take();
             self.accent_observer.take();
             if let Some(parent) = self.modal_parent.upgrade() {

@@ -4,6 +4,7 @@ use crate::{
     clipboard::MacClipboard,
     cursor::CursorState,
     display_link::DisplayLink,
+    drag::{INTERNAL_DRAG_PASTEBOARD_TYPE, read_internal_drag_from_pasteboard},
     events::{
         MOUSE_POINTER_ID, key_event_from_ns_event, modifier_key_transition,
         pointer_button_from_number, pointer_sample_from_event_in_view, scroll_delta_from_raw,
@@ -16,7 +17,8 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class,
+    msg_send,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject, Sel},
 };
@@ -39,9 +41,9 @@ use objc2_quartz_core::CALayer;
 use solor::{
     ResizeEdge,
     keyboard::KeyState,
-    layout::Size,
+    layout::{Origin, Size},
     platform::{
-        EventResponse, PendingContentSize, PlatformWindow, PopupOptions, SurfaceRect,
+        EventResponse, PendingContentSize, PlatformWindow, PopupOptions, SurfaceRect, SystemDragId,
         WindowBackground, WindowContentSize, WindowControl, WindowEvent, WindowHandle,
         WindowHandler, WindowOptions, WindowState,
     },
@@ -176,11 +178,18 @@ struct PendingPresentation {
 }
 
 pub(crate) type DismissGrabbingCallback = Rc<dyn Fn(Option<&WindowHandle>)>;
+pub(crate) type InternalDragMoveCallback =
+    Rc<dyn Fn(SystemDragId, &Rc<RefCell<WindowRecord>>, Origin) -> bool>;
+pub(crate) type InternalDragLeaveCallback = Rc<dyn Fn(SystemDragId, &Rc<RefCell<WindowRecord>>)>;
 
 #[derive(Clone, Default)]
 pub(crate) struct AppHostHooks {
     pub(crate) active_input: Rc<RefCell<Option<WindowHandle>>>,
     pub(crate) dismiss_grabbing_popups: Rc<RefCell<Option<DismissGrabbingCallback>>>,
+    pub(crate) on_internal_drag_enter: Rc<RefCell<Option<InternalDragMoveCallback>>>,
+    pub(crate) on_internal_drag_move: Rc<RefCell<Option<InternalDragMoveCallback>>>,
+    pub(crate) on_internal_drag_leave: Rc<RefCell<Option<InternalDragLeaveCallback>>>,
+    pub(crate) on_internal_drag_drop: Rc<RefCell<Option<InternalDragMoveCallback>>>,
 }
 
 struct InputScope {
@@ -249,6 +258,7 @@ pub(crate) struct WindowRecord {
     blur_dirty: bool,
     blur_views: Vec<Retained<NSVisualEffectView>>,
     file_drop_hover: Option<solor::NodeId>,
+    internal_drag_hover: Option<SystemDragId>,
     presented_once: bool,
     revisit: Rc<Cell<bool>>,
     wake: Arc<MacWake>,
@@ -835,11 +845,17 @@ define_class!(
     unsafe impl NSDraggingDestination for SolorView {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if let Some(op) = self.handle_internal_drag_motion(sender, true) {
+                return op;
+            }
             self.update_file_drop_hover(sender)
         }
 
         #[unsafe(method(draggingUpdated:))]
         fn dragging_updated(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if let Some(op) = self.handle_internal_drag_motion(sender, false) {
+                return op;
+            }
             self.update_file_drop_hover(sender)
         }
 
@@ -848,6 +864,20 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            let (internal_id, on_leave) = {
+                let mut rec = record.borrow_mut();
+                (
+                    rec.internal_drag_hover.take(),
+                    rec.host.on_internal_drag_leave.borrow().clone(),
+                )
+            };
+            if let Some(id) = internal_id {
+                if let Some(cb) = on_leave {
+                    cb(id, &record);
+                }
+                invoke_main_tick();
+                return;
+            }
             let prev = record.borrow_mut().file_drop_hover.take();
             if let Some(target) = prev {
                 WindowRecord::dispatch_event(
@@ -863,7 +893,11 @@ define_class!(
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag_operation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            self.perform_file_drop(sender)
+            if let Some(accepted) = self.handle_internal_drag_drop(sender) {
+                accepted
+            } else {
+                self.perform_file_drop(sender)
+            }
         }
     }
 );
@@ -1101,6 +1135,74 @@ impl SolorView {
         } else {
             NSDragOperation::None
         }
+    }
+
+    fn handle_internal_drag_motion(
+        &self,
+        sender: &ProtocolObject<dyn NSDraggingInfo>,
+        enter: bool,
+    ) -> Option<NSDragOperation> {
+        let (pid, id) = read_internal_drag_from_pasteboard(sender)?;
+        if pid != std::process::id() {
+            return None;
+        }
+        let record = self.ivars().record.borrow().upgrade()?;
+        let (blocked, view_height, cb) = {
+            let mut rec = record.borrow_mut();
+            let cb = if enter {
+                rec.host.on_internal_drag_enter.borrow().clone()
+            } else {
+                rec.host.on_internal_drag_move.borrow().clone()
+            };
+            if rec.life.is_open() && !rec.life.blocked() {
+                rec.internal_drag_hover = Some(id);
+            }
+            (
+                rec.life.blocked() || !rec.life.is_open(),
+                f64::from(rec.size.height),
+                cb,
+            )
+        };
+        if blocked {
+            return Some(NSDragOperation::None);
+        }
+        let local_point = self.convertPoint_fromView(sender.draggingLocation(), None);
+        let pos = view_point_to_solor(local_point, view_height);
+        let accepted = cb.is_some_and(|cb| cb(id, &record, pos));
+        invoke_main_tick();
+        Some(if accepted {
+            NSDragOperation::Move
+        } else {
+            NSDragOperation::None
+        })
+    }
+
+    fn handle_internal_drag_drop(
+        &self,
+        sender: &ProtocolObject<dyn NSDraggingInfo>,
+    ) -> Option<bool> {
+        let (pid, id) = read_internal_drag_from_pasteboard(sender)?;
+        if pid != std::process::id() {
+            return None;
+        }
+        let record = self.ivars().record.borrow().upgrade()?;
+        let (blocked, view_height, cb) = {
+            let mut rec = record.borrow_mut();
+            rec.internal_drag_hover = None;
+            (
+                rec.life.blocked() || !rec.life.is_open(),
+                f64::from(rec.size.height),
+                rec.host.on_internal_drag_drop.borrow().clone(),
+            )
+        };
+        if blocked {
+            return Some(false);
+        }
+        let local_point = self.convertPoint_fromView(sender.draggingLocation(), None);
+        let pos = view_point_to_solor(local_point, view_height);
+        let accepted = cb.is_some_and(|cb| cb(id, &record, pos));
+        invoke_main_tick();
+        Some(accepted)
     }
 
     fn perform_file_drop(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
@@ -1469,6 +1571,7 @@ impl WindowRecord {
             blur_dirty: false,
             blur_views: Vec::new(),
             file_drop_hover: None,
+            internal_drag_hover: None,
             presented_once: false,
             revisit,
             wake,
@@ -1640,6 +1743,25 @@ impl WindowRecord {
 
     pub(crate) fn is_key_window(&self) -> bool {
         self.ns_window.isKeyWindow()
+    }
+
+    pub(crate) fn ns_view(&self) -> Retained<NSView> {
+        let view: &NSView = &self.ns_view;
+        view.retain()
+    }
+
+    pub(crate) fn raster_scale(&self) -> RasterScale {
+        self.scale
+    }
+
+    pub(crate) fn set_hidden_for_drag(&self, hidden: bool) {
+        self.ns_window.setAlphaValue(if hidden { 0.0 } else { 1.0 });
+        let ignores_mouse = hidden
+            || self
+                .popup
+                .as_ref()
+                .is_some_and(|p| p.options.input_transparent || p.input_region.is_empty());
+        self.ns_window.setIgnoresMouseEvents(ignores_mouse);
     }
 
     pub(crate) fn is_popup(&self) -> bool {
@@ -2416,11 +2538,15 @@ fn create_backing_view(
     };
     ns_view.addTrackingArea(&tracking);
 
+    let internal_drag_type = NSString::from_str(INTERNAL_DRAG_PASTEBOARD_TYPE);
     if register_drag {
         #[allow(unsafe_code)]
         // SAFETY: `NSPasteboardTypeFileURL` is a static AppKit constant.
         let file_url_type = unsafe { NSPasteboardTypeFileURL };
-        let dragged_types = NSArray::from_slice(&[file_url_type]);
+        let dragged_types = NSArray::from_slice(&[&*internal_drag_type, file_url_type]);
+        ns_view.registerForDraggedTypes(&dragged_types);
+    } else {
+        let dragged_types = NSArray::from_slice(&[&*internal_drag_type]);
         ns_view.registerForDraggedTypes(&dragged_types);
     }
 

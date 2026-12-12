@@ -1,6 +1,7 @@
 use super::*;
 use solor::platform::{
-    AppMenu, AppMenuItem, AppMenuPresentation, PlatformWindow, TitleBarControls, WindowState,
+    AppMenu, AppMenuItem, AppMenuPresentation, PlatformWindow, SystemDragEvent, SystemDragId,
+    SystemDragResponse, TitleBarControls, WindowState,
 };
 
 fn make_life(revisit: Rc<Cell<bool>>, parent: Weak<WindowLife>) -> Rc<WindowLife> {
@@ -251,5 +252,59 @@ fn popup_life_reports_none_titlebar_and_rejects_toplevel_operations() {
     assert_eq!(
         handle.set_app_menu(None).unwrap_err().kind(),
         std::io::ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn system_drag_handler_subscription_clears_matching_token_only() {
+    let revisit = Rc::new(Cell::new(false));
+    let life = make_life(revisit, Weak::new());
+    let handle = life.handle();
+
+    let sub1 = life.set_system_drag_handler(Box::new(|_| SystemDragResponse::accept()));
+    let _sub2 = life.set_system_drag_handler(Box::new(|_| SystemDragResponse::reject()));
+
+    // Dropping a superseded subscription must NOT unregister the active handler.
+    drop(sub1);
+
+    let res = life.dispatch_system_drag(SystemDragEvent::Enter {
+        id: SystemDragId::new(1),
+        source: handle.clone(),
+        position: solor::layout::Origin::default(),
+    });
+    assert!(!res.accept);
+
+    // Replacing via WindowHandle and dropping the current subscription resets to reject.
+    let sub3 = handle.set_system_drag_handler(|_| SystemDragResponse::accept());
+    assert!(
+        life.dispatch_system_drag(SystemDragEvent::Enter {
+            id: SystemDragId::new(2),
+            source: handle.clone(),
+            position: solor::layout::Origin::default(),
+        })
+        .accept
+    );
+    drop(sub3);
+    assert!(
+        !life
+            .dispatch_system_drag(SystemDragEvent::Enter {
+                id: SystemDragId::new(3),
+                source: handle.clone(),
+                position: solor::layout::Origin::default(),
+            })
+            .accept
+    );
+
+    // Close clears active handler and suppresses subsequent events.
+    let _sub4 = handle.set_system_drag_handler(|_| SystemDragResponse::accept());
+    handle.close();
+    assert!(
+        !life
+            .dispatch_system_drag(SystemDragEvent::Enter {
+                id: SystemDragId::new(4),
+                source: handle,
+                position: solor::layout::Origin::default(),
+            })
+            .accept
     );
 }

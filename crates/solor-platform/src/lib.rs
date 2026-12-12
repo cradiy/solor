@@ -404,7 +404,7 @@ impl Application {
         icon: Option<(Ui, R)>,
         on_end: impl FnOnce(SystemDragEnd) + 'static,
     ) -> Result<SystemDragSession> {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (source, options, icon, on_end);
             Err(std::io::Error::new(
@@ -413,7 +413,7 @@ impl Application {
             )
             .into())
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         system::start_system_drag(
             &self.windows,
             source,
