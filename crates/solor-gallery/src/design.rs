@@ -1,16 +1,21 @@
 //! Design system selection and a widget sampler for comparing design packs.
-use std::{cell::RefCell, rc::Rc, task::Waker};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    task::Waker,
+};
 
 use anyhow::Result;
 use solor::{
     AbsoluteLength, Context, Div, IntoElement, Length, ReadContext, Rgba, SharedString, Signal,
-    Styled, TransitionProperty, div,
+    SnapshotTransition, Styled, TransitionProperty, div,
     keyboard::{Key, Modifier},
     platform::{ColorScheme, SystemBarAppearance, SystemBarStyle, WindowHandle},
     px, rgb,
     style::BoxShadow,
     text,
 };
+use solor_effects::TransitionPreset;
 use solor_material3::{
     ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3ColorRoles, M3InputExt,
     Material3Theme, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken, TypeRole,
@@ -36,6 +41,21 @@ use crate::label;
 const DESIGNS: [(&str, &str); 2] = [("neutral", "Neutral"), ("material3", "Material 3")];
 const SEEDS: [u32; 6] = [0x6750a4, 0x0b57d0, 0x146c2e, 0xb3261e, 0x8c4f00, 0x006a6a];
 const CONTRASTS: [(&str, f32); 3] = [("Standard", 0.0), ("Medium", 0.5), ("High", 1.0)];
+const TRANSITIONS: [(&str, &str, TransitionPreset); 5] = [
+    (
+        "circular",
+        "Circular reveal",
+        TransitionPreset::CircularReveal,
+    ),
+    ("wave", "Wave reveal", TransitionPreset::WaveReveal),
+    (
+        "wipe",
+        "Directional wipe",
+        TransitionPreset::DirectionalWipe,
+    ),
+    ("fade", "Cross-fade", TransitionPreset::CrossFade),
+    ("instant", "Instant", TransitionPreset::Instant),
+];
 
 fn variant_name(variant: SchemeVariant) -> &'static str {
     match variant {
@@ -57,6 +77,9 @@ pub(super) struct DesignControls {
     widget_theme: WidgetThemeRuntime,
     roles: Signal<M3ColorRoles>,
     window: Option<WindowHandle>,
+    transition: SnapshotTransition,
+    transition_origin: Rc<Cell<[f32; 2]>>,
+    transition_preset: Signal<SharedString>,
     design: Signal<SharedString>,
     mode: Signal<SharedString>,
     variant: Signal<SharedString>,
@@ -72,6 +95,8 @@ impl DesignControls {
         cx: &mut Context<'_>,
         widget_theme: WidgetThemeRuntime,
         window: Option<WindowHandle>,
+        transition: SnapshotTransition,
+        transition_origin: Rc<Cell<[f32; 2]>>,
     ) -> Self {
         let initial_dark = window
             .as_ref()
@@ -98,6 +123,9 @@ impl DesignControls {
             widget_theme,
             roles,
             window,
+            transition,
+            transition_origin,
+            transition_preset: cx.signal(SharedString::from(TRANSITIONS[0].0)),
             design,
             mode,
             variant: cx.signal(SharedString::from(initial_variant)),
@@ -278,7 +306,14 @@ impl DesignControls {
         }
     }
 
-    fn apply(&self, cx: &mut Context<'_>) -> Result<()> {
+    fn selected_preset(id: &str) -> TransitionPreset {
+        TRANSITIONS
+            .iter()
+            .find(|(key, _, _)| *key == id)
+            .map_or(TransitionPreset::CircularReveal, |(_, _, preset)| *preset)
+    }
+
+    fn apply_now(&self, cx: &mut Context<'_>) -> Result<()> {
         let design = cx.read(self.design)?.clone();
         let variant = cx.read(self.variant)?.clone();
         let contrast = cx.read(self.contrast)?.clone();
@@ -296,6 +331,19 @@ impl DesignControls {
         self.widget_theme.set_rc(cx, next_widget_theme)?;
         self.sync_system_bars(is_dark);
         Ok(())
+    }
+
+    fn apply(&self, cx: &mut Context<'_>) -> Result<()> {
+        let reduced = cx.read(self.widget_theme.state_signal())?.reduced_motion;
+        let preset = if reduced {
+            TransitionPreset::Instant
+        } else {
+            Self::selected_preset(cx.read(self.transition_preset)?.as_str())
+        };
+        let spec = preset.into_spec(self.transition_origin.get());
+        let controls = self.clone();
+        self.transition
+            .start(cx, spec, move |cx| controls.apply_now(cx))
     }
 
     fn apply_async(&self, async_cx: &solor::AsyncContext) -> Result<()> {
@@ -454,6 +502,17 @@ impl DesignControls {
         } else {
             div().w(px(150.)).child(variant)
         };
+        let transition = Select::new(
+            self.transition_preset,
+            TRANSITIONS
+                .map(|(id, label, _)| SelectOption::new(id, label))
+                .to_vec(),
+        );
+        let transition_wrap = if compact {
+            div().w_full().child(transition.full_width())
+        } else {
+            div().w(px(184.)).child(transition)
+        };
         let mut group = if compact {
             div().flex_col().items_stretch().gap(px(12.))
         } else {
@@ -462,6 +521,7 @@ impl DesignControls {
         group = group
             .child(field("Design", caption_color, design_control))
             .child(field("Mode", caption_color, mode_wrap))
+            .child(field("Transition", caption_color, transition_wrap))
             .child(field("Scheme", caption_color, variant_wrap))
             .child(field("Contrast", caption_color, contrast_wrap))
             .child(field("Seed", caption_color, seeds));

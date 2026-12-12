@@ -22,3 +22,6 @@ pub use motion_path::{MotionPath, PathPose};
 
 mod path_morph;
 pub use path_morph::PathMorph;
+
+mod transition;
+pub use transition::{CircularReveal, CrossFade, DirectionalWipe, TransitionPreset, WaveReveal};

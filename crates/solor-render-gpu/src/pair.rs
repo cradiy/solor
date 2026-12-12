@@ -53,6 +53,41 @@ pub(super) struct Pipeline {
     pub used: bool,
 }
 
+pub(super) fn validate_composition_source(source: &str, backdrop: bool) -> Result<String> {
+    let code = [
+        include_str!("vertex.wgsl"),
+        include_str!("coverage.wgsl"),
+        include_str!("composition_sampling.wgsl"),
+        if backdrop {
+            include_str!("backdrop_effect.wgsl")
+        } else {
+            include_str!("pair.wgsl")
+        },
+        source,
+    ]
+    .join("\n");
+    let module = naga::front::wgsl::parse_str(&code)
+        .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
+    ensure!(
+        module.entry_points.len() == 2
+            && module.overrides.is_empty()
+            && module
+                .global_variables
+                .iter()
+                .filter(|(_, g)| g.binding.is_some())
+                .count()
+                == 5,
+        "composition shader must use the provided texture and parameter bindings"
+    );
+    Ok(code)
+}
+
 impl Renderer {
     fn composition_pipeline(&mut self, source: &Arc<str>, backdrop: bool) -> Result<usize> {
         if let Some(i) = self.pairs.iter().position(|p| {
@@ -61,37 +96,7 @@ impl Renderer {
             self.pairs[i].used = true;
             return Ok(i);
         }
-        let code = [
-            include_str!("vertex.wgsl"),
-            include_str!("coverage.wgsl"),
-            include_str!("composition_sampling.wgsl"),
-            if backdrop {
-                include_str!("backdrop_effect.wgsl")
-            } else {
-                include_str!("pair.wgsl")
-            },
-            source,
-        ]
-        .join("\n");
-        let module = naga::front::wgsl::parse_str(&code)
-            .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .map_err(|e| anyhow::anyhow!(e.emit_to_string(&code)))?;
-        ensure!(
-            module.entry_points.len() == 2
-                && module.overrides.is_empty()
-                && module
-                    .global_variables
-                    .iter()
-                    .filter(|(_, g)| g.binding.is_some())
-                    .count()
-                    == 5,
-            "composition shader must use the provided texture and parameter bindings"
-        );
+        let code = validate_composition_source(source, backdrop)?;
         let layouts = [
             Some(&self.bindings),
             Some(self.images.layout()),
@@ -431,3 +436,7 @@ impl Renderer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/pair.rs"]
+mod tests;
