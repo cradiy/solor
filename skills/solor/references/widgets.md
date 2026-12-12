@@ -1,27 +1,28 @@
-# Widgets and design systems
+# Widgets and themes
 
-## Separate generic widgets from design packs
+## Separate unstyled widgets from peer theme crates
 
-Use `solor-widgets` for ready-made UI controls and theme runtime primitives. `solor-widgets` stays design-system-agnostic and ships a Neutral default (`DesignPack::neutral()`). Add `solor-material3` when an application wants the Material 3 Expressive design pack (`DesignPack::material3(SchemeOptions)`), dynamic HCT color roles, typed Material 3 variant helpers, or Material-exclusive widgets.
+Use `solor-widgets` for ready-made UI controls, typed `WidgetTheme` contracts, and `WidgetThemeRuntime`. `solor-widgets` ships no built-in theme tables: without a `provide_widget_theme` ancestor, widgets render with a minimal zero-allocation `UnstyledTheme` fallback. Plug in a peer theme crate — `solor-neutral` (`NeutralTheme`) or `solor-material3` (`Material3Theme`) — or implement `WidgetTheme` directly for a custom design system.
 
-Both packs share one widget API. Switching packs or modes updates mounted widgets in place without rebuilding the component tree.
+All themes share one widget API. Switching themes or modes via `WidgetThemeRuntime` updates mounted widgets in place without rebuilding the component tree.
 
 ```rust
 use solor::{SharedString, Styled, component, div, platform::WindowInsets, px};
-use solor_material3::{Material3DesignPackExt, SchemeOptions};
+use solor_material3::{Material3Theme, SchemeOptions};
 use solor_widgets::{
-    Button, Checkbox, DesignPack, Switch, ThemeRuntime, provide_theme, provide_window_insets,
+    Button, Checkbox, Switch, ThemeMode, WidgetThemeRuntime, provide_widget_theme,
+    provide_window_insets,
 };
 
 fn settings_root() -> impl solor::Render {
     component(|cx| {
-        let pack = DesignPack::material3(SchemeOptions::default());
-        let theme = ThemeRuntime::from_design(cx, pack, "light").expect("material3 theme");
+        let options = SchemeOptions::default();
+        let theme = WidgetThemeRuntime::new(cx, Material3Theme::new(options, ThemeMode::Light));
         let insets = cx.signal(WindowInsets::default());
         let notifications = cx.signal(true);
         let dark_mode = cx.signal(false);
 
-        provide_theme(
+        provide_widget_theme(
             theme,
             provide_window_insets(
                 insets,
@@ -32,8 +33,12 @@ fn settings_root() -> impl solor::Render {
                     .child(Checkbox::new(notifications).label("Notifications"))
                     .child(Switch::new(dark_mode).label("Dark mode").on_change(
                         move |dark, cx| {
-                            theme.set_mode(cx, if dark { "dark" } else { "light" })?;
-                            Ok(())
+                            let mode = if dark {
+                                ThemeMode::Dark
+                            } else {
+                                ThemeMode::Light
+                            };
+                            theme.set(cx, Material3Theme::new(options, mode))
                         },
                     ))
                     .child(Button::new(SharedString::from("Apply")).variant("primary")),
@@ -43,7 +48,18 @@ fn settings_root() -> impl solor::Render {
 }
 ```
 
-Use `theme.apply_design(cx, next_pack)?` to switch between `DesignPack::neutral()` and `DesignPack::material3(...)` or to re-seed Material 3 from `WindowHandle::accent_color()`. Mirror `WindowHandle::color_scheme()` and `WindowHandle::prefers_reduced_motion()` into `theme.set_mode(...)` and `theme.set_reduced_motion(...)`. [Design systems gallery](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/design.rs) · [Theme runtime](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/theme/runtime.rs)
+Use `theme.set(cx, next_theme)?` or `theme.set_rc(cx, Rc::new(next_theme))?` to switch between `NeutralTheme`, `Material3Theme`, `UnstyledTheme`, or a custom `WidgetTheme`, or to re-seed Material 3 from `WindowHandle::accent_color()`. Mirror `WindowHandle::prefers_reduced_motion()` into `theme.set_reduced_motion(cx, reduced)?` and inspect `theme.state_signal()` (`state.theme.palette()` and `state.theme.mode()`) when styling custom layout containers. [Design systems gallery](https://github.com/cradiy/solor/blob/main/crates/solor-gallery/src/design.rs) · [Appearance & theme runtime](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/appearance/mod.rs)
+
+## Progressive per-instance customization
+
+Every widget supports four progressive customization layers without forking the widget:
+
+1. **Zero-theme / `UnstyledTheme`**: mount any widget without `provide_widget_theme` and style it directly.
+2. **Outer box styling (`solor::Styled`)**: call `.w(...)`, `.px(...)`, `.rounded(...)`, `.bg(...)`, `.border(...)`, `.shadow(...)`, etc. directly on widgets to override outer geometry and layout.
+3. **Typed style hooks (`.style_with(...)` / `.style_with_cx(...)`)**: mutate the widget's resolved typed style struct (e.g. `ButtonStyle`, `InputStyle`, `SelectPopupStyle`, `TableStyle`) per state or reactively from signals in `ReadContext`.
+4. **Element decorator (`.decorate(|el| ...)` / `.decorate(|el, state| ...)`)**: wrap or transform the rendered root `Div` with custom overlays, badges, shaders, or extra handlers.
+
+Use `.variant(...)` and `.size(ControlSize::Sm | Md | Lg)` for semantic presets interpreted by the active `WidgetTheme`. [Widget exports](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/lib.rs)
 
 ## Two-way signal bindings and widget families
 
@@ -51,21 +67,20 @@ Interactive controls accept a `Signal<T>` and update it directly on user input. 
 
 | Family | Key `solor-widgets` controls and options |
 | --- | --- |
-| Actions and inputs | `Button`, `ButtonGroup`, `SplitButton`, `TextInput`, `TextArea`, `NumberInput`, `SearchBar`, `TagsInput`, `Combobox`, `Select`, `ColorPicker` |
+| Actions and inputs | `Button`, `ButtonGroup`, `SplitButton`, `TextInput`, `TextArea`, `NumberInput`, `SearchBar`, `TagsInput`, `Combobox`, `Select`, `ColorPicker`, `ColorPickerTrigger` |
 | Selection and ranges | `Checkbox`, `Switch`, `RadioGroup`, `Slider` (supports `.wavy(bool)` and `.wavy_animated(...)`), `Segmented`, `Tabs` |
 | Dates and schedules | `Calendar`, `DatePicker`, `YearCalendar` driven by retained `CalendarState` (single-date or `CalendarSelectionMode::Range`, `jiff` civil dates, `"default"` / `"plain"` / `"compact"` calendar variants) |
+| Data and structure | `Table`, `TreeView`, `ReorderableList`, `Accordion`, `Disclosure`, `SplitPane`, `ZoomView`, `Avatar` |
 | Surfaces and feedback | `Card`, `ListItem`, `Progress` (`ProgressShape::Line`, `Ring`, `Wavy`, `WavyRing`, `.animated(...)`), `Badge`, `Tag`, `Alert`, `Skeleton`, `EmptyState`, `Divider`, `ScrollArea` |
 | Navigation and bars | `AppBar`, `NavigationBar`, `NavigationRail`, `FloatingToolbar`, `Breadcrumb`, `Pagination`, `TabStrip`, `TitleBar` |
 | Overlays | `Dialog`, `AlertDialog`, `BottomSheet`, `Drawer`, `DropdownMenu`, `ContextMenu`, `Popover`, `CommandPalette`, `ToastHost`, `Tooltip` |
 
-Use `WidgetStyled::part(...)`, `.variant(...)`, `.size(ControlSize::Sm | Md | Lg)`, `ThemeScope` (`provide_scope`) and `.dynamic_style(Signal<StylePatch>)` to customize recipes without forking widgets. [Widget exports](https://github.com/cradiy/solor/blob/main/crates/solor-widgets/src/lib.rs)
-
 ## Material 3 Expressive (`solor-material3`)
 
-- **Dynamic HCT schemes**: Configure `SchemeOptions { seed, variant, contrast, spec }` with `SchemeVariant` (`TonalSpot`, `Expressive`, `Vibrant`, `Neutral`, `Monochrome`, `Fidelity`, `Content`, `Rainbow`, `FruitSalad`) and `ColorSpec` (`Spec2021`, `Spec2025`). Material color roles are exposed under the `m3_` token prefix (`m3_primary`, `m3_surface_container_high`, `m3_on_surface_variant`, etc.) and mapped to Neutral semantic aliases so shared widgets adapt automatically.
-- **Foundation tokens**: `ShapeScale`, `Elevation`, `TypeRole`, `MotionScheme` (`Standard` / `Expressive`), `SpringToken`, `DurationToken`, and `EasingToken`.
+- **Dynamic HCT schemes**: Configure `SchemeOptions { seed, variant, contrast, spec }` with `SchemeVariant` (`TonalSpot`, `Expressive`, `Vibrant`, `Neutral`, `Monochrome`, `Fidelity`, `Content`, `Rainbow`, `FruitSalad`) and `ColorSpec` (`Spec2021`, `Spec2025`). Build a theme with `Material3Theme::new(options, ThemeMode::Light | Dark)` or query flat `M3ColorRoles` directly via `resolve_color_roles(&options, dark)`.
+- **Foundation tokens**: `ShapeScale`, `Elevation` (`level.dp()`, `level.box_shadows(shadow_color)`), `TypeRole`, `MotionScheme` (`Standard` / `Expressive`), `SpringToken`, `DurationToken`, and `EasingToken`.
 - **Typed extensions**: Import `M3ButtonExt` (`.m3_filled()`, `.m3_tonal()`, `.m3_elevated()`, `.m3_outlined()`, `.m3_text()`, `.m3_fab()`, `.m3_icon()`), `M3CardExt` (`.m3_elevated()`, `.m3_filled()`, `.m3_outlined()`), `M3InputExt` (`.m3_filled()`, `.m3_outlined()` on `TextInput`, `TextArea`, `Combobox`, and `Select`), and `M3TagExt` (`.m3_assist()`, `.m3_filter()`, `.m3_input()`, `.m3_suggestion()`, `.m3_elevated()`).
-- **Exclusive widgets**: `LoadingIndicator` (morphing polygon indicator, `.animated(...)`) and `FabMenu` / `FabMenuItem` (expandable floating action menu). Both degrade cleanly to Neutral semantic tokens if the runtime switches back to `DesignPack::neutral()`.
+- **Exclusive widgets**: `LoadingIndicator` (morphing polygon indicator, `.animated(...)`) and `FabMenu` / `FabMenuItem` (expandable floating action menu). Both read the ambient `WidgetThemeRuntime` palette and adapt cleanly when switching between `Material3Theme` and `NeutralTheme`.
 
 [Material 3 entry point](https://github.com/cradiy/solor/blob/main/crates/solor-material3/src/lib.rs) · [Material 3 tests](https://github.com/cradiy/solor/blob/main/crates/solor-material3/tests/material3.rs)
 

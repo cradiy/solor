@@ -13,9 +13,10 @@ use solor::{
     semantics::{Role, SemanticAction},
     text::{Preedit, TextInputEvent, TextInputMode, TextInputState, TextSelection},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    ControlSize, IconSource, TextArea, TextAreaResize, TextInput, ThemeRuntime, ThemeStore,
-    WidgetIcons, default_theme, provide_icons, provide_theme,
+    ControlSize, IconSource, TextArea, TextAreaResize, TextInput, WidgetIcons, WidgetTheme,
+    WidgetThemeRuntime, provide_icons, provide_widget_theme,
 };
 
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
@@ -113,9 +114,8 @@ fn pointer_sample(x: f32, y: f32) -> PointerSample {
     }
 }
 
-fn setup_runtime(cx: &mut solor::Context<'_>) -> ThemeRuntime {
-    let store = ThemeStore::new(default_theme(), "light").expect("theme");
-    ThemeRuntime::new(cx, store, "neutral").expect("runtime")
+fn setup_runtime(cx: &mut solor::Context<'_>) -> WidgetThemeRuntime {
+    WidgetThemeRuntime::new(cx, NeutralTheme::light())
 }
 
 fn find_nodes(ui: &Ui, view: ViewId, role: Role) -> Result<Vec<(NodeId, String)>> {
@@ -143,7 +143,7 @@ fn text_input_typing_max_length_submit_and_clear_button() -> Result<()> {
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TextInput::new(state)
@@ -215,7 +215,7 @@ fn check_editing_and_paste(delayed: bool) -> Result<()> {
     let changes = ui.context().signal(Vec::<String>::new());
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TextInput::new(state)
@@ -295,7 +295,7 @@ fn password_input_masks_text_blocks_copy_while_masked_and_keeps_toggle_accessibl
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TextInput::password(state)
@@ -366,7 +366,7 @@ fn disabled_and_read_only_block_edits_while_read_only_allows_copy() -> Result<()
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -425,7 +425,7 @@ fn textarea_multiline_enter_ctrl_enter_submit_and_vertical_navigation() -> Resul
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TextArea::new(state)
@@ -486,7 +486,7 @@ fn textarea_drag_resize_handle_clamps_axes_and_hides_when_disabled() -> Result<(
     // Case 1: Both axes enabled with explicit limits 160x80 .. 340x200, starting at 240x? (rows=4).
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().child(
                 TextArea::new(state)
@@ -591,7 +591,7 @@ fn textarea_drag_resize_handle_clamps_axes_and_hides_when_disabled() -> Result<(
     let disabled_resize = ui.context().signal(TextInputState::new("fixed"));
     let fixed_view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().child(
                 TextArea::new(disabled_resize)
@@ -638,7 +638,7 @@ fn input_variants_parts_size_and_theme_scope_resolve_colors_and_metrics() -> Res
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -667,8 +667,9 @@ fn input_variants_parts_size_and_theme_scope_resolve_colors_and_metrics() -> Res
     accept(&mut ui, view, 400.0, 200.0)?;
 
     let frame = ui.record_frame(view)?;
+    let expected_error = NeutralTheme::light().palette().error;
     let has_error_border = frame.draws().iter().any(|d| match d {
-        Draw::Border { paint, .. } => paint.fills.top == Some(Fill::Solid(rgb(0xdc2626))),
+        Draw::Border { paint, .. } => paint.fills.top == Some(Fill::Solid(expected_error)),
         _ => false,
     });
     assert!(has_error_border, "invalid input should render error border");
@@ -696,7 +697,7 @@ fn password_and_read_only_inputs_control_ime_enablement() -> Result<()> {
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -820,7 +821,7 @@ fn configurable_icons_provider_overrides_and_prefix_suffix_actions() -> Result<(
             .resize_handle(sentinel(grip_color));
         let inner_icons = WidgetIcons::default().search(sentinel(inner_search_color));
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             provide_icons(
                 outer_icons,
@@ -959,7 +960,7 @@ fn textarea_visible_scrollbar_and_auto_scroll_on_enter() -> Result<()> {
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(12.0)).child(
                 TextArea::new(state)
@@ -1070,7 +1071,7 @@ fn shortcuts_follow_runtime_secondary_modifier_and_handle_uppercase_and_apple_ke
         let state = ui.context().signal(TextInputState::new("hello "));
         let view = ui.mount(component(move |cx| {
             let runtime = setup_runtime(cx);
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .p(px(12.0))
@@ -1133,7 +1134,7 @@ fn shortcuts_follow_runtime_secondary_modifier_and_handle_uppercase_and_apple_ke
             .signal(TextInputState::new("alpha beta\ngamma delta"));
         let view = ui.mount(component(move |cx| {
             let runtime = setup_runtime(cx);
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().p(px(12.0)).child(
                     TextArea::new(state)
@@ -1251,7 +1252,7 @@ fn text_input_mouse_drag_shift_click_double_and_triple_click_selection() -> Resu
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TextInput::new(state)
@@ -1438,7 +1439,7 @@ fn password_input_mouse_drag_and_double_click_preserve_mask_privacy() -> Result<
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TextInput::password(state)
@@ -1502,7 +1503,7 @@ fn textarea_mouse_drag_and_triple_click_select_across_lines() -> Result<()> {
 
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TextArea::new(state)
@@ -1590,7 +1591,7 @@ fn rich_cut_paste_and_undo_preserve_gradient_and_rebase_trimmed_ranges() -> Resu
     let state = ui.context().signal(source);
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(runtime, TextInput::new(state).max_length(3))
+        provide_widget_theme(runtime, TextInput::new(state).max_length(3))
     }))?;
     accept(&mut ui, view, 400., 120.)?;
     ui.focus(view, find_nodes(&ui, view, Role::TextInput)?[0].0)?;

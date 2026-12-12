@@ -44,9 +44,11 @@ use self::{
 };
 use super::ThemedScrollbar;
 use crate::{
-    appearance::{BottomSheetSpec, BottomSheetStyle, WidgetThemeRuntime, resolve_widget_theme},
+    appearance::{
+        BottomSheetSpec, BottomSheetStyle, WidgetThemeRuntime, resolve_widget_theme,
+        resolve_window_insets,
+    },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    theme::resolve_window_insets,
 };
 
 type CloseCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;

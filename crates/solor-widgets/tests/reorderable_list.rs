@@ -18,10 +18,10 @@ use solor::{
     style::{Background, Property},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     ReorderEvent, ReorderRowState, ReorderState, ReorderableList, ReorderableListSpec,
-    ThemeRuntime, ThemeStore, UnstyledTheme, WidgetTheme, apply_reorder, default_theme,
-    provide_theme,
+    UnstyledTheme, WidgetTheme, WidgetThemeRuntime, apply_reorder, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -168,8 +168,7 @@ fn reorderable_list_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
 #[test]
 fn reorder_handle_drags_variable_height_rows_down_and_up() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ReorderState::new(&mut ui.context());
     let items = ui.context().signal(vec![
         SharedString::from("row-0"),
@@ -182,7 +181,7 @@ fn reorder_handle_drags_variable_height_rows_down_and_up() -> Result<()> {
         let state = state.clone();
         let events = Rc::clone(&events);
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(360.0)).h(px(320.0)).child(
                     ReorderableList::new(state.clone(), items, |id, row_ctx| {
@@ -285,8 +284,7 @@ fn reorder_handle_drags_variable_height_rows_down_and_up() -> Result<()> {
 #[test]
 fn whole_row_drag_threshold_and_handle_only_mode() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
 
     // 1. handle_only = false: clicking or moving < 4px does not reorder; >= 4px reorders.
     let s1 = ReorderState::new(&mut ui.context());
@@ -297,7 +295,7 @@ fn whole_row_drag_threshold_and_handle_only_mode() -> Result<()> {
     let view1 = ui.mount(component({
         let s1 = s1.clone();
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(320.0)).h(px(200.0)).child(
                     ReorderableList::new(s1.clone(), items1, |id, _| {
@@ -351,7 +349,7 @@ fn whole_row_drag_threshold_and_handle_only_mode() -> Result<()> {
     let view2 = ui.mount(component({
         let s2 = s2.clone();
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(320.0)).h(px(200.0)).child(
                     ReorderableList::new(s2.clone(), items2, |id, row_ctx| {
@@ -431,8 +429,7 @@ fn whole_row_drag_threshold_and_handle_only_mode() -> Result<()> {
 #[test]
 fn escape_cancels_drag_and_disabled_blocks_reordering() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ReorderState::new(&mut ui.context());
     let enabled = ui.context().signal(true);
     let items = ui.context().signal(vec![
@@ -445,7 +442,7 @@ fn escape_cancels_drag_and_disabled_blocks_reordering() -> Result<()> {
         let state = state.clone();
         let count = Rc::clone(&count);
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(320.0)).h(px(200.0)).child(
                     ReorderableList::new(state.clone(), items, |id, row_ctx| {
@@ -523,8 +520,7 @@ fn escape_cancels_drag_and_disabled_blocks_reordering() -> Result<()> {
 #[test]
 fn keyboard_alt_arrow_reorders_and_mouse_drag_hides_focus_ring() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ReorderState::new(&mut ui.context());
     let items = ui.context().signal(vec![
         SharedString::from("r0"),
@@ -535,7 +531,7 @@ fn keyboard_alt_arrow_reorders_and_mouse_drag_hides_focus_ring() -> Result<()> {
     let view = ui.mount(component({
         let state = state.clone();
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(320.0)).h(px(240.0)).child(
                     ReorderableList::new(state.clone(), items, |id, _| {
@@ -611,8 +607,7 @@ fn keyboard_alt_arrow_reorders_and_mouse_drag_hides_focus_ring() -> Result<()> {
 #[test]
 fn animated_drop_preserves_exact_outer_row_heights_and_smooth_settle() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ReorderState::new(&mut ui.context());
     let items = ui.context().signal(vec![
         SharedString::from("r0"),
@@ -623,7 +618,7 @@ fn animated_drop_preserves_exact_outer_row_heights_and_smooth_settle() -> Result
     let view = ui.mount(component({
         let state = state.clone();
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(360.0)).h(px(320.0)).child(
                     ReorderableList::new(state.clone(), items, |id, row_ctx| {

@@ -14,10 +14,11 @@ use solor::{
     semantics::{Role, SemanticNodeId},
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     BuiltinIcon, Button, Combobox, ComboboxAction, ComboboxOption, ComboboxOptionState,
-    ComboboxSpec, ControlSize, ThemeRuntime, ThemeStore, UnstyledTheme, WidgetTheme, default_theme,
-    key_context, provide_theme,
+    ComboboxSpec, ControlSize, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, key_context,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -141,10 +142,9 @@ fn combobox_strict_mode_focus_filter_keyboard_commit_escape_restore_and_outside_
     let outside_clicks = ui.context().signal(0u8);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(600.0))
@@ -276,10 +276,9 @@ fn combobox_custom_key_bindings_and_key_context_scoping() -> Result<()> {
     );
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(500.0))
@@ -348,10 +347,9 @@ fn combobox_allow_custom_value_submits_free_text_and_preserves_on_dismiss() -> R
     let open = ui.context().signal(false);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(500.0)).h(px(400.0)).child(
                 Combobox::new(value, region_options())
@@ -406,10 +404,9 @@ fn combobox_respects_ime_preedit_loading_external_filter_and_pointer_click() -> 
     ]);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(500.0)).h(px(400.0)).p(px(20.0)).child(
                 Combobox::new(selected, options)

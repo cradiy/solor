@@ -17,9 +17,10 @@ use solor::{
     semantics::{Role, SemanticAction, SemanticNodeId},
     text::{TextInputEvent, TextInputState},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     Accordion, AccordionItem, AccordionMode, BuiltinIcon, ChevronPlacement, ControlSize,
-    Disclosure, TextInput, ThemeRuntime, ThemeStore, default_theme, provide_theme,
+    Disclosure, TextInput, WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -116,16 +117,14 @@ fn has_rotated_group(draws: &[Draw]) -> bool {
 
 #[test]
 fn disclosure_and_accordion_variants_and_modes_render_cleanly() -> Result<()> {
-    let theme = default_theme();
-    let store = ThemeStore::new(theme, "light")?;
     let mut ui = Ui::new();
-    let runtime_sig = ui.context().signal(None::<ThemeRuntime>);
+    let runtime_sig = ui.context().signal(None::<WidgetThemeRuntime>);
 
     let view = ui.mount(component(move |cx| {
-        let rt = ThemeRuntime::new(cx, store.clone(), "neutral").expect("theme runtime");
+        let rt = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let _ = cx.set(runtime_sig, Some(rt));
 
-        provide_theme(
+        provide_widget_theme(
             rt,
             div()
                 .w(px(520.0))
@@ -166,7 +165,7 @@ fn disclosure_and_accordion_variants_and_modes_render_cleanly() -> Result<()> {
     assert!(!light_frame.draws().is_empty());
 
     let rt = ui.context().read(runtime_sig)?.unwrap();
-    rt.set_mode(&mut ui.context(), "dark")?;
+    rt.set(&mut ui.context(), NeutralTheme::dark())?;
     accept(&mut ui, view, 520.0, 640.0)?;
     let dark_frame = ui.record_frame(view)?;
     assert!(!dark_frame.draws().is_empty());

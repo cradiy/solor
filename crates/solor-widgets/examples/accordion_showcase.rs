@@ -9,25 +9,21 @@ use solor::{
     text,
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, current_platform};
 use solor_widgets::{
     Accordion, AccordionItem, AccordionMode, BuiltinIcon, Button, ChevronPlacement, ControlSize,
-    Disclosure, ResolveContext, ScrollArea, TextInput, ThemeRuntime, ThemeStore, TitleBar, Token,
-    default_theme, provide_theme,
+    Disclosure, ScrollArea, TextInput, ThemePalette, TitleBar, WidgetThemeRuntime,
+    provide_widget_theme,
 };
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("theme color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("theme color signal")
 }
 
 fn header_badge(
@@ -59,20 +55,19 @@ fn main() -> Result<()> {
         app.open_window_with(options, Ui::new(), |win_handle| {
             let handle_ui = win_handle;
             component(move |cx| {
-                let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-                let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+                let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
                 let dark_mode = cx.signal(false);
                 let disclosure_open = cx.signal(true);
                 let multi_expanded = cx.signal(vec![SharedString::from("appearance")]);
                 let workspace_name = cx.signal(TextInputState::new("solor-workspace"));
 
-                let canvas_bg = token_color(runtime, "canvas", cx);
-                let surface_bg = token_color(runtime, "surface", cx);
-                let subtle_bg = token_color(runtime, "fill_hover", cx);
-                let border_col = token_color(runtime, "edge", cx);
-                let fg_col = token_color(runtime, "foreground", cx);
-                let muted_col = token_color(runtime, "foreground_muted", cx);
+                let canvas_bg = palette_color(runtime, |p| p.canvas, cx);
+                let surface_bg = palette_color(runtime, |p| p.surface, cx);
+                let subtle_bg = palette_color(runtime, |p| p.surface_sunken, cx);
+                let border_col = palette_color(runtime, |p| p.border, cx);
+                let fg_col = palette_color(runtime, |p| p.foreground, cx);
+                let muted_col = palette_color(runtime, |p| p.foreground_muted, cx);
 
         let theme_btn = Button::new(Property::from_signal(dark_mode, |&is_dark| {
             SharedString::from(if is_dark { "Light Theme" } else { "Dark Theme" })
@@ -83,8 +78,14 @@ fn main() -> Result<()> {
                 *d = !*d;
                 *d
             })?;
-            runtime.set_mode(cx, if next { "dark" } else { "light" })?;
-            Ok(())
+            runtime.set(
+                cx,
+                if next {
+                    NeutralTheme::dark()
+                } else {
+                    NeutralTheme::light()
+                },
+            )
         });
 
         let title_bar = TitleBar::new()
@@ -250,7 +251,7 @@ fn main() -> Result<()> {
                     ),
             );
 
-                provide_theme(
+                provide_widget_theme(
                     runtime,
                     div()
                         .w_full()

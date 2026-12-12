@@ -6,25 +6,20 @@ use solor::{
     style::{Background, BorderStyle, Property},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BuiltinIcon, ControlSize, IconSource, ResolveContext, Switch, TagSuggestion, TagsInput,
-    TagsInputOptions, TagsInputState, ThemeRuntime, ThemeStore, Token, default_theme,
-    provide_theme,
+    BuiltinIcon, ControlSize, IconSource, Switch, TagSuggestion, TagsInput, TagsInputOptions,
+    TagsInputState, ThemePalette, WidgetThemeRuntime, provide_widget_theme,
 };
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn format_tags_summary(tags: &[SharedString]) -> SharedString {
@@ -43,8 +38,7 @@ fn main() -> Result<()> {
         options,
         Ui::new(),
         component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let dark_mode = cx.signal(false);
 
             let basic_state = TagsInputState::with_options(
@@ -83,12 +77,12 @@ fn main() -> Result<()> {
             let disabled_state = TagsInputState::new(cx);
             let _ = disabled_state.set_tags(cx, ["Disabled"]);
 
-            let bg_canvas = token_color(runtime, "canvas", cx);
-            let bg_surface = token_color(runtime, "surface", cx);
-            let border_edge = token_color(runtime, "edge", cx);
-            let fg_primary = token_color(runtime, "foreground", cx);
-            let fg_muted = token_color(runtime, "foreground_muted", cx);
-            let fg_error = token_color(runtime, "error", cx);
+            let bg_canvas = palette_color(runtime, |p| p.canvas, cx);
+            let bg_surface = palette_color(runtime, |p| p.surface, cx);
+            let border_edge = palette_color(runtime, |p| p.border, cx);
+            let fg_primary = palette_color(runtime, |p| p.foreground, cx);
+            let fg_muted = palette_color(runtime, |p| p.foreground_muted, cx);
+            let fg_error = palette_color(runtime, |p| p.error, cx);
 
             let basic_tags = basic_state.tags_signal();
             let validated_tags = validated_state.tags_signal();
@@ -216,8 +210,14 @@ fn main() -> Result<()> {
                                 )
                                 .child(Switch::new(dark_mode).on_change(move |dark, cx| {
                                     cx.set(dark_mode, dark)?;
-                                    let _ = runtime.set_mode(cx, if dark { "dark" } else { "light" });
-                                    Ok(())
+                                    runtime.set(
+                                        cx,
+                                        if dark {
+                                            NeutralTheme::dark()
+                                        } else {
+                                            NeutralTheme::light()
+                                        },
+                                    )
                                 })),
                         ),
                 )
@@ -332,7 +332,7 @@ fn main() -> Result<()> {
                         ),
                 );
 
-            provide_theme(runtime, root)
+            provide_widget_theme(runtime, root)
         }),
     )
 }

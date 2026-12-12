@@ -7,9 +7,10 @@ use solor::{
     px,
     semantics::{Role, SemanticAction},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     Checkbox, NumberInput, RadioGroup, RadioOption, Segment, Segmented, Slider, SplitButton,
-    Switch, Tab, Tabs, ThemeRuntime, provide_theme,
+    Switch, Tab, Tabs, WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId) -> Result<()> {
@@ -54,8 +55,8 @@ fn interactive_controls_update_two_way_signals_without_on_change_writeback() -> 
     let split_open = ui.context().signal(false);
 
     let view = ui.mount(component(move |cx| {
-        let runtime = ThemeRuntime::default_in(cx);
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div()
                 .flex_col()

@@ -19,10 +19,11 @@ use solor::{
     semantics::Role,
     text::{Preedit, TextInputEvent},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     ControlSize, TagChipState, TagSuggestion, TagSuggestionState, TagsInput, TagsInputError,
-    TagsInputFrameState, TagsInputOptions, TagsInputSpec, TagsInputState, ThemeRuntime, ThemeStore,
-    UnstyledTheme, WidgetTheme, default_theme, provide_theme,
+    TagsInputFrameState, TagsInputOptions, TagsInputSpec, TagsInputState, UnstyledTheme,
+    WidgetTheme, WidgetThemeRuntime, provide_widget_theme,
 };
 
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
@@ -53,9 +54,8 @@ impl PlatformClipboard for FakeClipboard {
     }
 }
 
-fn setup_runtime(cx: &mut solor::Context<'_>) -> ThemeRuntime {
-    let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-    ThemeRuntime::new(cx, store, "neutral").expect("theme runtime")
+fn setup_runtime(cx: &mut solor::Context<'_>) -> WidgetThemeRuntime {
+    WidgetThemeRuntime::new(cx, NeutralTheme::light())
 }
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -235,7 +235,7 @@ fn validation_keeps_rejected_draft_and_set_tags_is_atomic() -> Result<()> {
         let runtime = setup_runtime(cx);
         let events_cb = Rc::clone(&events_cb);
         let errors_cb = Rc::clone(&errors_cb);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TagsInput::new(state_view.clone())
@@ -340,7 +340,7 @@ fn allow_duplicates_assigns_unique_chip_keys_and_removes_clicked_instance() -> R
     let state_view = state.clone();
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -393,7 +393,7 @@ fn check_paste(delayed: bool) -> Result<()> {
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
         let added_cb = Rc::clone(&added_cb);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TagsInput::new(state_view.clone())
@@ -483,7 +483,7 @@ fn empty_draft_keyboard_navigation_two_step_backspace_and_ime_guard() -> Result<
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
         let removed_cb = Rc::clone(&removed_cb);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TagsInput::new(state_view.clone())
@@ -562,7 +562,7 @@ fn pointer_chip_selection_remove_clear_and_focus_within_blur() -> Result<()> {
     let state_view = state.clone();
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(500.0)).h(px(300.0)).p(px(16.0)).child(
                 TagsInput::new(state_view.clone())
@@ -636,7 +636,7 @@ fn disabled_and_read_only_block_mutations() -> Result<()> {
     let state_view = state.clone();
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(16.0)).child(
                 TagsInput::new(state_view.clone())
@@ -692,7 +692,7 @@ fn suggestions_popup_filters_hides_selected_and_supports_keyboard_and_strict_mod
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
         let strict_view = !*cx.read(allow_custom).unwrap_or(&true);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(500.0)).h(px(360.0)).p(px(16.0)).child(
                 TagsInput::new(state_view.clone())
@@ -778,7 +778,7 @@ fn wrapping_layout_moves_overflowing_chips_and_editor_to_next_row() -> Result<()
     let state_view = state.clone();
     let view = ui.mount(component(move |cx| {
         let runtime = setup_runtime(cx);
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().p(px(12.0)).child(
                 TagsInput::new(state_view.clone())

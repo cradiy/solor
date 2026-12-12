@@ -18,11 +18,11 @@ use solor::{
     style::BoxShadow,
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     AppBar, BuiltinIcon, ControlSize, NavigationBar, NavigationBarItem, Segment, Segmented,
-    SegmentedSpec, SegmentedStyle, Tab, Tabs, TextInput, ThemeMode, ThemeRuntime, ThemeStore,
-    WidgetTheme, WidgetThemeRuntime, default_styles, default_theme, provide_theme,
-    provide_widget_theme, provide_window_insets,
+    SegmentedSpec, SegmentedStyle, Tab, Tabs, TabsSpec, TextInput, ThemeMode, WidgetTheme,
+    WidgetThemeRuntime, provide_widget_theme, provide_window_insets,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -330,9 +330,22 @@ fn tabs_manual_activation_moves_focus_without_selecting_until_enter_or_space() -
 
 #[test]
 fn navigation_recipes_validate_parts_sizes_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+    for theme in [NeutralTheme::light(), NeutralTheme::dark()] {
+        let seg_style = theme.segmented_style(
+            SegmentedSpec {
+                variant: None,
+                size: ControlSize::Md,
+                full_width: false,
+            },
+            false,
+        );
+        assert!(seg_style.radius.get() > 0.0);
+        let tabs_style = theme.tabs_style(TabsSpec {
+            variant: None,
+            size: ControlSize::Md,
+        });
+        assert!(tabs_style.panel_padding.get() > 0.0);
+    }
 
     let _seg = Segmented::new([Segment::new("a", "A")], "a")
         .style_with(|s| s.indicator_radius = px(12.0))
@@ -354,11 +367,10 @@ fn navigation_recipes_validate_parts_sizes_and_modes() -> Result<()> {
 
     let mut ui = Ui::new();
     let view = ui.mount(component(|cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        runtime.set_mode(cx, "dark").expect("dark mode");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        runtime.set(cx, NeutralTheme::dark()).expect("dark mode");
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(440.0))
@@ -499,8 +511,8 @@ fn segmented_divided_items_clamp_inner_hover_corners_to_dividers() -> Result<()>
     let hover_color = Rgba::new(20, 30, 40, 24);
     let mut ui = Ui::new();
     let view = ui.mount(component(move |cx| {
-        let runtime = ThemeRuntime::default_in(cx);
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(360.0)).h(px(100.0)).p(px(12.0)).child(
                 Segmented::new(

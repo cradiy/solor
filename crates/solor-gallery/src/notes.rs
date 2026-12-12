@@ -6,7 +6,7 @@ use solor::{
     text,
     text::{TextInputState, TextSelection},
 };
-use solor_widgets::{Button, Checkbox, Segment, Segmented, TextArea, ThemeRuntime};
+use solor_widgets::{Button, Checkbox, Segment, Segmented, TextArea, WidgetThemeRuntime};
 
 use crate::{INK, LINE, MUTED, design, specimen_view, theme_color};
 
@@ -120,7 +120,7 @@ fn preview(
         .gap(px(9.))
         .rounded(px(14.))
         .border(px(1.));
-    page = if let Some(&theme) = cx.use_context::<ThemeRuntime>() {
+    page = if let Some(&theme) = cx.use_context::<WidgetThemeRuntime>() {
         page.border_color(design::themed_color(cx, theme, "edge"))
             .bg(design::themed_color(cx, theme, "surface"))
             .text_color(design::themed_color(cx, theme, "foreground"))

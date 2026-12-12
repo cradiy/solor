@@ -18,11 +18,12 @@ use solor::{
     semantics::{Role, SemanticNode, SemanticNodeId},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, ThemeRuntime, ThemeStore, TreeCheckMode, TreeCheckboxState,
-    TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode, TreeRowContext, TreeRowState,
-    TreeSelectionMode, TreeView, TreeViewAction, TreeViewSpec, UnstyledTheme, WidgetTheme,
-    apply_tree_drop, default_theme, key_context, provide_theme,
+    BuiltinIcon, Button, ControlSize, TreeCheckMode, TreeCheckboxState, TreeContextMenuEvent,
+    TreeDropEvent, TreeDropPosition, TreeNode, TreeRowContext, TreeRowState, TreeSelectionMode,
+    TreeView, TreeViewAction, TreeViewSpec, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
+    apply_tree_drop, key_context, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -183,9 +184,8 @@ fn tree_view_keyboard_navigation_expand_collapse_parent_jump_and_disabled_skip()
     let activated = ui.context().signal(None::<SharedString>);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(400.0)).h(px(360.0)).child(
                 TreeView::new(sample_workspace_tree())
@@ -311,9 +311,8 @@ fn tree_view_custom_key_bindings_and_key_context_scoping() -> Result<()> {
     ui.bind_keys([KeyBinding::new(Key::F8, TreeScopedAction).in_context(key_context::TREE_VIEW)]);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(420.0))
@@ -386,9 +385,8 @@ fn tree_view_multiple_selection_ctrl_shift_click_space_toggle_and_select_all() -
     let selection_log = ui.context().signal(Vec::<Vec<SharedString>>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(360.0)).h(px(360.0)).child(
                 TreeView::new(sample_workspace_tree())
@@ -502,9 +500,8 @@ fn tree_view_pointer_chevron_vs_row_double_click_lazy_branch_and_virtualization(
     ]);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(360.0)).h(px(360.0)).child(
                 TreeView::new(nodes)
@@ -588,9 +585,8 @@ fn tree_view_pointer_chevron_vs_row_double_click_lazy_branch_and_virtualization(
         .collect();
     let big_scroll = scroll_handle.clone();
     let big_view = ui_big.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(300.0)).h(px(300.0)).child(
                 TreeView::new(big_nodes.clone())
@@ -618,9 +614,8 @@ fn tree_view_custom_renderers_and_context_menu_preserve_selection() -> Result<()
     let menu_events = ui.context().signal(Vec::<TreeContextMenuEvent>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(420.0)).h(px(360.0)).child(
                 TreeView::new(sample_workspace_tree())
@@ -730,9 +725,8 @@ fn tree_view_checkable_cascade_tri_state_independent_and_toggle_check_action() -
     };
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(380.0)).h(px(360.0)).child(
                 TreeView::new(sample_workspace_tree())
@@ -803,9 +797,8 @@ fn tree_view_checkable_cascade_tri_state_independent_and_toggle_check_action() -
     let mut ui_ind = Ui::new();
     let ind_checked = ui_ind.context().signal(BTreeSet::new());
     let ind_view = ui_ind.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(360.0)).h(px(320.0)).child(
                 TreeView::new(sample_workspace_tree())
@@ -834,9 +827,8 @@ fn tree_view_inline_rename_f2_enter_commit_escape_cancel_and_blur() -> Result<()
     let cancelled = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(380.0)).h(px(340.0)).child(
                 TreeView::new(nodes)
@@ -907,9 +899,8 @@ fn tree_view_drag_and_drop_before_inside_after_cycle_guard_and_escape_cancel() -
     let drops = ui.context().signal(Vec::<TreeDropEvent>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(380.0)).h(px(360.0)).child(
                 TreeView::new(nodes)

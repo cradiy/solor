@@ -14,9 +14,9 @@ use solor::{
     text,
 };
 
-use crate::{
-    appearance::{AppBarSpec, AppBarState, AppBarStyle, WidgetThemeRuntime, resolve_widget_theme},
-    theme::resolve_window_insets,
+use crate::appearance::{
+    AppBarSpec, AppBarState, AppBarStyle, WidgetThemeRuntime, resolve_widget_theme,
+    resolve_window_insets,
 };
 
 type AppBarStyleFn = Rc<dyn Fn(&mut AppBarStyle, AppBarState)>;

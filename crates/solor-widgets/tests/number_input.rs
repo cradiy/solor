@@ -17,10 +17,10 @@ use solor::{
     semantics::{Role, SemanticAction, SemanticNodeId},
     style::Cursor,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     Button, ControlSize, NumberInput, NumberInputAction, NumberInputSpec, NumberInputState,
-    NumberStepperStyle, ThemeRuntime, ThemeStore, UnstyledTheme, WidgetTheme, default_theme,
-    provide_theme,
+    NumberStepperStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32, modifiers: Modifiers) -> PointerSample {
@@ -134,10 +134,9 @@ fn uncontrolled_and_controlled_initial_formatting_and_spinbutton_semantics() -> 
     let controlled = ui.context().signal(12.5_f64);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(480.0))
@@ -199,10 +198,9 @@ fn stepper_buttons_increment_decrement_clamp_and_wrap() -> Result<()> {
     let wrapped_val = ui.context().signal(12.0_f64);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(500.0))
@@ -306,7 +304,7 @@ fn tiny_steps_reach_the_bound_and_update_the_controlled_field() -> Result<()> {
                 Some(p) => input.precision(p),
                 None => input,
             };
-            provide_theme(ThemeRuntime::default_in(cx), input)
+            provide_widget_theme(WidgetThemeRuntime::new(cx, NeutralTheme::light()), input)
         }))?;
         accept(&mut ui, view, 320.0, 80.0)?;
         let field = find_nodes_by_role(&ui, view, Role::TextInput)?[0];
@@ -335,10 +333,9 @@ fn keyboard_stepping_commit_revert_and_custom_key_bindings() -> Result<()> {
     let committed = ui.context().signal(Vec::<f64>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(420.0)).h(px(160.0)).p(px(16.0)).child(
                 NumberInput::new()
@@ -429,10 +426,9 @@ fn text_editing_commit_blur_clamping_and_invalid_revert() -> Result<()> {
     let commits = ui.context().signal(Vec::<f64>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(480.0))
@@ -525,10 +521,9 @@ fn external_controlled_signal_updates_spinbutton_without_clobbering_active_edit(
     let value = ui.context().signal(5.0_f64);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(420.0)).h(px(160.0)).p(px(16.0)).child(
                 NumberInput::new()
@@ -597,10 +592,9 @@ fn prefix_pointer_scrub_adjusts_value_and_click_focuses_input() -> Result<()> {
     let commits = ui.context().signal(Vec::<f64>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(420.0)).h(px(160.0)).p(px(16.0)).child(
                 NumberInput::new()
@@ -702,10 +696,9 @@ fn semantic_actions_disabled_read_only_and_wheel_adjustment() -> Result<()> {
     let dis_val = ui.context().signal(80.0_f64);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(480.0))

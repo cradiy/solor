@@ -2,12 +2,10 @@
 
 pub mod appearance;
 pub mod components;
-pub mod design;
 pub mod icon;
 pub mod interaction;
 pub mod scrollbar;
 pub mod style;
-pub mod theme;
 
 pub use appearance::{
     AccordionItemStyle, AccordionSpec, AccordionStyle, AlertSpec, AlertStyle, AppBarSpec,
@@ -40,7 +38,7 @@ pub use appearance::{
     TooltipSpec, TooltipStyle, TreeCheckboxState, TreeCheckboxStyle, TreeRowState, TreeRowStyle,
     TreeViewSpec, TreeViewStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, WidgetThemeState,
     YearCalendarSpec, YearCalendarStyle, ZoomViewSpec, ZoomViewStyle, color_mix, color_with_alpha,
-    provide_widget_theme, resolve_widget_theme,
+    provide_widget_theme, provide_window_insets, resolve_widget_theme, resolve_window_insets,
 };
 pub use components::{
     Accordion, AccordionItem, AccordionMode, Alert, AlertDialog, AlertKind, AlphaSlider, AppBar,
@@ -79,7 +77,6 @@ pub use components::{
     format_hex_color, format_hsl_color, format_hsv_color, format_rgb_color, key_context,
     parse_hex_color, sheet_gesture_exclusion,
 };
-pub use design::DesignPack;
 pub use icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons};
 pub use interaction::{
     Adjustable, Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation,
@@ -89,18 +86,7 @@ pub use scrollbar::{
     Scrollbar, ScrollbarPaintState, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar,
 };
 pub use solor::Checked;
-pub use style::{
-    BorderMotion, CORE_RECIPE_CONTRACTS, ComponentStyles, ComputedStyle, ControlSize, FieldChrome,
-    IntoStyleShadows, LabelPlacement, Part, PartName, Recipe, RecipeContract, Resolved, RippleMode,
-    State, StateSelector, StyleGradient, StylePatch, StyleShadow, StyleValue, Token, WidgetStyled,
-    default_styles, resolve_style,
-};
-pub use theme::{
-    ModeValues, ResolveContext, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime,
-    ThemeRuntimeState, ThemeScope, ThemeStore, TokenDefinition, default_theme, provide_scope,
-    provide_theme, provide_window_insets, resolve_runtime, resolve_scope_stack,
-    resolve_window_insets,
-};
+pub use style::{ControlSize, FieldChrome, LabelPlacement, RippleMode};
 
 /// Convenient imports for building themed and customizable widgets.
 pub mod prelude {
@@ -136,7 +122,8 @@ pub mod prelude {
         ToastStyle, TooltipSpec, TooltipStyle, TreeCheckboxState, TreeCheckboxStyle, TreeRowState,
         TreeRowStyle, TreeViewSpec, TreeViewStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
         WidgetThemeState, YearCalendarSpec, YearCalendarStyle, ZoomViewSpec, ZoomViewStyle,
-        color_mix, color_with_alpha, provide_widget_theme, resolve_widget_theme,
+        color_mix, color_with_alpha, provide_widget_theme, provide_window_insets,
+        resolve_widget_theme, resolve_window_insets,
     };
     pub use crate::components::{
         Accordion, AccordionItem, AccordionMode, Alert, AlertDialog, AlertKind, AlphaSlider,
@@ -177,7 +164,6 @@ pub mod prelude {
         format_hsl_color, format_hsv_color, format_rgb_color, key_context, parse_hex_color,
         sheet_gesture_exclusion,
     };
-    pub use crate::design::DesignPack;
     pub use crate::icon::{
         BuiltinIcon, IconContext, IconSource, WidgetIcons, provide_icons, resolve_icons,
     };
@@ -187,14 +173,6 @@ pub mod prelude {
     pub use crate::scrollbar::{
         Scrollbar, ScrollbarPaintState, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar,
     };
-    pub use crate::style::{
-        BorderMotion, ControlSize, FieldChrome, IntoStyleShadows, LabelPlacement, Part,
-        RecipeContract, RippleMode, State, StyleGradient, StylePatch, StyleShadow, StyleValue,
-        Token, WidgetStyled, default_styles,
-    };
-    pub use crate::theme::{
-        ModeValues, StyleError, StyleSet, Theme, ThemeConfig, ThemeRuntime, ThemeScope, ThemeStore,
-        TokenDefinition, default_theme, provide_scope, provide_theme, provide_window_insets,
-    };
+    pub use crate::style::{ControlSize, FieldChrome, LabelPlacement, RippleMode};
     pub use solor::Checked;
 }

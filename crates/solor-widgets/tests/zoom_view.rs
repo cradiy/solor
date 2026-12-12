@@ -17,9 +17,9 @@ use solor::{
     semantics::{Role, SemanticNodeId},
     style::Background,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    ScrollArea, ScrollAreaAxis, ThemeRuntime, ThemeStore, ZoomState, ZoomView, default_theme,
-    provide_theme,
+    ScrollArea, ScrollAreaAxis, WidgetThemeRuntime, ZoomState, ZoomView, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -168,8 +168,7 @@ fn zoom_state_validates_bounds_and_clamps_pan() -> Result<()> {
         .is_err()
     );
 
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ZoomState::new(
         &mut ui.context(),
         Size {
@@ -181,7 +180,7 @@ fn zoom_state_validates_bounds_and_clamps_pan() -> Result<()> {
     let view = ui.mount(component({
         let state = state.clone();
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(400.0)).h(px(300.0)).child(ZoomView::new(
                     state.clone(),
@@ -220,8 +219,7 @@ fn zoom_state_validates_bounds_and_clamps_pan() -> Result<()> {
 #[test]
 fn zoom_view_wheel_anchors_pointer_and_respects_wheel_zoom_flag() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ZoomState::new(
         &mut ui.context(),
         Size {
@@ -236,7 +234,7 @@ fn zoom_view_wheel_anchors_pointer_and_respects_wheel_zoom_flag() -> Result<()> 
         let state = state.clone();
         let outer_scroll = outer_scroll.clone();
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 ScrollArea::new(
                     div().w_full().flex().flex_col().gap(px(12.0)).children([
@@ -324,8 +322,7 @@ fn zoom_view_wheel_anchors_pointer_and_respects_wheel_zoom_flag() -> Result<()> 
 #[test]
 fn zoom_view_double_click_toggles_and_drag_pans_only_when_zoomed() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ZoomState::new(
         &mut ui.context(),
         Size {
@@ -337,7 +334,7 @@ fn zoom_view_double_click_toggles_and_drag_pans_only_when_zoomed() -> Result<()>
     let view = ui.mount(component({
         let state = state.clone();
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(400.0)).h(px(300.0)).child(
                     ZoomView::new(
@@ -395,8 +392,7 @@ fn zoom_view_double_click_toggles_and_drag_pans_only_when_zoomed() -> Result<()>
 #[test]
 fn zoom_view_keyboard_controls_and_focus_visible_policy() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ZoomState::new(
         &mut ui.context(),
         Size {
@@ -410,7 +406,7 @@ fn zoom_view_keyboard_controls_and_focus_visible_policy() -> Result<()> {
         let state = state.clone();
         let changes = Rc::clone(&changes);
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(px(400.0)).h(px(300.0)).child(
                     ZoomView::new(

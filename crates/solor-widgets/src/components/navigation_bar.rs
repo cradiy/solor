@@ -21,10 +21,9 @@ use super::{interaction::LazyFeedback, shared::ActiveIndicatorMotion};
 use crate::{
     appearance::{
         NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, WidgetThemeRuntime,
-        resolve_widget_theme,
+        resolve_widget_theme, resolve_window_insets,
     },
     icon::{IconContext, IconSource},
-    theme::resolve_window_insets,
 };
 
 type ChangeCallback<T> = Rc<dyn Fn(&T, &mut Context<'_>) -> Result<()>>;

@@ -27,10 +27,10 @@ use super::{ThemedScrollbar, dialog::DialogDefaultActionRegistry, shared::key_co
 use crate::{
     appearance::{
         DrawerSpec, DrawerStyle, FocusRingStyle, WidgetThemeRuntime, resolve_widget_theme,
+        resolve_window_insets,
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
     style::ControlSize,
-    theme::resolve_window_insets,
 };
 
 type SlotFactory = Rc<dyn Fn() -> AnyElement>;

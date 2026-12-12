@@ -18,9 +18,10 @@ use solor::{
     px,
     semantics::{Role, SemanticNodeId},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Button, ThemeRuntime, ThemeStore, Tooltip, TooltipHandle, TooltipSide, TooltipSpec,
-    TooltipStyle, default_theme, provide_theme,
+    Button, Tooltip, TooltipHandle, TooltipSide, TooltipSpec, TooltipStyle, WidgetThemeRuntime,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -140,8 +141,7 @@ fn tooltip_hover_click_dismiss_escape_and_disabled() -> Result<()> {
         let disabled_slot = Rc::clone(&disabled_slot);
         let text_slot = Rc::clone(&text_slot);
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").unwrap();
-            let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let tip_disabled = cx.signal(false);
             let tip_text = cx.signal(SharedString::from("Save document"));
             disabled_slot.set(Some(tip_disabled));
@@ -155,7 +155,7 @@ fn tooltip_hover_click_dismiss_escape_and_disabled() -> Result<()> {
                 }
             });
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()
@@ -258,10 +258,9 @@ fn tooltip_hover_click_dismiss_escape_and_disabled() -> Result<()> {
 fn tooltip_keyboard_focus_visible_shows_immediately_despite_show_delay() -> Result<()> {
     let mut ui = Ui::new();
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").unwrap();
-        let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w_full().h_full().p(px(24.0)).child(
                 Tooltip::new("Keyboard hint", Button::new("Focus Target"))
@@ -301,12 +300,11 @@ fn tooltip_sides_placement_and_shortcut_rendering() -> Result<()> {
         let view = {
             let handle_slot = Rc::clone(&handle_slot);
             ui.mount(component(move |cx| {
-                let store = ThemeStore::new(default_theme(), "light").unwrap();
-                let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+                let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
                 let handle = TooltipHandle::new(cx);
                 handle_slot.set(Some(handle.clone()));
 
-                provide_theme(
+                provide_widget_theme(
                     runtime,
                     div()
                         .w_full()
@@ -389,10 +387,9 @@ fn tooltip_sides_placement_and_shortcut_rendering() -> Result<()> {
 fn tooltip_fade_in_starts_immediately_and_settles() -> Result<()> {
     let mut ui = Ui::new();
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").unwrap();
-        let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w_full()

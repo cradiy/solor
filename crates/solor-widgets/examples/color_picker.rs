@@ -8,12 +8,13 @@ use solor::{
     text,
     text::{CaretMove, TextInputState},
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerState, ColorPickerTrigger, ControlSize,
-    Popover, ResolveContext, ScrollArea, ScrollAreaAxis, Switch, TextInput, ThemeRuntime,
-    ThemeStore, Token, default_theme, format_hex_color, format_hsl_color, format_hsv_color,
-    format_rgb_color, parse_hex_color, provide_theme,
+    Popover, ScrollArea, ScrollAreaAxis, Switch, TextInput, ThemePalette, WidgetThemeRuntime,
+    format_hex_color, format_hsl_color, format_hsv_color, format_rgb_color, parse_hex_color,
+    provide_widget_theme,
 };
 
 const PRESET_PALETTE: [u32; 24] = [
@@ -22,29 +23,24 @@ const PRESET_PALETTE: [u32; 24] = [
     0x607d8b, 0x111827, 0x374151, 0x6b7280, 0xd1d5db, 0xffffff,
 ];
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn studio_card(
     title: &'static str,
-    runtime: ThemeRuntime,
+    runtime: WidgetThemeRuntime,
     content: impl solor::IntoElement + 'static,
 ) -> impl solor::IntoElement {
     component(move |cx| {
-        let card_bg = token_color(runtime, "surface", cx);
-        let card_border = token_color(runtime, "edge", cx);
-        let title_fg = token_color(runtime, "foreground", cx);
+        let card_bg = palette_color(runtime, |p| p.surface, cx);
+        let card_border = palette_color(runtime, |p| p.border, cx);
+        let title_fg = palette_color(runtime, |p| p.foreground, cx);
 
         div()
             .w_full()
@@ -69,13 +65,13 @@ fn studio_card(
 fn readout_chip(
     label: &'static str,
     value: solor::Signal<SharedString>,
-    runtime: ThemeRuntime,
+    runtime: WidgetThemeRuntime,
 ) -> impl solor::IntoElement {
     component(move |cx| {
-        let box_bg = token_color(runtime, "muted_surface", cx);
-        let border_col = token_color(runtime, "edge_subtle", cx);
-        let label_fg = token_color(runtime, "foreground_secondary", cx);
-        let value_fg = token_color(runtime, "foreground", cx);
+        let box_bg = palette_color(runtime, |p| p.surface_sunken, cx);
+        let border_col = palette_color(runtime, |p| p.divider, cx);
+        let label_fg = palette_color(runtime, |p| p.foreground_secondary, cx);
+        let value_fg = palette_color(runtime, |p| p.foreground, cx);
 
         div()
             .flex_1()
@@ -132,8 +128,7 @@ fn main() -> Result<()> {
         options,
         Ui::new(),
         component(|cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let dark_mode = cx.signal(false);
 
             let initial_primary = Rgba::new(0x3b, 0x82, 0xf6, 0xeb);
@@ -144,12 +139,12 @@ fn main() -> Result<()> {
             ));
             let last_event = cx.signal(SharedString::from("Commit #3B82F6EB"));
 
-            let root_bg = token_color(runtime, "muted_surface", cx);
-            let sub_bg = token_color(runtime, "surface_raised", cx);
-            let heading_fg = token_color(runtime, "foreground", cx);
-            let muted_fg = token_color(runtime, "foreground_secondary", cx);
-            let border_col = token_color(runtime, "edge", cx);
-            let checker_col = token_color(runtime, "edge_subtle", cx);
+            let root_bg = palette_color(runtime, |p| p.surface_sunken, cx);
+            let sub_bg = palette_color(runtime, |p| p.surface_raised, cx);
+            let heading_fg = palette_color(runtime, |p| p.foreground, cx);
+            let muted_fg = palette_color(runtime, |p| p.foreground_secondary, cx);
+            let border_col = palette_color(runtime, |p| p.border, cx);
+            let checker_col = palette_color(runtime, |p| p.divider, cx);
 
             let hsva_sig = primary_state.hsva_signal();
             let rgba_sig = cx
@@ -261,8 +256,14 @@ fn main() -> Result<()> {
                                 )
                                 .child(Switch::new(dark_mode).on_change(move |dark, cx| {
                                     cx.set(dark_mode, dark)?;
-                                    runtime.set_mode(cx, if dark { "dark" } else { "light" })?;
-                                    Ok(())
+                                    runtime.set(
+                                        cx,
+                                        if dark {
+                                            NeutralTheme::dark()
+                                        } else {
+                                            NeutralTheme::light()
+                                        },
+                                    )
                                 })),
                         ),
                 )
@@ -589,7 +590,7 @@ fn main() -> Result<()> {
                         ),
                 ));
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()

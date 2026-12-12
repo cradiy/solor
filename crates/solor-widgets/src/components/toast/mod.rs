@@ -25,10 +25,12 @@ use solor::{
 use state::{DEFAULT_ESTIMATED_CARD_HEIGHT, Entry, Motion, ShiftMotion};
 
 use crate::{
-    appearance::{FocusRingStyle, ToastSpec, ToastStyle, WidgetThemeRuntime, resolve_widget_theme},
+    appearance::{
+        FocusRingStyle, ToastSpec, ToastStyle, WidgetThemeRuntime, resolve_widget_theme,
+        resolve_window_insets,
+    },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
     style::ControlSize,
-    theme::resolve_window_insets,
 };
 
 const STACK_GAP: f32 = 10.0;

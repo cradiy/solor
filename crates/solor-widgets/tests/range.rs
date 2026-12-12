@@ -17,10 +17,11 @@ use solor::{
     semantics::{Role, SemanticAction},
     style::BoxShadow,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    ControlSize, Progress, ProgressShape, Slider, SliderRange, SliderSpec, SliderState,
-    SliderStyle, ThemeMode, ThemeScope, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
-    default_styles, default_theme, provide_widget_theme,
+    ControlSize, Progress, ProgressShape, ProgressSpec, ProgressState, Slider, SliderRange,
+    SliderSpec, SliderState, SliderStyle, ThemeMode, UnstyledTheme, WidgetTheme,
+    WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -323,9 +324,26 @@ fn progress_bar_and_ring_determinate_indeterminate_variants_and_paint() -> Resul
 
 #[test]
 fn range_recipes_validate_parts_variants_and_sizes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+    for theme in [NeutralTheme::light(), NeutralTheme::dark()] {
+        let slider_style = theme.slider_style(
+            SliderSpec {
+                variant: None,
+                size: ControlSize::Md,
+                wavy: false,
+            },
+            SliderState::default(),
+        );
+        assert!(slider_style.track_height.get() > 0.0);
+        let progress_style = theme.progress_style(
+            ProgressSpec {
+                variant: Some("warning"),
+                size: ControlSize::Md,
+                shape: ProgressShape::Bar,
+            },
+            ProgressState::default(),
+        );
+        assert!(progress_style.thickness.get() > 0.0);
+    }
 
     let _sl = Slider::new(50.0).invalid(true).style_with(|s, _| {
         s.track_height = px(8.0);
@@ -373,7 +391,6 @@ fn range_recipes_validate_parts_variants_and_sizes() -> Result<()> {
     assert!(r_lg.size.width > r_sm.size.width);
     assert!(r_lg.size.height > r_sm.size.height);
 
-    let _ = ThemeScope::new();
     Ok(())
 }
 

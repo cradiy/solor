@@ -26,8 +26,8 @@ use solor::{
 };
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Divider, ScrollArea, ScrollbarMode, ScrollbarVisibility, Select, SelectOption, ThemeRuntime,
-    WidgetThemeRuntime, provide_theme, provide_widget_theme,
+    Divider, ScrollArea, ScrollbarMode, ScrollbarVisibility, Select, SelectOption,
+    WidgetThemeRuntime, provide_widget_theme,
 };
 use std::{cell::RefCell, rc::Rc, task::Waker};
 
@@ -55,7 +55,7 @@ fn label(value: &'static str, size: f32, leading: f32) -> impl IntoElement + Sty
 }
 
 fn theme_color(cx: &mut Context<'_>, token: &'static str, fallback: Rgba) -> Signal<Rgba> {
-    if let Some(&theme) = cx.use_context::<ThemeRuntime>() {
+    if let Some(&theme) = cx.use_context::<WidgetThemeRuntime>() {
         design::themed_color(cx, theme, token)
     } else {
         cx.signal(fallback)
@@ -63,21 +63,13 @@ fn theme_color(cx: &mut Context<'_>, token: &'static str, fallback: Rgba) -> Sig
 }
 
 fn mode_color(cx: &mut Context<'_>, light: Rgba, dark_token: &'static str) -> Signal<Rgba> {
-    if let Some(&theme) = cx.use_context::<ThemeRuntime>() {
+    if let Some(&theme) = cx.use_context::<WidgetThemeRuntime>() {
         let state = theme.state_signal();
         cx.derived(move |r| {
             let state = r.read(state)?;
-            if state.store.mode() == "dark" {
-                let context = solor_widgets::ResolveContext::new(
-                    state.store.theme(),
-                    state.store.mode(),
-                    &state.style_set,
-                )?;
-                Ok(context
-                    .resolve(&solor_widgets::StyleValue::from(
-                        solor_widgets::Token::<Rgba>::new(dark_token),
-                    ))
-                    .unwrap_or(light))
+            if state.theme.mode().is_dark() {
+                let palette = state.theme.palette();
+                Ok(design::palette_color(&palette, dark_token))
             } else {
                 Ok(light)
             }
@@ -117,7 +109,7 @@ struct Selection<const N: usize> {
 
 impl<const N: usize> Selection<N> {
     fn new(cx: &mut Context<'_>, initial: usize, accent: bool) -> Self {
-        let theme = cx.use_context::<ThemeRuntime>().copied();
+        let theme = cx.use_context::<WidgetThemeRuntime>().copied();
         let fallback = if accent {
             [(rgb(0xf0eff7), MUTED), (rgb(0xded9fe), rgb(0x332a6a))]
         } else {
@@ -130,42 +122,17 @@ impl<const N: usize> Selection<N> {
                 let colors = cx
                     .derived(move |r| {
                         let is_selected = *r.read(selected)?;
-                        let state = r.read(state)?;
-                        let context = solor_widgets::ResolveContext::new(
-                            state.store.theme(),
-                            state.store.mode(),
-                            &state.style_set,
-                        )?;
-                        let resolve =
-                            |name: &'static str, fb: Rgba| {
-                                context
-                                    .resolve(&solor_widgets::StyleValue::from(
-                                        solor_widgets::Token::<Rgba>::new(name),
-                                    ))
-                                    .unwrap_or(fb)
-                            };
+                        let palette = r.read(state)?.theme.palette();
                         let pair = if accent {
                             if is_selected {
-                                (
-                                    resolve("primary_subtle", fallback[1].0),
-                                    resolve("primary_foreground", fallback[1].1),
-                                )
+                                (palette.primary_subtle, palette.on_selection)
                             } else {
-                                (
-                                    Rgba::new(0, 0, 0, 0),
-                                    resolve("foreground_secondary", fallback[0].1),
-                                )
+                                (Rgba::new(0, 0, 0, 0), palette.foreground_secondary)
                             }
                         } else if is_selected {
-                            (
-                                resolve("surface_inverse", fallback[1].0),
-                                resolve("foreground_inverse", fallback[1].1),
-                            )
+                            (palette.foreground, palette.canvas)
                         } else {
-                            (
-                                resolve("muted_surface", fallback[0].0),
-                                resolve("foreground", fallback[0].1),
-                            )
+                            (palette.surface_sunken, palette.foreground)
                         };
                         Ok(pair)
                     })
@@ -532,7 +499,7 @@ fn uses_compact_shell(window: Option<&WindowHandle>) -> bool {
 
 fn page_navigation(
     cx: &mut Context<'_>,
-    theme: ThemeRuntime,
+    theme: WidgetThemeRuntime,
     window: Option<WindowHandle>,
 ) -> (Selection<{ PAGES.len() }>, Div) {
     let route = window.as_ref().and_then(|window| {
@@ -666,9 +633,8 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                 Ok(())
             });
         }
-        let theme = ThemeRuntime::default_in(cx);
         let widget_theme = WidgetThemeRuntime::new(cx, NeutralTheme::light());
-        let design = design::DesignControls::new(cx, theme, widget_theme, window.clone());
+        let design = design::DesignControls::new(cx, widget_theme, window.clone());
         if let Some(handle) = &window {
             design.bind_window(cx, handle);
         }
@@ -683,193 +649,185 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
 
         provide_widget_theme(
             widget_theme,
-            provide_theme(
-                theme,
-                solor_widgets::provide_window_insets(
-                    window_insets,
-                    component(move |cx| {
-                        let (pages, page_buttons) = page_navigation(cx, theme, window.clone());
-                        let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
-                        let note_clipboard = clipboard.clone();
-                        let spacing = cx.signal(solor::SharedString::from("Natural"));
-                        let sample_text = cx.signal(solor::text::TextInputState::new("Aa"));
-                        let geometry = Selection::new(cx, 0, false);
-                        let map = solor::GradientMap::from(ramp.clone());
-                        let ramp_sig = cx.signal(ramp.clone());
-                        let overlay = Selection::new(cx, 0, false);
-                        let preview = Selection::new(cx, 0, false);
-                        let alignment = Selection::new(cx, 1, false);
+            solor_widgets::provide_window_insets(
+                window_insets,
+                component(move |cx| {
+                    let (pages, page_buttons) = page_navigation(cx, widget_theme, window.clone());
+                    let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
+                    let note_clipboard = clipboard.clone();
+                    let spacing = cx.signal(solor::SharedString::from("Natural"));
+                    let sample_text = cx.signal(solor::text::TextInputState::new("Aa"));
+                    let geometry = Selection::new(cx, 0, false);
+                    let map = solor::GradientMap::from(ramp.clone());
+                    let ramp_sig = cx.signal(ramp.clone());
+                    let overlay = Selection::new(cx, 0, false);
+                    let preview = Selection::new(cx, 0, false);
+                    let alignment = Selection::new(cx, 1, false);
 
-                        let surface_bg = design::themed_color(cx, theme, "surface");
-                        let canvas_bg = design::themed_color(cx, theme, "canvas");
-                        let fg = design::themed_color(cx, theme, "foreground");
-                        let edge = design::themed_color(cx, theme, "edge");
+                    let surface_bg = design::themed_color(cx, widget_theme, "surface");
+                    let canvas_bg = design::themed_color(cx, widget_theme, "canvas");
+                    let fg = design::themed_color(cx, widget_theme, "foreground");
+                    let edge = design::themed_color(cx, widget_theme, "edge");
 
-                        let root = div().items_stretch().bg(canvas_bg).text_color(fg);
-                        let controls = window.as_ref().map_or(
-                            TitleBarControls::Application,
-                            WindowHandle::title_bar_controls,
-                        );
-                        let mut rail = None;
-                        let mut header = div()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .h(px(52.))
-                            .px(px(16.))
-                            .bg(surface_bg);
-                        let mut shell = root;
-                        let header_wrap = if compact {
-                            header = header.child(brand()).child(page_buttons);
-                            let mut wrap = div().items_stretch().bg(surface_bg);
-                            if let Some(insets) = insets {
-                                wrap = wrap
-                                    .pt(Property::from_signal(insets, |i| {
-                                        AbsoluteLength::from(i.effective().top)
-                                    }))
-                                    .pl(Property::from_signal(insets, |i| {
-                                        AbsoluteLength::from(i.effective().left)
-                                    }))
-                                    .pr(Property::from_signal(insets, |i| {
-                                        AbsoluteLength::from(i.effective().right)
-                                    }));
-                            }
-                            wrap.child(header)
-                        } else {
-                            rail = Some(page_buttons);
-                            let mut leading = div().flex_row().items_center().gap(px(12.));
-                            if let (Some(handle), TitleBarControls::NativeLeading { inset }) =
-                                (&window, controls)
-                            {
-                                leading = leading.child_when(
-                                    bind_native_controls_inset(cx, handle),
-                                    move || div().w(inset),
-                                );
-                            }
-                            if controls != TitleBarControls::None {
-                                header = header.window_drag_region();
-                            }
-                            header = header.child(leading.child(brand())).child(design.switch());
-                            if controls == TitleBarControls::Application {
-                                shell = shell.child(
-                                    div()
-                                        .flex_row()
-                                        .items_stretch()
-                                        .h(px(5.))
-                                        .bg(surface_bg)
-                                        .child(
-                                            div()
-                                                .w(px(14.))
-                                                .window_resize_region(ResizeEdge::TopLeft),
-                                        )
-                                        .child(div().flex_1().window_resize_region(ResizeEdge::Top))
-                                        .child(
-                                            div()
-                                                .w(px(14.))
-                                                .window_resize_region(ResizeEdge::TopRight),
-                                        ),
-                                );
-                            }
-                            header
-                        };
-                        let divider_line = div().h(px(1.)).bg(edge);
-                        let shell = shell.child(header_wrap).child(divider_line);
-                        let root = div().flex_1().min_w(px(0.)).min_h(px(0.)).items_stretch();
-                        #[cfg(feature = "media")]
-                        let audio_clipboard = clipboard.clone();
-                        #[cfg(feature = "media")]
-                        let root = root.child_when(pages.choices[0].selected, {
-                            let player = player.clone();
-                            move || {
-                                let audio_clipboard = audio_clipboard.clone();
-                                let player = player.clone();
-                                component(move |cx| {
-                                    let sections = Selection::new(cx, 0, false);
-                                    div()
-                                        .flex_1()
-                                        .items_stretch()
-                                        .child(
-                                            div()
-                                                .px(px(if compact { 14. } else { 22. }))
-                                                .pt(px(12.))
-                                                .child(sections.buttons(["Files", "Audio"])),
-                                        )
-                                        .child_when(sections.choices[0].selected, move || {
-                                            files::file_drop(compact)
-                                        })
-                                        .child_when(sections.choices[1].selected, move || {
-                                            audio::page(
-                                                player.clone(),
-                                                audio_clipboard.clone(),
-                                                compact,
-                                            )
-                                        })
-                                })
-                            }
-                        });
-                        #[cfg(not(feature = "media"))]
-                        let root = root.child_when(pages.choices[0].selected, move || {
-                            files::file_drop(compact)
-                        });
-                        let root = root
-                            .child_when(pages.choices[1].selected, move || lists::palette(compact))
-                            .child_when(pages.choices[2].selected, move || {
-                                markets::market(controls == TitleBarControls::None)
-                            })
-                            .child_when(pages.choices[3].selected, move || {
-                                notes::notebook(draft, note_clipboard.clone(), compact)
-                            })
-                            .child_when(pages.choices[4].selected, {
-                                let clipboard = clipboard.clone();
-                                move || {
-                                    specimen_view(specimens::typography(
-                                        spacing,
-                                        sample_text,
-                                        clipboard.clone(),
-                                        compact,
-                                    ))
-                                }
-                            })
-                            .child_when(pages.choices[5].selected, {
-                                let patterns = patterns.clone();
-                                move || {
-                                    specimen_view(specimens::paint(
-                                        geometry,
-                                        overlay,
-                                        preview,
-                                        ramp_sig,
-                                        patterns.clone(),
-                                        map.clone(),
-                                        compact,
-                                    ))
-                                }
-                            })
-                            .child_when(pages.choices[6].selected, move || {
-                                specimen_view(specimens::layout(alignment, compact))
-                            })
-                            .child_when(pages.choices[7].selected, {
-                                let design = design.clone();
-                                move || specimen_view(design::page(design.clone(), compact))
-                            });
-                        let mut body = div().flex_row().flex_1().min_h(px(0.)).items_stretch();
-                        if compact && let Some(insets) = insets {
-                            body = body
+                    let root = div().items_stretch().bg(canvas_bg).text_color(fg);
+                    let controls = window.as_ref().map_or(
+                        TitleBarControls::Application,
+                        WindowHandle::title_bar_controls,
+                    );
+                    let mut rail = None;
+                    let mut header = div()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .h(px(52.))
+                        .px(px(16.))
+                        .bg(surface_bg);
+                    let mut shell = root;
+                    let header_wrap = if compact {
+                        header = header.child(brand()).child(page_buttons);
+                        let mut wrap = div().items_stretch().bg(surface_bg);
+                        if let Some(insets) = insets {
+                            wrap = wrap
+                                .pt(Property::from_signal(insets, |i| {
+                                    AbsoluteLength::from(i.effective().top)
+                                }))
                                 .pl(Property::from_signal(insets, |i| {
                                     AbsoluteLength::from(i.effective().left)
                                 }))
                                 .pr(Property::from_signal(insets, |i| {
                                     AbsoluteLength::from(i.effective().right)
-                                }))
-                                .pb(Property::from_signal(insets, |i| {
-                                    AbsoluteLength::from(i.effective().bottom)
                                 }));
                         }
-                        if let Some(rail) = rail {
-                            body = body.child(rail);
+                        wrap.child(header)
+                    } else {
+                        rail = Some(page_buttons);
+                        let mut leading = div().flex_row().items_center().gap(px(12.));
+                        if let (Some(handle), TitleBarControls::NativeLeading { inset }) =
+                            (&window, controls)
+                        {
+                            leading = leading
+                                .child_when(bind_native_controls_inset(cx, handle), move || {
+                                    div().w(inset)
+                                });
                         }
-                        shell.child(body.child(root))
-                    }),
-                ),
+                        if controls != TitleBarControls::None {
+                            header = header.window_drag_region();
+                        }
+                        header = header.child(leading.child(brand())).child(design.switch());
+                        if controls == TitleBarControls::Application {
+                            shell = shell.child(
+                                div()
+                                    .flex_row()
+                                    .items_stretch()
+                                    .h(px(5.))
+                                    .bg(surface_bg)
+                                    .child(
+                                        div().w(px(14.)).window_resize_region(ResizeEdge::TopLeft),
+                                    )
+                                    .child(div().flex_1().window_resize_region(ResizeEdge::Top))
+                                    .child(
+                                        div().w(px(14.)).window_resize_region(ResizeEdge::TopRight),
+                                    ),
+                            );
+                        }
+                        header
+                    };
+                    let divider_line = div().h(px(1.)).bg(edge);
+                    let shell = shell.child(header_wrap).child(divider_line);
+                    let root = div().flex_1().min_w(px(0.)).min_h(px(0.)).items_stretch();
+                    #[cfg(feature = "media")]
+                    let audio_clipboard = clipboard.clone();
+                    #[cfg(feature = "media")]
+                    let root = root.child_when(pages.choices[0].selected, {
+                        let player = player.clone();
+                        move || {
+                            let audio_clipboard = audio_clipboard.clone();
+                            let player = player.clone();
+                            component(move |cx| {
+                                let sections = Selection::new(cx, 0, false);
+                                div()
+                                    .flex_1()
+                                    .items_stretch()
+                                    .child(
+                                        div()
+                                            .px(px(if compact { 14. } else { 22. }))
+                                            .pt(px(12.))
+                                            .child(sections.buttons(["Files", "Audio"])),
+                                    )
+                                    .child_when(sections.choices[0].selected, move || {
+                                        files::file_drop(compact)
+                                    })
+                                    .child_when(sections.choices[1].selected, move || {
+                                        audio::page(
+                                            player.clone(),
+                                            audio_clipboard.clone(),
+                                            compact,
+                                        )
+                                    })
+                            })
+                        }
+                    });
+                    #[cfg(not(feature = "media"))]
+                    let root = root
+                        .child_when(pages.choices[0].selected, move || files::file_drop(compact));
+                    let root = root
+                        .child_when(pages.choices[1].selected, move || lists::palette(compact))
+                        .child_when(pages.choices[2].selected, move || {
+                            markets::market(controls == TitleBarControls::None)
+                        })
+                        .child_when(pages.choices[3].selected, move || {
+                            notes::notebook(draft, note_clipboard.clone(), compact)
+                        })
+                        .child_when(pages.choices[4].selected, {
+                            let clipboard = clipboard.clone();
+                            move || {
+                                specimen_view(specimens::typography(
+                                    spacing,
+                                    sample_text,
+                                    clipboard.clone(),
+                                    compact,
+                                ))
+                            }
+                        })
+                        .child_when(pages.choices[5].selected, {
+                            let patterns = patterns.clone();
+                            move || {
+                                specimen_view(specimens::paint(
+                                    geometry,
+                                    overlay,
+                                    preview,
+                                    ramp_sig,
+                                    patterns.clone(),
+                                    map.clone(),
+                                    compact,
+                                ))
+                            }
+                        })
+                        .child_when(pages.choices[6].selected, move || {
+                            specimen_view(specimens::layout(alignment, compact))
+                        })
+                        .child_when(pages.choices[7].selected, {
+                            let design = design.clone();
+                            move || specimen_view(design::page(design.clone(), compact))
+                        });
+                    let mut body = div().flex_row().flex_1().min_h(px(0.)).items_stretch();
+                    if compact && let Some(insets) = insets {
+                        body = body
+                            .pl(Property::from_signal(insets, |i| {
+                                AbsoluteLength::from(i.effective().left)
+                            }))
+                            .pr(Property::from_signal(insets, |i| {
+                                AbsoluteLength::from(i.effective().right)
+                            }))
+                            .pb(Property::from_signal(insets, |i| {
+                                AbsoluteLength::from(i.effective().bottom)
+                            }));
+                    }
+                    if let Some(rail) = rail {
+                        body = body.child(rail);
+                    }
+                    shell.child(body.child(root))
+                }),
             ),
         )
     })

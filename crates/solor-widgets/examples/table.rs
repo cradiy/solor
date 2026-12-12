@@ -10,11 +10,11 @@ use solor::{
     text,
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BuiltinIcon, Button, ResolveContext, ScrollArea, Table, TableAlign, TableColumn, TableRow,
-    TableSelectionMode, TableSort, Tag, TextInput, ThemeRuntime, ThemeStore, Token, default_theme,
-    provide_theme,
+    BuiltinIcon, Button, ScrollArea, Table, TableAlign, TableColumn, TableRow, TableSelectionMode,
+    TableSort, Tag, TextInput, ThemePalette, WidgetThemeRuntime, provide_widget_theme,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,18 +40,13 @@ impl Default for StudioState {
     }
 }
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn build_services_dataset() -> Vec<TableRow> {
@@ -114,15 +109,14 @@ fn main() -> Result<()> {
         WindowOptions::new("Solor DataTable Studio").size(px(980.0), px(700.0)),
         ui,
         component(|cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let studio = cx.signal(StudioState::default());
 
-            let canvas_bg = token_color(runtime, "canvas", cx);
-            let surface_bg = token_color(runtime, "surface", cx);
-            let border_col = token_color(runtime, "edge", cx);
-            let fg_col = token_color(runtime, "foreground", cx);
-            let muted_col = token_color(runtime, "foreground_muted", cx);
+            let canvas_bg = palette_color(runtime, |p| p.canvas, cx);
+            let surface_bg = palette_color(runtime, |p| p.surface, cx);
+            let border_col = palette_color(runtime, |p| p.border, cx);
+            let fg_col = palette_color(runtime, |p| p.foreground, cx);
+            let muted_col = palette_color(runtime, |p| p.foreground_muted, cx);
 
             let all_rows = build_services_dataset();
             let search_state = cx.signal(TextInputState::new(""));
@@ -230,8 +224,14 @@ fn main() -> Result<()> {
                                 .child(Button::new("Theme").on_press(move |cx| {
                                     let dark = !cx.read(studio)?.dark;
                                     cx.update_in_place(studio, |s| s.dark = dark)?;
-                                    runtime.set_mode(cx, if dark { "dark" } else { "light" })?;
-                                    Ok(())
+                                    runtime.set(
+                                        cx,
+                                        if dark {
+                                            NeutralTheme::dark()
+                                        } else {
+                                            NeutralTheme::light()
+                                        },
+                                    )
                                 })),
                         ),
                 )
@@ -337,7 +337,7 @@ fn main() -> Result<()> {
                         ),
                 );
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()

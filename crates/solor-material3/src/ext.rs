@@ -1,19 +1,5 @@
 //! Compile-time typed Material 3 variant extension traits for [`solor_widgets`] controls.
-use solor_widgets::{Button, Card, Combobox, DesignPack, Select, Tag, TextArea, TextInput};
-
-use crate::{SchemeOptions, design_pack};
-
-/// Extension constructor adding [`DesignPack::material3`] to [`solor_widgets::DesignPack`].
-pub trait Material3DesignPackExt {
-    /// Builds a Material 3 Expressive design pack whose color scheme is generated from `options`.
-    fn material3(options: SchemeOptions) -> DesignPack;
-}
-
-impl Material3DesignPackExt for DesignPack {
-    fn material3(options: SchemeOptions) -> DesignPack {
-        design_pack(options)
-    }
-}
+use solor_widgets::{Button, Card, Combobox, Select, Tag, TextArea, TextInput};
 
 /// Typed Material 3 Expressive button emphasis variants on [`Button`].
 pub trait M3ButtonExt: Sized {

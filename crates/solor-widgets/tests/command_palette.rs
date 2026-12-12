@@ -16,10 +16,11 @@ use solor::{
     semantics::{Role, SemanticNodeId},
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     BuiltinIcon, Button, CommandItem, CommandItemState, CommandPalette, CommandPaletteAction,
-    CommandPaletteSpec, ThemeRuntime, ThemeStore, UnstyledTheme, WidgetTheme, default_theme,
-    key_context, provide_theme,
+    CommandPaletteSpec, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, key_context,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -143,11 +144,10 @@ fn modal_palette_opens_autofocuses_filters_navigates_and_invokes() -> Result<()>
     ui.bind_keys([KeyBinding::new(Key::F6, BackgroundCmd)]);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let invoked_cb = Rc::clone(&invoked_log);
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(900.0))
@@ -244,11 +244,10 @@ fn command_palette_supports_custom_ctrl_jk_key_bindings_and_escape_dismiss() -> 
     let invoked_cb = Rc::clone(&invoked);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let invoked_cb = Rc::clone(&invoked_cb);
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(900.0)).h(px(700.0)).child(
                 CommandPalette::new(open, sample_commands())
@@ -320,11 +319,10 @@ fn command_palette_respects_ime_preedit_loading_and_external_filter() -> Result<
     let invoked_cb = Rc::clone(&invoked);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let invoked_cb = Rc::clone(&invoked_cb);
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(900.0)).h(px(700.0)).child(
                 CommandPalette::new(open, items)
@@ -392,11 +390,10 @@ fn inline_palette_renders_without_modal_overlay_and_invokes_via_pointer() -> Res
     ]);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let invoked_cb = Rc::clone(&invoked_cb);
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(700.0))

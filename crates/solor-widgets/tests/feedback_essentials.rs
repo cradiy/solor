@@ -6,10 +6,11 @@ use solor::{
     px,
     semantics::{Role, SemanticNodeId},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     Alert, AlertKind, Avatar, AvatarGroup, AvatarShape, AvatarStatus, BuiltinIcon, Button,
-    ControlSize, EmptyState, Skeleton, SkeletonAnimation, SkeletonShape, ThemeRuntime, ThemeStore,
-    default_theme, provide_theme,
+    ControlSize, EmptyState, Skeleton, SkeletonAnimation, SkeletonShape, WidgetThemeRuntime,
+    provide_widget_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -130,10 +131,9 @@ fn alert_semantics_action_uncontrolled_dismiss_and_controlled_open() -> Result<(
 
     let view =
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w(px(640.0))
@@ -200,10 +200,9 @@ fn empty_state_renders_copy_actions_and_variants() -> Result<()> {
     let cleared = ui.context().signal(false);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(640.0)).h(px(360.0)).p(px(16.0)).child(
                 EmptyState::new("No deployments match filter")
@@ -238,13 +237,12 @@ fn skeleton_geometry_loading_swap_and_reduced_motion() -> Result<()> {
     let loading = ui.context().signal(true);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         runtime
             .set_reduced_motion(cx, true)
             .expect("reduced motion");
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(520.0))
@@ -297,10 +295,9 @@ fn avatar_initials_status_and_group_overflow() -> Result<()> {
     let mut ui = Ui::new();
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(560.0))

@@ -16,9 +16,11 @@ use solor::{
     px, rgb,
     semantics::{Checked, Orientation, Role, SemanticAction},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    BuiltinIcon, Checkbox, ControlSize, IconSource, RadioGroup, RadioOption, Switch, ThemeRuntime,
-    ThemeStore, WidgetIcons, default_styles, default_theme, provide_icons, provide_theme,
+    BuiltinIcon, Checkbox, CheckboxSpec, CheckboxState, ControlSize, IconSource, RadioGroup,
+    RadioOption, RadioSpec, RadioState, Switch, SwitchSpec, SwitchState, WidgetIcons, WidgetTheme,
+    WidgetThemeRuntime, provide_icons, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -428,9 +430,32 @@ fn radio_group_roving_focus_arrows_home_end_and_disabled() -> Result<()> {
 
 #[test]
 fn selection_recipes_validate_sizes_variants_and_theme_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+    for theme in [NeutralTheme::light(), NeutralTheme::dark()] {
+        let cb_style = theme.checkbox_style(
+            CheckboxSpec {
+                variant: None,
+                size: ControlSize::Md,
+            },
+            CheckboxState::default(),
+        );
+        assert!(cb_style.indicator_width.get() > 0.0);
+        let sw_style = theme.switch_style(
+            SwitchSpec {
+                variant: None,
+                size: ControlSize::Md,
+            },
+            SwitchState::default(),
+        );
+        assert!(sw_style.track_width.get() > 0.0);
+        let rg_style = theme.radio_style(
+            RadioSpec {
+                variant: None,
+                size: ControlSize::Md,
+            },
+            RadioState::default(),
+        );
+        assert!(rg_style.indicator_size.get() > 0.0);
+    }
 
     let _cb = Checkbox::new(true).invalid(true).style_with(|s, _| {
         s.indicator_radius = px(4.0);
@@ -455,11 +480,10 @@ fn selection_recipes_validate_sizes_variants_and_theme_modes() -> Result<()> {
     // Horizontal layout and ControlSize presets produce expected layout differences.
     let mut ui = Ui::new();
     let view = ui.mount(component(|cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        runtime.set_mode(cx, "dark").expect("dark mode");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        runtime.set(cx, NeutralTheme::dark()).expect("dark mode");
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(420.0))

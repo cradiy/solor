@@ -27,30 +27,28 @@ use solor::{
     style::{Background, BorderStyle, BoxShadow, Property},
     text,
 };
+#[cfg(target_os = "linux")]
+use solor_neutral::NeutralPalette;
+use solor_neutral::NeutralTheme;
 use solor_platform::{
     Application, SystemDragEvent, SystemDragResponse, WindowHandle, WindowOptions, current_platform,
 };
 #[cfg(target_os = "linux")]
 use solor_platform::{DragSourceWindowPolicy, SystemDragEnd, SystemDragOptions};
 use solor_widgets::{
-    Button, ControlSize, ResolveContext, TabDetachOutcome, TabDetachRequest, TabItem, TabStrip,
-    TabStripHandle, ThemeRuntime, ThemeStore, TitleBar, Token, default_theme, provide_theme,
+    Button, ControlSize, TabDetachOutcome, TabDetachRequest, TabItem, TabStrip, TabStripHandle,
+    ThemePalette, TitleBar, WidgetThemeRuntime, provide_widget_theme,
 };
 
 const PALETTE: [u32; 6] = [0x3b82f6, 0x8b5cf6, 0x06b6d4, 0x22c55e, 0xf59e0b, 0xec4899];
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("derived token color")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("derived palette color")
 }
 
 #[cfg(target_os = "linux")]
@@ -225,17 +223,22 @@ fn open_browser_window(
         let handle_ui = win_handle.clone();
 
         component(move |cx| {
-            let initial_mode = if initial_dark { "dark" } else { "light" };
-            let store = ThemeStore::new(default_theme(), initial_mode).expect("default theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+            let runtime = WidgetThemeRuntime::new(
+                cx,
+                if initial_dark {
+                    NeutralTheme::dark()
+                } else {
+                    NeutralTheme::light()
+                },
+            );
             let dark_mode = cx.signal(initial_dark);
 
-            let canvas_bg = token_color(runtime, "canvas", cx);
-            let surface_bg = token_color(runtime, "surface", cx);
-            let raised_bg = token_color(runtime, "surface_raised", cx);
-            let fg_col = token_color(runtime, "foreground", cx);
-            let muted_col = token_color(runtime, "foreground_muted", cx);
-            let border_col = token_color(runtime, "edge_subtle", cx);
+            let canvas_bg = palette_color(runtime, |p| p.canvas, cx);
+            let surface_bg = palette_color(runtime, |p| p.surface, cx);
+            let raised_bg = palette_color(runtime, |p| p.surface_raised, cx);
+            let fg_col = palette_color(runtime, |p| p.foreground, cx);
+            let muted_col = palette_color(runtime, |p| p.foreground_muted, cx);
+            let border_col = palette_color(runtime, |p| p.divider, cx);
 
             let initial_active = initial_tabs.first().map(|t| t.id.clone());
             let tabs_sig = cx.signal(initial_tabs.clone());
@@ -585,8 +588,14 @@ fn open_browser_window(
                     if let Some(entry) = hub_theme.borrow_mut().windows.get_mut(&key) {
                         entry.dark_mode = next;
                     }
-                    runtime.set_mode(cx, if next { "dark" } else { "light" })?;
-                    Ok(())
+                    runtime.set(
+                        cx,
+                        if next {
+                            NeutralTheme::dark()
+                        } else {
+                            NeutralTheme::light()
+                        },
+                    )
                 }
             });
 
@@ -711,7 +720,7 @@ fn open_browser_window(
                         ),
                 );
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()
@@ -740,23 +749,21 @@ struct DragIconPalette {
 }
 
 #[cfg(target_os = "linux")]
-fn resolve_drag_icon_palette(dark_mode: bool) -> Result<DragIconPalette> {
-    let theme = default_theme();
-    let mode = if dark_mode { "dark" } else { "light" };
-    let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-    let resolve = |name: &'static str| -> Result<Rgba> {
-        let val = Token::<Rgba>::new(name).into();
-        Ok(ctx.resolve(&val)?)
+fn resolve_drag_icon_palette(dark_mode: bool) -> DragIconPalette {
+    let palette = if dark_mode {
+        NeutralPalette::dark()
+    } else {
+        NeutralPalette::light()
     };
-    Ok(DragIconPalette {
-        canvas: resolve("canvas")?,
-        surface: resolve("surface")?,
-        raised: resolve("surface_raised")?,
-        fg: resolve("foreground")?,
-        muted: resolve("foreground_muted")?,
-        border: resolve("edge_strong")?,
+    DragIconPalette {
+        canvas: palette.canvas,
+        surface: palette.surface,
+        raised: palette.surface_raised,
+        fg: palette.foreground,
+        muted: palette.foreground_muted,
+        border: palette.edge_strong,
         shadow_color: Rgba::new(0, 0, 0, if dark_mode { 150 } else { 52 }),
-    })
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -811,7 +818,7 @@ fn start_native_tab_drag(
         (dark, drag)
     };
 
-    let palette = resolve_drag_icon_palette(source_dark)?;
+    let palette = resolve_drag_icon_palette(source_dark);
     let shadow: Rc<[BoxShadow]> =
         Rc::from([BoxShadow::new(px(0.0), px(6.0), palette.shadow_color).blur(px(14.0))]);
 

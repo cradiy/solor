@@ -80,10 +80,10 @@ impl Material3Theme {
             motion: MotionScheme::Expressive,
             roles,
             empty_shadows: Rc::from([]),
-            level1: elevation_shadows(Elevation::Level1, s),
-            level2: elevation_shadows(Elevation::Level2, s),
-            level3: elevation_shadows(Elevation::Level3, s),
-            level4: elevation_shadows(Elevation::Level4, s),
+            level1: Elevation::Level1.box_shadows(s),
+            level2: Elevation::Level2.box_shadows(s),
+            level3: Elevation::Level3.box_shadows(s),
+            level4: Elevation::Level4.box_shadows(s),
         }
     }
 
@@ -142,44 +142,6 @@ impl Material3Theme {
         } else {
             FocusRingStyle::NONE
         }
-    }
-}
-
-fn elevation_shadows(level: Elevation, shadow: Rgba) -> Rc<[BoxShadow]> {
-    let s30 = color_with_alpha(shadow, 0.30);
-    let s15 = color_with_alpha(shadow, 0.15);
-    match level {
-        Elevation::Level0 => Rc::from([]),
-        Elevation::Level1 => Rc::from([
-            BoxShadow::new(px(0.0), px(1.0), s30).blur(px(2.0)),
-            BoxShadow::new(px(0.0), px(1.0), s15)
-                .blur(px(3.0))
-                .spread(px(1.0)),
-        ]),
-        Elevation::Level2 => Rc::from([
-            BoxShadow::new(px(0.0), px(1.0), s30).blur(px(2.0)),
-            BoxShadow::new(px(0.0), px(2.0), s15)
-                .blur(px(6.0))
-                .spread(px(2.0)),
-        ]),
-        Elevation::Level3 => Rc::from([
-            BoxShadow::new(px(0.0), px(1.0), s30).blur(px(3.0)),
-            BoxShadow::new(px(0.0), px(4.0), s15)
-                .blur(px(8.0))
-                .spread(px(3.0)),
-        ]),
-        Elevation::Level4 => Rc::from([
-            BoxShadow::new(px(0.0), px(2.0), s30).blur(px(3.0)),
-            BoxShadow::new(px(0.0), px(6.0), s15)
-                .blur(px(10.0))
-                .spread(px(4.0)),
-        ]),
-        Elevation::Level5 => Rc::from([
-            BoxShadow::new(px(0.0), px(4.0), s30).blur(px(4.0)),
-            BoxShadow::new(px(0.0), px(8.0), s15)
-                .blur(px(12.0))
-                .spread(px(6.0)),
-        ]),
     }
 }
 

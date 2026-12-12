@@ -17,10 +17,11 @@ use solor::{
     px,
     semantics::Role,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgeSpec, BadgeStyle, Badged, Button,
-    ControlSize, ThemeMode, ThemePalette, ThemeRuntime, ThemeStore, default_theme,
-    format_badge_content, provide_theme,
+    ControlSize, ThemeMode, ThemePalette, WidgetThemeRuntime, format_badge_content,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -141,9 +142,8 @@ fn badge_count_limit_show_zero_and_single_line_text_bounds() -> Result<()> {
 
     let mut ui = Ui::new();
     let view = ui.mount(component(|cx| {
-        let store = ThemeStore::new(default_theme(), "light").unwrap();
-        let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div()
                 .flex()
@@ -186,8 +186,7 @@ fn badged_corner_overlay_and_drag_to_dismiss_lifecycle() -> Result<()> {
         let button_clicks = Rc::clone(&button_clicks);
         let handle_slot = Rc::clone(&handle_slot);
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").unwrap();
-            let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let handle = BadgeHandle::new(cx);
             handle_slot.set(Some(handle.clone()));
 
@@ -209,7 +208,7 @@ fn badged_corner_overlay_and_drag_to_dismiss_lifecycle() -> Result<()> {
             )
             .corner(BadgeCorner::TopRight);
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()

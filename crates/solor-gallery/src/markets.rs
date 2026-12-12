@@ -542,42 +542,49 @@ pub(super) fn market(compact: bool) -> impl IntoElement {
                 .iter()
                 .map(|&(symbol, name, _)| solor_widgets::SelectOption::new(symbol, name))
                 .collect();
-            let market_scope = solor_widgets::ThemeScope::new()
-                .color("surface", PANEL)
-                .color("surface_raised", PANEL)
-                .color("muted_surface", ACTIVE)
-                .color("foreground", INK)
-                .color("foreground_muted", DIM)
-                .color("edge", rgb(0x303843))
-                .color("edge_strong", rgb(0x4b5563))
-                .color("m3_surface_container", PANEL)
-                .color("m3_surface_container_highest", PANEL)
-                .color("m3_on_surface", INK)
-                .color("m3_on_surface_variant", DIM)
-                .color("m3_outline", rgb(0x303843))
-                .color("m3_secondary_container", ACTIVE)
-                .color("m3_on_secondary_container", INK);
             div()
                 .flex_1()
                 .items_stretch()
                 .child(
-                    div()
-                        .px(px(14.0))
-                        .pt(px(10.0))
-                        .child(solor_widgets::provide_scope(
-                            market_scope,
-                            solor_widgets::Select::new(quotes.symbol, options)
-                                .full_width()
-                                .aria_label("Watchlist")
-                                .on_change(move |symbol, cx| {
-                                    if let Some(i) =
-                                        SYMBOLS.iter().position(|entry| entry.0 == symbol.as_ref())
-                                    {
-                                        quotes.select(cx, i, feed[i])?;
-                                    }
-                                    Ok(())
-                                }),
-                        )),
+                    div().px(px(14.0)).pt(px(10.0)).child(
+                        solor_widgets::Select::new(quotes.symbol, options)
+                            .full_width()
+                            .aria_label("Watchlist")
+                            .style_with(|s, st| {
+                                s.bg = PANEL.into();
+                                s.value_fg = INK;
+                                s.placeholder_fg = DIM;
+                                s.icon_fg = DIM;
+                                s.chevron_fg = DIM;
+                                s.border_color = if st.hovered || st.open || st.focused {
+                                    rgb(0x4b5563)
+                                } else {
+                                    rgb(0x303843)
+                                };
+                            })
+                            .popup_style_with(|s| {
+                                s.bg = PANEL.into();
+                                s.border_color = rgb(0x303843);
+                            })
+                            .option_style_with(|s, st| {
+                                s.bg = if st.selected || st.highlighted || st.hovered {
+                                    ACTIVE.into()
+                                } else {
+                                    solor::Rgba::new(0, 0, 0, 0).into()
+                                };
+                                s.fg = INK;
+                                s.description_fg = DIM;
+                                s.check_fg = INK;
+                            })
+                            .on_change(move |symbol, cx| {
+                                if let Some(i) =
+                                    SYMBOLS.iter().position(|entry| entry.0 == symbol.as_ref())
+                                {
+                                    quotes.select(cx, i, feed[i])?;
+                                }
+                                Ok(())
+                            }),
+                    ),
                 )
                 .child(detail)
         } else {

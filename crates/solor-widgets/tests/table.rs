@@ -17,11 +17,12 @@ use solor::{
     semantics::{Checked, Role, SemanticAction, SemanticNodeId},
     style::Cursor,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     ControlSize, Table, TableAction, TableAlign, TableCheckboxState, TableColumn,
     TableContextMenuEvent, TableHeaderState, TableRow, TableRowState, TableSelectionMode,
-    TableSort, TableSortDirection, TableSpec, Tag, ThemeRuntime, ThemeStore, UnstyledTheme,
-    WidgetTheme, default_theme, provide_theme,
+    TableSort, TableSortDirection, TableSpec, Tag, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32, modifiers: Modifiers) -> PointerSample {
@@ -141,10 +142,9 @@ fn table_virtualizes_large_dataset_and_exposes_table_semantics() -> Result<()> {
 
     let mut ui = Ui::new();
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(600.0)).h(px(260.0)).child(
                 Table::new(sample_columns(), rows.clone())
@@ -198,8 +198,7 @@ fn table_sorting_cycles_and_supports_manual_sorting() -> Result<()> {
     let manual_sorts = ui.context().signal(Vec::<Option<TableSort>>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
         let rows = vec![
             TableRow::new("r1", ["Beta", "Ready", "10"]),
@@ -207,7 +206,7 @@ fn table_sorting_cycles_and_supports_manual_sorting() -> Result<()> {
             TableRow::new("r3", ["Gamma", "Paused", "30"]),
         ];
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(600.0))
@@ -323,10 +322,9 @@ fn table_column_resize_drag_clamps_width_keeps_col_resize_cursor_and_does_not_so
     let sorted = ui.context().signal(0u32);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(640.0)).h(px(240.0)).child(
                 Table::new(
@@ -409,8 +407,7 @@ fn table_selection_keyboard_navigation_activation_and_context_menu() -> Result<(
     let menu_events = ui.context().signal(Vec::<TableContextMenuEvent>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
         let rows = vec![
             TableRow::new("r1", ["One", "OK", "1"]),
@@ -419,7 +416,7 @@ fn table_selection_keyboard_navigation_activation_and_context_menu() -> Result<(
             TableRow::new("r4", ["Four", "OK", "4"]),
         ];
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(560.0)).h(px(260.0)).child(
                 Table::new(sample_columns(), rows)
@@ -575,8 +572,7 @@ fn table_checkable_mode_and_tristate_header_select_all() -> Result<()> {
     let selected = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
         let rows = vec![
             TableRow::new("a", ["Alpha", "OK", "1"]),
@@ -584,7 +580,7 @@ fn table_checkable_mode_and_tristate_header_select_all() -> Result<()> {
             TableRow::new("c", ["Gamma", "OK", "3"]),
         ];
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(560.0)).h(px(240.0)).child(
                 Table::new(sample_columns(), rows)
@@ -651,10 +647,9 @@ fn table_custom_renderers_reactive_rows_empty_state_and_disabled() -> Result<()>
     let selected = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(560.0)).h(px(260.0)).child(
                 Table::new(sample_columns(), rows_sig)

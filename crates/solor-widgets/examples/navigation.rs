@@ -6,10 +6,11 @@ use solor::{
     text,
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, ResolveContext, Segment, Segmented, Tab, Tabs, TextInput,
-    ThemeRuntime, ThemeStore, Token, default_theme, provide_theme,
+    BuiltinIcon, Button, ControlSize, Segment, Segmented, Tab, Tabs, TextInput, ThemePalette,
+    WidgetThemeRuntime, provide_widget_theme,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -18,18 +19,13 @@ struct StudioState {
     disabled: bool,
 }
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn card(
@@ -66,15 +62,14 @@ fn card(
 
 fn main() -> Result<()> {
     let root = component(|cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let studio = cx.signal(StudioState::default());
 
-        let canvas_bg = token_color(runtime, "canvas", cx);
-        let surface_bg = token_color(runtime, "surface", cx);
-        let border_col = token_color(runtime, "edge", cx);
-        let fg_col = token_color(runtime, "foreground", cx);
-        let muted_col = token_color(runtime, "foreground_muted", cx);
+        let canvas_bg = palette_color(runtime, |p| p.canvas, cx);
+        let surface_bg = palette_color(runtime, |p| p.surface, cx);
+        let border_col = palette_color(runtime, |p| p.border, cx);
+        let fg_col = palette_color(runtime, |p| p.foreground, cx);
+        let muted_col = palette_color(runtime, |p| p.foreground_muted, cx);
 
         let timeframe = cx.signal(SharedString::from("week"));
         let view_mode = cx.signal(SharedString::from("inspect"));
@@ -136,7 +131,14 @@ fn main() -> Result<()> {
                             .on_press(move |cx| {
                                 let next = !cx.read(studio)?.dark;
                                 cx.update_in_place(studio, |s| s.dark = next)?;
-                                Ok(runtime.set_mode(cx, if next { "dark" } else { "light" })?)
+                                runtime.set(
+                                    cx,
+                                    if next {
+                                        NeutralTheme::dark()
+                                    } else {
+                                        NeutralTheme::light()
+                                    },
+                                )
                             }),
                     )
                     .child(
@@ -287,7 +289,7 @@ fn main() -> Result<()> {
                     ),
             );
 
-        provide_theme(runtime, page)
+        provide_widget_theme(runtime, page)
     });
 
     run_window(

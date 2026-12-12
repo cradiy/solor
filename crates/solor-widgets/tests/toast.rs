@@ -18,9 +18,10 @@ use solor::{
     px,
     semantics::{Role, SemanticNodeId},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Button, ThemeRuntime, ThemeStore, Toast, ToastHandle, ToastHost, ToastKind, ToastPlacement,
-    ToastSpec, ToastStyle, default_theme, provide_theme, provide_window_insets,
+    Button, Toast, ToastHandle, ToastHost, ToastKind, ToastPlacement, ToastSpec, ToastStyle,
+    WidgetThemeRuntime, provide_widget_theme, provide_window_insets,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -119,12 +120,11 @@ fn toast_host_queue_max_visible_update_dismiss_and_clear() -> Result<()> {
     let view = {
         let handle_slot = Rc::clone(&handle_slot);
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").unwrap();
-            let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let handle = ToastHandle::new(cx);
             handle_slot.set(Some(handle.clone()));
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w_full().h_full().child(
                     ToastHost::new(handle)
@@ -214,12 +214,11 @@ fn toast_close_button_keyboard_and_non_modal_passthrough() -> Result<()> {
         let bg_clicks = Rc::clone(&bg_clicks);
         let handle_slot = Rc::clone(&handle_slot);
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").unwrap();
-            let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let handle = ToastHandle::new(cx);
             handle_slot.set(Some(handle.clone()));
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()
@@ -327,12 +326,11 @@ fn toast_animation_immediate_first_frame_and_flip_shift() -> Result<()> {
     let view = {
         let handle_slot = Rc::clone(&handle_slot);
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").unwrap();
-            let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let handle = ToastHandle::new(cx);
             handle_slot.set(Some(handle.clone()));
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w_full().h_full().child(
                     ToastHost::new(handle)

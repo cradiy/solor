@@ -19,9 +19,10 @@ use solor::{
     px, rgb,
     semantics::Role,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    CalendarDate, CalendarSelectionMode, CalendarState, ThemeRuntime, ThemeStore, YearCalendar,
-    YearMonth, default_theme, provide_theme,
+    CalendarDate, CalendarSelectionMode, CalendarState, WidgetThemeRuntime, YearCalendar,
+    YearMonth, provide_widget_theme,
 };
 
 const VIEWPORT: Size = Size {
@@ -129,9 +130,8 @@ fn main() -> Result<()> {
         let view = ui.mount(component({
             let state = state.clone();
             move |cx| {
-                let store = ThemeStore::new(default_theme(), "light").expect("theme");
-                let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-                provide_theme(
+                let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+                provide_widget_theme(
                     runtime,
                     div().w(VIEWPORT.width).h(VIEWPORT.height).child(
                         YearCalendar::new(state.clone())
@@ -163,15 +163,14 @@ fn main() -> Result<()> {
             cx.signal(CalendarSelectionMode::Single),
         )
     };
-    let runtime_slot = std::rc::Rc::new(std::cell::Cell::new(None::<ThemeRuntime>));
+    let runtime_slot = std::rc::Rc::new(std::cell::Cell::new(None::<WidgetThemeRuntime>));
     let view = ui.mount(component({
         let state = state.clone();
         let runtime_slot = std::rc::Rc::clone(&runtime_slot);
         move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             runtime_slot.set(Some(runtime));
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().w(VIEWPORT.width).h(VIEWPORT.height).child(
                     YearCalendar::new(state.clone())
@@ -250,9 +249,13 @@ fn main() -> Result<()> {
     // 5. Light <-> Dark theme switch across the full 12-month view.
     let mut theme_samples = Vec::with_capacity(30);
     for i in 0..30_usize {
-        let mode = if i % 2 == 0 { "dark" } else { "light" };
+        let theme = if i % 2 == 0 {
+            NeutralTheme::dark()
+        } else {
+            NeutralTheme::light()
+        };
         let t0 = Instant::now();
-        runtime.set_mode(&mut ui.context(), mode)?;
+        runtime.set(&mut ui.context(), theme)?;
         let _ = step_frame(&mut ui, view)?;
         theme_samples.push(t0.elapsed());
     }

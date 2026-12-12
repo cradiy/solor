@@ -8,10 +8,11 @@ use solor::{
     style::{Background, Property},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    ReorderEvent, ReorderState, ReorderableList, ResolveContext, Switch, ThemeRuntime, ThemeStore,
-    Token, apply_reorder, default_theme, provide_theme,
+    ReorderEvent, ReorderState, ReorderableList, Switch, ThemePalette, WidgetThemeRuntime,
+    apply_reorder, provide_widget_theme,
 };
 
 #[derive(Clone, Copy)]
@@ -23,18 +24,13 @@ struct TrackMeta {
     subtitle: Option<&'static str>,
 }
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn main() -> Result<()> {
@@ -84,8 +80,7 @@ fn main() -> Result<()> {
         options,
         Ui::new(),
         component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let dark_mode = cx.signal(false);
             let enabled = cx.signal(true);
             let handle_only = cx.signal(false);
@@ -95,11 +90,11 @@ fn main() -> Result<()> {
                 "Drag a row or grip handle, or focus a row and press Alt+Up / Alt+Down.",
             ));
 
-            let root_bg = token_color(runtime, "muted_surface", cx);
-            let card_bg = token_color(runtime, "surface", cx);
-            let heading_fg = token_color(runtime, "foreground", cx);
-            let muted_fg = token_color(runtime, "foreground_secondary", cx);
-            let border_col = token_color(runtime, "edge", cx);
+            let root_bg = palette_color(runtime, |p| p.surface_sunken, cx);
+            let card_bg = palette_color(runtime, |p| p.surface, cx);
+            let heading_fg = palette_color(runtime, |p| p.foreground, cx);
+            let muted_fg = palette_color(runtime, |p| p.foreground_secondary, cx);
+            let border_col = palette_color(runtime, |p| p.border, cx);
 
             let catalog_for_reorder = catalog.clone();
             let catalog_for_rows = catalog.clone();
@@ -159,8 +154,14 @@ fn main() -> Result<()> {
                                 )
                                 .child(Switch::new(dark_mode).on_change(move |dark, cx| {
                                     cx.set(dark_mode, dark)?;
-                                    runtime.set_mode(cx, if dark { "dark" } else { "light" })?;
-                                    Ok(())
+                                    runtime.set(
+                                        cx,
+                                        if dark {
+                                            NeutralTheme::dark()
+                                        } else {
+                                            NeutralTheme::light()
+                                        },
+                                    )
                                 })),
                         ),
                 )
@@ -325,7 +326,7 @@ fn main() -> Result<()> {
                         ),
                 );
 
-            provide_theme(runtime, body)
+            provide_widget_theme(runtime, body)
         }),
     )
 }

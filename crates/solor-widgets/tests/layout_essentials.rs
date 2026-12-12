@@ -6,9 +6,10 @@ use solor::{
     px,
     semantics::{Checked, Orientation, Role, SemanticNodeId},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
     Breadcrumb, BreadcrumbItem, BreadcrumbSeparator, BuiltinIcon, ControlSize, Divider,
-    DividerLabelAlign, Tag, ThemeRuntime, ThemeStore, default_theme, provide_theme,
+    DividerLabelAlign, Tag, WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -107,10 +108,9 @@ fn divider_horizontal_vertical_labeled_and_variants_render_with_bounds() -> Resu
     let mut ui = Ui::new();
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(400.0))
@@ -167,10 +167,9 @@ fn tag_static_clickable_selectable_closable_isolation_and_disabled() -> Result<(
     let sel_events = ui.context().signal(Vec::<bool>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(480.0))
@@ -268,10 +267,9 @@ fn breadcrumb_navigation_current_item_and_reactive_updates() -> Result<()> {
     let navigated = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(520.0)).h(px(160.0)).p(px(16.0)).child(
                 Breadcrumb::new(items)
@@ -329,10 +327,9 @@ fn breadcrumb_max_items_collapse_opens_menu_and_navigates_collapsed_item() -> Re
     let navigated = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(560.0)).h(px(360.0)).p(px(20.0)).child(
                 Breadcrumb::new([
@@ -376,10 +373,9 @@ fn breadcrumb_disabled_suppresses_navigation_and_overflow_menu() -> Result<()> {
     let navigated = ui.context().signal(0u32);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(480.0)).h(px(220.0)).p(px(16.0)).child(
                 Breadcrumb::new([

@@ -21,10 +21,10 @@ use super::{
 use crate::{
     appearance::{
         DialogSpec, DialogStyle, FocusRingStyle, WidgetThemeRuntime, resolve_widget_theme,
+        resolve_window_insets,
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
     style::ControlSize,
-    theme::resolve_window_insets,
 };
 
 type SlotFactory = Rc<dyn Fn() -> AnyElement>;

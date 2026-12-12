@@ -11,23 +11,22 @@ use solor::{
     text,
 };
 use solor_material3::{
-    ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3InputExt,
-    Material3DesignPackExt, Material3Theme, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale,
-    SpringToken, TypeRole,
+    ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3ColorRoles, M3InputExt,
+    Material3Theme, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken, TypeRole,
+    resolve_color_roles,
 };
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
     Alert, AlertKind, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button, ButtonGroup,
     ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
-    CalendarState, Card, Checkbox, DatePicker, DesignPack, Drawer, DrawerSide, FloatingToolbar,
-    IconSource, ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem,
-    Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, SearchBar, Segment,
-    Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag,
-    TextInput, ThemeMode, ThemeRuntime, ThemeStore, Token, ToolbarItem, WidgetTheme,
-    WidgetThemeRuntime, YearMonth,
+    CalendarState, Card, Checkbox, DatePicker, Drawer, DrawerSide, FloatingToolbar, IconSource,
+    ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, Progress,
+    ProgressShape, RadioGroup, RadioOption, SearchBar, Segment, Segmented, Select, SelectOption,
+    Slider, SplitButton, Switch, Tab, Tabs, Tag, TextInput, ThemeMode, ThemePalette, ToolbarItem,
+    WidgetTheme, WidgetThemeRuntime, YearMonth,
 };
 
-use crate::{LINE, label};
+use crate::label;
 
 const DESIGNS: [(&str, &str); 2] = [("neutral", "Neutral"), ("material3", "Material 3")];
 const SEEDS: [u32; 6] = [0x6750a4, 0x0b57d0, 0x146c2e, 0xb3261e, 0x8c4f00, 0x006a6a];
@@ -50,8 +49,8 @@ fn variant_name(variant: SchemeVariant) -> &'static str {
 /// Application-wide design selection shared by the header and the design page.
 #[derive(Clone)]
 pub(super) struct DesignControls {
-    theme: ThemeRuntime,
     widget_theme: WidgetThemeRuntime,
+    roles: Signal<M3ColorRoles>,
     window: Option<WindowHandle>,
     design: Signal<SharedString>,
     mode: Signal<SharedString>,
@@ -66,7 +65,6 @@ pub(super) struct DesignControls {
 impl DesignControls {
     pub(super) fn new(
         cx: &mut Context<'_>,
-        theme: ThemeRuntime,
         widget_theme: WidgetThemeRuntime,
         window: Option<WindowHandle>,
     ) -> Self {
@@ -75,6 +73,9 @@ impl DesignControls {
             .and_then(WindowHandle::color_scheme)
             .is_some_and(|scheme| scheme == ColorScheme::Dark);
         let initial_accent = window.as_ref().and_then(WindowHandle::accent_color);
+        let initial_seed = initial_accent.unwrap_or_else(|| rgb(SEEDS[0]));
+        let initial_variant = variant_name(SchemeVariant::TonalSpot);
+        let initial_contrast = CONTRASTS[0].0;
         let design = cx.signal(SharedString::from(DESIGNS[0].0));
         let mode = cx.signal(SharedString::from(if initial_dark {
             "dark"
@@ -84,21 +85,24 @@ impl DesignControls {
         let material = cx
             .derived(move |r| Ok(r.read(design)?.as_str() == "material3"))
             .expect("material design flag");
+        let roles = cx.signal(resolve_color_roles(
+            &Self::build_scheme_options(initial_variant, initial_contrast, initial_seed),
+            initial_dark,
+        ));
         let controls = Self {
-            theme,
             widget_theme,
+            roles,
             window,
             design,
             mode,
-            variant: cx.signal(SharedString::from(variant_name(SchemeVariant::TonalSpot))),
-            contrast: cx.signal(SharedString::from(CONTRASTS[0].0)),
-            seed: cx.signal(initial_accent.unwrap_or_else(|| rgb(SEEDS[0]))),
+            variant: cx.signal(SharedString::from(initial_variant)),
+            contrast: cx.signal(SharedString::from(initial_contrast)),
+            seed: cx.signal(initial_seed),
             system_accent: cx.signal(initial_accent),
             use_system_accent: cx.signal(initial_accent.is_some()),
             material,
         };
         if initial_dark {
-            let _ = theme.set_mode(cx, "dark");
             let _ = widget_theme.set(cx, NeutralTheme::dark());
         }
         controls.sync_system_bars(initial_dark);
@@ -120,7 +124,7 @@ impl DesignControls {
         });
     }
 
-    /// Synchronizes host reduced-motion, light/dark appearance, and dynamic accent color into [`ThemeRuntime`].
+    /// Synchronizes host reduced-motion, light/dark appearance, and dynamic accent color into [`WidgetThemeRuntime`].
     pub(super) fn bind_window(&self, cx: &mut Context<'_>, window: &WindowHandle) {
         #[derive(Default)]
         struct HostSync {
@@ -136,7 +140,6 @@ impl DesignControls {
         let initial_motion = window.prefers_reduced_motion();
         let initial_scheme = window.color_scheme();
         let initial_accent = window.accent_color();
-        let _ = self.theme.set_reduced_motion(cx, initial_motion);
         let _ = self.widget_theme.set_reduced_motion(cx, initial_motion);
         let sync = Rc::new(RefCell::new(HostSync {
             reduced: initial_motion,
@@ -191,7 +194,6 @@ impl DesignControls {
             .bind_to(cx);
 
         let controls = self.clone();
-        let state_sig = self.theme.state_signal();
         let widget_state_sig = self.widget_theme.state_signal();
         cx.spawn(move |async_cx| async move {
             let mut current_motion = initial_motion;
@@ -217,7 +219,6 @@ impl DesignControls {
                     && next_motion != current_motion
                 {
                     current_motion = next_motion;
-                    async_cx.update_in_place(state_sig, |s| s.reduced_motion = current_motion)?;
                     async_cx.update_in_place(widget_state_sig, |s| {
                         s.reduced_motion = current_motion;
                     })?;
@@ -260,25 +261,13 @@ impl DesignControls {
         }
     }
 
-    fn build_pack(design: &str, variant: &str, contrast: &str, seed: Rgba) -> DesignPack {
-        if design != "material3" {
-            return DesignPack::neutral();
-        }
-        DesignPack::material3(Self::build_scheme_options(variant, contrast, seed))
-    }
-
     fn build_widget_theme(
         design: &str,
-        variant: &str,
-        contrast: &str,
-        seed: Rgba,
+        options: SchemeOptions,
         mode: ThemeMode,
     ) -> Rc<dyn WidgetTheme> {
         if design == "material3" {
-            Rc::new(Material3Theme::new(
-                Self::build_scheme_options(variant, contrast, seed),
-                mode,
-            ))
+            Rc::new(Material3Theme::new(options, mode))
         } else {
             Rc::new(NeutralTheme::new(mode))
         }
@@ -289,24 +278,16 @@ impl DesignControls {
         let variant = cx.read(self.variant)?.clone();
         let contrast = cx.read(self.contrast)?.clone();
         let seed = *cx.read(self.seed)?;
-        let mode = cx.read(self.mode)?.to_string();
-        let is_dark = mode == "dark";
+        let is_dark = cx.read(self.mode)?.as_str() == "dark";
         let theme_mode = if is_dark {
             ThemeMode::Dark
         } else {
             ThemeMode::Light
         };
 
-        let pack = Self::build_pack(design.as_str(), variant.as_str(), contrast.as_str(), seed);
-        self.theme.apply_design(cx, pack)?;
-        self.theme.set_mode(cx, mode)?;
-        let next_widget_theme = Self::build_widget_theme(
-            design.as_str(),
-            variant.as_str(),
-            contrast.as_str(),
-            seed,
-            theme_mode,
-        );
+        let options = Self::build_scheme_options(variant.as_str(), contrast.as_str(), seed);
+        cx.set(self.roles, resolve_color_roles(&options, is_dark))?;
+        let next_widget_theme = Self::build_widget_theme(design.as_str(), options, theme_mode);
         self.widget_theme.set_rc(cx, next_widget_theme)?;
         self.sync_system_bars(is_dark);
         Ok(())
@@ -317,31 +298,16 @@ impl DesignControls {
         let variant = async_cx.read(self.variant, |v| v.clone())?;
         let contrast = async_cx.read(self.contrast, |v| v.clone())?;
         let seed = async_cx.read(self.seed, |v| *v)?;
-        let mode = async_cx.read(self.mode, |v| v.clone())?;
-        let is_dark = mode.as_str() == "dark";
+        let is_dark = async_cx.read(self.mode, |v| v.as_str() == "dark")?;
         let theme_mode = if is_dark {
             ThemeMode::Dark
         } else {
             ThemeMode::Light
         };
 
-        let pack = Self::build_pack(design.as_str(), variant.as_str(), contrast.as_str(), seed);
-        pack.validate()?;
-        let store = ThemeStore::new(pack.theme, mode.as_str())?;
-        let state_sig = self.theme.state_signal();
-        async_cx.update_in_place(state_sig, |s| {
-            s.store = Rc::new(store);
-            s.styles = Rc::new(pack.styles);
-            s.style_set = pack.style_set;
-            s.revision = s.revision.wrapping_add(1);
-        })?;
-        let next_widget_theme = Self::build_widget_theme(
-            design.as_str(),
-            variant.as_str(),
-            contrast.as_str(),
-            seed,
-            theme_mode,
-        );
+        let options = Self::build_scheme_options(variant.as_str(), contrast.as_str(), seed);
+        async_cx.set(self.roles, resolve_color_roles(&options, is_dark))?;
+        let next_widget_theme = Self::build_widget_theme(design.as_str(), options, theme_mode);
         let widget_state_sig = self.widget_theme.state_signal();
         async_cx.update_in_place(widget_state_sig, |s| {
             s.theme = next_widget_theme;
@@ -365,7 +331,7 @@ impl DesignControls {
     }
 
     fn options(&self, cx: &mut Context<'_>, compact: bool) -> Div {
-        let caption_color = themed(cx, self.theme, "foreground_secondary");
+        let caption_color = themed(cx, self.widget_theme, "foreground_secondary");
         let mode_controls = self.clone();
         let mode = Segmented::new(
             [("light", "Light"), ("dark", "Dark")].map(|(id, name)| Segment::new(id, name)),
@@ -403,9 +369,9 @@ impl DesignControls {
             })
             .expect("dynamic accent color");
         let dynamic_controls = self.clone();
-        let dynamic_border = themed(cx, self.theme, "edge_strong");
-        let dynamic_fg = themed(cx, self.theme, "foreground");
-        let dynamic_bg = themed(cx, self.theme, "surface");
+        let dynamic_border = themed(cx, self.widget_theme, "edge_strong");
+        let dynamic_fg = themed(cx, self.widget_theme, "foreground");
+        let dynamic_bg = themed(cx, self.widget_theme, "surface");
         let seeds = div()
             .flex_row()
             .flex_wrap()
@@ -505,35 +471,73 @@ fn field(caption: &'static str, color: Signal<Rgba>, control: impl IntoElement) 
         .child(control)
 }
 
-fn resolve(r: &ReadContext<'_>, theme: ThemeRuntime, token: &str) -> Result<Rgba> {
-    let state = r.read(theme.state_signal())?;
-    let context = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-    // Material roles are absent from the neutral pack; render them transparent there.
-    Ok(context
-        .resolve(&StyleValue::from(Token::<Rgba>::new(token)))
-        .unwrap_or(Rgba::new(0, 0, 0, 0)))
+pub(super) fn palette_color(palette: &ThemePalette, token: &str) -> Rgba {
+    match token {
+        "canvas" => palette.canvas,
+        "surface" => palette.surface,
+        "surface_raised" => palette.surface_raised,
+        "surface_sunken" | "muted_surface" => palette.surface_sunken,
+        "foreground" => palette.foreground,
+        "foreground_secondary" => palette.foreground_secondary,
+        "foreground_muted" => palette.foreground_muted,
+        "foreground_disabled" => palette.foreground_disabled,
+        "edge" | "border" => palette.border,
+        "edge_strong" | "border_strong" => palette.border_strong,
+        "divider" => palette.divider,
+        "primary" => palette.primary,
+        "on_primary" => palette.on_primary,
+        "primary_subtle" => palette.primary_subtle,
+        "primary_foreground" => palette.on_selection,
+        "accent" => palette.accent,
+        "on_accent" => palette.on_accent,
+        "selection" => palette.selection,
+        "on_selection" => palette.on_selection,
+        "success" => palette.success,
+        "warning" => palette.warning,
+        "error" => palette.error,
+        "on_error" => palette.on_error,
+        "focus_ring" => palette.focus_ring,
+        "surface_inverse" => palette.foreground,
+        "foreground_inverse" => palette.canvas,
+        _ => Rgba::new(0, 0, 0, 0),
+    }
+}
+
+fn resolve(r: &ReadContext<'_>, theme: WidgetThemeRuntime, token: &str) -> Result<Rgba> {
+    let palette = r.read(theme.state_signal())?.theme.palette();
+    Ok(palette_color(&palette, token))
 }
 
 pub(super) fn themed_color(
     cx: &mut Context<'_>,
-    theme: ThemeRuntime,
+    theme: WidgetThemeRuntime,
     token: &'static str,
 ) -> Signal<Rgba> {
     themed(cx, theme, token)
 }
 
-fn themed(cx: &mut Context<'_>, theme: ThemeRuntime, token: &'static str) -> Signal<Rgba> {
+fn themed(cx: &mut Context<'_>, theme: WidgetThemeRuntime, token: &'static str) -> Signal<Rgba> {
     cx.derived(move |r| resolve(r, theme, token))
         .expect("themed color")
 }
 
-fn swatches(
+fn role_color(
     cx: &mut Context<'_>,
-    theme: ThemeRuntime,
+    roles: Signal<M3ColorRoles>,
+    pick: fn(&M3ColorRoles) -> Rgba,
+) -> Signal<Rgba> {
+    cx.derived(move |r| Ok(pick(r.read(roles)?)))
+        .expect("material3 role color")
+}
+
+fn palette_swatches(
+    cx: &mut Context<'_>,
+    theme: WidgetThemeRuntime,
     pairs: &[(&'static str, &'static str)],
     compact: bool,
 ) -> Div {
     let tile_w = if compact { px(164.) } else { px(168.) };
+    let border = themed(cx, theme, "edge");
     div()
         .flex_row()
         .flex_wrap()
@@ -545,11 +549,38 @@ fn swatches(
                 .p(px(10.))
                 .rounded(px(10.))
                 .border(px(1.))
-                .border_color(LINE)
+                .border_color(border)
                 .justify_end()
                 .bg(themed(cx, theme, fill))
                 .text_color(themed(cx, theme, ink))
                 .child(text(fill).text_size(px(12.)).line_height(px(16.)))
+        }))
+}
+
+fn role_swatches(
+    cx: &mut Context<'_>,
+    roles: Signal<M3ColorRoles>,
+    entries: &[RoleSwatch],
+    compact: bool,
+) -> Div {
+    let tile_w = if compact { px(164.) } else { px(168.) };
+    let border = role_color(cx, roles, |r| r.outline_variant);
+    div()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(8.))
+        .children(entries.iter().map(|&(name, fill, ink)| {
+            div()
+                .w(tile_w)
+                .h(px(64.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .border(px(1.))
+                .border_color(border)
+                .justify_end()
+                .bg(role_color(cx, roles, fill))
+                .text_color(role_color(cx, roles, ink))
+                .child(text(name).text_size(px(12.)).line_height(px(16.)))
         }))
 }
 
@@ -583,7 +614,7 @@ fn row(
 
 fn sampler(
     cx: &mut Context<'_>,
-    theme: ThemeRuntime,
+    theme: WidgetThemeRuntime,
     material: Signal<bool>,
     compact: bool,
 ) -> Div {
@@ -1335,45 +1366,99 @@ fn sampler(
         .child(row("Alerts", caption_color, alerts_wrap, compact))
 }
 
-const SEMANTIC: [(&str, &str); 14] = [
+const SEMANTIC: [(&str, &str); 12] = [
     ("canvas", "foreground"),
     ("surface", "foreground"),
     ("surface_raised", "foreground"),
-    ("muted_surface", "foreground_secondary"),
+    ("surface_sunken", "foreground_secondary"),
     ("primary", "on_primary"),
     ("primary_subtle", "primary_foreground"),
     ("accent", "on_accent"),
-    ("accent_subtle", "accent_foreground"),
-    ("success", "on_success"),
-    ("warning", "on_warning"),
+    ("selection", "on_selection"),
+    ("success", "on_primary"),
+    ("warning", "on_primary"),
     ("error", "on_error"),
-    ("info", "on_info"),
     ("edge", "foreground"),
-    ("surface_inverse", "foreground_inverse"),
 ];
 
-const ROLES: [(&str, &str); 18] = [
-    ("m3_primary", "m3_on_primary"),
-    ("m3_primary_container", "m3_on_primary_container"),
-    ("m3_secondary", "m3_on_secondary"),
-    ("m3_secondary_container", "m3_on_secondary_container"),
-    ("m3_tertiary", "m3_on_tertiary"),
-    ("m3_tertiary_container", "m3_on_tertiary_container"),
-    ("m3_error", "m3_on_error"),
-    ("m3_error_container", "m3_on_error_container"),
-    ("m3_surface_dim", "m3_on_surface"),
-    ("m3_surface", "m3_on_surface"),
-    ("m3_surface_bright", "m3_on_surface"),
-    ("m3_surface_container_lowest", "m3_on_surface"),
-    ("m3_surface_container_low", "m3_on_surface"),
-    ("m3_surface_container", "m3_on_surface"),
-    ("m3_surface_container_high", "m3_on_surface"),
-    ("m3_surface_container_highest", "m3_on_surface"),
-    ("m3_inverse_surface", "m3_inverse_on_surface"),
-    ("m3_outline", "m3_surface"),
+type RoleSwatch = (
+    &'static str,
+    fn(&M3ColorRoles) -> Rgba,
+    fn(&M3ColorRoles) -> Rgba,
+);
+
+const ROLES: [RoleSwatch; 18] = [
+    ("m3_primary", |r| r.primary, |r| r.on_primary),
+    (
+        "m3_primary_container",
+        |r| r.primary_container,
+        |r| r.on_primary_container,
+    ),
+    ("m3_secondary", |r| r.secondary, |r| r.on_secondary),
+    (
+        "m3_secondary_container",
+        |r| r.secondary_container,
+        |r| r.on_secondary_container,
+    ),
+    ("m3_tertiary", |r| r.tertiary, |r| r.on_tertiary),
+    (
+        "m3_tertiary_container",
+        |r| r.tertiary_container,
+        |r| r.on_tertiary_container,
+    ),
+    ("m3_error", |r| r.error, |r| r.on_error),
+    (
+        "m3_error_container",
+        |r| r.error_container,
+        |r| r.on_error_container,
+    ),
+    ("m3_surface_dim", |r| r.surface_dim, |r| r.on_surface),
+    ("m3_surface", |r| r.surface, |r| r.on_surface),
+    ("m3_surface_bright", |r| r.surface_bright, |r| r.on_surface),
+    (
+        "m3_surface_container_lowest",
+        |r| r.surface_container_lowest,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_surface_container_low",
+        |r| r.surface_container_low,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_surface_container",
+        |r| r.surface_container,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_surface_container_high",
+        |r| r.surface_container_high,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_surface_container_highest",
+        |r| r.surface_container_highest,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_inverse_surface",
+        |r| r.inverse_surface,
+        |r| r.inverse_on_surface,
+    ),
+    ("m3_outline", |r| r.outline, |r| r.surface),
 ];
 
-fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> Div {
+fn elevation_surface(roles: &M3ColorRoles, level: Elevation) -> Rgba {
+    match level {
+        Elevation::Level0 => roles.surface,
+        Elevation::Level1 => roles.surface_container_low,
+        Elevation::Level2 => roles.surface_container,
+        Elevation::Level3 => roles.surface_container_high,
+        Elevation::Level4 | Elevation::Level5 => roles.surface_container_highest,
+    }
+}
+
+fn m3_foundations(cx: &mut Context<'_>, roles: Signal<M3ColorRoles>, compact: bool) -> Div {
     let morphed = cx.signal(false);
     let morph_radius = solor::style::Property::from_signal(morphed, |active| {
         AbsoluteLength::from(if *active {
@@ -1399,8 +1484,8 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
                 .w(px(74.))
                 .h(px(48.))
                 .rounded(shape.radius())
-                .bg(themed(cx, theme, "m3_secondary_container"))
-                .text_color(themed(cx, theme, "m3_on_secondary_container"))
+                .bg(role_color(cx, roles, |r| r.secondary_container))
+                .text_color(role_color(cx, roles, |r| r.on_secondary_container))
                 .items_center()
                 .justify_center()
                 .child(text(shape.label()).text_size(px(12.)).line_height(px(16.)))
@@ -1414,8 +1499,8 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
                     TransitionProperty::BorderRadius,
                     SpringToken::FastSpatial.transition(MotionScheme::Expressive),
                 )
-                .bg(themed(cx, theme, "m3_primary"))
-                .text_color(themed(cx, theme, "m3_on_primary"))
+                .bg(role_color(cx, roles, |r| r.primary))
+                .text_color(role_color(cx, roles, |r| r.on_primary))
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
@@ -1430,28 +1515,21 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
     let elevations = div().flex_row().flex_wrap().gap(px(12.)).children(
         Elevation::ALL.into_iter().enumerate().map(|(idx, level)| {
             let shadows = cx
-                .derived(move |r| -> Result<std::rc::Rc<[BoxShadow]>> {
-                    let state = r.read(theme.state_signal())?;
-                    let context = ResolveContext::new(
-                        state.store.theme(),
-                        state.store.mode(),
-                        &state.style_set,
-                    )?;
-                    let resolved: Vec<BoxShadow> = level
-                        .shadows()
-                        .into_iter()
-                        .filter_map(|s| s.resolve(&context).ok())
-                        .collect();
-                    Ok(std::rc::Rc::from(resolved))
+                .derived(move |r| -> Result<Rc<[BoxShadow]>> {
+                    let shadow_tint = r.read(roles)?.shadow;
+                    Ok(level.box_shadows(shadow_tint))
                 })
                 .expect("elevation shadows");
+            let fill = cx
+                .derived(move |r| Ok(elevation_surface(r.read(roles)?, level)))
+                .expect("elevation surface");
             div()
                 .w(px(116.))
                 .h(px(64.))
                 .p(px(10.))
                 .rounded(ShapeScale::Medium.radius())
-                .bg(themed(cx, theme, level.surface_token()))
-                .text_color(themed(cx, theme, "m3_on_surface"))
+                .bg(fill)
+                .text_color(role_color(cx, roles, |r| r.on_surface))
                 .shadow(shadows)
                 .justify_end()
                 .child(
@@ -1462,8 +1540,8 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
         }),
     );
 
-    let caption_color = themed(cx, theme, "m3_on_surface_variant");
-    let motion_fill = themed(cx, theme, "m3_tertiary_container");
+    let caption_color = role_color(cx, roles, |r| r.on_surface_variant);
+    let motion_fill = role_color(cx, roles, |r| r.tertiary_container);
     let motion_bar = |caption: &'static str, scheme: MotionScheme, token: SpringToken| {
         let bar = div()
             .w(spring_width.clone())
@@ -1535,7 +1613,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
             .line_height(style.line_height)
             .font_weight(style.weight)
             .letter_spacing(style.tracking)
-            .text_color(themed(cx, theme, "m3_on_surface"));
+            .text_color(role_color(cx, roles, |r| r.on_surface));
             if compact {
                 div()
                     .flex_col()
@@ -1626,7 +1704,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
         text(title)
             .text_size(px(15.))
             .line_height(px(22.))
-            .text_color(themed(cx, theme, "m3_on_surface"))
+            .text_color(role_color(cx, roles, |r| r.on_surface))
     };
 
     div()
@@ -1634,7 +1712,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
         .gap(px(16.))
         .p(px(20.))
         .rounded(ShapeScale::Large.radius())
-        .bg(themed(cx, theme, "m3_surface"))
+        .bg(role_color(cx, roles, |r| r.surface))
         .child(m3_heading(
             cx,
             "Material 3 Expressive buttons (press for ripple & shape morph)",
@@ -1652,11 +1730,12 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
         .child(type_scale)
 }
 
-/// Design page: selection controls, a widget sampler, and the resolved color tokens.
+/// Design page: selection controls, a widget sampler, and the resolved color palette.
 pub(super) fn page(controls: DesignControls, compact: bool) -> impl IntoElement {
     solor::component(move |cx| {
-        let theme = controls.theme;
-        let semantic = swatches(cx, theme, &SEMANTIC, compact);
+        let theme = controls.widget_theme;
+        let roles = controls.roles;
+        let semantic = palette_swatches(cx, theme, &SEMANTIC, compact);
         let page_bg = themed(cx, theme, "canvas");
         let page_fg = themed(cx, theme, "foreground");
         div()
@@ -1681,12 +1760,12 @@ pub(super) fn page(controls: DesignControls, compact: bool) -> impl IntoElement 
                         .items_stretch()
                         .gap(px(14.))
                         .child(label("Material 3 foundations", 17., 26.))
-                        .child(m3_foundations(cx, theme, compact))
+                        .child(m3_foundations(cx, roles, compact))
                         .child(label("Material 3 color roles", 17., 26.))
-                        .child(swatches(cx, theme, &ROLES, compact))
+                        .child(role_swatches(cx, roles, &ROLES, compact))
                 })
             })
-            .child(label("Widget tokens", 17., 26.))
+            .child(label("Theme palette", 17., 26.))
             .child(semantic)
     })
 }
