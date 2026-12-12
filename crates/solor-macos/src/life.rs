@@ -23,6 +23,7 @@ use std::{
 /// Shared UI-thread lifecycle and modal tracking for a macOS window.
 pub struct WindowLife {
     open: Cell<bool>,
+    is_popup: bool,
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     state: Cell<Option<WindowState>>,
     state_listeners: WindowListeners<WindowState>,
@@ -60,8 +61,23 @@ impl WindowLife {
         client_decorations: bool,
         on_wake: Rc<dyn Fn()>,
     ) -> Rc<Self> {
+        Self::create_with_role(revisit, modal_parent, client_decorations, false, on_wake)
+    }
+
+    pub(crate) fn new_popup(revisit: Rc<Cell<bool>>, on_wake: Rc<dyn Fn()>) -> Rc<Self> {
+        Self::create_with_role(revisit, Weak::new(), false, true, on_wake)
+    }
+
+    fn create_with_role(
+        revisit: Rc<Cell<bool>>,
+        modal_parent: Weak<Self>,
+        client_decorations: bool,
+        is_popup: bool,
+        on_wake: Rc<dyn Fn()>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             open: Cell::new(true),
+            is_popup,
             should_close: RefCell::default(),
             state: Cell::default(),
             state_listeners: WindowListeners::default(),
@@ -267,6 +283,10 @@ impl WindowLife {
         }
     }
 
+    pub(crate) fn is_popup(&self) -> bool {
+        self.is_popup
+    }
+
     /// Consumes pending background blur rectangles requested for this window.
     pub fn take_blur_region(&self) -> Option<Vec<SurfaceRect>> {
         self.blur_region.borrow_mut().take()
@@ -280,8 +300,12 @@ impl WindowLife {
 
 impl PlatformWindow for WindowLife {
     fn title_bar_controls(&self) -> TitleBarControls {
-        TitleBarControls::NativeLeading {
-            inset: solor::px(72.0),
+        if self.is_popup {
+            TitleBarControls::None
+        } else {
+            TitleBarControls::NativeLeading {
+                inset: solor::px(72.0),
+            }
         }
     }
 
@@ -296,6 +320,9 @@ impl PlatformWindow for WindowLife {
                 "window closed",
             ));
         }
+        if self.is_popup {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         self.pending_title.set(Some(title.to_owned()));
         self.mark_revisit();
         Ok(())
@@ -308,12 +335,18 @@ impl PlatformWindow for WindowLife {
                 "window closed",
             ));
         }
+        if self.is_popup {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         self.pending_fullscreen.set(Some(fullscreen));
         self.mark_revisit();
         Ok(())
     }
 
     fn activate(&self) {
+        if self.is_popup {
+            return;
+        }
         if let Some(modal) = self.modal_activation_target() {
             if modal.is_open() {
                 modal.activate_requested.set(true);
@@ -382,6 +415,9 @@ impl PlatformWindow for WindowLife {
                 std::io::ErrorKind::BrokenPipe,
                 "window closed",
             ));
+        }
+        if self.is_popup {
+            return Err(std::io::ErrorKind::Unsupported.into());
         }
         let presentation = if menu.is_some() {
             AppMenuPresentation::Global

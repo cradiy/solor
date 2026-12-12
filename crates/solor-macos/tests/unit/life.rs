@@ -1,5 +1,7 @@
 use super::*;
-use solor::platform::{AppMenu, AppMenuItem, AppMenuPresentation, PlatformWindow, WindowState};
+use solor::platform::{
+    AppMenu, AppMenuItem, AppMenuPresentation, PlatformWindow, TitleBarControls, WindowState,
+};
 
 fn make_life(revisit: Rc<Cell<bool>>, parent: Weak<WindowLife>) -> Rc<WindowLife> {
     WindowLife::new(revisit, parent, false, Rc::new(|| {}))
@@ -226,5 +228,28 @@ fn app_menu_presentation_actions_and_close_cleanup() {
     assert_eq!(
         parent_handle.set_app_menu(None).unwrap_err().kind(),
         std::io::ErrorKind::BrokenPipe
+    );
+}
+
+#[test]
+fn popup_life_reports_none_titlebar_and_rejects_toplevel_operations() {
+    let revisit = Rc::new(Cell::new(false));
+    let life = WindowLife::new_popup(revisit, Rc::new(|| {}));
+    let handle = life.handle();
+
+    assert!(life.is_popup());
+    assert_eq!(handle.title_bar_controls(), TitleBarControls::None);
+    assert!(!handle.client_decorations());
+    assert_eq!(
+        handle.set_title("Popup").unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        handle.set_fullscreen(true).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        handle.set_app_menu(None).unwrap_err().kind(),
+        std::io::ErrorKind::Unsupported
     );
 }

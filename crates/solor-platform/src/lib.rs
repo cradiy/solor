@@ -256,7 +256,7 @@ pub struct Application {
     assets: Option<Assets>,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn unsupported_popup<T>() -> Result<T> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -351,12 +351,12 @@ impl Application {
         ui: Ui,
         root: impl FnOnce(WindowHandle) -> R,
     ) -> Result<WindowHandle> {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (options, ui, root);
             unsupported_popup()
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         system::open_popup(
             self.renderer,
             &self.windows,
@@ -369,12 +369,12 @@ impl Application {
     /// Requests a new logical size for a mapped popup, keeping its anchor and edge adjustments.
     /// The host determines the final placement and size.
     pub fn resize_popup(&self, popup: &WindowHandle, size: solor::layout::Size) -> Result<()> {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (popup, size);
             unsupported_popup()
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.windows.resize_popup(popup, size)
     }
 
@@ -385,12 +385,12 @@ impl Application {
         popup: &WindowHandle,
         rects: Option<&[SurfaceRect]>,
     ) -> Result<()> {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = (popup, rects);
             unsupported_popup()
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.windows.set_popup_input_region(popup, rects)
     }
 

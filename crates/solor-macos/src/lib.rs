@@ -16,6 +16,7 @@ mod ime;
 mod life;
 mod menu;
 mod motion;
+mod popup;
 mod wake;
 mod window;
 

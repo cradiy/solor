@@ -48,6 +48,32 @@ pub(super) fn open_window<R: Render>(
     }
 }
 
+pub(super) fn open_popup<R: Render>(
+    renderer: Renderer,
+    app: &Windows,
+    options: super::PopupOptions,
+    mut ui: Ui,
+    root: impl FnOnce(WindowHandle) -> R,
+) -> Result<WindowHandle> {
+    ui.set_system_font_provider(solor_macos::system_ui_font);
+    match renderer {
+        Renderer::Cpu => {
+            let renderer = solor_render_cpu::CpuRenderer::new(options.background, None);
+            app.build_popup(options, |handle| {
+                Ok(Box::new(CpuWindow::with_renderer(
+                    ui,
+                    root(handle),
+                    renderer,
+                )?))
+            })
+        }
+        #[cfg(feature = "gpu")]
+        Renderer::Gpu => app.build_gpu_popup(options, ui, root),
+        #[cfg(not(feature = "gpu"))]
+        Renderer::Gpu => gpu_unavailable(),
+    }
+}
+
 impl Host {
     pub(super) fn set_gpu_memory_policy(&mut self, policy: super::GpuMemoryPolicy) {
         self.0.gpu_memory_policy = policy;

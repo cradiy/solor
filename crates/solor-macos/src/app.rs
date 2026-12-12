@@ -2,8 +2,9 @@
 use crate::{
     life::WindowLife,
     menu::{MenuController, install_prepared_menu_bar},
+    popup::{InputRegion, compute_popup_frame},
     wake::{MacWake, RedrawTimer, TickGuard, invoke_main_tick},
-    window::WindowRecord,
+    window::{AppHostHooks, WindowRecord},
 };
 use anyhow::{Context as _, Result, ensure};
 use objc2::{
@@ -14,10 +15,11 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect};
 use solor::{
     platform::{
-        ApplicationSender, Platform, PlatformWindow, WindowHandle, WindowHandler, WindowOptions,
+        ApplicationSender, Platform, PlatformWindow, PopupOptions, SurfaceRect, WindowHandle,
+        WindowHandler, WindowOptions,
         channel::{self, Inbox, Poll},
     },
     raster::Rgba8,
@@ -47,12 +49,25 @@ pub(crate) struct AppState {
     wake: Arc<MacWake>,
     redraw_timer: RedrawTimer,
     menu_controller: MenuController,
+    host: AppHostHooks,
+    grabbing_root: Option<Weak<RefCell<WindowRecord>>>,
     stopping: bool,
     ticking: bool,
 }
 
 struct WindowOpenEnv {
     modal_parent: Option<Rc<RefCell<WindowRecord>>>,
+    host: AppHostHooks,
+    revisit: Rc<Cell<bool>>,
+    wake: Arc<MacWake>,
+    mtm: MainThreadMarker,
+}
+
+struct PopupOpenEnv {
+    parent: Rc<RefCell<WindowRecord>>,
+    parent_is_popup: bool,
+    frame: NSRect,
+    host: AppHostHooks,
     revisit: Rc<Cell<bool>>,
     wake: Arc<MacWake>,
     mtm: MainThreadMarker,
@@ -74,9 +89,72 @@ impl AppState {
         let st = state.borrow();
         Ok(WindowOpenEnv {
             modal_parent,
+            host: st.host.clone(),
             revisit: st.revisit.clone(),
             wake: st.wake.clone(),
             mtm: st.mtm,
+        })
+    }
+
+    fn prepare_popup_open(
+        state: &Rc<RefCell<Self>>,
+        options: &PopupOptions,
+    ) -> Result<PopupOpenEnv> {
+        let (parent, parent_is_popup, frame, host, revisit, wake, mtm, prev_grab, prev_child) = {
+            let mut st = state.borrow_mut();
+            let active_input = st.host.active_input.borrow().clone();
+            let parent_handle = options
+                .parent
+                .as_ref()
+                .or(active_input.as_ref())
+                .context("a popup needs a parent window or a triggering input event")?
+                .clone();
+            let parent = st
+                .find_open_record(&parent_handle)
+                .context("popup parent must be an open window in this application")?;
+            let (parent_is_popup, parent_blocked, parent_content_screen, screen_visible) = {
+                let p = parent.borrow();
+                (
+                    p.is_popup(),
+                    p.life.blocked(),
+                    p.content_screen_rect(),
+                    p.screen_visible_frame(st.mtm),
+                )
+            };
+            if !parent_is_popup {
+                ensure!(!parent_blocked, "popup parent is blocked by a modal window");
+            }
+            let frame = compute_popup_frame(options, parent_content_screen, screen_visible)?;
+            let prev_grab = (options.grab && !parent_is_popup)
+                .then(|| st.grabbing_root.take().and_then(|w| w.upgrade()))
+                .flatten();
+            let prev_child = parent.borrow_mut().take_popup_child();
+            (
+                parent,
+                parent_is_popup,
+                frame,
+                st.host.clone(),
+                st.revisit.clone(),
+                st.wake.clone(),
+                st.mtm,
+                prev_grab,
+                prev_child,
+            )
+        };
+        if let Some(old_grab) = prev_grab {
+            WindowRecord::dismiss_popup_tree(&old_grab);
+        }
+        if let Some(old_child) = prev_child {
+            WindowRecord::dismiss_popup_tree(&old_child);
+        }
+        Ok(PopupOpenEnv {
+            parent,
+            parent_is_popup,
+            frame,
+            host,
+            revisit,
+            wake,
+            mtm,
         })
     }
 
@@ -90,6 +168,21 @@ impl AppState {
         handle
     }
 
+    fn finish_popup_registration(
+        state: &Rc<RefCell<Self>>,
+        env: &PopupOpenEnv,
+        grab: bool,
+        record: Rc<RefCell<WindowRecord>>,
+    ) -> WindowHandle {
+        env.parent
+            .borrow_mut()
+            .set_popup_child(Some(Rc::downgrade(&record)));
+        if grab && !env.parent_is_popup {
+            state.borrow_mut().grabbing_root = Some(Rc::downgrade(&record));
+        }
+        Self::register_window_record(state, record)
+    }
+
     fn open_window_record(
         state: &Rc<RefCell<Self>>,
         options: WindowOptions<'_>,
@@ -99,6 +192,7 @@ impl AppState {
         let record = WindowRecord::create(
             options,
             env.modal_parent.as_ref(),
+            env.host,
             env.revisit,
             env.wake,
             env.mtm,
@@ -123,6 +217,7 @@ impl AppState {
             &gpu,
             options,
             env.modal_parent.as_ref(),
+            env.host,
             env.revisit,
             env.wake,
             env.mtm,
@@ -133,20 +228,120 @@ impl AppState {
         Ok(Self::register_window_record(state, record))
     }
 
-    fn find_parent(&self, parent: &WindowHandle) -> Result<Rc<RefCell<WindowRecord>>> {
-        ensure!(parent.is_open(), "parent window is closed");
-        let found = self
-            .windows
+    fn open_popup_record(
+        state: &Rc<RefCell<Self>>,
+        options: PopupOptions,
+        build: impl FnOnce(WindowHandle) -> Result<Box<dyn WindowHandler<Rgba8>>>,
+    ) -> Result<WindowHandle> {
+        let env = Self::prepare_popup_open(state, &options)?;
+        let grab = options.grab;
+        let record = WindowRecord::create_popup(
+            options,
+            env.frame,
+            &env.parent,
+            env.host.clone(),
+            env.revisit.clone(),
+            env.wake.clone(),
+            env.mtm,
+            build,
+        )?;
+        Ok(Self::finish_popup_registration(state, &env, grab, record))
+    }
+
+    #[cfg(feature = "gpu")]
+    fn open_gpu_popup_record<R: solor::Render>(
+        state: &Rc<RefCell<Self>>,
+        options: PopupOptions,
+        ui: solor::Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<WindowHandle> {
+        let env = Self::prepare_popup_open(state, &options)?;
+        let grab = options.grab;
+        let (gpu, trace_submissions) = {
+            let st = state.borrow();
+            (st.gpu.clone(), st.trace_submissions)
+        };
+        let record = WindowRecord::create_gpu_popup(
+            &gpu,
+            options,
+            env.frame,
+            &env.parent,
+            env.host.clone(),
+            env.revisit.clone(),
+            env.wake.clone(),
+            env.mtm,
+            trace_submissions,
+            ui,
+            root,
+        )?;
+        Ok(Self::finish_popup_registration(state, &env, grab, record))
+    }
+
+    fn find_open_record(&self, handle: &WindowHandle) -> Option<Rc<RefCell<WindowRecord>>> {
+        if !handle.is_open() {
+            return None;
+        }
+        self.windows
             .iter()
             .chain(self.pending.iter())
             .find(|rec| {
                 let rec_ref = rec.borrow();
                 let life_handle = rec_ref.life.handle();
-                &life_handle == parent && rec_ref.life.is_open()
+                &life_handle == handle && rec_ref.life.is_open()
             })
             .cloned()
-            .context("parent window does not belong to this application")?;
-        Ok(found)
+    }
+
+    fn find_parent(&self, parent: &WindowHandle) -> Result<Rc<RefCell<WindowRecord>>> {
+        ensure!(parent.is_open(), "parent window is closed");
+        self.find_open_record(parent)
+            .context("parent window does not belong to this application")
+    }
+
+    fn find_popup(
+        &self,
+        popup: &WindowHandle,
+    ) -> Result<(Rc<RefCell<WindowRecord>>, MainThreadMarker)> {
+        let record = self
+            .find_open_record(popup)
+            .context("popup is closed or belongs to another application")?;
+        ensure!(
+            record.borrow().is_popup(),
+            "window is not an anchored popup"
+        );
+        Ok((record, self.mtm))
+    }
+
+    fn dismiss_grabbing_if_outside(
+        state: &Rc<RefCell<Self>>,
+        active_window: Option<&WindowHandle>,
+    ) {
+        let to_dismiss = {
+            let mut st = state.borrow_mut();
+            let Some(root) = st.grabbing_root.as_ref().and_then(Weak::upgrade) else {
+                st.grabbing_root = None;
+                return;
+            };
+            let inside_chain = active_window.is_some_and(|target| {
+                let mut cursor = Some(root);
+                while let Some(node) = cursor {
+                    let rec = node.borrow();
+                    if &rec.life.handle() == target {
+                        return true;
+                    }
+                    cursor = rec.popup_child_handle();
+                }
+                false
+            });
+            if inside_chain {
+                return;
+            }
+            st.grabbing_root.take().and_then(|w| w.upgrade())
+        };
+        if let Some(root) = to_dismiss {
+            WindowRecord::dismiss_popup_tree(&root);
+            invoke_main_tick();
+        }
     }
 
     fn tick(state: &Rc<RefCell<Self>>) {
@@ -383,6 +578,13 @@ define_class!(
         ) -> bool {
             false
         }
+
+        #[unsafe(method(applicationDidResignActive:))]
+        fn application_did_resign_active(&self, _notification: &NSNotification) {
+            if let Some(state) = self.ivars().state.upgrade() {
+                AppState::dismiss_grabbing_if_outside(&state, None);
+            }
+        }
     }
 );
 
@@ -459,6 +661,57 @@ impl MacApplication {
         let state = self.0.upgrade().context("application has exited")?;
         AppState::open_gpu_window_record(&state, options, ui, root)
     }
+
+    /// Mounts a handler and opens an anchored popup window on `NSApplication`.
+    pub fn open_popup(
+        &self,
+        options: PopupOptions,
+        view: Box<dyn WindowHandler<Rgba8>>,
+    ) -> Result<WindowHandle> {
+        self.build_popup(options, |_| Ok(view))
+    }
+
+    /// Builds an anchored popup handler with its newly created `WindowHandle`.
+    pub fn build_popup(
+        &self,
+        options: PopupOptions,
+        build: impl FnOnce(WindowHandle) -> Result<Box<dyn WindowHandler<Rgba8>>>,
+    ) -> Result<WindowHandle> {
+        let state = self.0.upgrade().context("application has exited")?;
+        AppState::open_popup_record(&state, options, build)
+    }
+
+    /// Mounts a Solor view on a Metal GPU surface for an anchored popup window.
+    #[cfg(feature = "gpu")]
+    pub fn build_gpu_popup<R: solor::Render>(
+        &self,
+        options: PopupOptions,
+        ui: solor::Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<WindowHandle> {
+        let state = self.0.upgrade().context("application has exited")?;
+        AppState::open_gpu_popup_record(&state, options, ui, root)
+    }
+
+    /// Updates the logical size of an open anchored popup while preserving its anchor and constraints.
+    pub fn resize_popup(&self, popup: &WindowHandle, size: solor::layout::Size) -> Result<()> {
+        let state = self.0.upgrade().context("application has exited")?;
+        let (record, mtm) = state.borrow().find_popup(popup)?;
+        WindowRecord::resize_popup(&record, size, mtm)
+    }
+
+    /// Sets the pointer input rectangles for an open popup in surface-local logical pixels.
+    /// `None` accepts the whole popup surface and an empty slice passes all pointer input through.
+    pub fn set_popup_input_region(
+        &self,
+        popup: &WindowHandle,
+        rects: Option<&[SurfaceRect]>,
+    ) -> Result<()> {
+        let state = self.0.upgrade().context("application has exited")?;
+        let region = InputRegion::from_rects(rects)?;
+        let (record, _) = state.borrow().find_popup(popup)?;
+        WindowRecord::set_popup_input_region(&record, region)
+    }
 }
 
 impl Platform for MacOs {
@@ -503,22 +756,31 @@ impl MacOs {
             wake: MacWake::new(),
             redraw_timer: RedrawTimer::default(),
             menu_controller: MenuController::new(mtm),
+            host: AppHostHooks::default(),
+            grabbing_root: None,
             stopping: false,
             ticking: false,
         }));
         {
             let weak_state = Rc::downgrade(&state);
+            let menu_weak = weak_state.clone();
             state
                 .borrow()
                 .menu_controller
                 .set_handler(Rc::new(move |tag| {
-                    let Some(state) = weak_state.upgrade() else {
+                    let Some(state) = menu_weak.upgrade() else {
                         return;
                     };
                     let resolved = state.borrow().menu_controller.resolve_action(tag);
                     if let Some((life, action_id)) = resolved {
                         life.notify_app_menu_action(action_id);
                         invoke_main_tick();
+                    }
+                }));
+            *state.borrow().host.dismiss_grabbing_popups.borrow_mut() =
+                Some(Rc::new(move |active_window| {
+                    if let Some(state) = weak_state.upgrade() {
+                        AppState::dismiss_grabbing_if_outside(&state, active_window);
                     }
                 }));
         }
@@ -567,7 +829,11 @@ impl MacOs {
 
         delegate.ivars().setup.set(std::ptr::null_mut());
         app.setDelegate(None);
-        state.borrow().menu_controller.clear_handler();
+        {
+            let st = state.borrow();
+            st.menu_controller.clear_handler();
+            *st.host.dismiss_grabbing_popups.borrow_mut() = None;
+        }
 
         let remaining_windows = std::mem::take(&mut state.borrow_mut().windows);
         for rec in remaining_windows {
@@ -594,13 +860,13 @@ impl MacOs {
 fn active_menu_window(windows: &[Rc<RefCell<WindowRecord>>]) -> Option<Rc<WindowLife>> {
     if let Some(key_window) = windows.iter().find(|rec| {
         let rec = rec.borrow();
-        rec.life.is_open() && rec.is_key_window()
+        !rec.is_popup() && rec.life.is_open() && rec.is_key_window()
     }) {
         return Some(key_window.borrow().life.clone());
     }
     windows.iter().find_map(|rec| {
         let rec = rec.borrow();
-        (rec.life.is_open() && !rec.life.blocked() && rec.life.has_app_menu())
+        (!rec.is_popup() && rec.life.is_open() && !rec.life.blocked() && rec.life.has_app_menu())
             .then(|| rec.life.clone())
     })
 }
