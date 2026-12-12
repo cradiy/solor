@@ -5,6 +5,7 @@
 //! customize any widget directly via `solor::Styled`, `.style_with(...)`, `.style_with_cx(...)`,
 //! and `.decorate(...)`, or plug in a peer theme crate (such as `solor-neutral` or
 //! `solor-material3`) implementing [`WidgetTheme`].
+mod calendar;
 mod controls;
 mod overlays;
 mod widgets;
@@ -16,6 +17,10 @@ use solor::{
     Context, Div, IntoElement, Pixels, ProvideContext, Rgba, Signal, provide_context, px, rgb, rgba,
 };
 
+pub use calendar::{
+    CalendarSpec, CalendarStyle, DatePickerSpec, DatePickerState, DatePickerStyle,
+    YearCalendarSpec, YearCalendarStyle,
+};
 pub use controls::{
     AlertSpec, AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle,
     ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot, ButtonGroupSpec, ButtonGroupState,
@@ -461,6 +466,25 @@ pub trait WidgetTheme: 'static {
     /// Resolves typed card styles for [`crate::ToastHost`].
     fn toast_style(&self, spec: ToastSpec<'_>) -> ToastStyle {
         ToastStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::Calendar`] panel.
+    fn calendar_style(&self, spec: CalendarSpec<'_>) -> CalendarStyle {
+        CalendarStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed trigger and popup styles for a [`crate::DatePicker`].
+    fn date_picker_style(
+        &self,
+        spec: DatePickerSpec<'_>,
+        state: DatePickerState,
+    ) -> DatePickerStyle {
+        DatePickerStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a 12-month [`crate::YearCalendar`] overview.
+    fn year_calendar_style(&self, spec: YearCalendarSpec<'_>) -> YearCalendarStyle {
+        YearCalendarStyle::from_palette(self.palette(), self.mode(), spec)
     }
 }
 

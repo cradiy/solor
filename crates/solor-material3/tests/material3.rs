@@ -1797,146 +1797,104 @@ fn typed_extensions_and_exclusive_widgets_adapt_across_m3_and_neutral() -> Resul
 fn calendar_date_picker_and_year_calendar_recipes_adapt_for_material3() -> Result<()> {
     use solor::{Draw, Fill, Styled, component, div, layout::Size, px};
     use solor_widgets::{
-        Calendar, CalendarState, ControlSize, DatePicker, State, StateSelector, StylePatch,
-        YearCalendar, YearMonth, provide_theme,
+        CalendarSpec, CalendarState, ControlSize, DatePicker, DatePickerSpec, DatePickerState,
+        ThemeMode, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, YearCalendarSpec, YearMonth,
+        provide_widget_theme,
     };
 
-    let m3 = DesignPack::material3(SchemeOptions::default());
-    m3.styles.validate(&m3.theme)?;
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let theme = material3::Material3Theme::new(SchemeOptions::default(), mode);
+        let roles = theme.roles();
 
+        let cal_default = theme.calendar_style(CalendarSpec {
+            variant: Some("default"),
+        });
+        assert_eq!(cal_default.width, px(328.0));
+        assert_eq!(
+            cal_default.radius,
+            material3::ShapeScale::ExtraLarge.radius()
+        );
+        assert_eq!(cal_default.bg, Fill::Solid(roles.surface_container_high));
+        assert_eq!(cal_default.cell_height, px(40.0));
+        assert_eq!(
+            cal_default.cell_radius,
+            material3::ShapeScale::Full.radius()
+        );
+        assert_eq!(cal_default.cell_selected_bg, Fill::Solid(roles.primary));
+        assert_eq!(cal_default.cell_selected_fg, roles.on_primary);
+        assert_eq!(
+            cal_default.cell_range_bg,
+            Fill::Solid(roles.secondary_container)
+        );
+
+        let cal_plain = theme.calendar_style(CalendarSpec {
+            variant: Some("plain"),
+        });
+        assert_eq!(cal_plain.width, px(296.0));
+        let cal_compact = theme.calendar_style(CalendarSpec {
+            variant: Some("compact"),
+        });
+        assert_eq!(cal_compact.width, px(288.0));
+        assert_eq!(cal_compact.cell_height, px(36.0));
+
+        for variant in ["default", "outlined", "filled", "subtle", "ghost"] {
+            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+                let st = theme.date_picker_style(
+                    DatePickerSpec {
+                        variant: Some(variant),
+                        size,
+                    },
+                    DatePickerState::default(),
+                );
+                assert_eq!(st.popup_bg, Fill::Solid(roles.surface_container_high));
+                assert_eq!(st.popup_radius, material3::ShapeScale::ExtraLarge.radius());
+                assert!(!st.popup_shadows.is_empty());
+            }
+        }
+
+        let trig_rest = theme.date_picker_style(
+            DatePickerSpec {
+                variant: Some("outlined"),
+                size: ControlSize::Md,
+            },
+            DatePickerState::default(),
+        );
+        assert_eq!(trig_rest.height, px(48.0));
+        assert_eq!(trig_rest.border_color, roles.outline);
+        let trig_open = theme.date_picker_style(
+            DatePickerSpec {
+                variant: Some("outlined"),
+                size: ControlSize::Md,
+            },
+            DatePickerState {
+                open: true,
+                ..DatePickerState::default()
+            },
+        );
+        assert_eq!(trig_open.border_width, px(2.0));
+        assert_eq!(trig_open.border_color, roles.primary);
+
+        let year = theme.year_calendar_style(YearCalendarSpec {
+            variant: Some("default"),
+        });
+        assert_eq!(year.card_bg, Fill::Solid(roles.surface_container));
+        assert_eq!(year.card_radius, material3::ShapeScale::Large.radius());
+    }
+
+    // Verify open DatePicker popup updates live when switching from Material 3 to Unstyled.
     let mut ui = Ui::new();
     let june_2026 = YearMonth::new(2026, 6).unwrap();
     let state = CalendarState::new(&mut ui.context(), june_2026);
-    let empty_patch = StylePatch::default();
-    let rest = StateSelector::default();
+    let m3_theme = material3::Material3Theme::light();
+    let m3_popup_bg = m3_theme.roles().surface_container_high;
+    let unstyled_popup_bg = UnstyledTheme.palette().surface_raised;
+    assert_ne!(m3_popup_bg, unstyled_popup_bg);
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&m3.theme, mode, material3::STYLE_SET)?;
-
-        for variant in ["default", "plain", "compact"] {
-            Calendar::new(state.clone())
-                .variant(variant)
-                .validate(&ctx, &m3.styles)?;
-        }
-        for variant in ["default", "outlined", "filled", "subtle", "ghost"] {
-            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
-                DatePicker::new(state.clone())
-                    .variant(variant)
-                    .size(size)
-                    .validate(&ctx, &m3.styles)?;
-            }
-        }
-        for variant in ["default", "plain"] {
-            YearCalendar::new(state.clone())
-                .variant(variant)
-                .validate(&ctx, &m3.styles)?;
-        }
-
-        let cal = m3.styles.recipe("calendar")?;
-        let cal_root = cal.resolve(
-            Some("default"),
-            &[],
-            &empty_patch,
-            &ctx,
-            &rest,
-            Some("root"),
-        )?;
-        assert_eq!(cal_root.width.value().copied(), Some(px(328.0)));
-        assert_eq!(
-            cal_root.radius.value().copied(),
-            Some(material3::ShapeScale::ExtraLarge.radius())
-        );
-        assert_eq!(
-            cal_root.background.value().copied(),
-            Some(resolve(&m3, mode, "m3_surface_container_high"))
-        );
-        let cal_plain = cal.resolve(Some("plain"), &[], &empty_patch, &ctx, &rest, Some("root"))?;
-        assert_eq!(cal_plain.width.value().copied(), Some(px(296.0)));
-
-        let day_rest = cal.resolve(None, &[], &empty_patch, &ctx, &rest, Some("day_cell"))?;
-        assert_eq!(day_rest.height.value().copied(), Some(px(40.0)));
-        assert_eq!(
-            day_rest.radius.value().copied(),
-            Some(material3::ShapeScale::Full.radius())
-        );
-        let day_sel = cal.resolve(
-            None,
-            &[],
-            &empty_patch,
-            &ctx,
-            &StateSelector::from(State::Selected),
-            Some("day_cell"),
-        )?;
-        assert_eq!(
-            day_sel.background.value().copied(),
-            Some(resolve(&m3, mode, "m3_primary"))
-        );
-        assert_eq!(
-            day_sel.foreground.value().copied(),
-            Some(resolve(&m3, mode, "m3_on_primary"))
-        );
-        let day_range = cal.resolve(
-            None,
-            &[],
-            &empty_patch,
-            &ctx,
-            &StateSelector::from(State::Indeterminate),
-            Some("day_cell"),
-        )?;
-        assert_eq!(
-            day_range.background.value().copied(),
-            Some(resolve(&m3, mode, "m3_secondary_container"))
-        );
-
-        let picker = m3.styles.recipe("date_picker")?;
-        let trig = picker.resolve(None, &[], &empty_patch, &ctx, &rest, Some("trigger"))?;
-        assert_eq!(trig.height.value().copied(), Some(px(48.0)));
-        assert_eq!(
-            trig.border_color.value().copied(),
-            Some(resolve(&m3, mode, "m3_outline"))
-        );
-        let trig_open = picker.resolve(
-            None,
-            &[],
-            &empty_patch,
-            &ctx,
-            &StateSelector::from(State::Selected),
-            Some("trigger"),
-        )?;
-        assert_eq!(trig_open.border_width.value().copied(), Some(px(2.0)));
-        assert_eq!(
-            trig_open.border_color.value().copied(),
-            Some(resolve(&m3, mode, "m3_primary"))
-        );
-        let popup = picker.resolve(None, &[], &empty_patch, &ctx, &rest, Some("popup"))?;
-        assert_eq!(
-            popup.background.value().copied(),
-            Some(resolve(&m3, mode, "m3_surface_container_high"))
-        );
-        assert_eq!(
-            popup.radius.value().copied(),
-            Some(material3::ShapeScale::ExtraLarge.radius())
-        );
-        assert!(popup.shadows.value().is_some_and(|s| !s.is_empty()));
-
-        let year = m3.styles.recipe("year_calendar")?;
-        let year_card = year.resolve(None, &[], &empty_patch, &ctx, &rest, Some("month_card"))?;
-        assert_eq!(
-            year_card.background.value().copied(),
-            Some(resolve(&m3, mode, "m3_surface_container"))
-        );
-        assert_eq!(
-            year_card.radius.value().copied(),
-            Some(material3::ShapeScale::Large.radius())
-        );
-    }
-
-    // Verify open DatePicker popup updates live when switching from Material 3 to Neutral.
-    let runtime = ThemeRuntime::from_design(&mut ui.context(), m3, "light")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), m3_theme);
     runtime.set_reduced_motion(&mut ui.context(), true)?;
     let open = ui.context().signal(true);
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .p(px(16.0))
@@ -1955,7 +1913,6 @@ fn calendar_date_picker_and_year_calendar_recipes_adapt_for_material3() -> Resul
         ui.record_frame(view)
     };
 
-    let m3_popup_bg = runtime.resolve_color(&ui.context(), "m3_surface_container_high")?;
     let m3_frame = present(&mut ui)?;
     assert!(
         m3_frame.draws().iter().any(|d| matches!(
@@ -1968,19 +1925,17 @@ fn calendar_date_picker_and_year_calendar_recipes_adapt_for_material3() -> Resul
         "expected Material 3 surface_container_high popup fill"
     );
 
-    runtime.apply_design(&mut ui.context(), DesignPack::neutral())?;
-    let neutral_popup_bg = runtime.resolve_color(&ui.context(), "surface_raised")?;
-    assert_ne!(m3_popup_bg, neutral_popup_bg);
-    let neutral_frame = present(&mut ui)?;
+    runtime.set(&mut ui.context(), UnstyledTheme)?;
+    let unstyled_frame = present(&mut ui)?;
     assert!(
-        neutral_frame.draws().iter().any(|d| matches!(
+        unstyled_frame.draws().iter().any(|d| matches!(
             d,
             Draw::Fill {
                 fill: Fill::Solid(color),
                 ..
-            } if *color == neutral_popup_bg
+            } if *color == unstyled_popup_bg
         )),
-        "expected DatePicker popup to switch reactively to Neutral surface_raised"
+        "expected DatePicker popup to switch reactively when theme changes"
     );
     Ok(())
 }

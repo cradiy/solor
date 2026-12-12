@@ -1,285 +1,71 @@
 //! Popover-anchored [`DatePicker`] trigger composing [`super::Calendar`].
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, ListItems, OverlayAlignment,
-    OverlayPlacement, Pixels, ReadContext, Render, Rgba, SharedString, Signal, Styled, div,
+    AbsoluteLength, AnyElement, Context, Div, Fill, FocusHandle, IntoElement, Length, ListItems,
+    OverlayAlignment, OverlayPlacement, ReadContext, Render, SharedString, Signal, StyleRefinement,
+    Styled, div,
     keyboard::{Key, KeyState, NamedKey},
-    px, rgb,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property},
+    style::{Background, Cursor, Display, Property},
     text,
 };
 
 use super::{
     Calendar, CalendarChangeCallback, CalendarDate, CalendarDayLabel, CalendarLocale,
     CalendarSelection, CalendarSelectionMode, CalendarState, DatePredicate, DayLabelProvider,
-    IntoSelectionMode, Weekday,
+    IntoSelectionMode, Weekday, apply_focus_outline,
     state::{SelectionModeInput, SelectionModeSource},
 };
 use crate::{
-    components::{
-        Popover, PopoverTrigger,
-        shared::{
-            PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-            read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-            resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-            validate_component_style,
-        },
+    appearance::{
+        DatePickerSpec, DatePickerState, DatePickerStyle, UnstyledTheme, WidgetTheme,
+        WidgetThemeRuntime, resolve_widget_theme,
     },
+    components::{Popover, PopoverTrigger},
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    style::ControlSize,
 };
 
 type FormatSelectionFn = Rc<dyn Fn(&CalendarSelection) -> Option<SharedString>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
+type DatePickerStyleHook =
+    Rc<dyn Fn(&mut DatePickerStyle, DatePickerState, &ReadContext<'_>) -> Result<()>>;
+type DatePickerDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
-const DATE_PICKER_PARTS: &[&str] = &[
-    "trigger",
-    "value",
-    "placeholder",
-    "icon",
-    "clear_button",
-    "popup",
-];
-
-/// Sub-part selectors exposed by [`DatePicker`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DatePickerPart {
-    /// Interactive trigger field displaying the icon, value/placeholder, and chevron.
-    Trigger,
-    /// Formatted date/range text when a selection exists.
-    Value,
-    /// Muted placeholder text when no selection exists.
-    Placeholder,
-    /// Calendar and chevron icons inside [`Self::Trigger`].
-    Icon,
-    /// Inline clear (`×`) button shown when a selection is present and `clearable` is enabled.
-    ClearButton,
-    /// Floating popover card hosting the nested [`Calendar`].
-    Popup,
-}
-
-impl Part for DatePickerPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Trigger => "trigger",
-            Self::Value => "value",
-            Self::Placeholder => "placeholder",
-            Self::Icon => "icon",
-            Self::ClearButton => "clear_button",
-            Self::Popup => "popup",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct DatePickerConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+#[derive(Clone, PartialEq)]
+struct TriggerVisual {
+    style: DatePickerStyle,
+    focused: bool,
 }
 
 #[derive(Clone, PartialEq)]
-struct DatePickerVisual {
-    min_width: Pixels,
-    height: Pixels,
-    px_pad: Pixels,
-    gap: Pixels,
-    radius: Pixels,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
+struct ClearBtnVisual {
+    radius: solor::Pixels,
     bg: Fill,
-    value_font_size: Pixels,
-    value_fg: Rgba,
-    placeholder_fg: Rgba,
-    icon_fg: Rgba,
-    clear_radius: Pixels,
-    clear_fg: Rgba,
-    clear_hover_bg: Fill,
-    clear_hover_fg: Rgba,
-    opacity: f32,
-    outline: (
-        BorderStyle,
-        solor::AbsoluteLength,
-        solor::AbsoluteLength,
-        Rgba,
-    ),
-    popup_padding: Pixels,
-    popup_bg: Rgba,
-    popup_border_width: Pixels,
-    popup_border_style: BorderStyle,
-    popup_border_color: Rgba,
-    popup_radius: Pixels,
-    popup_shadows: Rc<[BoxShadow]>,
-}
-
-impl DatePickerVisual {
-    fn error_fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            min_width: px(210.0),
-            height: px(34.0),
-            px_pad: px(10.0),
-            gap: px(8.0),
-            radius: px(8.0),
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::from(rgb(0xd9d9d9)),
-            bg: Fill::from(rgb(0xffffff)),
-            value_font_size: px(13.0),
-            value_fg: rgb(0x1f2937),
-            placeholder_fg: rgb(0x9ca3af),
-            icon_fg: rgb(0x6b7280),
-            clear_radius: px(4.0),
-            clear_fg: rgb(0x6b7280),
-            clear_hover_bg: Fill::from(rgb(0xf3f4f6)),
-            clear_hover_fg: rgb(0x1f2937),
-            opacity: 1.0,
-            outline: (
-                BorderStyle::None,
-                px(0.0).into(),
-                px(0.0).into(),
-                transparent,
-            ),
-            popup_padding: px(10.0),
-            popup_bg: rgb(0xffffff),
-            popup_border_width: px(1.0),
-            popup_border_style: BorderStyle::Solid,
-            popup_border_color: rgb(0xe5e7eb),
-            popup_radius: px(12.0),
-            popup_shadows: Rc::from([]),
-        }
-    }
-}
-
-impl DatePickerConfig {
-    fn compute(
-        &self,
-        r: &ReadContext<'_>,
-        hovered: bool,
-        open: bool,
-        disabled: bool,
-        focus_visible: bool,
-    ) -> Result<DatePickerVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let styles = &state.styles;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<DatePickerVisual, StyleError> {
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let recipe = styles.recipe("date_picker")?;
-            let empty_patch = StylePatch::default();
-            validate_component_style(
-                &context,
-                styles,
-                "date_picker",
-                DATE_PICKER_PARTS,
-                &self.instance_scopes,
-                &empty_patch,
-                self.variant.as_deref(),
-            )?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                DATE_PICKER_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, DATE_PICKER_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let resolve = |part: Option<&str>, h: bool, sel: bool| {
-                let states = build_state_selector(disabled, h, false, focus_visible, sel, false);
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    part,
-                )
-            };
-
-            let trig = resolve(Some("trigger"), hovered, open)?;
-            let val = resolve(Some("value"), hovered, open)?;
-            let ph = resolve(Some("placeholder"), hovered, open)?;
-            let icon = resolve(Some("icon"), hovered, open)?;
-            let clear_rest = resolve(Some("clear_button"), false, false)?;
-            let clear_hov = resolve(Some("clear_button"), true, false)?;
-            let popup = resolve(Some("popup"), false, false)?;
-            let outline = focus_ring(focus_visible, disabled, &trig.focus_ring_color);
-
-            Ok(DatePickerVisual {
-                min_width: resolved_px(&trig.min_width, 210.0),
-                height: resolved_px(&trig.height, 34.0),
-                px_pad: resolved_px(&trig.padding_left, 10.0),
-                gap: resolved_px(&trig.gap, 8.0),
-                radius: resolved_px(&trig.radius, 8.0),
-                border_width: resolved_px(&trig.border_width, 1.0),
-                border_style: trig.border_style.unwrap_or(BorderStyle::Solid),
-                border_fill: resolved_border_fill(&trig, rgb(0xd9d9d9)),
-                bg: resolved_background(&trig, rgb(0xffffff)),
-                value_font_size: resolved_px(&val.font_size, 13.0),
-                value_fg: resolved_color(&val.foreground, rgb(0x1f2937)),
-                placeholder_fg: resolved_color(&ph.foreground, rgb(0x9ca3af)),
-                icon_fg: resolved_color(&icon.foreground, rgb(0x6b7280)),
-                clear_radius: resolved_px(&clear_rest.radius, 4.0),
-                clear_fg: resolved_color(&clear_rest.foreground, rgb(0x6b7280)),
-                clear_hover_bg: resolved_background(&clear_hov, rgb(0xf3f4f6)),
-                clear_hover_fg: resolved_color(&clear_hov.foreground, rgb(0x1f2937)),
-                opacity: resolved_opacity(&trig.opacity, 1.0),
-                outline,
-                popup_padding: resolved_px(&popup.padding_left, 10.0),
-                popup_bg: resolved_color(&popup.background, rgb(0xffffff)),
-                popup_border_width: resolved_px(&popup.border_width, 1.0),
-                popup_border_style: popup.border_style.unwrap_or(BorderStyle::Solid),
-                popup_border_color: resolved_color(&popup.border_color, rgb(0xe5e7eb)),
-                popup_radius: resolved_px(&popup.radius, 12.0),
-                popup_shadows: resolved_shadows(&popup.shadows),
-            })
-        };
-
-        Ok(build().unwrap_or_else(|_| DatePickerVisual::error_fallback()))
-    }
 }
 
 fn default_format_selection(selection: &CalendarSelection) -> Option<SharedString> {
-    match selection {
+    match *selection {
         CalendarSelection::None => None,
         CalendarSelection::Single(d) => Some(SharedString::from(d.format_iso())),
-        CalendarSelection::Range { start, end: None } => {
-            Some(SharedString::from(format!("{} – …", start.format_iso())))
-        }
-        CalendarSelection::Range {
-            start,
-            end: Some(end),
-        } => {
-            let ordered = super::DateRange::ordered(*start, *end);
-            Some(SharedString::from(format!(
-                "{} – {}",
-                ordered.start.format_iso(),
-                ordered.end.format_iso()
-            )))
-        }
+        CalendarSelection::Range { start, end } => match end {
+            Some(end) => {
+                let ordered = super::DateRange::ordered(start, end);
+                Some(SharedString::from(format!(
+                    "{} – {}",
+                    ordered.start.format_iso(),
+                    ordered.end.format_iso()
+                )))
+            }
+            None => Some(SharedString::from(format!("{} – …", start.format_iso()))),
+        },
     }
 }
 
-/// Compact popover trigger + [`Calendar`] picker for single dates or date ranges.
+/// Interactive popover-anchored date picker trigger hosting a [`Calendar`] panel.
 pub struct DatePicker {
     state: CalendarState,
     selection_mode: SelectionModeSource,
@@ -287,6 +73,7 @@ pub struct DatePicker {
     clearable: bool,
     close_on_select: bool,
     disabled: Property<bool>,
+    invalid: Property<bool>,
     open: Option<Signal<bool>>,
     on_open_change: Option<OpenChangeCallback>,
     on_change: Option<CalendarChangeCallback>,
@@ -304,16 +91,16 @@ pub struct DatePicker {
     placement: OverlayPlacement,
     alignment: OverlayAlignment,
     accessible_label: Option<Property<SharedString>>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<DatePickerStyleHook>,
+    decorator: Option<DatePickerDecorator>,
 }
 
 impl DatePicker {
-    /// Creates a [`DatePicker`] bound to retained [`CalendarState`].
+    /// Creates a [`DatePicker`] backed by retained [`CalendarState`].
     pub fn new(state: CalendarState) -> Self {
         Self {
             state,
@@ -322,6 +109,7 @@ impl DatePicker {
             clearable: true,
             close_on_select: true,
             disabled: Property::from(false),
+            invalid: Property::from(false),
             open: None,
             on_open_change: None,
             on_change: None,
@@ -339,12 +127,12 @@ impl DatePicker {
             placement: OverlayPlacement::Below,
             alignment: OverlayAlignment::Start,
             accessible_label: None,
-            size: None,
+            size: ControlSize::Md,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -375,6 +163,12 @@ impl DatePicker {
     /// Disables the trigger button and clear action when `true`.
     pub fn disabled(mut self, disabled: impl Into<Property<bool>>) -> Self {
         self.disabled = disabled.into();
+        self
+    }
+
+    /// Marks the picker trigger as invalid when `true`.
+    pub fn invalid(mut self, invalid: impl Into<Property<bool>>) -> Self {
+        self.invalid = invalid.into();
         self
     }
 
@@ -492,126 +286,225 @@ impl DatePicker {
         self
     }
 
-    /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
+    /// Applies a [`ControlSize`] density tier (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named `"date_picker"` recipe variant (`"default"`, `"outlined"`, `"ghost"`, `"subtle"`).
+    /// Selects a named variant (`"default"`, `"outlined"`, `"filled"`, `"subtle"`, `"ghost"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Overrides [`ThemeRuntime`] instead of inheriting ancestor `provide_theme`.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides [`WidgetThemeRuntime`] instead of inheriting ancestor `provide_widget_theme`.
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Pushes an instance [`ThemeScope`].
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
+    /// Customizes the resolved [`DatePickerStyle`] for this picker instance (Layer 3).
+    pub fn style_with(
+        mut self,
+        f: impl Fn(&mut DatePickerStyle, DatePickerState) + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] override signal.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`DatePickerStyle`] with access to reactive signals (Layer 3).
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut DatePickerStyle, DatePickerState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
         self
     }
 
-    /// Validates style overrides against `"date_picker"`.
-    pub fn validate(
-        &self,
-        ctx: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            ctx,
-            styles,
-            "date_picker",
-            DATE_PICKER_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Wraps or transforms the picker root element after styling (Layer 4).
+    pub fn decorate(
+        mut self,
+        decorator: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(decorator));
+        self
     }
 }
 
-impl WidgetStyled for DatePicker {
-    type Part = DatePickerPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for DatePicker {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for DatePicker {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_rt = resolve_widget_theme(cx, self.theme);
         let icons = resolve_icons(cx, &WidgetIcons::default());
 
-        let cfg = DatePickerConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes.clone(),
-            variant: self.variant.clone(),
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        };
+        let open_sig = self.open.unwrap_or_else(|| cx.signal(false));
+        let hovered = cx.signal(false);
+        let pressed = cx.signal(false);
+        let clear_hovered = cx.signal(false);
+        let trigger_focus = FocusHandle::new();
+        let focus_visible = cx.signal(false);
 
         let disabled_prop = self.disabled;
-        let is_disabled = cx
+        let disabled_sig = cx
             .derived(move |r| Ok(r.read_prop(&disabled_prop)?))
-            .expect("date_picker disabled");
+            .expect("date picker disabled");
+        let invalid_prop = self.invalid;
+        let invalid_sig = cx
+            .derived(move |r| Ok(r.read_prop(&invalid_prop)?))
+            .expect("date picker invalid");
         let placeholder_prop = self.placeholder;
         let placeholder_sig = cx
             .derived(move |r| Ok(r.read_prop(&placeholder_prop)?.clone()))
-            .expect("date_picker placeholder");
-        let aria_label_prop = self.accessible_label;
+            .expect("date picker placeholder");
+
+        let variant = self.variant;
+        let size = self.size;
+        let style_hook = self.style_hook;
+        let style_sig = cx
+            .derived(move |r| {
+                let spec = DatePickerSpec {
+                    variant: variant.as_deref(),
+                    size,
+                };
+                let state = DatePickerState {
+                    open: *r.read(open_sig)?,
+                    hovered: *r.read(hovered)?,
+                    pressed: *r.read(pressed)?,
+                    focused: *r.read(focus_visible)?,
+                    disabled: *r.read(disabled_sig)?,
+                    invalid: *r.read(invalid_sig)?,
+                };
+                let (mut st, reduced_motion) = match theme_rt {
+                    Some(rt) => {
+                        let snap = r.read(rt.state_signal())?;
+                        (
+                            snap.theme.date_picker_style(spec, state),
+                            snap.reduced_motion,
+                        )
+                    }
+                    None => (UnstyledTheme.date_picker_style(spec, state), false),
+                };
+                if reduced_motion {
+                    st.transition_duration = Duration::ZERO;
+                }
+                if let Some(hook) = &style_hook {
+                    hook(&mut st, state, r)?;
+                }
+                Ok(st)
+            })
+            .expect("date picker style");
+
+        let trigger_vis = cx
+            .derived(move |r| {
+                Ok(TriggerVisual {
+                    style: r.read(style_sig)?.clone(),
+                    focused: *r.read(focus_visible)?,
+                })
+            })
+            .expect("date picker trigger visual");
+
         let state = self.state;
         let sel_sig = state.selection_signal();
-        let format_fn = self.format;
-        let formatted_sig = cx
-            .derived(move |r| {
-                let sel = *r.read(sel_sig)?;
-                let text_opt = match &format_fn {
-                    Some(f) => f(&sel),
-                    None => default_format_selection(&sel),
-                };
-                Ok(text_opt)
-            })
-            .expect("date_picker formatted value");
+        let formatter = self.format;
 
-        let display_text_sig = cx
+        let formatted_value = cx
+            .derived({
+                let formatter = formatter.clone();
+                move |r| {
+                    let sel = *r.read(sel_sig)?;
+                    Ok(match &formatter {
+                        Some(f) => f(&sel),
+                        None => default_format_selection(&sel),
+                    })
+                }
+            })
+            .expect("date picker formatted");
+
+        let has_value = cx
+            .derived(move |r| Ok(r.read(formatted_value)?.is_some()))
+            .expect("date picker has_value");
+
+        let display_text = cx
             .derived(move |r| {
-                if let Some(txt) = r.read(formatted_sig)? {
-                    Ok(txt.clone())
+                if let Some(v) = r.read(formatted_value)?.clone() {
+                    Ok(v)
                 } else {
                     Ok(r.read(placeholder_sig)?.clone())
                 }
             })
-            .expect("date_picker display text");
-        let has_value_sig = cx
-            .derived(move |r| Ok(r.read(formatted_sig)?.is_some()))
-            .expect("date_picker has value");
+            .expect("date picker text");
 
-        let base_visual = cx
-            .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute(r, false, false, *r.read(is_disabled)?, false)
+        let trigger_label = match self.accessible_label {
+            Some(prop) => prop,
+            None => Property::from_signal(display_text, Clone::clone),
+        };
+
+        let text_color = cx
+            .derived(move |r| {
+                let st = r.read(style_sig)?;
+                Ok(if *r.read(has_value)? {
+                    st.value_color
+                } else {
+                    st.placeholder_color
+                })
             })
-            .expect("date_picker base visual");
+            .expect("date picker text color");
 
-        let clearable = self.clearable;
-        let close_on_select = self.close_on_select;
+        let icon_fg = cx
+            .derived(move |r| Ok(r.read(style_sig)?.icon_color))
+            .expect("date picker icon fg");
+
+        let clear_fg = cx
+            .derived(move |r| {
+                let st = r.read(style_sig)?;
+                Ok(if *r.read(clear_hovered)? {
+                    st.clear_hover_fg
+                } else {
+                    st.clear_fg
+                })
+            })
+            .expect("date picker clear fg");
+
+        let clear_vis = cx
+            .derived(move |r| {
+                let st = r.read(style_sig)?;
+                Ok(ClearBtnVisual {
+                    radius: st.clear_radius,
+                    bg: if *r.read(clear_hovered)? {
+                        st.clear_hover_bg.clone()
+                    } else {
+                        st.clear_bg.clone()
+                    },
+                })
+            })
+            .expect("date picker clear visual");
+
+        let clear_visible_keys = cx
+            .derived({
+                let clearable = self.clearable;
+                move |r| {
+                    if clearable && *r.read(has_value)? && !*r.read(disabled_sig)? {
+                        Ok(vec![SharedString::from("clear")])
+                    } else {
+                        Ok(Vec::new())
+                    }
+                }
+            })
+            .expect("date picker clear keys");
+
+        let on_open_change = self.on_open_change;
         let on_change = self.on_change;
-        let selection_mode = self.selection_mode;
+        let user_style = self.user_style;
+        let selection_mode_src = self.selection_mode;
         let today = self.today;
         let locale = self.locale;
         let first_weekday = self.first_weekday;
@@ -622,233 +515,24 @@ impl Render for DatePicker {
         let day_label = self.day_label;
         let show_today_button = self.show_today_button;
         let show_clear_button = self.show_clear_button;
+        let close_on_select = self.close_on_select;
+        let explicit_theme = self.theme;
+        let initial_duration = cx
+            .read(style_sig)
+            .map(|st| st.transition_duration)
+            .unwrap_or(Duration::ZERO);
 
-        let state_for_close = state.clone();
-        let on_change_for_close = on_change.clone();
-
-        let reduced_motion = cx
-            .read(cfg.runtime.state_signal())
-            .map(|s| s.reduced_motion)
-            .unwrap_or(false);
-        let popover_duration = if reduced_motion {
-            std::time::Duration::ZERO
-        } else {
-            std::time::Duration::from_millis(120)
-        };
         let mut popover = Popover::custom(
             {
-                let cfg = cfg.clone();
-                let icons = icons.clone();
                 let state = state.clone();
                 let on_change = on_change.clone();
+                let icons = icons.clone();
+                let trigger_label = trigger_label.clone();
                 move |pop: PopoverTrigger| {
-                    let open_sig = pop.open();
-                    let pop_for_btn = pop.clone();
-                    let pop_for_chev = pop.clone();
-                    let pop_for_key = pop;
-
                     solor::component(move |cx| {
-                        let hovered = cx.signal(false);
-                        let focus = FocusHandle::new();
-                        let focus_visible = cx.signal(false);
-                        let trigger_visual = cx
-                            .derived({
-                                let cfg = cfg.clone();
-                                move |r| {
-                                    cfg.compute(
-                                        r,
-                                        *r.read(hovered)?,
-                                        *r.read(open_sig)?,
-                                        *r.read(is_disabled)?,
-                                        *r.read(focus_visible)?,
-                                    )
-                                }
-                            })
-                            .expect("date_picker trigger visual");
-
-                        let icon_color = cx
-                            .derived(move |r| Ok(r.read(trigger_visual)?.icon_fg))
-                            .expect("date_picker icon fg");
-                        let text_color = cx
-                            .derived(move |r| {
-                                let v = r.read(trigger_visual)?;
-                                Ok(if *r.read(has_value_sig)? {
-                                    v.value_fg
-                                } else {
-                                    v.placeholder_fg
-                                })
-                            })
-                            .expect("date_picker text fg");
-                        let cal_icon = icons.resolve(BuiltinIcon::Calendar).render(
-                            &IconContext {
-                                size: Property::from(px(15.0)),
-                                color: icon_color,
-                            },
-                            cx,
-                        );
-
-                        let chevron_el = {
-                            let icons_dn = icons.resolve(BuiltinIcon::ChevronDown).render(
-                                &IconContext {
-                                    size: Property::from(px(14.0)),
-                                    color: icon_color,
-                                },
-                                cx,
-                            );
-                            let icons_up = icons.resolve(BuiltinIcon::ChevronUp).render(
-                                &IconContext {
-                                    size: Property::from(px(14.0)),
-                                    color: icon_color,
-                                },
-                                cx,
-                            );
-                            div()
-                                .h_full()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .flex_shrink(0.0)
-                                .cursor(Property::from_signal(is_disabled, |&d| {
-                                    if d { Cursor::Default } else { Cursor::Pointer }
-                                }))
-                                .on_click(move |cx| {
-                                    if !*cx.read(is_disabled)? {
-                                        pop_for_chev.toggle(cx)?;
-                                    }
-                                    Ok(())
-                                })
-                                .child(
-                                    div()
-                                        .display(Property::from_signal(open_sig, |&open| {
-                                            if open { Display::None } else { Display::Flex }
-                                        }))
-                                        .child(icons_dn),
-                                )
-                                .child(
-                                    div()
-                                        .display(Property::from_signal(open_sig, |&open| {
-                                            if open { Display::Flex } else { Display::None }
-                                        }))
-                                        .child(icons_up),
-                                )
-                        };
-
-                        let aria_sig = cx
-                            .derived({
-                                let aria_label_prop = aria_label_prop.clone();
-                                move |r| {
-                                    if let Some(prop) = &aria_label_prop {
-                                        Ok(r.read_prop(prop)?.clone())
-                                    } else {
-                                        Ok(r.read(display_text_sig)?.clone())
-                                    }
-                                }
-                            })
-                            .expect("date_picker aria");
-
-                        let main_area = div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h_full()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(Property::from_signal(trigger_visual, |v| {
-                                AbsoluteLength::from(v.gap)
-                            }))
-                            .cursor(Property::from_signal(is_disabled, |&d| {
-                                if d { Cursor::Default } else { Cursor::Pointer }
-                            }))
-                            .role(Role::Button)
-                            .label(Property::from_signal(aria_sig, Clone::clone))
-                            .tab_stop(Property::from_signal(is_disabled, |&d| !d))
-                            .track_focus(focus)
-                            .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))
-                            .on_key_down(move |ev, cx| {
-                                if ev.state != KeyState::Down || *cx.read(is_disabled)? {
-                                    return Ok(());
-                                }
-                                match ev.key {
-                                    Key::Named(NamedKey::Enter) | Key::Character(' ') => {
-                                        pop_for_key.toggle(cx)?;
-                                        cx.prevent_default();
-                                    }
-                                    Key::Named(NamedKey::ArrowDown) if !*cx.read(open_sig)? => {
-                                        pop_for_key.open_popover(cx)?;
-                                        cx.prevent_default();
-                                    }
-                                    _ => {}
-                                }
-                                Ok(())
-                            })
-                            .on_click(move |cx| {
-                                if !*cx.read(is_disabled)? {
-                                    pop_for_btn.toggle(cx)?;
-                                }
-                                Ok(())
-                            })
-                            .child(cal_icon)
-                            .child(
-                                div().flex_1().min_w(px(0.0)).overflow_hidden().child(
-                                    text(display_text_sig)
-                                        .text_size(Property::from_signal(trigger_visual, |v| {
-                                            AbsoluteLength::from(v.value_font_size)
-                                        }))
-                                        .font_weight(400_u16)
-                                        .text_color(Property::from_signal(text_color, |&c| c)),
-                                ),
-                            );
-
-                        let clear_keys = cx
-                            .derived(move |r| {
-                                if clearable && *r.read(has_value_sig)? && !*r.read(is_disabled)? {
-                                    Ok(vec![SharedString::from("clear")])
-                                } else {
-                                    Ok(Vec::new())
-                                }
-                            })
-                            .expect("clear keys");
-
-                        let mut trigger = div()
-                            .w_full()
-                            .min_w(Property::from_signal(trigger_visual, |v| {
-                                solor::Length::from(v.min_width)
-                            }))
-                            .h(Property::from_signal(trigger_visual, |v| {
-                                AbsoluteLength::from(v.height)
-                            }))
-                            .px(Property::from_signal(trigger_visual, |v| {
-                                AbsoluteLength::from(v.px_pad)
-                            }))
-                            .gap(Property::from_signal(trigger_visual, |v| {
-                                AbsoluteLength::from(v.gap)
-                            }))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .rounded(Property::from_signal(trigger_visual, |v| {
-                                AbsoluteLength::from(v.radius)
-                            }))
-                            .border(Property::from_signal(trigger_visual, |v| {
-                                AbsoluteLength::from(v.border_width)
-                            }))
-                            .border_style(Property::from_signal(trigger_visual, |v| v.border_style))
-                            .border_fill(Property::from_signal(trigger_visual, |v| {
-                                v.border_fill.clone()
-                            }))
-                            .bg(Property::from_signal(trigger_visual, |v| {
-                                Background::Fixed(v.bg.clone())
-                            }))
-                            .opacity(Property::from_signal(trigger_visual, |v| v.opacity))
-                            .outline_style(Property::from_signal(trigger_visual, |v| v.outline.0))
-                            .outline_width(Property::from_signal(trigger_visual, |v| v.outline.1))
-                            .outline_offset(Property::from_signal(trigger_visual, |v| v.outline.2))
-                            .outline_color(Property::from_signal(trigger_visual, |v| v.outline.3))
-                            .on_hover(move |entered, cx| cx.set(hovered, entered))
-                            .child(main_area);
-
-                        trigger = trigger
-                            .keyed_children(ListItems::from(clear_keys), {
+                        let clear_btn_slot = div().flex().items_center().keyed_children(
+                            ListItems::from(clear_visible_keys),
+                            {
                                 let state = state.clone();
                                 let on_change = on_change.clone();
                                 let icons = icons.clone();
@@ -857,178 +541,259 @@ impl Render for DatePicker {
                                     let on_change = on_change.clone();
                                     let icons = icons.clone();
                                     solor::component(move |cx| {
-                                        let clear_hov = cx.signal(false);
-                                        let clear_focus = FocusHandle::new();
-                                        let clear_focus_vis = cx.signal(false);
-                                        let bg = cx
-                                            .derived(move |r| {
-                                                let v = r.read(trigger_visual)?;
-                                                Ok(if *r.read(clear_hov)? {
-                                                    v.clear_hover_bg.clone()
-                                                } else {
-                                                    Fill::from(Rgba::new(0, 0, 0, 0))
-                                                })
-                                            })
-                                            .expect("clear bg");
-                                        let fg = cx
-                                            .derived(move |r| {
-                                                let v = r.read(trigger_visual)?;
-                                                Ok(if *r.read(clear_hov)? {
-                                                    v.clear_hover_fg
-                                                } else {
-                                                    v.clear_fg
-                                                })
-                                            })
-                                            .expect("clear fg");
-                                        let ring = cx
-                                            .derived(move |r| {
-                                                let v = r.read(trigger_visual)?;
-                                                Ok(if *r.read(clear_focus_vis)? {
-                                                    focus_ring(
-                                                        true,
-                                                        false,
-                                                        &crate::style::Resolved::Value(
-                                                            v.clear_hover_fg,
-                                                        ),
-                                                    )
-                                                } else {
-                                                    (
-                                                        BorderStyle::None,
-                                                        px(0.0).into(),
-                                                        px(0.0).into(),
-                                                        Rgba::new(0, 0, 0, 0),
-                                                    )
-                                                })
-                                            })
-                                            .expect("clear ring");
-
                                         div()
                                             .w(px(20.0))
                                             .h(px(20.0))
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .rounded(Property::from_signal(trigger_visual, |v| {
-                                                AbsoluteLength::from(v.clear_radius)
-                                            }))
-                                            .bg(Property::from_signal(bg, |f| {
-                                                Background::Fixed(f.clone())
-                                            }))
-                                            .outline_style(Property::from_signal(ring, |o| o.0))
-                                            .outline_width(Property::from_signal(ring, |o| o.1))
-                                            .outline_offset(Property::from_signal(ring, |o| o.2))
-                                            .outline_color(Property::from_signal(ring, |o| o.3))
                                             .cursor(Cursor::Pointer)
                                             .role(Role::Button)
-                                            .label(SharedString::from("Clear date"))
-                                            .tab_stop(true)
-                                            .track_focus(clear_focus)
-                                            .on_focus_visible(move |vis, cx| {
-                                                cx.set(clear_focus_vis, vis)
+                                            .label("Clear date")
+                                            .on_hover(move |entered, cx| {
+                                                cx.set(clear_hovered, entered)
                                             })
-                                            .on_hover(move |entered, cx| cx.set(clear_hov, entered))
                                             .on_click(move |cx| {
+                                                if *cx.read(disabled_sig)? {
+                                                    return Ok(());
+                                                }
                                                 state.clear(cx)?;
                                                 if let Some(cb) = &on_change {
                                                     cb(CalendarSelection::None, cx)?;
                                                 }
                                                 Ok(())
                                             })
+                                            .bind_base_style(clear_vis, false, |v, s| {
+                                                s.rounded(v.radius)
+                                                    .bg(Background::Fixed(v.bg.clone()))
+                                            })
                                             .child(icons.resolve(BuiltinIcon::Clear).render(
                                                 &IconContext {
                                                     size: Property::from(px(12.0)),
-                                                    color: fg,
+                                                    color: clear_fg,
                                                 },
                                                 cx,
                                             ))
                                     })
                                     .into_element()
                                 }
-                            })
-                            .child(chevron_el);
+                            },
+                        );
 
-                        trigger
+                        let icon_size_prop =
+                            Property::from_signal(style_sig, |st| Length::from(st.icon_size));
+
+                        let mut trigger_btn = div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .role(Role::Button)
+                            .label(trigger_label.clone())
+                            .tab_stop(Property::from_signal(disabled_sig, |&d| !d))
+                            .track_focus(trigger_focus)
+                            .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))
+                            .on_hover(move |entered, cx| {
+                                cx.set(hovered, entered)?;
+                                if !entered {
+                                    cx.set(pressed, false)?;
+                                }
+                                Ok(())
+                            })
+                            .on_pointer_down(move |_, cx| {
+                                if !*cx.read(disabled_sig)? {
+                                    cx.set(pressed, true)?;
+                                }
+                                Ok(())
+                            })
+                            .on_pointer_up(move |_, cx| cx.set(pressed, false))
+                            .on_pointer_cancel(move |_, cx| cx.set(pressed, false))
+                            .on_click({
+                                let pop = pop.clone();
+                                move |cx| {
+                                    if *cx.read(disabled_sig)? {
+                                        return Ok(());
+                                    }
+                                    pop.toggle(cx)
+                                }
+                            })
+                            .on_key_down({
+                                let pop = pop.clone();
+                                move |event, cx| {
+                                    if event.state != KeyState::Down || *cx.read(disabled_sig)? {
+                                        return Ok(());
+                                    }
+                                    match event.key {
+                                        Key::Named(NamedKey::Enter)
+                                        | Key::Character(' ')
+                                        | Key::Named(NamedKey::ArrowDown) => {
+                                            if !*cx.read(open_sig)? {
+                                                pop.toggle(cx)?;
+                                                cx.prevent_default();
+                                            }
+                                        }
+                                        Key::Named(NamedKey::Escape) if *cx.read(open_sig)? => {
+                                            pop.close(cx)?;
+                                            cx.prevent_default();
+                                        }
+                                        _ => {}
+                                    }
+                                    Ok(())
+                                }
+                            })
+                            .bind_base_style(trigger_vis, true, |v, s| {
+                                let st = &v.style;
+                                let s = s
+                                    .min_w(st.min_width)
+                                    .h(st.height)
+                                    .pt(st.padding.top)
+                                    .pr(st.padding.right)
+                                    .pb(st.padding.bottom)
+                                    .pl(st.padding.left)
+                                    .gap(st.gap)
+                                    .rounded(st.radius)
+                                    .border(st.border_width)
+                                    .border_style(st.border_style)
+                                    .border_color(st.border_color)
+                                    .bg(Background::Fixed(st.bg.clone()))
+                                    .shadow(Rc::clone(&st.shadows))
+                                    .opacity(st.opacity)
+                                    .cursor(st.cursor);
+                                apply_focus_outline(s, st.focus_ring, v.focused)
+                            })
+                            .child(icons.resolve(BuiltinIcon::Calendar).render(
+                                &IconContext {
+                                    size: icon_size_prop,
+                                    color: icon_fg,
+                                },
+                                cx,
+                            ))
+                            .child(
+                                div().flex_1().min_w(px(0.0)).child(
+                                    text(display_text)
+                                        .text_size(Property::from_signal(style_sig, |st| {
+                                            AbsoluteLength::from(st.value_font_size)
+                                        }))
+                                        .font_weight(Property::from_signal(style_sig, |st| {
+                                            st.value_font_weight
+                                        }))
+                                        .text_color(Property::from_signal(text_color, |&c| c)),
+                                ),
+                            )
+                            .child(icons.resolve(BuiltinIcon::ChevronDown).render(
+                                &IconContext {
+                                    size: Property::from(px(12.0)),
+                                    color: icon_fg,
+                                },
+                                cx,
+                            ));
+
+                        trigger_btn.style().refine(&user_style);
+
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(trigger_btn)
+                            .child(clear_btn_slot)
                     })
                 }
             },
-            move |pop: PopoverTrigger| {
-                let mut cal = Calendar::new(state.clone())
-                    .variant("plain")
-                    .selection_mode(SelectionModeInput(selection_mode))
-                    .today(today)
-                    .locale(locale.clone())
-                    .show_outside_days(show_outside_days)
-                    .show_today_button(show_today_button)
-                    .show_clear_button(show_clear_button)
-                    .on_change({
-                        let on_change = on_change.clone();
-                        let pop = pop.clone();
-                        move |sel, cx| {
-                            if let Some(cb) = &on_change {
-                                cb(sel, cx)?;
-                            }
-                            if close_on_select && sel.is_complete() {
-                                pop.close(cx)?;
-                            }
-                            Ok(())
+            {
+                let state = state.clone();
+                let on_change = on_change.clone();
+                move |pop: PopoverTrigger| {
+                    let mut cal = Calendar::new(state.clone())
+                        .variant("plain")
+                        .selection_mode(SelectionModeInput(selection_mode_src))
+                        .today(today)
+                        .locale(locale.clone())
+                        .show_outside_days(show_outside_days)
+                        .show_today_button(show_today_button)
+                        .show_clear_button(show_clear_button);
+
+                    if let Some(rt) = explicit_theme {
+                        cal = cal.theme(rt);
+                    }
+                    if let Some(wd) = first_weekday {
+                        cal = cal.first_weekday(wd);
+                    }
+                    if let Some(min) = min_date {
+                        cal = cal.min_date(min);
+                    }
+                    if let Some(max) = max_date {
+                        cal = cal.max_date(max);
+                    }
+                    if let Some(pred) = &date_enabled {
+                        let pred = pred.clone();
+                        cal = cal.date_enabled(move |d| pred(d));
+                    }
+                    if let Some(provider) = &day_label {
+                        let provider = provider.clone();
+                        cal = cal.day_label(move |d| provider(d));
+                    }
+
+                    let on_change = on_change.clone();
+                    cal = cal.on_change(move |sel, cx| {
+                        if let Some(cb) = &on_change {
+                            cb(sel, cx)?;
                         }
+                        if close_on_select && sel.is_complete() {
+                            pop.close(cx)?;
+                        }
+                        Ok(())
                     });
-                if let Some(fw) = first_weekday {
-                    cal = cal.first_weekday(fw);
+
+                    cal.into_element()
                 }
-                if let Some(min_d) = min_date {
-                    cal = cal.min_date(min_d);
-                }
-                if let Some(max_d) = max_date {
-                    cal = cal.max_date(max_d);
-                }
-                if let Some(pred) = &date_enabled {
-                    let pred = Rc::clone(pred);
-                    cal = cal.date_enabled(move |d| pred(d));
-                }
-                if let Some(lbl) = &day_label {
-                    let lbl = Rc::clone(lbl);
-                    cal = cal.day_label(move |d| lbl(d));
-                }
-                cal
             },
         )
+        .open(open_sig)
         .placement(self.placement)
         .alignment(self.alignment)
         .max_width(px(360.0))
         .max_height(px(460.0))
         .close_on_escape(true)
         .close_on_outside_click(true)
-        .transition_duration(popover_duration)
-        .style_with_cx(move |st, r| {
-            let v = r.read(base_visual)?;
-            st.padding = solor::Edges::all(v.popup_padding);
-            st.radius = v.popup_radius;
-            st.border_width = v.popup_border_width;
-            st.border_style = v.popup_border_style;
-            st.border_color = v.popup_border_color;
-            st.bg = solor::Fill::Solid(v.popup_bg);
-            st.shadows = Rc::clone(&v.popup_shadows);
-            Ok(())
-        });
-
-        if let Some(open_sig) = self.open {
-            popover = popover.open(open_sig);
-        }
-        let user_open_change = self.on_open_change;
-        popover = popover.on_open_change(move |is_open, cx| {
+        .transition_duration(initial_duration)
+        .on_open_change(move |is_open, cx| {
             if !is_open
-                && state_for_close.cancel_incomplete_selection(cx)?
-                && let Some(cb) = &on_change_for_close
+                && state.cancel_incomplete_selection(cx)?
+                && let Some(cb) = &on_change
             {
                 cb(CalendarSelection::None, cx)?;
             }
-            if let Some(cb) = &user_open_change {
+            if let Some(cb) = &on_open_change {
                 cb(is_open, cx)?;
             }
             Ok(())
+        })
+        .style_with_cx(move |pop, r| {
+            let st = r.read(style_sig)?;
+            pop.padding = st.popup_padding;
+            pop.radius = st.popup_radius;
+            pop.bg = st.popup_bg.clone();
+            pop.border_width = st.popup_border_width;
+            pop.border_style = st.popup_border_style;
+            pop.border_color = st.popup_border_color;
+            pop.shadows = st.popup_shadows.clone();
+            Ok(())
         });
 
-        popover
+        if let Some(rt) = explicit_theme {
+            popover = popover.theme(rt);
+        }
+
+        let root = div().display(Display::Flex).child(popover);
+        if let Some(decorator) = self.decorator {
+            match decorator(root, cx) {
+                Ok(el) => el,
+                Err(_) => div().into_element(),
+            }
+        } else {
+            root.into_element()
+        }
     }
 }

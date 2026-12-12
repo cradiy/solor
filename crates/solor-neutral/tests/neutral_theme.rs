@@ -7,12 +7,13 @@ use solor::{
 };
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Alert, AppBar, Badge, BottomSheet, Button, ButtonGroup, ButtonGroupItem, Card, Checkbox,
-    Dialog, Divider, DropdownMenu, FloatingToolbar, ListItem, MenuItem, NavigationBar,
-    NavigationBarItem, NavigationRail, NavigationRailItem, Progress, ProgressShape, RadioGroup,
-    RadioOption, SearchBar, Segment, Segmented, Select, SelectOption, Slider, SplitButton, Switch,
-    Tab, Tabs, Tag, TextArea, TextInput, ThemeMode, Toast, ToastHandle, ToastHost, ToolbarItem,
-    WidgetTheme, WidgetThemeRuntime, provide_widget_theme,
+    Alert, AppBar, Badge, BottomSheet, Button, ButtonGroup, ButtonGroupItem, Calendar,
+    CalendarState, Card, Checkbox, DatePicker, Dialog, Divider, DropdownMenu, FloatingToolbar,
+    ListItem, MenuItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem,
+    Progress, ProgressShape, RadioGroup, RadioOption, SearchBar, Segment, Segmented, Select,
+    SelectOption, Slider, SplitButton, Switch, Tab, Tabs, Tag, TextArea, TextInput, ThemeMode,
+    Toast, ToastHandle, ToastHost, ToolbarItem, WidgetTheme, WidgetThemeRuntime, YearCalendar,
+    YearMonth, provide_widget_theme,
 };
 
 #[test]
@@ -266,5 +267,63 @@ fn neutral_theme_renders_m3b_overlays_and_switches_live() -> Result<()> {
     runtime.set(&mut ui.context(), dark)?;
     let f_dark = present(&mut ui)?;
     assert!(has_fill(f_dark.draws(), dark_raised));
+    Ok(())
+}
+
+#[test]
+fn neutral_theme_renders_m3c_calendar_widgets_and_switches_live() -> Result<()> {
+    let mut ui = Ui::new();
+    let light = NeutralTheme::light();
+    let dark = NeutralTheme::dark();
+    let light_surface = light.palette().surface;
+    let dark_surface = dark.palette().surface;
+    assert_ne!(light_surface, dark_surface);
+
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+    let cal_state = CalendarState::new(&mut ui.context(), YearMonth::new(2026, 6).unwrap());
+    let picker_state = CalendarState::new(&mut ui.context(), YearMonth::new(2026, 6).unwrap());
+    let year_state = CalendarState::new(&mut ui.context(), YearMonth::new(2026, 6).unwrap());
+    let picker_open = ui.context().signal(true);
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(1100.0))
+                .p(px(16.0))
+                .flex_col()
+                .gap(px(12.0))
+                .child(Calendar::new(cal_state.clone()))
+                .child(DatePicker::new(picker_state.clone()).open(picker_open))
+                .child(YearCalendar::new(year_state.clone()).columns(3)),
+        )
+    }))?;
+    let viewport = Size {
+        width: px(1100.0),
+        height: px(1200.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        ui.flush()?;
+        ui.layout(view, viewport)?;
+        ui.record_frame(view)
+    };
+    fn has_fill(draws: &[Draw], target: solor::Rgba) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Fill {
+                fill: Fill::Solid(c),
+                ..
+            } => *c == target,
+            Draw::Group { draws, .. } => has_fill(draws, target),
+            _ => false,
+        })
+    }
+
+    let f_light = present(&mut ui)?;
+    assert!(has_fill(f_light.draws(), light_surface));
+
+    runtime.set(&mut ui.context(), dark)?;
+    let f_dark = present(&mut ui)?;
+    assert!(has_fill(f_dark.draws(), dark_surface));
     Ok(())
 }

@@ -17,10 +17,9 @@ use solor::{
     semantics::Role,
 };
 use solor_widgets::{
-    Calendar, CalendarDate, CalendarPanelView, CalendarPart, CalendarSelection,
-    CalendarSelectionMode, CalendarState, ControlSize, DatePicker, DatePickerPart, DateRange,
-    ResolveContext, ThemeRuntime, ThemeStore, Token, Weekday, WidgetStyled, YearCalendar,
-    YearCalendarPart, YearMonth, default_styles, default_theme, provide_theme,
+    Calendar, CalendarDate, CalendarPanelView, CalendarSelection, CalendarSelectionMode,
+    CalendarSpec, CalendarState, ControlSize, DatePicker, DatePickerSpec, DatePickerState,
+    DateRange, UnstyledTheme, Weekday, WidgetTheme, YearCalendar, YearCalendarSpec, YearMonth,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -99,74 +98,73 @@ fn hover_button(ui: &mut Ui, view: ViewId, width: f32, height: f32, label: &str)
 }
 
 #[test]
-fn calendar_and_date_picker_recipes_validate_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+fn calendar_and_date_picker_appearance_styles_and_overrides_work_unstyled() -> Result<()> {
+    let theme = UnstyledTheme;
+    for variant in ["default", "plain", "compact"] {
+        let style = theme.calendar_style(CalendarSpec {
+            variant: Some(variant),
+        });
+        assert!(style.width.get() > 0.0);
+        if variant == "plain" {
+            assert_eq!(style.border_width, px(0.0));
+        }
+    }
+
+    for variant in ["default", "outlined", "filled", "subtle", "ghost"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let rest = theme.date_picker_style(
+                DatePickerSpec {
+                    variant: Some(variant),
+                    size,
+                },
+                DatePickerState::default(),
+            );
+            let open = theme.date_picker_style(
+                DatePickerSpec {
+                    variant: Some(variant),
+                    size,
+                },
+                DatePickerState {
+                    open: true,
+                    ..DatePickerState::default()
+                },
+            );
+            assert!(rest.height.get() > 0.0);
+            assert_eq!(open.border_color, theme.palette().primary);
+        }
+    }
 
     let mut ui = Ui::new();
     let june_2026 = YearMonth::new(2026, 6).unwrap();
     let cal_state = CalendarState::new(&mut ui.context(), june_2026);
     let picker_state = CalendarState::new(&mut ui.context(), june_2026);
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-
-        for variant in ["default", "plain", "compact"] {
-            Calendar::new(cal_state.clone())
-                .variant(variant)
-                .part(CalendarPart::Root, |s| s.p(px(14.0)))
-                .part(CalendarPart::Header, |s| s.gap(px(6.0)))
-                .part(CalendarPart::NavButton, |s| s.rounded(px(6.0)))
-                .part(CalendarPart::WeekdayHeader, |s| s.text_size(px(12.0)))
-                .part(CalendarPart::DayCell, |s| s.rounded(px(6.0)))
-                .part(CalendarPart::DayLabel, |s| s.text_size(px(9.0)))
-                .part(CalendarPart::Footer, |s| s.gap(px(8.0)))
-                .validate(&ctx, &styles)?;
-        }
-
-        assert!(
-            Calendar::new(cal_state.clone())
-                .variant("missing")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-        assert!(
-            Calendar::new(cal_state.clone())
-                .part(CalendarPart::Root, |s| s.bg(Token::new("unknown_token")))
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-
-        for variant in ["default", "outlined", "ghost", "subtle"] {
-            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+    let custom_bg = rgb(0x112233);
+    let view = ui.mount(component(move |_| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                Calendar::new(cal_state.clone())
+                    .style_with(move |s| {
+                        s.bg = Fill::Solid(custom_bg);
+                    })
+                    .p(px(14.0)),
+            )
+            .child(
                 DatePicker::new(picker_state.clone())
-                    .variant(variant)
-                    .size(size)
-                    .part(DatePickerPart::Trigger, |s| s.px(px(10.0)))
-                    .part(DatePickerPart::Value, |s| s.font_weight(500))
-                    .part(DatePickerPart::Placeholder, |s| s.opacity(0.8))
-                    .part(DatePickerPart::Icon, |s| s.w(px(16.0)))
-                    .part(DatePickerPart::ClearButton, |s| s.rounded(px(4.0)))
-                    .part(DatePickerPart::Popup, |s| s.rounded(px(12.0)))
-                    .validate(&ctx, &styles)?;
-            }
-        }
-
-        assert!(
-            DatePicker::new(picker_state.clone())
-                .variant("missing")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-        assert!(
-            DatePicker::new(picker_state.clone())
-                .part(DatePickerPart::Trigger, |s| s
-                    .bg(Token::new("unknown_token")))
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-    }
+                    .size(ControlSize::Lg)
+                    .style_with(move |s, _| {
+                        s.bg = Fill::Solid(custom_bg);
+                    }),
+            )
+    }))?;
+    accept(&mut ui, view, 480.0, 560.0)?;
+    let (draws, _) = ui.record_frame(view)?.into_parts();
+    assert!(draws.iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill: Fill::Solid(c), .. } if *c == custom_bg
+    )));
 
     Ok(())
 }
@@ -188,25 +186,20 @@ fn calendar_single_and_range_selection_with_hover_preview_and_footer_actions() -
     let view = ui.mount(component({
         let state = state.clone();
         let callback_count = Rc::clone(&callback_count);
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().p(px(16.0)).child(
-                    Calendar::new(state.clone())
-                        .selection_mode(mode_sig)
-                        .today(today)
-                        .show_today_button(true)
-                        .show_clear_button(true)
-                        .on_change({
-                            let callback_count = Rc::clone(&callback_count);
-                            move |sel, cx| {
-                                callback_count.set(callback_count.get() + 1);
-                                cx.set(last_sel, sel)
-                            }
-                        }),
-                ),
+        move |_cx| {
+            div().p(px(16.0)).child(
+                Calendar::new(state.clone())
+                    .selection_mode(mode_sig)
+                    .today(today)
+                    .show_today_button(true)
+                    .show_clear_button(true)
+                    .on_change({
+                        let callback_count = Rc::clone(&callback_count);
+                        move |sel, cx| {
+                            callback_count.set(callback_count.get() + 1);
+                            cx.set(last_sel, sel)
+                        }
+                    }),
             )
         }
     }))?;
@@ -288,14 +281,7 @@ fn calendar_subview_drilldown_months_and_years() -> Result<()> {
 
     let view = ui.mount(component({
         let state = state.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().p(px(16.0)).child(Calendar::new(state.clone())),
-            )
-        }
+        move |_cx| div().p(px(16.0)).child(Calendar::new(state.clone()))
     }))?;
 
     // Open Months grid and pick Mar -> switches to 2026-03 Days view.
@@ -343,18 +329,13 @@ fn calendar_bounds_and_predicate_disable_pointer_and_keyboard_activation() -> Re
 
     let view = ui.mount(component({
         let state = state.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().p(px(16.0)).child(
-                    Calendar::new(state.clone())
-                        .today(today)
-                        .min_date(CalendarDate::from_ymd(2026, 6, 5).unwrap())
-                        .max_date(CalendarDate::from_ymd(2026, 6, 20).unwrap())
-                        .date_enabled(|d| d.weekday() != Weekday::Wed),
-                ),
+        move |_cx| {
+            div().p(px(16.0)).child(
+                Calendar::new(state.clone())
+                    .today(today)
+                    .min_date(CalendarDate::from_ymd(2026, 6, 5).unwrap())
+                    .max_date(CalendarDate::from_ymd(2026, 6, 20).unwrap())
+                    .date_enabled(|d| d.weekday() != Weekday::Wed),
             )
         }
     }))?;
@@ -413,15 +394,10 @@ fn calendar_keyboard_navigation_and_subview_escape() -> Result<()> {
 
     let view = ui.mount(component({
         let state = state.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div()
-                    .p(px(16.0))
-                    .child(Calendar::new(state.clone()).today(start_focus)),
-            )
+        move |_cx| {
+            div()
+                .p(px(16.0))
+                .child(Calendar::new(state.clone()).today(start_focus))
         }
     }))?;
 
@@ -519,40 +495,35 @@ fn date_picker_popover_selection_clear_disabled_and_escape() -> Result<()> {
         let single_state = single_state.clone();
         let range_state = range_state.clone();
         let disabled_state = disabled_state.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div()
-                    .w(px(720.0))
-                    .h(px(640.0))
-                    .p(px(24.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.0))
-                    .bg(rgb(0xf8fafc))
-                    .child(
-                        DatePicker::new(single_state.clone())
-                            .open(single_open)
-                            .placeholder("Pick single date")
-                            .clearable(true)
-                            .close_on_select(true),
-                    )
-                    .child(
-                        DatePicker::new(range_state.clone())
-                            .selection_mode(CalendarSelectionMode::Range)
-                            .open(range_open)
-                            .placeholder("Pick range")
-                            .close_on_select(true),
-                    )
-                    .child(
-                        DatePicker::new(disabled_state.clone())
-                            .open(disabled_open)
-                            .placeholder("Disabled picker")
-                            .disabled(true),
-                    ),
-            )
+        move |_cx| {
+            div()
+                .w(px(720.0))
+                .h(px(640.0))
+                .p(px(24.0))
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .bg(rgb(0xf8fafc))
+                .child(
+                    DatePicker::new(single_state.clone())
+                        .open(single_open)
+                        .placeholder("Pick single date")
+                        .clearable(true)
+                        .close_on_select(true),
+                )
+                .child(
+                    DatePicker::new(range_state.clone())
+                        .selection_mode(CalendarSelectionMode::Range)
+                        .open(range_open)
+                        .placeholder("Pick range")
+                        .close_on_select(true),
+                )
+                .child(
+                    DatePicker::new(disabled_state.clone())
+                        .open(disabled_open)
+                        .placeholder("Disabled picker")
+                        .disabled(true),
+                )
         }
     }))?;
 
@@ -605,45 +576,36 @@ fn date_picker_popover_selection_clear_disabled_and_escape() -> Result<()> {
 }
 
 #[test]
-fn year_calendar_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+fn year_calendar_appearance_styles_and_overrides_work_unstyled() -> Result<()> {
+    let theme = UnstyledTheme;
+    for variant in ["default", "plain", "compact"] {
+        let style = theme.year_calendar_style(YearCalendarSpec {
+            variant: Some(variant),
+        });
+        assert!(style.cell_height.get() > 0.0);
+        if variant == "plain" {
+            assert_eq!(style.border_width, px(0.0));
+        }
+    }
 
     let mut ui = Ui::new();
     let year_state = CalendarState::new(&mut ui.context(), YearMonth::new(2026, 6).unwrap());
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-
-        for variant in ["default", "plain", "compact"] {
+    let custom_card = rgb(0x223344);
+    let view = ui.mount(component(move |_| {
+        div().w(px(1100.0)).h(px(1050.0)).child(
             YearCalendar::new(year_state.clone())
-                .variant(variant)
-                .part(YearCalendarPart::Root, |s| s.p(px(16.0)))
-                .part(YearCalendarPart::Header, |s| s.gap(px(8.0)))
-                .part(YearCalendarPart::NavButton, |s| s.rounded(px(8.0)))
-                .part(YearCalendarPart::MonthCard, |s| s.rounded(px(12.0)))
-                .part(YearCalendarPart::MonthHeader, |s| s.font_weight(600))
-                .part(YearCalendarPart::WeekdayHeader, |s| s.text_size(px(10.0)))
-                .part(YearCalendarPart::DayCell, |s| s.rounded(px(6.0)))
-                .part(YearCalendarPart::EventDot, |s| s.rounded(px(99.0)))
-                .validate(&ctx, &styles)?;
-        }
-
-        assert!(
-            YearCalendar::new(year_state.clone())
-                .variant("missing")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-        assert!(
-            YearCalendar::new(year_state.clone())
-                .part(YearCalendarPart::Root, |s| s
-                    .bg(Token::new("unknown_token")))
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-    }
+                .columns(3)
+                .style_with(move |s| {
+                    s.card_bg = Fill::Solid(custom_card);
+                }),
+        )
+    }))?;
+    accept(&mut ui, view, 1100.0, 1050.0)?;
+    let (draws, _) = ui.record_frame(view)?.into_parts();
+    assert!(draws.iter().any(|d| matches!(
+        d,
+        Draw::Fill { fill: Fill::Solid(c), .. } if *c == custom_card
+    )));
 
     Ok(())
 }
@@ -658,19 +620,14 @@ fn year_calendar_displays_12_months_switches_years_and_supports_full_year_range_
 
     let view = ui.mount(component({
         let state = state.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().w(px(1100.0)).h(px(1050.0)).p(px(16.0)).child(
-                    YearCalendar::new(state.clone())
-                        .columns(3)
-                        .selection_mode(CalendarSelectionMode::Range)
-                        .today(today)
-                        .day_dot(|d| (d.day() == 15).then_some(rgb(0x2563eb)))
-                        .on_month_click(move |ym, cx| cx.set(clicked_month, Some(ym))),
-                ),
+        move |_cx| {
+            div().w(px(1100.0)).h(px(1050.0)).p(px(16.0)).child(
+                YearCalendar::new(state.clone())
+                    .columns(3)
+                    .selection_mode(CalendarSelectionMode::Range)
+                    .today(today)
+                    .day_dot(|d| (d.day() == 15).then_some(rgb(0x2563eb)))
+                    .on_month_click(move |ym, cx| cx.set(clicked_month, Some(ym))),
             )
         }
     }))?;
@@ -753,17 +710,12 @@ fn calendar_and_year_calendar_range_hover_preview_does_not_flicker_across_cell_g
 
     let view = ui.mount(component({
         let state = state.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().w(px(1100.0)).h(px(1050.0)).p(px(24.0)).child(
-                    YearCalendar::new(state.clone())
-                        .columns(3)
-                        .selection_mode(CalendarSelectionMode::Range)
-                        .today(today),
-                ),
+        move |_cx| {
+            div().w(px(1100.0)).h(px(1050.0)).p(px(24.0)).child(
+                YearCalendar::new(state.clone())
+                    .columns(3)
+                    .selection_mode(CalendarSelectionMode::Range)
+                    .today(today),
             )
         }
     }))?;
@@ -832,22 +784,17 @@ fn calendar_and_year_calendar_blur_cancels_incomplete_range_but_preserves_comple
     let view = ui.mount(component({
         let cal_state = cal_state.clone();
         let cal_changes = Rc::clone(&cal_changes);
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().w(px(600.0)).h(px(540.0)).p(px(24.0)).child(
-                    Calendar::new(cal_state.clone())
-                        .selection_mode(CalendarSelectionMode::Range)
-                        .on_change({
-                            let cal_changes = Rc::clone(&cal_changes);
-                            move |sel, cx| {
-                                cal_changes.set(cal_changes.get() + 1);
-                                cx.set(last_cal_sel, sel)
-                            }
-                        }),
-                ),
+        move |_cx| {
+            div().w(px(600.0)).h(px(540.0)).p(px(24.0)).child(
+                Calendar::new(cal_state.clone())
+                    .selection_mode(CalendarSelectionMode::Range)
+                    .on_change({
+                        let cal_changes = Rc::clone(&cal_changes);
+                        move |sel, cx| {
+                            cal_changes.set(cal_changes.get() + 1);
+                            cx.set(last_cal_sel, sel)
+                        }
+                    }),
             )
         }
     }))?;
@@ -892,16 +839,11 @@ fn calendar_and_year_calendar_blur_cancels_incomplete_range_but_preserves_comple
     let ystate = CalendarState::new(&mut yui.context(), YearMonth::new(2026, 6).unwrap());
     let yview = yui.mount(component({
         let ystate = ystate.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().w(px(1200.0)).h(px(1100.0)).p(px(24.0)).child(
-                    YearCalendar::new(ystate.clone())
-                        .columns(3)
-                        .selection_mode(CalendarSelectionMode::Range),
-                ),
+        move |_cx| {
+            div().w(px(1200.0)).h(px(1100.0)).p(px(24.0)).child(
+                YearCalendar::new(ystate.clone())
+                    .columns(3)
+                    .selection_mode(CalendarSelectionMode::Range),
             )
         }
     }))?;
@@ -934,17 +876,12 @@ fn calendar_and_year_calendar_blur_cancels_incomplete_range_but_preserves_comple
     };
     let pview = pui.mount(component({
         let pstate = pstate.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().w(px(720.0)).h(px(640.0)).p(px(24.0)).child(
-                    DatePicker::new(pstate.clone())
-                        .selection_mode(CalendarSelectionMode::Range)
-                        .open(popen)
-                        .placeholder("Pick range"),
-                ),
+        move |_cx| {
+            div().w(px(720.0)).h(px(640.0)).p(px(24.0)).child(
+                DatePicker::new(pstate.clone())
+                    .selection_mode(CalendarSelectionMode::Range)
+                    .open(popen)
+                    .placeholder("Pick range"),
             )
         }
     }))?;
@@ -973,17 +910,12 @@ fn calendar_accepts_jiff_civil_dates_directly() -> Result<()> {
 
     let view = ui.mount(component({
         let state = state.clone();
-        move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-            provide_theme(
-                runtime,
-                div().p(px(16.0)).child(
-                    Calendar::new(state.clone())
-                        .today(j_today)
-                        .min_date(j_min)
-                        .max_date(j_max),
-                ),
+        move |_cx| {
+            div().p(px(16.0)).child(
+                Calendar::new(state.clone())
+                    .today(j_today)
+                    .min_date(j_min)
+                    .max_date(j_max),
             )
         }
     }))?;

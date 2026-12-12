@@ -72,9 +72,8 @@ pub use breadcrumb::{
 pub use button::Button;
 pub use button_group::{ButtonGroup, ButtonGroupItem, SplitButton};
 pub use calendar::{
-    Calendar, CalendarDate, CalendarDayLabel, CalendarLocale, CalendarPanelView, CalendarPart,
-    CalendarSelection, CalendarSelectionMode, CalendarState, DatePicker, DatePickerPart, DateRange,
-    Weekday, YearCalendar, YearCalendarPart, YearMonth,
+    Calendar, CalendarDate, CalendarDayLabel, CalendarLocale, CalendarPanelView, CalendarSelection,
+    CalendarSelectionMode, CalendarState, DatePicker, DateRange, Weekday, YearCalendar, YearMonth,
 };
 pub use card::Card;
 pub use checkbox::{Checkbox, CheckedBinding, IntoCheckedProperty};

@@ -8,8 +8,9 @@ use solor::{
 use solor_widgets::{
     AlertKind, AlertSpec, AlertStyle, AppBarSpec, AppBarState, AppBarStyle, BadgeSpec, BadgeStyle,
     BottomSheetSpec, BottomSheetStyle, ButtonGroupChrome, ButtonGroupItemStyle, ButtonGroupSlot,
-    ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState, ButtonStyle, CardSpec, CardState,
-    CardStyle, CheckboxSpec, CheckboxState, CheckboxStyle, Checked, ControlSize, DialogSpec,
+    ButtonGroupSpec, ButtonGroupState, ButtonSpec, ButtonState, ButtonStyle, CalendarSpec,
+    CalendarStyle, CardSpec, CardState, CardStyle, CheckboxSpec, CheckboxState, CheckboxStyle,
+    Checked, ControlSize, DatePickerSpec, DatePickerState, DatePickerStyle, DialogSpec,
     DialogStyle, DividerSpec, DividerStyle, DrawerSide, DrawerSpec, DrawerStyle, FeedbackSpec,
     FieldChrome, FloatingToolbarItemStyle, FloatingToolbarStyle, FocusRingStyle, InputSpec,
     InputState, InputStyle, LabelPlacement, ListItemSpec, ListItemState, ListItemStyle,
@@ -20,8 +21,8 @@ use solor_widgets::{
     SelectOptionStyle, SelectPopupStyle, SelectSpec, SelectTriggerState, SelectTriggerStyle,
     SliderSpec, SliderState, SliderStyle, SwitchSpec, SwitchState, SwitchStyle, TabItemState,
     TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState, TagStyle, ThemeMode, ThemePalette,
-    ToastKind, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, WidgetTheme, color_mix,
-    color_with_alpha,
+    ToastKind, ToastSpec, ToastStyle, TooltipSpec, TooltipStyle, WidgetTheme, YearCalendarSpec,
+    YearCalendarStyle, color_mix, color_with_alpha,
 };
 
 use crate::{
@@ -2887,5 +2888,283 @@ impl WidgetTheme for Material3Theme {
             close_press_bg: Fill::Solid(color_with_alpha(r.inverse_on_surface, STATE_PRESSED)),
             close_focus_ring: FocusRingStyle::solid(r.inverse_primary, px(2.0), px(2.0)),
         }
+    }
+
+    fn calendar_style(&self, spec: CalendarSpec<'_>) -> CalendarStyle {
+        let r = &self.roles;
+        let disabled_ink = color_with_alpha(r.on_surface, DISABLED_CONTENT);
+        let nav_hover = color_mix(r.surface_container_high, r.on_surface, STATE_HOVER);
+        let nav_pressed = color_mix(r.surface_container_high, r.on_surface, STATE_PRESSED);
+
+        // Official M3 Docked Date Picker Calendar: 328dp surface_container_high, 28dp ExtraLarge,
+        // 40dp full-circle day cells, primary selected day, secondary_container range fill,
+        // 1dp primary today ring.
+        let mut style = CalendarStyle {
+            width: px(328.0),
+            padding: Edges::all(px(16.0)),
+            gap: px(10.0),
+            radius: ShapeScale::ExtraLarge.radius(),
+            bg: Fill::Solid(r.surface_container_high),
+            border_width: px(0.0),
+            border_style: BorderStyle::None,
+            border_color: TRANSPARENT,
+            shadows: self.shadows(Elevation::Level0),
+            header_gap: px(4.0),
+            header_fg: r.on_surface_variant,
+            header_font_size: px(14.0),
+            header_font_weight: 600,
+            nav_size: px(36.0),
+            nav_radius: ShapeScale::Full.radius(),
+            nav_bg: Fill::Solid(TRANSPARENT),
+            nav_hover_bg: Fill::Solid(nav_hover),
+            nav_pressed_bg: Fill::Solid(nav_pressed),
+            nav_fg: r.on_surface_variant,
+            nav_hover_fg: r.on_surface,
+            weekday_fg: r.on_surface_variant,
+            weekday_font_size: px(12.0),
+            weekday_font_weight: 500,
+            cell_height: px(40.0),
+            cell_radius: ShapeScale::Full.radius(),
+            cell_bg: Fill::Solid(TRANSPARENT),
+            cell_hover_bg: Fill::Solid(nav_hover),
+            cell_selected_bg: Fill::Solid(r.primary),
+            cell_range_bg: Fill::Solid(r.secondary_container),
+            cell_fg: r.on_surface,
+            cell_outside_fg: r.on_surface_variant,
+            cell_outside_opacity: 0.62,
+            cell_selected_fg: r.on_primary,
+            cell_range_fg: r.on_secondary_container,
+            cell_disabled_fg: disabled_ink,
+            cell_disabled_opacity: 1.0,
+            cell_today_ring: r.primary,
+            cell_today_border_width: px(1.0),
+            cell_font_size: px(14.0),
+            cell_font_weight: 500,
+            day_label_fg: r.on_surface_variant,
+            day_label_font_size: px(9.0),
+            footer_gap: px(8.0),
+            footer_border: r.outline_variant,
+            footer_action_fg: r.primary,
+            focus_ring: self.focus_ring(true, false),
+        };
+
+        match spec.variant {
+            Some("plain") => {
+                style.width = px(296.0);
+                style.bg = Fill::Solid(TRANSPARENT);
+                style.border_width = px(0.0);
+                style.border_style = BorderStyle::None;
+                style.border_color = TRANSPARENT;
+                style.radius = px(0.0);
+                style.padding = Edges::all(px(0.0));
+                style.shadows = self.shadows(Elevation::Level0);
+            }
+            Some("compact") => {
+                style.width = px(288.0);
+                style.padding = Edges::all(px(12.0));
+                style.gap = px(6.0);
+                style.radius = ShapeScale::Large.radius();
+                style.cell_height = px(36.0);
+            }
+            _ => {}
+        }
+
+        style
+    }
+
+    fn date_picker_style(
+        &self,
+        spec: DatePickerSpec<'_>,
+        state: DatePickerState,
+    ) -> DatePickerStyle {
+        let r = &self.roles;
+        let body = TypeRole::BodyLarge.style();
+        let disabled_ink = color_with_alpha(r.on_surface, DISABLED_CONTENT);
+        let disabled_border = color_with_alpha(r.on_surface, DISABLED_CONTAINER);
+
+        let (height, pad_x) = match spec.size {
+            ControlSize::Sm => (px(40.0), px(12.0)),
+            ControlSize::Md => (px(48.0), px(16.0)),
+            ControlSize::Lg => (px(56.0), px(16.0)),
+        };
+
+        let is_filled = matches!(spec.variant, Some("filled" | "subtle"));
+        let is_ghost = spec.variant == Some("ghost");
+
+        let (mut bg, mut border_width, mut border_color) = if is_filled {
+            (r.surface_container_highest, px(0.0), TRANSPARENT)
+        } else if is_ghost {
+            (TRANSPARENT, px(0.0), TRANSPARENT)
+        } else {
+            (TRANSPARENT, px(1.0), r.outline)
+        };
+
+        let mut value_color = r.on_surface;
+        let mut placeholder_color = r.on_surface_variant;
+        let mut icon_color = r.on_surface_variant;
+        let mut cursor = Cursor::Pointer;
+
+        if state.disabled {
+            bg = if is_filled {
+                color_with_alpha(r.on_surface, 0.04)
+            } else {
+                TRANSPARENT
+            };
+            border_color = if is_filled || is_ghost {
+                TRANSPARENT
+            } else {
+                disabled_border
+            };
+            value_color = disabled_ink;
+            placeholder_color = disabled_ink;
+            icon_color = disabled_ink;
+            cursor = Cursor::Default;
+        } else {
+            if state.hovered {
+                if is_filled {
+                    bg = color_mix(r.surface_container_highest, r.on_surface, STATE_HOVER);
+                } else if is_ghost {
+                    bg = color_mix(r.surface, r.on_surface, STATE_HOVER);
+                } else {
+                    border_color = r.on_surface;
+                }
+            }
+            if (state.open || state.focused) && !is_filled && !is_ghost {
+                border_width = px(2.0);
+                border_color = r.primary;
+            }
+            if state.invalid && !is_filled && !is_ghost {
+                border_color = r.error;
+            }
+        }
+
+        DatePickerStyle {
+            min_width: px(120.0),
+            height,
+            padding: Edges {
+                top: px(0.0),
+                right: pad_x,
+                bottom: px(0.0),
+                left: pad_x,
+            },
+            gap: px(8.0),
+            radius: ShapeScale::ExtraSmall.radius(),
+            bg: Fill::Solid(bg),
+            border_width,
+            border_style: if border_width.get() > 0.0 {
+                BorderStyle::Solid
+            } else {
+                BorderStyle::None
+            },
+            border_color,
+            shadows: self.shadows(Elevation::Level0),
+            opacity: 1.0,
+            cursor,
+            focus_ring: self.focus_ring(true, false),
+            value_color,
+            value_font_size: body.size,
+            value_font_weight: body.weight,
+            placeholder_color,
+            icon_color,
+            icon_size: px(16.0),
+            clear_radius: ShapeScale::Full.radius(),
+            clear_bg: Fill::Solid(TRANSPARENT),
+            clear_hover_bg: Fill::Solid(color_mix(r.surface, r.on_surface, STATE_HOVER)),
+            clear_fg: r.on_surface_variant,
+            clear_hover_fg: r.on_surface,
+            popup_padding: Edges::all(px(16.0)),
+            popup_radius: ShapeScale::ExtraLarge.radius(),
+            popup_bg: Fill::Solid(r.surface_container_high),
+            popup_border_width: px(0.0),
+            popup_border_style: BorderStyle::None,
+            popup_border_color: TRANSPARENT,
+            popup_shadows: self.shadows(Elevation::Level3),
+            transition_duration: solor_widgets::appearance::DEFAULT_TRANSITION_DURATION,
+        }
+    }
+
+    fn year_calendar_style(&self, spec: YearCalendarSpec<'_>) -> YearCalendarStyle {
+        let r = &self.roles;
+        let disabled_ink = color_with_alpha(r.on_surface, DISABLED_CONTENT);
+        let nav_hover = color_mix(r.surface_container_low, r.on_surface, STATE_HOVER);
+        let nav_pressed = color_mix(r.surface_container_low, r.on_surface, STATE_PRESSED);
+        let cell_hover = color_mix(r.surface_container, r.on_surface, STATE_HOVER);
+
+        let mut style = YearCalendarStyle {
+            padding: Edges::all(px(20.0)),
+            gap: px(16.0),
+            radius: ShapeScale::ExtraLarge.radius(),
+            bg: Fill::Solid(r.surface_container_low),
+            border_width: px(0.0),
+            border_style: BorderStyle::None,
+            border_color: TRANSPARENT,
+            text_color: r.on_surface,
+            header_gap: px(8.0),
+            header_fg: r.on_surface,
+            header_font_size: px(20.0),
+            header_font_weight: 600,
+            nav_size: px(36.0),
+            nav_radius: ShapeScale::Full.radius(),
+            nav_bg: Fill::Solid(TRANSPARENT),
+            nav_hover_bg: Fill::Solid(nav_hover),
+            nav_pressed_bg: Fill::Solid(nav_pressed),
+            nav_fg: r.on_surface_variant,
+            nav_hover_fg: r.on_surface,
+            card_padding: Edges::all(px(12.0)),
+            card_radius: ShapeScale::Large.radius(),
+            card_border_width: px(0.0),
+            card_border_style: BorderStyle::None,
+            card_border_color: TRANSPARENT,
+            card_hover_border_color: TRANSPARENT,
+            card_bg: Fill::Solid(r.surface_container),
+            card_hover_bg: Fill::Solid(r.surface_container_high),
+            month_header_fg: r.on_surface,
+            month_header_hover_fg: r.primary,
+            month_header_font_size: px(13.0),
+            month_header_font_weight: 600,
+            weekday_fg: r.on_surface_variant,
+            weekday_font_size: px(10.0),
+            weekday_font_weight: 500,
+            cell_height: px(24.0),
+            cell_height_with_dots: px(28.0),
+            cell_gap: px(1.0),
+            cell_radius: ShapeScale::Full.radius(),
+            cell_bg: TRANSPARENT,
+            cell_hover_bg: cell_hover,
+            cell_selected_bg: r.primary,
+            cell_range_bg: r.secondary_container,
+            cell_fg: r.on_surface,
+            cell_selected_fg: r.on_primary,
+            cell_range_fg: r.on_secondary_container,
+            cell_disabled_fg: disabled_ink,
+            cell_disabled_opacity: 1.0,
+            cell_today_ring: r.primary,
+            cell_today_border_width: px(1.0),
+            cell_font_size: px(11.0),
+            cell_font_weight: 500,
+            event_dot_color: r.primary,
+            event_dot_size: px(3.5),
+            focus_ring: self.focus_ring(true, false),
+        };
+
+        match spec.variant {
+            Some("plain") => {
+                style.bg = Fill::Solid(TRANSPARENT);
+                style.border_width = px(0.0);
+                style.border_style = BorderStyle::None;
+                style.border_color = TRANSPARENT;
+                style.radius = px(0.0);
+                style.padding = Edges::all(px(0.0));
+            }
+            Some("compact") => {
+                style.padding = Edges::all(px(12.0));
+                style.gap = px(10.0);
+                style.card_padding = Edges::all(px(8.0));
+                style.card_radius = ShapeScale::Medium.radius();
+            }
+            _ => {}
+        }
+
+        style
     }
 }
