@@ -1,233 +1,43 @@
-//! Structured list row [`ListItem`] widget styled through the `"list_item"` recipe.
-//!
-//! Supports optional leading/trailing slots, overline/headline/supporting text lines, reactive
-//! selection and disabled states, and recipe-driven hover/press/ripple/focus-ring feedback.
+//! Structured list row [`ListItem`] widget built on Solor primitives and [`WidgetTheme`].
 use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pressable, ReadContext, Render,
-    Rgba, SharedString, Styled, Transition, TransitionProperty, div, px, rgb,
-    semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property},
-    text,
+    AnyElement, Context, Div, IntoElement, ReadContext, Render, SharedString, Signal,
+    StyleRefinement, Styled, Transition, TransitionProperty, div, px, semantics::Role,
+    style::Property, text,
 };
 
-use super::{
-    interaction::{FeedbackLayer, FeedbackSpec},
-    shared::{
-        build_resolve_context, focus_ring_from, resolve_with_layers, resolved_color, resolved_px,
-    },
-};
+use super::interaction::LazyFeedback;
 use crate::{
-    style::{Resolved, State, StateSelector, StylePatch},
-    theme::{ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack},
+    Interactive, Pressable,
+    appearance::{
+        ListItemSpec, ListItemState, ListItemStyle, WidgetThemeRuntime, resolve_widget_theme,
+    },
 };
 
 type PressCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
+type StyleCustomizer =
+    Rc<dyn Fn(&mut ListItemStyle, ListItemState, &ReadContext<'_>) -> Result<()>>;
+type ListItemDecorator = Box<dyn FnOnce(Div, Signal<ListItemState>, &mut Context<'_>) -> Div>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ListItemVisual {
-    min_height: f32,
-    pad_x: f32,
-    pad_y: f32,
-    gap: f32,
-    radius: f32,
-    bg: Rgba,
-    fg: Rgba,
-    opacity: f32,
-    overline_fg: Rgba,
-    overline_size: f32,
-    overline_weight: u16,
-    headline_fg: Rgba,
-    headline_size: f32,
-    headline_weight: u16,
-    supporting_fg: Rgba,
-    supporting_size: f32,
-    supporting_weight: u16,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    feedback: FeedbackSpec,
-    animations_enabled: bool,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_list_item_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    scopes: &[ThemeScope],
-    interactive: bool,
-    selected: bool,
-    hovered: bool,
-    pressed: bool,
-    focus_visible: bool,
-    disabled: bool,
-) -> Result<ListItemVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let fallback = ListItemVisual {
-        min_height: 44.0,
-        pad_x: 12.0,
-        pad_y: 8.0,
-        gap: 12.0,
-        radius: 8.0,
-        bg: Rgba::new(0, 0, 0, 0),
-        fg: rgb(0x202126),
-        opacity: if disabled { 0.45 } else { 1.0 },
-        overline_fg: rgb(0x6b7280),
-        overline_size: 11.0,
-        overline_weight: 500,
-        headline_fg: rgb(0x202126),
-        headline_size: 14.0,
-        headline_weight: 500,
-        supporting_fg: rgb(0x5f6368),
-        supporting_size: 12.0,
-        supporting_weight: 400,
-        outline_style: BorderStyle::None,
-        outline_width: px(0.0).into(),
-        outline_offset: px(0.0).into(),
-        outline_color: Rgba::new(0, 0, 0, 0),
-        feedback: FeedbackSpec::default(),
-        animations_enabled: !state.reduced_motion && !disabled,
-    };
-    let (Ok(recipe), Ok(ctx)) = (
-        state.styles.recipe("list_item"),
-        build_resolve_context(state, scopes, &[]),
-    ) else {
-        return Ok(fallback);
-    };
-    let mut sel = StateSelector::default();
-    if selected {
-        sel.0.insert(State::Selected);
-    }
-    if disabled {
-        sel.0.insert(State::Disabled);
-    } else if interactive {
-        if hovered {
-            sel.0.insert(State::Hovered);
-        }
-        if pressed {
-            sel.0.insert(State::Pressed);
-        }
-        if focus_visible {
-            sel.0.insert(State::FocusVisible);
-        }
-    }
-    let (Ok(root), Ok(overline), Ok(headline), Ok(supporting)) = (
-        resolve_with_layers(
-            recipe,
-            None,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &sel,
-            None,
-        ),
-        resolve_with_layers(
-            recipe,
-            None,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &sel,
-            Some("overline"),
-        ),
-        resolve_with_layers(
-            recipe,
-            None,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &sel,
-            Some("headline"),
-        ),
-        resolve_with_layers(
-            recipe,
-            None,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &sel,
-            Some("supporting"),
-        ),
-    ) else {
-        return Ok(fallback);
-    };
-    let radius = resolved_px(&root.radius, 8.0).get();
-    let opacity = match root.opacity {
-        Resolved::Value(o) => o,
-        Resolved::Clear | Resolved::Unset => {
-            if disabled {
-                0.45
-            } else {
-                1.0
-            }
-        }
-    };
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring_from(focus_visible && interactive, disabled, &root);
-    let state_opacity = match root.state_layer_opacity {
-        Resolved::Value(o) => o,
-        Resolved::Clear | Resolved::Unset => 0.0,
-    };
-    let feedback = FeedbackSpec {
-        color: resolved_color(&root.state_layer_color, Rgba::new(0, 0, 0, 0)),
-        state_opacity: if interactive && !disabled {
-            state_opacity
-        } else {
-            0.0
-        },
-        ripple: if interactive && !disabled {
-            root.ripple
-        } else {
-            None
-        },
-        radius: px(radius).into(),
-        animations_enabled: !state.reduced_motion && interactive && !disabled,
-    };
-    Ok(ListItemVisual {
-        min_height: resolved_px(&root.min_height, 44.0).get(),
-        pad_x: resolved_px(&root.padding_left, 12.0).get(),
-        pad_y: resolved_px(&root.padding_top, 8.0).get(),
-        gap: resolved_px(&root.gap, 12.0).get(),
-        radius,
-        bg: resolved_color(&root.background, Rgba::new(0, 0, 0, 0)),
-        fg: resolved_color(&root.foreground, rgb(0x202126)),
-        opacity,
-        overline_fg: resolved_color(&overline.foreground, rgb(0x6b7280)),
-        overline_size: resolved_px(&overline.font_size, 11.0).get(),
-        overline_weight: overline.font_weight.unwrap_or(500),
-        headline_fg: resolved_color(&headline.foreground, rgb(0x202126)),
-        headline_size: resolved_px(&headline.font_size, 14.0).get(),
-        headline_weight: headline.font_weight.unwrap_or(500),
-        supporting_fg: resolved_color(&supporting.foreground, rgb(0x5f6368)),
-        supporting_size: resolved_px(&supporting.font_size, 12.0).get(),
-        supporting_weight: supporting.font_weight.unwrap_or(400),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-        feedback,
-        animations_enabled: !state.reduced_motion && !disabled,
-    })
-}
-
-/// Structured list row adapting to the active design pack (`"list_item"` recipe).
+/// Structured list row supporting zero-theme rendering, direct [`solor::Styled`] overrides,
+/// per-state [`.style_with`](Self::style_with) customization, [`.decorate`](Self::decorate) hooks,
+/// and pluggable [`crate::WidgetTheme`] packs.
 pub struct ListItem {
     headline: Property<SharedString>,
     overline: Option<Property<SharedString>>,
     supporting: Option<Property<SharedString>>,
     leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
+    variant: Option<SharedString>,
     selected: Property<bool>,
     disabled: Property<bool>,
     on_press: Option<PressCallback>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: Option<Box<StyleRefinement>>,
+    style_customizer: Option<StyleCustomizer>,
+    decorator: Option<ListItemDecorator>,
 }
 
 impl ListItem {
@@ -239,10 +49,14 @@ impl ListItem {
             supporting: None,
             leading: None,
             trailing: None,
+            variant: None,
             selected: Property::from(false),
             disabled: Property::from(false),
             on_press: None,
             theme: None,
+            user_style: None,
+            style_customizer: None,
+            decorator: None,
         }
     }
 
@@ -270,6 +84,12 @@ impl ListItem {
         self
     }
 
+    /// Selects an optional custom variant name interpreted by the active [`crate::WidgetTheme`].
+    pub fn variant(mut self, variant: impl Into<SharedString>) -> Self {
+        self.variant = Some(variant.into());
+        self
+    }
+
     /// Marks the row as selected reactively.
     pub fn selected(mut self, selected: impl Into<Property<bool>>) -> Self {
         self.selected = selected.into();
@@ -288,141 +108,202 @@ impl ListItem {
         self
     }
 
-    /// Binds this list item to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Binds this list item to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
+    }
+
+    /// Customizes the resolved [`ListItemStyle`] per interaction state in pure Rust.
+    pub fn style_with(
+        mut self,
+        customize: impl Fn(&mut ListItemStyle, ListItemState) + 'static,
+    ) -> Self {
+        self.style_customizer = Some(Rc::new(move |style, state, _| {
+            customize(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Reactive variant of [`Self::style_with`] with access to [`ReadContext`].
+    pub fn style_with_cx(
+        mut self,
+        customize: impl Fn(&mut ListItemStyle, ListItemState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_customizer = Some(Rc::new(customize));
+        self
+    }
+
+    /// Attaches a structural or custom-paint decorator to the row's root `Div`.
+    pub fn decorate(
+        mut self,
+        decorate: impl FnOnce(Div, Signal<ListItemState>, &mut Context<'_>) -> Div + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(decorate));
+        self
+    }
+}
+
+impl Styled for ListItem {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.user_style.get_or_insert_with(Default::default)
     }
 }
 
 impl Render for ListItem {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let interactive = self.on_press.is_some();
-        let hovered = cx.signal(false);
-        let pressed = cx.signal(false);
-        let focus_visible = cx.signal(false);
+        let initial_selected = self.selected.read_in(cx).unwrap_or(false);
+        let initial_disabled = self.disabled.read_in(cx).unwrap_or(false);
+        let interaction = cx.signal(ListItemState {
+            interactive,
+            selected: initial_selected,
+            disabled: initial_disabled,
+            ..ListItemState::default()
+        });
+
+        let variant = self.variant;
         let selected_prop = self.selected;
         let disabled_prop = self.disabled;
+        let style_customizer = self.style_customizer;
 
         let visual = cx
             .derived({
+                let variant = variant.clone();
                 let selected_prop = selected_prop.clone();
                 let disabled_prop = disabled_prop.clone();
+                let style_customizer = style_customizer.clone();
                 move |r| {
-                    compute_list_item_visual(
-                        r,
-                        runtime,
-                        &ancestor_scopes,
+                    let selected = r.read_prop(&selected_prop)?;
+                    let disabled = r.read_prop(&disabled_prop)?;
+                    let raw = *r.read(interaction)?;
+                    let state = ListItemState {
                         interactive,
-                        r.read_prop(&selected_prop)?,
-                        *r.read(hovered)?,
-                        *r.read(pressed)?,
-                        *r.read(focus_visible)?,
-                        r.read_prop(&disabled_prop)?,
-                    )
+                        selected,
+                        hovered: interactive && !disabled && raw.hovered,
+                        pressed: interactive && !disabled && raw.pressed,
+                        focused: interactive && !disabled && raw.focused,
+                        disabled,
+                    };
+                    let spec = ListItemSpec {
+                        variant: variant.as_deref(),
+                        interactive,
+                    };
+                    let mut style = if let Some(rt) = theme_runtime {
+                        let ts = r.read(rt.state_signal())?;
+                        let mut s = ts.theme.list_item_style(spec, state);
+                        if ts.reduced_motion || disabled || !interactive {
+                            s.feedback.animations_enabled = false;
+                        }
+                        s
+                    } else {
+                        ListItemStyle::unstyled(spec, state)
+                    };
+                    if let Some(custom) = &style_customizer {
+                        custom(&mut style, state, r)?;
+                    }
+                    Ok(style)
                 }
             })
             .expect("list item visual");
-        let initial = *cx.read(visual).expect("list item visual");
-        let timing = if initial.animations_enabled {
-            Transition::new(Duration::from_millis(140)).ease_out()
-        } else {
-            Transition::new(Duration::ZERO)
+
+        let (reduced_motion, initial_theme) = match theme_runtime {
+            Some(rt) => cx
+                .read(rt.state_signal())
+                .map(|s| (s.reduced_motion, Some(Rc::clone(&s.theme))))
+                .unwrap_or((false, None)),
+            None => (false, None),
         };
+        let initial_style = cx.read(visual).expect("list item initial style").clone();
 
         let mut text_col = div().flex().flex_col().flex_1().min_w(px(0.0)).gap(px(2.0));
         if let Some(overline) = self.overline {
-            text_col = text_col.child(
-                text(overline)
-                    .text_color(Property::from_signal(visual, |v| v.overline_fg))
-                    .text_size(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(px(v.overline_size))
-                    }))
-                    .font_weight(Property::from_signal(visual, |v| v.overline_weight)),
-            );
+            text_col = text_col
+                .child(text(overline).bind_base_style(visual, true, |v, s| v.apply_overline(s)));
         }
-        text_col = text_col.child(
-            text(self.headline.clone())
-                .text_color(Property::from_signal(visual, |v| v.headline_fg))
-                .text_size(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(px(v.headline_size))
-                }))
-                .font_weight(Property::from_signal(visual, |v| v.headline_weight)),
-        );
+        text_col = text_col.child(text(self.headline.clone()).bind_base_style(
+            visual,
+            true,
+            |v, s| v.apply_headline(s),
+        ));
         if let Some(supporting) = self.supporting {
             text_col = text_col.child(
-                text(supporting)
-                    .text_color(Property::from_signal(visual, |v| v.supporting_fg))
-                    .text_size(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(px(v.supporting_size))
-                    }))
-                    .font_weight(Property::from_signal(visual, |v| v.supporting_weight)),
+                text(supporting).bind_base_style(visual, true, |v, s| v.apply_supporting(s)),
             );
         }
 
         let mut row = div()
-            .relative()
             .overflow_hidden()
-            .flex()
-            .flex_row()
-            .items_center()
-            .min_h(Property::from_signal(visual, |v| {
-                Length::from(px(v.min_height))
-            }))
-            .px(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.pad_x))
-            }))
-            .py(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.pad_y))
-            }))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.gap))
-            }))
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(px(v.radius))
-            }))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(Fill::Solid(v.bg))
-            }))
-            .text_color(Property::from_signal(visual, |v| v.fg))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
-            .transition([TransitionProperty::BackgroundColor], timing);
+            .bind_base_style(visual, true, |v, s| v.apply_root(s));
+        if let Some(user_style) = self.user_style {
+            row.style().refine(&user_style);
+        }
+        if !reduced_motion {
+            row = row.transition(
+                [TransitionProperty::BackgroundColor],
+                Transition::new(Duration::from_millis(140)).ease_out(),
+            );
+        }
 
         if let Some(on_press) = self.on_press {
-            let fb_spec = cx.derived(move |r| Ok(r.read(visual)?.feedback)).ok();
-            let feedback = fb_spec.and_then(|s| FeedbackLayer::mount(cx, s, pressed).ok());
-            let dis_for_press = disabled_prop.clone();
+            let dis_press = disabled_prop.clone();
             let press = Pressable::new(move |cx| {
-                if dis_for_press.read_in(cx)? {
+                if dis_press.read_in(cx)? {
                     return Ok(());
                 }
                 on_press(cx)
             })
-            .pressed_signal(pressed);
+            .on_pressed_change(move |is_pressed, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.pressed = is_pressed;
+                cx.set(interaction, next)
+            });
+
             row = row
-                .cursor(disabled_prop.clone().map(|d| {
-                    if d {
-                        Cursor::NotAllowed
-                    } else {
-                        Cursor::Pointer
-                    }
-                }))
                 .role(Role::Button)
                 .label(self.headline)
                 .disabled(disabled_prop.clone())
                 .tab_stop(disabled_prop.map(|d| !d))
-                .on_hover(move |entered, cx| cx.set(hovered, entered))
-                .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
+                .on_hover(move |entered, cx| {
+                    let mut next = *cx.read(interaction)?;
+                    next.hovered = entered;
+                    cx.set(interaction, next)
+                })
+                .on_focus_visible(move |visible, cx| {
+                    let mut next = *cx.read(interaction)?;
+                    next.focused = visible;
+                    cx.set(interaction, next)
+                })
+                .on_blur(move |cx| {
+                    let mut next = *cx.read(interaction)?;
+                    next.focused = false;
+                    cx.set(interaction, next)
+                })
                 .pressable(press);
-            if let Some(layer) = feedback {
-                row = layer.attach_pointer(row);
-                row = layer.attach_layers(row, initial.animations_enabled);
+
+            let needs_feedback = theme_runtime.is_some()
+                || style_customizer.is_some()
+                || initial_style.feedback.ripple.is_some()
+                || initial_style.feedback.has_state_layer();
+            if needs_feedback {
+                let fb = LazyFeedback::new(cx);
+                let fb_down = fb.clone();
+                row = row.on_pointer_down(move |event, cx| {
+                    if event.is_primary_action() {
+                        let spec = cx.read(visual)?.feedback;
+                        fb_down.begin(spec, Some(event.local_position()), cx)?;
+                    }
+                    Ok(())
+                });
+                row = fb.attach(
+                    row,
+                    visual,
+                    |s| s.feedback,
+                    move |cx| Ok(cx.read(interaction)?.pressed),
+                    cx,
+                );
             }
         }
 
@@ -433,6 +314,18 @@ impl Render for ListItem {
         if let Some(trailing) = self.trailing {
             row = row.child(trailing);
         }
+
+        if let Some(theme) = initial_theme {
+            let spec = ListItemSpec {
+                variant: variant.as_deref(),
+                interactive,
+            };
+            row = theme.decorate_list_item(row, spec, interaction, visual, cx);
+        }
+        if let Some(decorate) = self.decorator {
+            row = decorate(row, interaction, cx);
+        }
+
         row
     }
 }

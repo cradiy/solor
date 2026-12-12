@@ -11,11 +11,12 @@ use solor::{
     style::{Background, Display, Property},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, ResolveContext, ScrollArea, ThemeRuntime, ThemeStore, Token,
-    TreeCheckMode, TreeNode, TreeRowContext, TreeSelectionMode, TreeView, TreeViewAction,
-    WidgetStyled, apply_tree_drop, default_theme, provide_theme,
+    BuiltinIcon, Button, ControlSize, ScrollArea, ThemePalette, TreeCheckMode, TreeNode,
+    TreeRowContext, TreeSelectionMode, TreeView, TreeViewAction, WidgetThemeRuntime,
+    apply_tree_drop, provide_widget_theme,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -24,18 +25,13 @@ struct StudioState {
     disabled: bool,
 }
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn card(
@@ -141,8 +137,7 @@ fn main() -> Result<()> {
         WindowOptions::new("Solor TreeView Studio").size(px(980.0), px(780.0)),
         ui,
         component(|cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
             let studio = cx.signal(StudioState::default());
             let disabled_prop = Property::from_signal(studio, |s| s.disabled);
@@ -161,11 +156,11 @@ fn main() -> Result<()> {
                 "Arrows or Ctrl+J/K/L/H to move, F2 to rename, drag rows to reorder, right-click for menu event",
             ));
 
-            let canvas_bg = token_color(runtime, "canvas", cx);
-            let surface_bg = token_color(runtime, "surface", cx);
-            let border_col = token_color(runtime, "edge_subtle", cx);
-            let fg_col = token_color(runtime, "foreground", cx);
-            let muted_col = token_color(runtime, "foreground_muted", cx);
+            let canvas_bg = palette_color(runtime, |p| p.canvas, cx);
+            let surface_bg = palette_color(runtime, |p| p.surface, cx);
+            let border_col = palette_color(runtime, |p| p.divider, cx);
+            let fg_col = palette_color(runtime, |p| p.foreground, cx);
+            let muted_col = palette_color(runtime, |p| p.foreground_muted, cx);
 
             let theme_btn = Button::new(Property::from_signal(studio, |s| {
                 if s.dark {
@@ -180,8 +175,14 @@ fn main() -> Result<()> {
                     s.dark = !s.dark;
                     s.dark
                 })?;
-                runtime.set_mode(cx, if dark { "dark" } else { "light" })?;
-                Ok(())
+                runtime.set(
+                    cx,
+                    if dark {
+                        NeutralTheme::dark()
+                    } else {
+                        NeutralTheme::light()
+                    },
+                )
             });
 
             let disable_btn = Button::new(Property::from_signal(studio, |s| {
@@ -440,7 +441,7 @@ fn main() -> Result<()> {
                         ),
                 );
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()

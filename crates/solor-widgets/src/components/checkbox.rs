@@ -1,56 +1,34 @@
-//! Accessible, theme- and icon-configurable [`Checkbox`] widget supporting checked,
-//! unchecked, and indeterminate (`Mixed`) states.
+//! Accessible, highly customizable [`Checkbox`] widget supporting checked, unchecked, and
+//! indeterminate (`Mixed`) states.
 use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
-    ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
+    Context, Div, FocusHandle, IntoElement, ReadContext, Render, SharedString, Signal,
+    StyleRefinement, Styled, Transition, TransitionProperty, div,
     layout::Size,
-    px, rgb,
+    px,
     semantics::{Checked, Role},
-    style::{Background, BorderStyle, BoxShadow, Cursor, Property},
+    style::Property,
     text,
 };
 
-use super::{
-    interaction::{FeedbackLayer, FeedbackSpec},
-    shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring_from,
-        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-        resolved_shadows, validate_component_style,
-    },
-};
+use super::interaction::LazyFeedback;
 use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    Interactive, Pressable,
+    appearance::{
+        CheckboxSpec, CheckboxState, CheckboxStyle, DEFAULT_TRANSITION_DURATION,
+        WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 type ChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
-
-/// Sub-part selectors exposed by [`Checkbox`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CheckboxPart {
-    /// Square selection indicator box containing the check or indeterminate glyph.
-    Indicator,
-    /// Glyph slot rendered inside the indicator box when checked or mixed.
-    Mark,
-    /// Text label rendered beside the indicator box.
-    Label,
-}
-
-impl Part for CheckboxPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Indicator => "indicator",
-            Self::Mark => "mark",
-            Self::Label => "label",
-        }
-    }
-}
+type StyleCustomizer =
+    Rc<dyn Fn(&mut CheckboxStyle, CheckboxState, &ReadContext<'_>) -> Result<()>>;
+type CheckboxDecorator =
+    Box<dyn FnOnce(Div, Div, Signal<CheckboxState>, &mut Context<'_>) -> (Div, Div)>;
 
 #[derive(Clone, Copy)]
 enum CheckedWriter {
@@ -71,7 +49,8 @@ impl CheckedWriter {
     }
 }
 
-/// Checked state binding supporting automatic two-way updates when constructed from [`Signal<bool>`] or [`Signal<Checked>`].
+/// Checked state binding supporting automatic two-way updates when constructed from
+/// [`Signal<bool>`] or [`Signal<Checked>`].
 #[derive(Clone)]
 pub struct CheckedBinding {
     prop: Property<Checked>,
@@ -144,259 +123,27 @@ impl IntoCheckedProperty for Property<bool> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct CheckboxVisual {
-    gap: AbsoluteLength,
-    padding_top: AbsoluteLength,
-    padding_bottom: AbsoluteLength,
-    opacity: f32,
-    indicator_width: Length,
-    indicator_height: Length,
-    indicator_radius: AbsoluteLength,
-    indicator_bg: Fill,
-    indicator_border_width: AbsoluteLength,
-    indicator_border_style: BorderStyle,
-    indicator_border_color: Rgba,
-    indicator_shadows: Rc<[BoxShadow]>,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    mark_size: Length,
-    mark_fg: Rgba,
-    label_fg: Rgba,
-    label_font_size: AbsoluteLength,
-    label_font_weight: u16,
-    cursor: Cursor,
-    touch_min_target: Pixels,
-    feedback: FeedbackSpec,
-}
-
-impl CheckboxVisual {
-    fn error_fallback() -> Self {
-        let err_border = rgb(0xb91c1c);
-        Self {
-            gap: px(8.0).into(),
-            padding_top: px(2.0).into(),
-            padding_bottom: px(2.0).into(),
-            opacity: 1.0,
-            indicator_width: px(18.0).into(),
-            indicator_height: px(18.0).into(),
-            indicator_radius: px(5.0).into(),
-            indicator_bg: Fill::Solid(rgb(0xffffff)),
-            indicator_border_width: px(1.5).into(),
-            indicator_border_style: BorderStyle::Dashed,
-            indicator_border_color: err_border,
-            indicator_shadows: Rc::from([]),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            mark_size: px(12.0).into(),
-            mark_fg: rgb(0xffffff),
-            label_fg: err_border,
-            label_font_size: px(14.0).into(),
-            label_font_weight: 400,
-            cursor: Cursor::Default,
-            touch_min_target: px(44.0),
-            feedback: FeedbackSpec::default(),
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_checkbox_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    ancestor_scopes: &[ThemeScope],
-    instance_scopes: &[ThemeScope],
-    variant: Option<&str>,
-    size: Option<ControlSize>,
-    instance_patch: &StylePatch,
-    validation_cache: &PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    disabled_prop: &Property<bool>,
-    checked_sig: Signal<Checked>,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-) -> Result<CheckboxVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let disabled = r.read_prop(disabled_prop)?;
-    let checked = *r.read(checked_sig)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_pressed = !disabled && *r.read(pressed)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
-
-    let build_visual = || -> Result<CheckboxVisual, StyleError> {
-        let recipe = state.styles.recipe("checkbox")?;
-        let size_layer = recipe.size(size);
-        let part_names = ["indicator", "mark", "label"];
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !part_names.contains(&part.as_str()))
-        {
-            return Err(StyleError::new(
-                "checkbox.parts",
-                "unsupported checkbox part",
-            ));
-        }
-
-        let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        validation_cache.validate(state.revision, instance_patch, &context, &part_names)?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, &part_names)?;
-        }
-
-        let states = build_state_selector(
-            disabled,
-            is_hovered,
-            is_pressed,
-            is_focus_visible,
-            matches!(checked, Checked::Checked),
-            matches!(checked, Checked::Mixed),
-        );
-
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let indicator = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("indicator"),
-        )?;
-        let mark = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("mark"),
-        )?;
-        let label = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("label"),
-        )?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let root_fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
-        let root_font_size = resolved_px(&root.font_size, 14.0);
-        let root_font_weight = root.font_weight.unwrap_or(400);
-
-        let indicator_bg = if let Some(gradient) = &indicator.background_gradient {
-            Fill::Gradient(gradient.to_solor(0.0))
-        } else {
-            Fill::Solid(resolved_color(&indicator.background, transparent))
-        };
-
-        let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring_from(is_focus_visible, disabled, &indicator);
-        let indicator_radius: AbsoluteLength = resolved_px(&indicator.radius, 5.0).into();
-        let feedback = FeedbackSpec {
-            color: resolved_color(&indicator.state_layer_color, transparent),
-            state_opacity: if disabled {
-                0.0
-            } else {
-                match indicator.state_layer_opacity {
-                    crate::style::Resolved::Value(v) => v,
-                    crate::style::Resolved::Clear | crate::style::Resolved::Unset => 0.0,
-                }
-            },
-            ripple: if disabled { None } else { indicator.ripple },
-            radius: indicator_radius,
-            animations_enabled: !state.reduced_motion,
-        };
-
-        let mark_extent = match mark.width {
-            crate::style::Resolved::Value(v) => v,
-            _ => match mark.font_size {
-                crate::style::Resolved::Value(v) => v,
-                _ => px(12.0),
-            },
-        };
-
-        Ok(CheckboxVisual {
-            gap: resolved_px(&root.gap, 8.0).into(),
-            padding_top: resolved_px(&root.padding_top, 2.0).into(),
-            padding_bottom: resolved_px(&root.padding_bottom, 2.0).into(),
-            opacity: resolved_opacity(&root.opacity, 1.0),
-            indicator_width: Length::from(resolved_px(&indicator.width, 18.0)),
-            indicator_height: Length::from(resolved_px(&indicator.height, 18.0)),
-            indicator_radius,
-            indicator_bg,
-            indicator_border_width: resolved_px(&indicator.border_width, 1.5).into(),
-            indicator_border_style: indicator.border_style.unwrap_or(BorderStyle::Solid),
-            indicator_border_color: resolved_color(&indicator.border_color, transparent),
-            indicator_shadows: resolved_shadows(&indicator.shadows),
-            outline_style,
-            outline_width,
-            outline_offset,
-            outline_color,
-            mark_size: Length::from(mark_extent),
-            mark_fg: resolved_color(&mark.foreground, Rgba::new(255, 255, 255, 255)),
-            label_fg: resolved_color(&label.foreground, root_fg),
-            label_font_size: resolved_px(&label.font_size, root_font_size.get()).into(),
-            label_font_weight: label.font_weight.unwrap_or(root_font_weight),
-            cursor: if disabled {
-                Cursor::NotAllowed
-            } else {
-                Cursor::Pointer
-            },
-            touch_min_target: state.touch_min_target,
-            feedback,
-        })
-    };
-
-    Ok(match build_visual() {
-        Ok(visual) => visual,
-        Err(error) => {
-            log::warn!("Checkbox style error: {error}");
-            CheckboxVisual::error_fallback()
-        }
-    })
-}
-
-/// Interactive, theme- and icon-configurable checkbox supporting checked, unchecked, and
-/// indeterminate (`Mixed`) states.
+/// Interactive checkbox supporting checked, unchecked, and indeterminate (`Mixed`) states,
+/// direct [`solor::Styled`] overrides, [`.style_with`](Self::style_with) per-state/part
+/// customization, [`.decorate`](Self::decorate) hooks, and pluggable [`crate::WidgetTheme`] packs.
 pub struct Checkbox {
     checked: CheckedBinding,
     indeterminate: Property<bool>,
+    invalid: Property<bool>,
     label: Option<Property<SharedString>>,
     label_visible: bool,
     accessible_label: Option<Property<SharedString>>,
     on_change: Option<ChangeCallback>,
     disabled: Property<bool>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
+    variant: Option<SharedString>,
+    size: ControlSize,
     icons: WidgetIcons,
     focus_handle: Option<FocusHandle>,
     transition_duration: Duration,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: Option<Box<StyleRefinement>>,
+    style_customizer: Option<StyleCustomizer>,
+    decorator: Option<CheckboxDecorator>,
 }
 
 impl Checkbox {
@@ -405,26 +152,33 @@ impl Checkbox {
         Self {
             checked: checked.into_checked_property(),
             indeterminate: false.into(),
+            invalid: false.into(),
             label: None,
             label_visible: true,
             accessible_label: None,
             on_change: None,
             disabled: false.into(),
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             icons: WidgetIcons::default(),
             focus_handle: None,
-            transition_duration: Duration::from_millis(140),
-            scopes: Vec::new(),
+            transition_duration: DEFAULT_TRANSITION_DURATION,
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: None,
+            style_customizer: None,
+            decorator: None,
         }
     }
 
     /// Drives [`Checked::Mixed`] when `indeterminate` evaluates to `true`.
     pub fn indeterminate(mut self, indeterminate: impl Into<Property<bool>>) -> Self {
         self.indeterminate = indeterminate.into();
+        self
+    }
+
+    /// Marks the checkbox invalid reactively.
+    pub fn invalid(mut self, invalid: impl Into<Property<bool>>) -> Self {
+        self.invalid = invalid.into();
         self
     }
 
@@ -435,9 +189,6 @@ impl Checkbox {
     }
 
     /// Controls whether the visual label text is rendered (`true` by default).
-    ///
-    /// When `false`, [`Self::label`] is still exposed as the accessible name unless
-    /// overridden by [`Self::accessible_label`].
     pub fn label_visible(mut self, visible: bool) -> Self {
         self.label_visible = visible;
         self
@@ -450,9 +201,6 @@ impl Checkbox {
     }
 
     /// Sets the callback invoked when the user activates the checkbox.
-    ///
-    /// Activating from `Unchecked` or `Mixed` passes `true`; activating from `Checked`
-    /// passes `false`.
     pub fn on_change(
         mut self,
         callback: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
@@ -467,15 +215,15 @@ impl Checkbox {
         self
     }
 
-    /// Selects a named recipe variant (such as `"invalid"`).
-    pub fn variant(mut self, variant: impl Into<String>) -> Self {
+    /// Selects a named variant (such as `"invalid"` or a custom theme variant).
+    pub fn variant(mut self, variant: impl Into<SharedString>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -487,13 +235,13 @@ impl Checkbox {
 
     /// Overrides the checkmark icon displayed when checked.
     pub fn check_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icons.check = Some(icon.into());
+        self.icons.set(BuiltinIcon::Check, icon);
         self
     }
 
     /// Overrides the dash icon displayed when indeterminate (`Mixed`).
     pub fn indeterminate_icon(mut self, icon: impl Into<IconSource>) -> Self {
-        self.icons.indeterminate = Some(icon.into());
+        self.icons.set(BuiltinIcon::Minus, icon);
         self
     }
 
@@ -509,61 +257,58 @@ impl Checkbox {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`CheckboxStyle`] (indicator, mark, label, focus ring, feedback)
+    /// per interaction state in pure Rust.
+    pub fn style_with(
+        mut self,
+        customize: impl Fn(&mut CheckboxStyle, CheckboxState) + 'static,
+    ) -> Self {
+        self.style_customizer = Some(Rc::new(move |style, state, _| {
+            customize(style, state);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates this checkbox's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "checkbox",
-            &["indicator", "mark", "label"],
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Reactive variant of [`Self::style_with`] with access to [`ReadContext`].
+    pub fn style_with_cx(
+        mut self,
+        customize: impl Fn(&mut CheckboxStyle, CheckboxState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_customizer = Some(Rc::new(customize));
+        self
+    }
+
+    /// Attaches a structural or custom-paint decorator to the checkbox's `(row, indicator)` nodes.
+    pub fn decorate(
+        mut self,
+        decorate: impl FnOnce(Div, Div, Signal<CheckboxState>, &mut Context<'_>) -> (Div, Div) + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(decorate));
+        self
     }
 }
 
-impl WidgetStyled for Checkbox {
-    type Part = CheckboxPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Checkbox {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.user_style.get_or_insert_with(Default::default)
     }
 }
 
 impl Render for Checkbox {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let icons = resolve_icons(cx, &self.icons);
         let check_icon = icons.resolve(BuiltinIcon::Check);
         let mixed_icon = icons.resolve(BuiltinIcon::Minus);
 
-        let hovered = cx.signal(false);
-        let pressed = cx.signal(false);
-        let focus_visible = cx.signal(false);
+        let interaction = cx.signal(CheckboxState::default());
 
         let CheckedBinding {
             prop: checked_prop,
@@ -578,102 +323,101 @@ impl Render for Checkbox {
                     Ok(r.read_prop(&checked_prop)?)
                 }
             })
-            .expect("checkbox effective checked signal");
+            .expect("checkbox effective checked");
 
         let is_checked = cx
             .derived(move |r| Ok(*r.read(effective_checked)? == Checked::Checked))
-            .expect("checkbox is_checked signal");
+            .expect("checkbox is_checked");
         let is_mixed = cx
             .derived(move |r| Ok(*r.read(effective_checked)? == Checked::Mixed))
-            .expect("checkbox is_mixed signal");
+            .expect("checkbox is_mixed");
 
         let variant = self.variant;
         let size = self.size;
-        let instance_scopes = self.scopes;
-        let instance_patch = self.style;
-        let dynamic_patch = self.dynamic_style;
         let disabled_prop = self.disabled;
-        let is_disabled = cx
-            .derived({
-                let disabled_prop = disabled_prop.clone();
-                move |r| Ok(r.read_prop(&disabled_prop)?)
-            })
-            .expect("checkbox disabled signal");
-        let transition_duration = self.transition_duration;
-        let validation_cache = PatchValidationCache::default();
+        let invalid_prop = self.invalid;
+        let style_customizer = self.style_customizer;
 
         let visual = cx
             .derived({
+                let variant = variant.clone();
                 let disabled_prop = disabled_prop.clone();
+                let invalid_prop = invalid_prop.clone();
+                let style_customizer = style_customizer.clone();
                 move |r| {
-                    compute_checkbox_visual(
-                        r,
-                        runtime,
-                        &ancestor_scopes,
-                        &instance_scopes,
-                        variant.as_deref(),
+                    let disabled = r.read_prop(&disabled_prop)?;
+                    let checked = *r.read(effective_checked)?;
+                    let invalid =
+                        r.read_prop(&invalid_prop)? || variant.as_deref() == Some("invalid");
+                    let raw = *r.read(interaction)?;
+                    let state = CheckboxState {
+                        checked,
+                        hovered: !disabled && raw.hovered,
+                        pressed: !disabled && raw.pressed,
+                        focused: !disabled && raw.focused,
+                        invalid,
+                        disabled,
+                    };
+                    let spec = CheckboxSpec {
+                        variant: variant.as_deref(),
                         size,
-                        &instance_patch,
-                        &validation_cache,
-                        dynamic_patch,
-                        &disabled_prop,
-                        effective_checked,
-                        hovered,
-                        pressed,
-                        focus_visible,
-                    )
+                    };
+                    let mut style = if let Some(rt) = theme_runtime {
+                        let ts = r.read(rt.state_signal())?;
+                        let mut s = ts.theme.checkbox_style(spec, state);
+                        if ts.reduced_motion || disabled {
+                            s.feedback.animations_enabled = false;
+                        }
+                        s
+                    } else {
+                        CheckboxStyle::unstyled(spec, state)
+                    };
+                    if let Some(custom) = &style_customizer {
+                        custom(&mut style, state, r)?;
+                    }
+                    Ok(style)
                 }
             })
-            .expect("checkbox derived visual signal");
+            .expect("checkbox visual");
 
-        let initial_touch = cx
-            .read(visual)
-            .map(|v| v.touch_min_target)
-            .unwrap_or_else(|_| px(44.0));
-        let initial_reduced_motion = cx
-            .read(runtime.state_signal())
-            .map(|s| s.reduced_motion)
-            .unwrap_or(false);
-        let timing_duration = if initial_reduced_motion {
+        let (reduced_motion, initial_touch, initial_theme) = match theme_runtime {
+            Some(rt) => cx
+                .read(rt.state_signal())
+                .map(|s| {
+                    (
+                        s.reduced_motion,
+                        s.touch_min_target,
+                        Some(Rc::clone(&s.theme)),
+                    )
+                })
+                .unwrap_or((false, px(44.0), None)),
+            None => (false, px(44.0), None),
+        };
+        let initial_style = cx.read(visual).expect("checkbox initial style").clone();
+        let timing_duration = if reduced_motion {
             Duration::ZERO
         } else {
-            transition_duration
+            self.transition_duration
         };
-        let timing = Transition::new(timing_duration).ease_out();
-        let feedback_spec = cx.derived(move |r| Ok(r.read(visual)?.feedback)).ok();
-        let feedback = feedback_spec.and_then(|spec| FeedbackLayer::mount(cx, spec, pressed).ok());
-        let trigger = feedback.as_ref().map(|layer| layer.trigger);
+
+        let needs_feedback = theme_runtime.is_some()
+            || style_customizer.is_some()
+            || initial_style.feedback.ripple.is_some()
+            || initial_style.feedback.has_state_layer();
+        let feedback = needs_feedback.then(|| LazyFeedback::new(cx));
 
         let mark_fg = cx
-            .derived(move |r| Ok(r.read(visual)?.mark_fg))
-            .expect("checkbox mark_fg");
+            .derived(move |r| Ok(r.read(visual)?.mark_color))
+            .expect("checkbox mark_color");
         let mark_icon_cx = IconContext {
-            size: Property::from_signal(visual, |v| v.mark_size),
+            size: Property::from_signal(visual, |v| v.mark_size.into()),
             color: mark_fg,
         };
 
-        let mut indicator = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink(0.0)
-            .w(Property::from_signal(visual, |v| v.indicator_width))
-            .h(Property::from_signal(visual, |v| v.indicator_height))
-            .rounded(Property::from_signal(visual, |v| v.indicator_radius))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.indicator_bg.clone())
-            }))
-            .border(Property::from_signal(visual, |v| v.indicator_border_width))
-            .border_style(Property::from_signal(visual, |v| v.indicator_border_style))
-            .border_color(Property::from_signal(visual, |v| v.indicator_border_color))
-            .shadow(Property::from_signal(visual, |v| {
-                v.indicator_shadows.clone()
-            }))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
-            .transition(
+        let mut indicator = div().bind_base_style(visual, true, |v, s| v.apply_indicator(s));
+        if !timing_duration.is_zero() {
+            let timing = Transition::new(timing_duration).ease_out();
+            indicator = indicator.transition(
                 [
                     TransitionProperty::BackgroundColor,
                     TransitionProperty::BorderColor,
@@ -681,13 +425,17 @@ impl Render for Checkbox {
                 ],
                 timing,
             );
-        if let Some(layer) = feedback {
-            indicator = layer.attach_layers(
+        }
+        if let Some(fb) = &feedback {
+            indicator = fb.attach(
                 indicator,
-                !initial_reduced_motion && !timing_duration.is_zero(),
+                visual,
+                |s| s.feedback,
+                move |cx| Ok(cx.read(interaction)?.pressed),
+                cx,
             );
         }
-        let indicator = indicator
+        indicator = indicator
             .child_when(is_checked, {
                 let mark_icon_cx = mark_icon_cx.clone();
                 move || {
@@ -703,8 +451,9 @@ impl Render for Checkbox {
             });
 
         let on_change = self.on_change;
+        let dis_press = disabled_prop.clone();
         let press_behavior = Pressable::new(move |cx| {
-            if *cx.read(is_disabled)? {
+            if dis_press.read_in(cx)? {
                 return Ok(());
             }
             let current = *cx.read(effective_checked)?;
@@ -717,7 +466,11 @@ impl Render for Checkbox {
             }
             Ok(())
         })
-        .pressed_signal(pressed);
+        .on_pressed_change(move |is_pressed, cx| {
+            let mut next = *cx.read(interaction)?;
+            next.pressed = is_pressed;
+            cx.set(interaction, next)
+        });
 
         let a11y_label = self
             .accessible_label
@@ -725,16 +478,7 @@ impl Render for Checkbox {
             .unwrap_or_else(|| SharedString::from("").into());
 
         let mut node = div()
-            .flex()
-            .flex_row()
-            .flex_shrink(0.0)
-            .items_center()
-            .gap(Property::from_signal(visual, |v| v.gap))
-            .pt(Property::from_signal(visual, |v| v.padding_top))
-            .pb(Property::from_signal(visual, |v| v.padding_bottom))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .cursor(Property::from_signal(visual, |v| v.cursor))
-            .transition([TransitionProperty::Opacity], timing)
+            .bind_base_style(visual, true, |v, s| v.apply_root(s))
             .role(Role::CheckBox)
             .checked(Property::from_signal(effective_checked, |c| *c))
             .label(a11y_label)
@@ -745,28 +489,65 @@ impl Render for Checkbox {
             .disabled(disabled_prop.clone())
             .tab_stop(disabled_prop.map(|d| !d))
             .pressable(press_behavior)
-            .on_pointer_down(move |event, cx| {
-                if event.is_primary_action()
-                    && let Some(trigger) = trigger
-                {
-                    trigger.begin(None, cx)?;
+            .on_hover(move |entered, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.hovered = entered;
+                cx.set(interaction, next)
+            })
+            .on_focus_visible(move |visible, cx| {
+                let mut next = *cx.read(interaction)?;
+                next.focused = visible;
+                cx.set(interaction, next)
+            })
+            .on_blur(move |cx| {
+                let mut next = *cx.read(interaction)?;
+                next.focused = false;
+                cx.set(interaction, next)
+            });
+
+        let user_style = self.user_style;
+        if let Some(ref user_style) = user_style {
+            node.style().refine(user_style);
+        }
+        if !timing_duration.is_zero() {
+            node = node.transition(
+                [TransitionProperty::Opacity],
+                Transition::new(timing_duration).ease_out(),
+            );
+        }
+        if let Some(fb) = feedback {
+            node = node.on_pointer_down(move |event, cx| {
+                if event.is_primary_action() {
+                    let spec = cx.read(visual)?.feedback;
+                    fb.begin(spec, None, cx)?;
                 }
                 Ok(())
-            })
-            .on_hover(move |entered, cx| cx.set(hovered, entered))
-            .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
-            .on_blur(move |cx| cx.set(focus_visible, false))
-            .child(indicator);
+            });
+        }
+
+        if let Some(theme) = initial_theme {
+            let spec = CheckboxSpec {
+                variant: variant.as_deref(),
+                size,
+            };
+            (node, indicator) =
+                theme.decorate_checkbox(node, indicator, spec, interaction, visual, cx);
+        }
+        if let Some(decorate) = self.decorator {
+            (node, indicator) = decorate(node, indicator, interaction, cx);
+        }
+
+        node = node.child(indicator);
 
         if self.label_visible
             && let Some(label_prop) = self.label
         {
-            node = node.child(
-                text(label_prop)
-                    .text_color(Property::from_signal(visual, |v| v.label_fg))
-                    .text_size(Property::from_signal(visual, |v| v.label_font_size))
-                    .font_weight(Property::from_signal(visual, |v| v.label_font_weight)),
-            );
+            let mut label_node =
+                text(label_prop).bind_base_style(visual, true, |v, s| v.apply_label(s));
+            if let Some(ref user_style) = user_style {
+                label_node.style().refine_text(user_style);
+            }
+            node = node.child(label_node);
         }
 
         if let Some(handle) = self.focus_handle {

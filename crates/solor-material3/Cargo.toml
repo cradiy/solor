@@ -13,6 +13,7 @@ solor-widgets = { workspace = true }
 
 [dev-dependencies]
 material-colors = { workspace = true }
+solor-neutral = { workspace = true }
 solor-render-cpu = { workspace = true }
 
 [lints]

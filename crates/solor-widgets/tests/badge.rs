@@ -17,10 +17,11 @@ use solor::{
     px,
     semantics::Role,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, Button, ResolveContext,
-    ThemeRuntime, ThemeStore, Token, WidgetStyled, default_styles, default_theme,
-    format_badge_content, provide_theme,
+    Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgeSpec, BadgeStyle, Badged, Button,
+    ControlSize, ThemeMode, ThemePalette, WidgetThemeRuntime, format_badge_content,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -92,35 +93,22 @@ fn view_rect(ui: &Ui, view: ViewId, target: NodeId) -> Result<SurfaceRect> {
 
 #[test]
 fn badge_recipe_and_variants_resolve_in_light_and_dark_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    let badge_recipe = styles.recipe("badge")?;
-    assert!(badge_recipe.parts.contains("label"));
-
-    for mode in ["light", "dark"] {
-        let context = ResolveContext::new(&theme, mode, "neutral")?;
-
-        Badge::text("OK").validate(&context, &styles)?;
+    let palette = ThemePalette::default();
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
         for variant in ["success", "warning", "error", "info", "accent", "neutral"] {
-            Badge::text("V")
+            let style = BadgeStyle::from_palette(
+                palette,
+                mode,
+                BadgeSpec {
+                    variant: Some(variant),
+                    size: ControlSize::Md,
+                },
+            );
+            assert!(style.height.get() > 0.0);
+            let _badge = Badge::text("V")
                 .variant(variant)
-                .part(BadgePart::Label, |s| s.font_weight(700))
-                .validate(&context, &styles)?;
+                .style_with(|s| s.font_weight = 700);
         }
-
-        assert!(
-            Badge::text("BadVariant")
-                .variant("missing_variant")
-                .validate(&context, &styles)
-                .is_err()
-        );
-        assert!(
-            Badge::text("BadToken")
-                .part(BadgePart::Label, |s| s
-                    .text_color(Token::new("unknown_color")))
-                .validate(&context, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }
@@ -154,9 +142,8 @@ fn badge_count_limit_show_zero_and_single_line_text_bounds() -> Result<()> {
 
     let mut ui = Ui::new();
     let view = ui.mount(component(|cx| {
-        let store = ThemeStore::new(default_theme(), "light").unwrap();
-        let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div()
                 .flex()
@@ -199,8 +186,7 @@ fn badged_corner_overlay_and_drag_to_dismiss_lifecycle() -> Result<()> {
         let button_clicks = Rc::clone(&button_clicks);
         let handle_slot = Rc::clone(&handle_slot);
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").unwrap();
-            let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let handle = BadgeHandle::new(cx);
             handle_slot.set(Some(handle.clone()));
 
@@ -222,7 +208,7 @@ fn badged_corner_overlay_and_drag_to_dismiss_lifecycle() -> Result<()> {
             )
             .corner(BadgeCorner::TopRight);
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()

@@ -1,7 +1,7 @@
 //! Integration tests for [`Combobox`] searchable dropdown selection and custom key bindings.
 use anyhow::Result;
 use solor::{
-    NodeId, SharedString, Styled, Ui, ViewId, component, div,
+    IntoElement, NodeId, SharedString, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, NamedKey},
     layout::Size,
     pointer::{
@@ -14,10 +14,11 @@ use solor::{
     semantics::{Role, SemanticNodeId},
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    BuiltinIcon, Button, Combobox, ComboboxAction, ComboboxOption, ComboboxPart, ControlSize,
-    ResolveContext, ThemeRuntime, ThemeStore, WidgetStyled, default_styles, default_theme,
-    key_context, provide_theme,
+    BuiltinIcon, Button, Combobox, ComboboxAction, ComboboxOption, ComboboxOptionState,
+    ComboboxSpec, ControlSize, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, key_context,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -99,33 +100,34 @@ fn region_options() -> Vec<ComboboxOption> {
 }
 
 #[test]
-fn combobox_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+fn combobox_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
+    for variant in ["outline", "filled", "subtle", "invalid"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let spec = ComboboxSpec {
+                variant: Some(variant),
+                size,
+                full_width: false,
+            };
+            let chrome = UnstyledTheme.combobox_style(spec, false);
+            assert!(chrome.option_min_height.get() > 0.0);
+            let opt = UnstyledTheme.combobox_option_style(
+                spec,
+                ComboboxOptionState {
+                    selected: true,
+                    highlighted: false,
+                    disabled: false,
+                },
+            );
+            assert!(opt.min_height.get() > 0.0);
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["outline", "filled", "subtle", "invalid"] {
-            let combo = Combobox::new(Some("us-west"), region_options())
+            let _combo = Combobox::new(Some("us-west"), region_options())
                 .variant(variant)
-                .size(ControlSize::Md)
-                .part(ComboboxPart::Popup, |s| s.p(px(6.0)))
-                .part(ComboboxPart::Group, |s| s.px(px(12.0)))
-                .part(ComboboxPart::Option, |s| s.px(px(12.0)))
-                .part(ComboboxPart::OptionDescription, |s| s.text_size(px(12.0)))
-                .part(ComboboxPart::Check, |s| s.w(px(14.0)))
-                .part(ComboboxPart::Icon, |s| s.w(px(15.0)))
-                .part(ComboboxPart::Chevron, |s| s.w(px(14.0)))
-                .part(ComboboxPart::Empty, |s| s.py(px(16.0)));
-            combo.validate(&ctx, &styles)?;
+                .size(size)
+                .w(px(260.0))
+                .style_with(|s| s.popup_padding_x = px(6.0))
+                .option_style_with(|s, _| s.padding_x = px(12.0))
+                .decorate(|d, _| Ok(d.into_element()));
         }
-        assert!(
-            Combobox::new(None::<SharedString>, region_options())
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }
@@ -140,10 +142,9 @@ fn combobox_strict_mode_focus_filter_keyboard_commit_escape_restore_and_outside_
     let outside_clicks = ui.context().signal(0u8);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(600.0))
@@ -275,10 +276,9 @@ fn combobox_custom_key_bindings_and_key_context_scoping() -> Result<()> {
     );
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(500.0))
@@ -347,10 +347,9 @@ fn combobox_allow_custom_value_submits_free_text_and_preserves_on_dismiss() -> R
     let open = ui.context().signal(false);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(500.0)).h(px(400.0)).child(
                 Combobox::new(value, region_options())
@@ -405,10 +404,9 @@ fn combobox_respects_ime_preedit_loading_external_filter_and_pointer_click() -> 
     ]);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(500.0)).h(px(400.0)).p(px(20.0)).child(
                 Combobox::new(selected, options)

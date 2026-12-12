@@ -1814,6 +1814,10 @@ impl MountedNode {
                 Background::Fixed(Fill::Solid(color)) => Some(*color),
                 _ => None,
             },
+            crate::TransitionProperty::TextColor => match self.text_color {
+                Foreground::Fixed(crate::Ink::Solid(color)) => Some(color),
+                _ => None,
+            },
             crate::TransitionProperty::OutlineColor => self.outline.as_ref()?.color(),
             edge => self.border.as_ref()?.solid_color(edge.border_edge()?),
         }
@@ -1829,6 +1833,15 @@ impl MountedNode {
                 let Some(Background::Fixed(Fill::Solid(current))) =
                     self.background.as_mut().map(|bg| &mut bg.source)
                 else {
+                    return false;
+                };
+                if *current == color {
+                    return false;
+                }
+                *current = color;
+            }
+            crate::TransitionProperty::TextColor => {
+                let Foreground::Fixed(crate::Ink::Solid(current)) = &mut self.text_color else {
                     return false;
                 };
                 if *current == color {
@@ -2456,13 +2469,6 @@ impl AnyElement {
             let mounted = style_binding::prepare(&mut node, inherited, cx, units)?;
             let style = &mounted.style;
             let item = style_binding::item_style(style, mounted.scroll_axes.gutter, units)?;
-            if let Some(tip) = node
-                .handlers
-                .as_deref()
-                .and_then(|handlers| handlers.tooltip.as_ref())
-            {
-                tip.resolve(&crate::TooltipStyle::default()).validate()?;
-            }
             node.body.prepare_content(style)?;
             let body = StyledBody::new(node.body, style, units, mounted.scroll_axes.gutter)?;
             let mut item_sizing = body.bounds.item_sizing(style, units, false)?;
@@ -2850,7 +2856,9 @@ impl<E: Element> Node<E> {
         self
     }
 
-    pub(crate) fn hit_when(mut self, predicate: impl Fn() -> bool + 'static) -> Self {
+    /// Dynamically enables or disables pointer hit-testing on this element without
+    /// rebuilding the tree.
+    pub fn hit_when(mut self, predicate: impl Fn() -> bool + 'static) -> Self {
         self.handlers
             .get_or_insert_with(Default::default)
             .hit_predicate = Some(Box::new(predicate));
@@ -2881,9 +2889,16 @@ impl<E: Element> Node<E> {
         ParentElement::children(self, children)
     }
 
-    /// Registers the handler invoked on a direct click.
+    /// Registers a handler invoked on a direct click. Multiple calls run in registration order.
     pub fn on_click(mut self, click: impl Fn(&mut Context<'_>) -> Result<()> + 'static) -> Self {
-        self.handlers.get_or_insert_with(Default::default).click = Some(Box::new(click));
+        let slot = &mut self.handlers.get_or_insert_with(Default::default).click;
+        *slot = match slot.take() {
+            Some(prev) => Some(Box::new(move |cx| {
+                prev(cx)?;
+                click(cx)
+            })),
+            None => Some(Box::new(click)),
+        };
         self
     }
 

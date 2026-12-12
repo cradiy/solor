@@ -216,288 +216,194 @@ impl<const N: usize> From<&'static [u8; N]> for IconSource {
 
 /// Configurable icon pack for built-in widget icon slots.
 ///
-/// Unspecified slots (`None`) fall back to the corresponding [`BuiltinIcon`] glyph.
-/// Nested [`provide_icons`] scopes and per-widget overrides merge field-by-field.
+/// Unspecified slots fall back to the corresponding [`BuiltinIcon`] glyph.
+/// Nested [`provide_icons`] scopes and per-widget overrides merge slot-by-slot.
+/// Empty icon packs occupy a single pointer (`8 B`) with zero heap allocation.
 #[derive(Clone, Default, Debug)]
-pub struct WidgetIcons {
-    /// Icon rendered by [`super::TextInput::search_icon`].
-    pub search: Option<IconSource>,
-    /// Icon rendered inside clear action buttons on inputs and text areas.
-    pub clear: Option<IconSource>,
-    /// Icon rendered when password text is masked (click to show).
-    pub password_show: Option<IconSource>,
-    /// Icon rendered when password text is revealed (click to hide).
-    pub password_hide: Option<IconSource>,
-    /// Icon rendered inside the bottom-right [`super::TextArea`] resize handle.
-    pub resize_handle: Option<IconSource>,
-    /// Icon rendered inside a checked [`super::Checkbox`].
-    pub check: Option<IconSource>,
-    /// Icon rendered inside an indeterminate (`Mixed`) [`super::Checkbox`].
-    pub indeterminate: Option<IconSource>,
-    /// Icon rendered on a closed [`super::Select`] trigger.
-    pub chevron_down: Option<IconSource>,
-    /// Icon rendered on an open [`super::Select`] trigger.
-    pub chevron_up: Option<IconSource>,
-    /// Icon rendered on previous-page triggers in [`super::Pagination`].
-    pub chevron_left: Option<IconSource>,
-    /// Icon rendered on a submenu row in [`super::DropdownMenu`] and [`super::ContextMenu`].
-    pub chevron_right: Option<IconSource>,
-    /// Icon rendered on the minimize caption button in [`super::TitleBar`].
-    pub window_minimize: Option<IconSource>,
-    /// Icon rendered on the maximize caption button in [`super::TitleBar`].
-    pub window_maximize: Option<IconSource>,
-    /// Icon rendered on the restore caption button in [`super::TitleBar`] when maximized.
-    pub window_restore: Option<IconSource>,
-    /// Icon rendered on the close caption button in [`super::TitleBar`].
-    pub window_close: Option<IconSource>,
-    /// Icon rendered on add triggers such as [`super::TabStrip`] new-tab button.
-    pub plus: Option<IconSource>,
-    /// Icon rendered on informational notifications such as [`super::Toast`].
-    pub info: Option<IconSource>,
-    /// Icon rendered on success notifications such as [`super::Toast`].
-    pub circle_check: Option<IconSource>,
-    /// Icon rendered on warning notifications such as [`super::Toast`].
-    pub circle_alert: Option<IconSource>,
-    /// Icon rendered on error notifications such as [`super::Toast`].
-    pub circle_x: Option<IconSource>,
-    /// Icon rendered on loading notifications such as [`super::Toast`].
-    pub loader: Option<IconSource>,
-    /// Icon rendered on [`super::DatePicker`] triggers.
-    pub calendar: Option<IconSource>,
-}
+pub struct WidgetIcons(Option<Rc<Vec<(BuiltinIcon, IconSource)>>>);
 
 impl WidgetIcons {
+    /// Returns `true` when no icon slots are overridden.
+    pub fn is_empty(&self) -> bool {
+        self.0.as_deref().is_none_or(Vec::is_empty)
+    }
+
+    /// Overrides `slot` in place with `icon`.
+    pub fn set(&mut self, slot: BuiltinIcon, icon: impl Into<IconSource>) {
+        let icon = icon.into();
+        let entries = Rc::make_mut(self.0.get_or_insert_with(|| Rc::new(Vec::new())));
+        if let Some((_, existing)) = entries.iter_mut().find(|(s, _)| *s == slot) {
+            *existing = icon;
+        } else {
+            entries.push((slot, icon));
+        }
+    }
+
     /// Overrides the search glyph.
     pub fn search(mut self, icon: impl Into<IconSource>) -> Self {
-        self.search = Some(icon.into());
+        self.set(BuiltinIcon::Search, icon);
         self
     }
 
     /// Overrides the clear button glyph.
     pub fn clear(mut self, icon: impl Into<IconSource>) -> Self {
-        self.clear = Some(icon.into());
+        self.set(BuiltinIcon::Clear, icon);
         self
     }
 
     /// Overrides the reveal-password ("show") glyph.
     pub fn password_show(mut self, icon: impl Into<IconSource>) -> Self {
-        self.password_show = Some(icon.into());
+        self.set(BuiltinIcon::Eye, icon);
         self
     }
 
     /// Overrides the mask-password ("hide") glyph.
     pub fn password_hide(mut self, icon: impl Into<IconSource>) -> Self {
-        self.password_hide = Some(icon.into());
+        self.set(BuiltinIcon::EyeOff, icon);
         self
     }
 
     /// Overrides the resizable text area grip glyph.
     pub fn resize_handle(mut self, icon: impl Into<IconSource>) -> Self {
-        self.resize_handle = Some(icon.into());
+        self.set(BuiltinIcon::ResizeGrip, icon);
         self
     }
 
     /// Overrides the checked [`super::Checkbox`] checkmark glyph.
     pub fn check(mut self, icon: impl Into<IconSource>) -> Self {
-        self.check = Some(icon.into());
+        self.set(BuiltinIcon::Check, icon);
         self
     }
 
     /// Overrides the indeterminate [`super::Checkbox`] bar glyph.
     pub fn indeterminate(mut self, icon: impl Into<IconSource>) -> Self {
-        self.indeterminate = Some(icon.into());
+        self.set(BuiltinIcon::Minus, icon);
         self
     }
 
     /// Overrides the downward chevron glyph on closed dropdowns.
     pub fn chevron_down(mut self, icon: impl Into<IconSource>) -> Self {
-        self.chevron_down = Some(icon.into());
+        self.set(BuiltinIcon::ChevronDown, icon);
         self
     }
 
     /// Overrides the upward chevron glyph on open dropdowns.
     pub fn chevron_up(mut self, icon: impl Into<IconSource>) -> Self {
-        self.chevron_up = Some(icon.into());
+        self.set(BuiltinIcon::ChevronUp, icon);
         self
     }
 
     /// Overrides the leftward chevron glyph on previous-page triggers.
     pub fn chevron_left(mut self, icon: impl Into<IconSource>) -> Self {
-        self.chevron_left = Some(icon.into());
+        self.set(BuiltinIcon::ChevronLeft, icon);
         self
     }
 
     /// Overrides the rightward chevron glyph on submenu rows.
     pub fn chevron_right(mut self, icon: impl Into<IconSource>) -> Self {
-        self.chevron_right = Some(icon.into());
+        self.set(BuiltinIcon::ChevronRight, icon);
         self
     }
 
     /// Overrides the minimize caption button glyph on [`super::TitleBar`].
     pub fn window_minimize(mut self, icon: impl Into<IconSource>) -> Self {
-        self.window_minimize = Some(icon.into());
+        self.set(BuiltinIcon::WindowMinimize, icon);
         self
     }
 
     /// Overrides the maximize caption button glyph on [`super::TitleBar`].
     pub fn window_maximize(mut self, icon: impl Into<IconSource>) -> Self {
-        self.window_maximize = Some(icon.into());
+        self.set(BuiltinIcon::WindowMaximize, icon);
         self
     }
 
     /// Overrides the restore caption button glyph on [`super::TitleBar`] when maximized.
     pub fn window_restore(mut self, icon: impl Into<IconSource>) -> Self {
-        self.window_restore = Some(icon.into());
+        self.set(BuiltinIcon::WindowRestore, icon);
         self
     }
 
     /// Overrides the close caption button glyph on [`super::TitleBar`].
     pub fn window_close(mut self, icon: impl Into<IconSource>) -> Self {
-        self.window_close = Some(icon.into());
+        self.set(BuiltinIcon::WindowClose, icon);
         self
     }
 
     /// Overrides the add (`+`) glyph used on triggers such as [`super::TabStrip`].
     pub fn plus(mut self, icon: impl Into<IconSource>) -> Self {
-        self.plus = Some(icon.into());
+        self.set(BuiltinIcon::Plus, icon);
         self
     }
 
     /// Overrides the informational (`i`) glyph used on [`super::Toast`].
     pub fn info(mut self, icon: impl Into<IconSource>) -> Self {
-        self.info = Some(icon.into());
+        self.set(BuiltinIcon::Info, icon);
         self
     }
 
     /// Overrides the circle checkmark glyph used on [`super::Toast`].
     pub fn circle_check(mut self, icon: impl Into<IconSource>) -> Self {
-        self.circle_check = Some(icon.into());
+        self.set(BuiltinIcon::CircleCheck, icon);
         self
     }
 
     /// Overrides the circle alert (`!`) glyph used on [`super::Toast`].
     pub fn circle_alert(mut self, icon: impl Into<IconSource>) -> Self {
-        self.circle_alert = Some(icon.into());
+        self.set(BuiltinIcon::CircleAlert, icon);
         self
     }
 
     /// Overrides the circle cross (`×`) glyph used on [`super::Toast`].
     pub fn circle_x(mut self, icon: impl Into<IconSource>) -> Self {
-        self.circle_x = Some(icon.into());
+        self.set(BuiltinIcon::CircleX, icon);
         self
     }
 
     /// Overrides the circular spinner glyph used on loading [`super::Toast`] entries.
     pub fn loader(mut self, icon: impl Into<IconSource>) -> Self {
-        self.loader = Some(icon.into());
+        self.set(BuiltinIcon::Loader, icon);
         self
     }
 
     /// Overrides the calendar glyph used on [`super::DatePicker`] triggers.
     pub fn calendar(mut self, icon: impl Into<IconSource>) -> Self {
-        self.calendar = Some(icon.into());
+        self.set(BuiltinIcon::Calendar, icon);
         self
     }
 
-    /// Returns a copy of `self` with every `Some(...)` slot in `overrides` applied on top.
+    /// Returns a copy of `self` with every overridden slot in `overrides` applied on top.
     pub fn merge(&self, overrides: &Self) -> Self {
-        Self {
-            search: overrides.search.clone().or_else(|| self.search.clone()),
-            clear: overrides.clear.clone().or_else(|| self.clear.clone()),
-            password_show: overrides
-                .password_show
-                .clone()
-                .or_else(|| self.password_show.clone()),
-            password_hide: overrides
-                .password_hide
-                .clone()
-                .or_else(|| self.password_hide.clone()),
-            resize_handle: overrides
-                .resize_handle
-                .clone()
-                .or_else(|| self.resize_handle.clone()),
-            check: overrides.check.clone().or_else(|| self.check.clone()),
-            indeterminate: overrides
-                .indeterminate
-                .clone()
-                .or_else(|| self.indeterminate.clone()),
-            chevron_down: overrides
-                .chevron_down
-                .clone()
-                .or_else(|| self.chevron_down.clone()),
-            chevron_up: overrides
-                .chevron_up
-                .clone()
-                .or_else(|| self.chevron_up.clone()),
-            chevron_left: overrides
-                .chevron_left
-                .clone()
-                .or_else(|| self.chevron_left.clone()),
-            chevron_right: overrides
-                .chevron_right
-                .clone()
-                .or_else(|| self.chevron_right.clone()),
-            window_minimize: overrides
-                .window_minimize
-                .clone()
-                .or_else(|| self.window_minimize.clone()),
-            window_maximize: overrides
-                .window_maximize
-                .clone()
-                .or_else(|| self.window_maximize.clone()),
-            window_restore: overrides
-                .window_restore
-                .clone()
-                .or_else(|| self.window_restore.clone()),
-            window_close: overrides
-                .window_close
-                .clone()
-                .or_else(|| self.window_close.clone()),
-            plus: overrides.plus.clone().or_else(|| self.plus.clone()),
-            info: overrides.info.clone().or_else(|| self.info.clone()),
-            circle_check: overrides
-                .circle_check
-                .clone()
-                .or_else(|| self.circle_check.clone()),
-            circle_alert: overrides
-                .circle_alert
-                .clone()
-                .or_else(|| self.circle_alert.clone()),
-            circle_x: overrides.circle_x.clone().or_else(|| self.circle_x.clone()),
-            loader: overrides.loader.clone().or_else(|| self.loader.clone()),
-            calendar: overrides.calendar.clone().or_else(|| self.calendar.clone()),
+        match (&self.0, &overrides.0) {
+            (_, None) => self.clone(),
+            (None, Some(_)) => overrides.clone(),
+            (Some(base), Some(over)) => {
+                if over.is_empty() {
+                    return self.clone();
+                }
+                if base.is_empty() {
+                    return overrides.clone();
+                }
+                let mut merged = (**base).clone();
+                for (slot, icon) in over.iter() {
+                    if let Some((_, existing)) = merged.iter_mut().find(|(s, _)| *s == *slot) {
+                        *existing = icon.clone();
+                    } else {
+                        merged.push((*slot, icon.clone()));
+                    }
+                }
+                Self(Some(Rc::new(merged)))
+            }
         }
     }
 
     /// Resolves `slot` to its configured [`IconSource`], or [`IconSource::Builtin`] by default.
     pub fn resolve(&self, slot: BuiltinIcon) -> IconSource {
-        let configured = match slot {
-            BuiltinIcon::Search => &self.search,
-            BuiltinIcon::Clear => &self.clear,
-            BuiltinIcon::Eye => &self.password_show,
-            BuiltinIcon::EyeOff => &self.password_hide,
-            BuiltinIcon::ResizeGrip => &self.resize_handle,
-            BuiltinIcon::Check => &self.check,
-            BuiltinIcon::Minus => &self.indeterminate,
-            BuiltinIcon::ChevronDown => &self.chevron_down,
-            BuiltinIcon::ChevronUp => &self.chevron_up,
-            BuiltinIcon::ChevronLeft => &self.chevron_left,
-            BuiltinIcon::ChevronRight => &self.chevron_right,
-            BuiltinIcon::WindowMinimize => &self.window_minimize,
-            BuiltinIcon::WindowMaximize => &self.window_maximize,
-            BuiltinIcon::WindowRestore => &self.window_restore,
-            BuiltinIcon::WindowClose => &self.window_close,
-            BuiltinIcon::Plus => &self.plus,
-            BuiltinIcon::Info => &self.info,
-            BuiltinIcon::CircleCheck => &self.circle_check,
-            BuiltinIcon::CircleAlert => &self.circle_alert,
-            BuiltinIcon::CircleX => &self.circle_x,
-            BuiltinIcon::Loader => &self.loader,
-            BuiltinIcon::Calendar => &self.calendar,
-        };
-        configured
-            .clone()
-            .unwrap_or_else(|| IconSource::Builtin(slot))
+        if let Some(entries) = self.0.as_deref()
+            && let Some((_, icon)) = entries.iter().find(|(s, _)| *s == slot)
+        {
+            return icon.clone();
+        }
+        IconSource::Builtin(slot)
     }
 }
 

@@ -4,7 +4,7 @@ use crate::{
     layout::{Geometry, Origin, Size},
     length::UnitResolver,
     px,
-    scroll_position::{PositionObservers, PositionSignal, scroll_percent},
+    scroll_position::{PositionObservers, scroll_percent},
     state::Runtime,
     style::{LayoutProperties, Overflow},
 };
@@ -200,7 +200,9 @@ impl ScrollHandle {
         self.0.pending.set(Some(request));
     }
 
-    pub(crate) fn position(&self, axis: ScrollAxis) -> Option<ScrollPosition> {
+    /// Reads the last published scroll position along `axis`, or `None` before a nonempty layout
+    /// or after the container unmounts.
+    pub fn position(&self, axis: ScrollAxis) -> Option<ScrollPosition> {
         let metrics = self.metrics()?;
         (metrics.viewport.width.get() > 0.0 && metrics.viewport.height.get() > 0.0).then_some(
             ScrollPosition {
@@ -216,7 +218,13 @@ impl ScrollHandle {
         axis.select(&self.0.horizontal, &self.0.vertical)
     }
 
-    pub(crate) fn observe(&self, axis: ScrollAxis, cx: &mut Context<'_>) -> Rc<PositionSignal> {
+    /// Creates a signal owned by the current scope that tracks this handle's scroll position
+    /// along `axis`. Dropping the returned `Rc` stops future frame publications to the signal.
+    pub fn observe_position(
+        &self,
+        axis: ScrollAxis,
+        cx: &mut Context<'_>,
+    ) -> Rc<Signal<Option<ScrollPosition>>> {
         self.observers(axis).observe(cx, self.position(axis))
     }
 

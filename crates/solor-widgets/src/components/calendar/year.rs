@@ -1,348 +1,85 @@
-//! High-density 12-month [`YearCalendar`] widget matching GPUI's year projection
-//! with Solor's fine-grained reactive DOM and full single/range selection support.
-use std::rc::Rc;
+//! 12-month [`YearCalendar`] overview sharing [`super::CalendarState`] with [`super::Calendar`].
+use std::{cell::Cell, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Pixels, ReadContext, Render, Rgba,
-    SharedString, Signal, Styled, div, px, rgb,
+    AbsoluteLength, AnyElement, Context, Div, Element, Fill, FocusHandle, IntoElement,
+    PaintContext, Pixels, ReadContext, Render, Rgba, SemanticContext, SharedString, Signal,
+    StyleRefinement, Styled, SyntheticNode, div, element,
+    layout::{
+        LayoutContext, LayoutNode, LayoutOutput, MeasureContext, Metrics, Origin, Query,
+        Result as LayoutResult, Size,
+    },
+    platform::SurfaceRect,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property},
+    state::SignalId,
+    style::{Background, BorderPaint, Corners, Cursor, Property, TextAttributes, Typography},
     text,
+    text::Paragraph,
 };
 
 use super::{
-    CalendarConstraints, CalendarDate, CalendarLocale, CalendarSelection, CalendarSelectionMode,
-    CalendarState, DatePredicate, DateRange, IntoSelectionMode, Weekday, YearMonth, date,
-    state::SelectionModeSource,
+    CalendarChangeCallback, CalendarConstraints, CalendarDate, CalendarLocale, CalendarSelection,
+    CalendarSelectionMode, CalendarState, DatePredicate, DateRange, IntoSelectionMode, Weekday,
+    YearMonth, apply_focus_outline, date, state::SelectionModeSource,
 };
 use crate::{
-    components::shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-        resolved_color, resolved_opacity, resolved_px, validate_component_style,
+    appearance::{
+        FocusRingStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, YearCalendarSpec,
+        YearCalendarStyle, color_with_alpha, resolve_widget_theme,
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
 };
 
-/// Callback returning an optional event indicator dot color for a given date in [`YearCalendar`].
-pub type DayDotProvider = Rc<dyn Fn(CalendarDate) -> Option<Rgba>>;
+type DayDotProvider = Rc<dyn Fn(CalendarDate) -> Option<Rgba>>;
+type MonthClickCallback = Rc<dyn Fn(YearMonth, &mut Context<'_>) -> Result<()>>;
+type YearCalendarStyleHook = Rc<dyn Fn(&mut YearCalendarStyle, &ReadContext<'_>) -> Result<()>>;
+type YearCalendarDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
-/// Callback invoked when the user clicks a month card header inside [`YearCalendar`].
-pub type MonthClickCallback = Rc<dyn Fn(YearMonth, &mut Context<'_>) -> Result<()>>;
+const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
+const WEEKDAY_H: f32 = 18.0;
+const WEEKDAY_GAP: f32 = 2.0;
 
-/// Callback invoked when a date selection changes inside [`YearCalendar`].
-pub type YearChangeCallback = Rc<dyn Fn(CalendarSelection, &mut Context<'_>) -> Result<()>>;
-
-const YEAR_CALENDAR_PARTS: &[&str] = &[
-    "root",
-    "header",
-    "nav_button",
-    "month_card",
-    "month_header",
-    "weekday_header",
-    "day_cell",
-    "event_dot",
-];
-
-/// Sub-part selectors exposed by [`YearCalendar`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum YearCalendarPart {
-    /// Outer container holding the year header and 12 month cards.
-    Root,
-    /// Top toolbar displaying previous/next year buttons, year title, and Today action.
-    Header,
-    /// Previous/next year and Today action buttons.
-    NavButton,
-    /// Individual month card container.
-    MonthCard,
-    /// Month title button at the top of each month card.
-    MonthHeader,
-    /// Single-letter weekday header row (`M T W T F S S`).
-    WeekdayHeader,
-    /// Individual day button cell inside each month's 6×7 grid.
-    DayCell,
-    /// Event indicator dots rendered on month cards and day cells.
-    EventDot,
-}
-
-impl Part for YearCalendarPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Root => "root",
-            Self::Header => "header",
-            Self::NavButton => "nav_button",
-            Self::MonthCard => "month_card",
-            Self::MonthHeader => "month_header",
-            Self::WeekdayHeader => "weekday_header",
-            Self::DayCell => "day_cell",
-            Self::EventDot => "event_dot",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct YearCalendarConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+#[derive(Clone, PartialEq)]
+struct YearNavVisual {
+    size: Pixels,
+    radius: Pixels,
+    bg: Fill,
+    fg: Rgba,
+    focus_ring: FocusRingStyle,
+    focused: bool,
 }
 
 #[derive(Clone, PartialEq)]
-struct YearCalendarVisual {
-    root_bg: Fill,
-    root_border_width: Pixels,
-    root_border_style: BorderStyle,
-    root_border_fill: Fill,
-    root_radius: Pixels,
-    root_padding: Pixels,
-    root_gap: Pixels,
-    header_fg: Rgba,
-    header_gap: Pixels,
-    nav_radius: Pixels,
-    nav_bg: Fill,
-    nav_hover_bg: Fill,
-    nav_pressed_bg: Fill,
-    nav_fg: Rgba,
-    nav_hover_fg: Rgba,
-    card_radius: Pixels,
-    card_border_width: Pixels,
-    card_border_color: Rgba,
-    card_hover_border_color: Rgba,
-    card_bg: Fill,
-    card_hover_bg: Fill,
-    card_padding: Pixels,
-    month_header_fg: Rgba,
-    month_header_hover_fg: Rgba,
-    weekday_fg: Rgba,
-    cell_radius: Pixels,
-    cell_bg: Rgba,
-    cell_hover_bg: Rgba,
-    cell_selected_bg: Rgba,
-    cell_range_bg: Rgba,
-    cell_fg: Rgba,
-    cell_selected_fg: Rgba,
-    cell_range_fg: Rgba,
-    cell_disabled_fg: Rgba,
-    cell_disabled_opacity: f32,
-    cell_today_ring: Rgba,
-    dot_color: Rgba,
-    focus_outline: (
-        BorderStyle,
-        solor::AbsoluteLength,
-        solor::AbsoluteLength,
-        Rgba,
-    ),
+struct YearTodayVisual {
+    radius: Pixels,
+    bg: Fill,
+    focus_ring: FocusRingStyle,
+    focused: bool,
 }
 
-impl YearCalendarVisual {
-    fn error_fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            root_bg: Fill::from(rgb(0xffffff)),
-            root_border_width: px(1.0),
-            root_border_style: BorderStyle::Solid,
-            root_border_fill: Fill::from(rgb(0xd9d9d9)),
-            root_radius: px(12.0),
-            root_padding: px(16.0),
-            root_gap: px(12.0),
-            header_fg: rgb(0x1f2937),
-            header_gap: px(8.0),
-            nav_radius: px(8.0),
-            nav_bg: Fill::from(transparent),
-            nav_hover_bg: Fill::from(rgb(0xf3f4f6)),
-            nav_pressed_bg: Fill::from(rgb(0xe5e7eb)),
-            nav_fg: rgb(0x6b7280),
-            nav_hover_fg: rgb(0x1f2937),
-            card_radius: px(12.0),
-            card_border_width: px(1.0),
-            card_border_color: rgb(0xe5e7eb),
-            card_hover_border_color: rgb(0xcbd5e1),
-            card_bg: Fill::from(rgb(0xffffff)),
-            card_hover_bg: Fill::from(rgb(0xf8fafc)),
-            card_padding: px(12.0),
-            month_header_fg: rgb(0x1f2937),
-            month_header_hover_fg: rgb(0x2563eb),
-            weekday_fg: rgb(0x6b7280),
-            cell_radius: px(6.0),
-            cell_bg: transparent,
-            cell_hover_bg: rgb(0xf3f4f6),
-            cell_selected_bg: rgb(0x2563eb),
-            cell_range_bg: solor::rgba(0x2563eb24),
-            cell_fg: rgb(0x1f2937),
-            cell_selected_fg: rgb(0xffffff),
-            cell_range_fg: rgb(0x1f2937),
-            cell_disabled_fg: rgb(0x9ca3af),
-            cell_disabled_opacity: 0.45,
-            cell_today_ring: rgb(0x2563eb),
-            dot_color: rgb(0x2563eb),
-            focus_outline: (
-                BorderStyle::None,
-                px(0.0).into(),
-                px(0.0).into(),
-                transparent,
-            ),
-        }
-    }
-}
-
-impl YearCalendarConfig {
-    fn compute_visual(&self, r: &ReadContext<'_>) -> Result<YearCalendarVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let styles = &state.styles;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<YearCalendarVisual, StyleError> {
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let recipe = styles.recipe("year_calendar")?;
-            let empty_patch = StylePatch::default();
-            validate_component_style(
-                &context,
-                styles,
-                "year_calendar",
-                YEAR_CALENDAR_PARTS,
-                &self.instance_scopes,
-                &empty_patch,
-                self.variant.as_deref(),
-            )?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                YEAR_CALENDAR_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, YEAR_CALENDAR_PARTS)?;
-            }
-
-            let resolve = |part: Option<&str>,
-                           hovered: bool,
-                           pressed: bool,
-                           selected: bool,
-                           indeterminate: bool,
-                           disabled: bool| {
-                let states = build_state_selector(
-                    disabled,
-                    hovered,
-                    pressed,
-                    false,
-                    selected,
-                    indeterminate,
-                );
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    None,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    part,
-                )
-            };
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let root = resolve(Some("root"), false, false, false, false, false)?;
-            let header = resolve(Some("header"), false, false, false, false, false)?;
-            let nav_rest = resolve(Some("nav_button"), false, false, false, false, false)?;
-            let nav_hov = resolve(Some("nav_button"), true, false, false, false, false)?;
-            let nav_prs = resolve(Some("nav_button"), false, true, false, false, false)?;
-            let card_rest = resolve(Some("month_card"), false, false, false, false, false)?;
-            let card_hov = resolve(Some("month_card"), true, false, false, false, false)?;
-            let mhdr_rest = resolve(Some("month_header"), false, false, false, false, false)?;
-            let mhdr_hov = resolve(Some("month_header"), true, false, false, false, false)?;
-            let weekday = resolve(Some("weekday_header"), false, false, false, false, false)?;
-            let cell_rest = resolve(Some("day_cell"), false, false, false, false, false)?;
-            let cell_hov = resolve(Some("day_cell"), true, false, false, false, false)?;
-            let cell_sel = resolve(Some("day_cell"), false, false, true, false, false)?;
-            let cell_rng = resolve(Some("day_cell"), false, false, false, true, false)?;
-            let cell_dis = resolve(Some("day_cell"), false, false, false, false, true)?;
-            let dot = resolve(Some("event_dot"), false, false, false, false, false)?;
-            let focus_outline = focus_ring(true, false, &nav_rest.focus_ring_color);
-
-            Ok(YearCalendarVisual {
-                root_bg: resolved_background(&root, rgb(0xffffff)),
-                root_border_width: resolved_px(&root.border_width, 1.0),
-                root_border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-                root_border_fill: resolved_border_fill(&root, rgb(0xd9d9d9)),
-                root_radius: resolved_px(&root.radius, 12.0),
-                root_padding: resolved_px(&root.padding_left, 16.0),
-                root_gap: resolved_px(&root.gap, 12.0),
-                header_fg: resolved_color(&header.foreground, rgb(0x1f2937)),
-                header_gap: resolved_px(&header.gap, 8.0),
-                nav_radius: resolved_px(&nav_rest.radius, 8.0),
-                nav_bg: resolved_background(&nav_rest, transparent),
-                nav_hover_bg: resolved_background(&nav_hov, rgb(0xf3f4f6)),
-                nav_pressed_bg: resolved_background(&nav_prs, rgb(0xe5e7eb)),
-                nav_fg: resolved_color(&nav_rest.foreground, rgb(0x6b7280)),
-                nav_hover_fg: resolved_color(&nav_hov.foreground, rgb(0x1f2937)),
-                card_radius: resolved_px(&card_rest.radius, 12.0),
-                card_border_width: resolved_px(&card_rest.border_width, 1.0),
-                card_border_color: resolved_color(&card_rest.border_color, rgb(0xe5e7eb)),
-                card_hover_border_color: resolved_color(&card_hov.border_color, rgb(0xcbd5e1)),
-                card_bg: resolved_background(&card_rest, rgb(0xffffff)),
-                card_hover_bg: resolved_background(&card_hov, rgb(0xf8fafc)),
-                card_padding: resolved_px(&card_rest.padding_left, 12.0),
-                month_header_fg: resolved_color(&mhdr_rest.foreground, rgb(0x1f2937)),
-                month_header_hover_fg: resolved_color(&mhdr_hov.foreground, rgb(0x2563eb)),
-                weekday_fg: resolved_color(&weekday.foreground, rgb(0x6b7280)),
-                cell_radius: resolved_px(&cell_rest.radius, 6.0),
-                cell_bg: resolved_color(&cell_rest.background, transparent),
-                cell_hover_bg: resolved_color(&cell_hov.background, rgb(0xf3f4f6)),
-                cell_selected_bg: resolved_color(&cell_sel.background, rgb(0x2563eb)),
-                cell_range_bg: resolved_color(&cell_rng.background, solor::rgba(0x2563eb24)),
-                cell_fg: resolved_color(&cell_rest.foreground, rgb(0x1f2937)),
-                cell_selected_fg: resolved_color(&cell_sel.foreground, rgb(0xffffff)),
-                cell_range_fg: resolved_color(&cell_rng.foreground, rgb(0x1f2937)),
-                cell_disabled_fg: resolved_color(&cell_dis.foreground, rgb(0x9ca3af)),
-                cell_disabled_opacity: resolved_opacity(&cell_dis.opacity, 0.45),
-                cell_today_ring: resolved_color(&cell_rest.border_color, rgb(0x2563eb)),
-                dot_color: resolved_color(&dot.background, rgb(0x2563eb)),
-                focus_outline,
-            })
-        };
-
-        Ok(build().unwrap_or_else(|_| YearCalendarVisual::error_fallback()))
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MiniDayCellState {
-    date: CalendarDate,
-    in_month: bool,
-    disabled: bool,
-    selected: bool,
-    in_range: bool,
-    is_today: bool,
-    dot: Option<Rgba>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct MiniDayCellPaint {
-    bg: Rgba,
-    fg: Rgba,
+#[derive(Clone, PartialEq)]
+struct MonthCardVisual {
+    padding: solor::Edges<Pixels>,
+    radius: Pixels,
     border_width: Pixels,
+    border_style: solor::style::BorderStyle,
     border_color: Rgba,
-    opacity: f32,
-    cursor: Cursor,
-    dot_bg: Rgba,
+    bg: Fill,
 }
 
-/// Twelve-month overview calendar component displaying all months of the active year.
+#[derive(Clone, PartialEq)]
+struct MonthHeaderVisual {
+    focus_ring: FocusRingStyle,
+    focused: bool,
+}
+
+/// Full-year 12-month calendar overview sharing [`CalendarState`] with [`super::Calendar`].
 ///
-/// Matches GPUI's `YearCalendar` layout (4×3 or 3×4 cards with optional summary event dots,
-/// 1-letter weekday headers, compact 6×7 day grids, Today/year navigation, and click-month drill-down)
-/// while retaining Solor's fine-grained per-cell signal updates and full single/range selection.
-#[derive(Clone)]
+/// Renders all 12 months of the active year in a configurable 1–4 column grid, supporting
+/// cross-month range selection with hover preview, optional event dot indicators per day,
+/// year navigation, and month title click callbacks for drill-down into a single-month view.
 pub struct YearCalendar {
     state: CalendarState,
     columns: usize,
@@ -356,14 +93,14 @@ pub struct YearCalendar {
     max_date: Option<CalendarDate>,
     date_enabled: Option<DatePredicate>,
     day_dot: Option<DayDotProvider>,
-    on_change: Option<YearChangeCallback>,
+    on_change: Option<CalendarChangeCallback>,
     on_month_click: Option<MonthClickCallback>,
     accessible_label: Property<SharedString>,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<YearCalendarStyleHook>,
+    decorator: Option<YearCalendarDecorator>,
 }
 
 impl YearCalendar {
@@ -386,10 +123,10 @@ impl YearCalendar {
             on_month_click: None,
             accessible_label: Property::from(SharedString::from("Year calendar")),
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -483,135 +220,492 @@ impl YearCalendar {
         self
     }
 
-    /// Selects a named `"year_calendar"` recipe variant (`"default"`, `"plain"`, `"compact"`).
+    /// Selects a named variant (`"default"`, `"plain"`, `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Overrides the [`ThemeRuntime`] instead of reading ancestor `provide_theme`.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides [`WidgetThemeRuntime`] instead of reading ancestor `provide_widget_theme`.
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Pushes a [`ThemeScope`] override onto this year calendar.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
+    /// Customizes the resolved [`YearCalendarStyle`] for this calendar instance (Layer 3).
+    pub fn style_with(mut self, f: impl Fn(&mut YearCalendarStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Binds a dynamic [`StylePatch`] override signal.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`YearCalendarStyle`] with access to reactive signals (Layer 3).
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut YearCalendarStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
         self
     }
 
-    /// Validates style overrides against the resolved theme and `"year_calendar"` recipe.
-    pub fn validate(
-        &self,
-        ctx: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            ctx,
-            styles,
-            "year_calendar",
-            YEAR_CALENDAR_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Wraps or transforms the root year calendar element after styling (Layer 4).
+    pub fn decorate(
+        mut self,
+        decorator: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(decorator));
+        self
     }
 }
 
-impl WidgetStyled for YearCalendar {
-    type Part = YearCalendarPart;
+impl Styled for YearCalendar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
+    }
+}
 
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+fn typography_with_weight(size: Pixels, weight: u16) -> Typography {
+    let attrs = TextAttributes {
+        font_weight: Some(weight),
+        ..Default::default()
+    };
+    Typography {
+        attributes: Some(Rc::new(attrs)),
+        size,
+        line_height: px((size.get() * 1.25).round().max(1.0)),
+        ..Typography::default()
+    }
+}
+
+fn hit_slot(pos: Origin, size: Size, cell_h: f32, gap: f32) -> Option<usize> {
+    let w = size.width.get();
+    if w <= 0.0 {
+        return None;
+    }
+    let col_w = ((w - 6.0 * gap).max(7.0)) / 7.0;
+    let x = pos.x.get();
+    let y = pos.y.get();
+    let grid_top = WEEKDAY_H + WEEKDAY_GAP;
+    if x < 0.0 || y < grid_top {
+        return None;
+    }
+    let step_x = col_w + gap;
+    let col = (x / step_x).floor() as isize;
+    if !(0..7).contains(&col) {
+        return None;
+    }
+    if x - (col as f32) * step_x > col_w {
+        return None;
+    }
+    let rel_y = y - grid_top;
+    let step_y = cell_h + gap;
+    let row = (rel_y / step_y).floor() as isize;
+    if !(0..6).contains(&row) {
+        return None;
+    }
+    if rel_y - (row as f32) * step_y > cell_h {
+        return None;
+    }
+    Some((row as usize) * 7 + (col as usize))
+}
+
+fn classify_selection(
+    sel: CalendarSelection,
+    mode: CalendarSelectionMode,
+    preview_end: Option<CalendarDate>,
+    date: CalendarDate,
+) -> (bool, bool) {
+    match sel {
+        CalendarSelection::None => (false, false),
+        CalendarSelection::Single(d) => (d == date, false),
+        CalendarSelection::Range {
+            start,
+            end: Some(end),
+        } => {
+            let ordered = DateRange::ordered(start, end);
+            let endpoint = date == ordered.start || date == ordered.end;
+            (endpoint, !endpoint && ordered.contains(date))
+        }
+        CalendarSelection::Range { start, end: None } => {
+            if date == start {
+                (true, false)
+            } else if mode == CalendarSelectionMode::Range
+                && let Some(end_date) = preview_end
+            {
+                let ordered = DateRange::ordered(start, end_date);
+                (false, date != start && ordered.contains(date))
+            } else {
+                (false, false)
+            }
+        }
+    }
+}
+
+/// Custom retained [`Element`] painting a month's 7-column weekday header and 6×7 mini day grid
+/// directly in a single node while exposing per-day [`SyntheticNode`] button semantics.
+struct MonthDaysGrid {
+    month_num: u8,
+    grid_start_sig: Signal<CalendarDate>,
+    sel_sig: Signal<CalendarSelection>,
+    selection_mode_sig: Signal<CalendarSelectionMode>,
+    hovered_date: Signal<Option<CalendarDate>>,
+    local_hover_slot: Signal<Option<usize>>,
+    style_sig: Signal<YearCalendarStyle>,
+    metrics: Rc<Cell<(f32, f32)>>,
+    constraints: CalendarConstraints,
+    day_dot: Option<DayDotProvider>,
+    weekday_glyphs: Rc<[Rc<Paragraph>; 7]>,
+    day_glyphs: Rc<[Rc<Paragraph>; 31]>,
+}
+
+impl LayoutNode for MonthDaysGrid {
+    fn measure(&mut self, _cx: &mut MeasureContext<'_, '_>, query: Query) -> LayoutResult<Metrics> {
+        let (cell_h, gap) = self.metrics.get();
+        let height = WEEKDAY_H + WEEKDAY_GAP + 6.0 * cell_h + 5.0 * gap;
+        let width = match query {
+            Query::Exact(w) | Query::AtMost(w) => w,
+            Query::Natural => px(182.0),
+        };
+        Ok(Metrics {
+            size: Size {
+                width,
+                height: px(height),
+            },
+            baseline: None,
+        })
+    }
+
+    fn layout(
+        &mut self,
+        _cx: &mut LayoutContext<'_, '_>,
+        assigned: Size,
+    ) -> LayoutResult<LayoutOutput> {
+        Ok(LayoutOutput {
+            baseline: None,
+            content: assigned,
+        })
+    }
+}
+
+impl Element for MonthDaysGrid {
+    fn layout_sources(&self, sources: &mut Vec<SignalId>) {
+        sources.push(self.style_sig.id());
+    }
+
+    fn has_semantics(&self) -> bool {
+        true
+    }
+
+    fn semantic_sources(&self, sources: &mut Vec<SignalId>) {
+        sources.push(self.grid_start_sig.id());
+        sources.push(self.sel_sig.id());
+        sources.push(self.style_sig.id());
+    }
+
+    fn semantics(&self, cx: &mut SemanticContext<'_>) -> Result<()> {
+        let Some(size) = cx.content_size() else {
+            return Ok(());
+        };
+        let origin = cx.content_origin();
+        let grid_start = *cx.read(self.grid_start_sig)?;
+        let sel = *cx.read(self.sel_sig)?;
+        let (cell_h, gap) = self.metrics.get();
+        let col_w = ((size.width.get() - 6.0 * gap).max(7.0)) / 7.0;
+        let grid_top = WEEKDAY_H + WEEKDAY_GAP;
+
+        for slot in 0..42_usize {
+            let date = grid_start.add_days(slot as i64);
+            if date.month() != self.month_num {
+                continue;
+            }
+            let row = slot / 7;
+            let col = slot % 7;
+            let x = origin.x.get() + (col as f32) * (col_w + gap);
+            let y = origin.y.get() + grid_top + (row as f32) * (cell_h + gap);
+            let rect = SurfaceRect {
+                origin: Origin { x: px(x), y: px(y) },
+                size: Size {
+                    width: px(col_w),
+                    height: px(cell_h),
+                },
+            };
+            let disabled = !self.constraints.is_enabled(date);
+            let (selected, _) = classify_selection(sel, CalendarSelectionMode::Single, None, date);
+            cx.push_child(
+                SyntheticNode::new(slot as u64, Role::Button)
+                    .label(SharedString::from(date.format_iso()))
+                    .bounds(rect)
+                    .selected(selected)
+                    .disabled(disabled),
+            );
+        }
+        Ok(())
+    }
+
+    fn paint(&self, cx: &mut PaintContext) -> Result<()> {
+        let grid_start = *cx.read(self.grid_start_sig)?;
+        let sel = *cx.read(self.sel_sig)?;
+        let mode = *cx.read(self.selection_mode_sig)?;
+        let preview_end = if matches!(sel, CalendarSelection::Range { end: None, .. })
+            && mode == CalendarSelectionMode::Range
+        {
+            *cx.read(self.hovered_date)?
+        } else {
+            None
+        };
+        let local_hover = *cx.read(self.local_hover_slot)?;
+        let st = cx.read(self.style_sig)?;
+
+        let has_dots = self.day_dot.is_some();
+        let cell_h = if has_dots {
+            st.cell_height_with_dots.get()
+        } else {
+            st.cell_height.get()
+        };
+        let gap = st.cell_gap.get();
+        let col_w = ((cx.size.width.get() - 6.0 * gap).max(7.0)) / 7.0;
+        let grid_top = WEEKDAY_H + WEEKDAY_GAP;
+
+        // 1. Paint weekday header letters.
+        for col in 0..7_usize {
+            let para = &self.weekday_glyphs[col];
+            let x = (col as f32) * (col_w + gap);
+            let tx = x + ((col_w - para.content.width.get()) * 0.5).max(0.0);
+            let ty = ((WEEKDAY_H - para.content.height.get()) * 0.5).max(0.0);
+            cx.with_offset(
+                Origin {
+                    x: px(tx),
+                    y: px(ty),
+                },
+                |cx| {
+                    cx.draw_paragraph(para.clone(), para.content, st.weekday_fg);
+                    Ok(())
+                },
+            )?;
+        }
+
+        // 2. Paint 6x7 day cells for in-month dates.
+        let dot_r = st.event_dot_size.get() * 0.5;
+        let radius = st.cell_radius;
+        for slot in 0..42_usize {
+            let date = grid_start.add_days(slot as i64);
+            if date.month() != self.month_num {
+                continue;
+            }
+            let row = slot / 7;
+            let col = slot % 7;
+            let x = (col as f32) * (col_w + gap);
+            let y = grid_top + (row as f32) * (cell_h + gap);
+            let disabled = !self.constraints.is_enabled(date);
+            let (selected, in_range) = classify_selection(sel, mode, preview_end, date);
+            let is_today = date == self.constraints.today;
+            let is_hovered = !disabled && local_hover == Some(slot);
+
+            let mut bg = if selected {
+                st.cell_selected_bg
+            } else if in_range {
+                st.cell_range_bg
+            } else if is_hovered {
+                st.cell_hover_bg
+            } else {
+                st.cell_bg
+            };
+            let mut fg = if selected {
+                st.cell_selected_fg
+            } else if disabled {
+                st.cell_disabled_fg
+            } else if in_range {
+                st.cell_range_fg
+            } else {
+                st.cell_fg
+            };
+
+            if disabled {
+                bg = color_with_alpha(bg, st.cell_disabled_opacity);
+                fg = color_with_alpha(fg, st.cell_disabled_opacity);
+            }
+
+            let cell_origin = Origin { x: px(x), y: px(y) };
+            let cell_size = Size {
+                width: px(col_w),
+                height: px(cell_h),
+            };
+
+            if bg.alpha > 0 {
+                cx.fill_rounded_rect(cell_origin, cell_size, radius, Fill::Solid(bg))?;
+            }
+
+            if is_today && !selected && st.cell_today_border_width.get() > 0.0 {
+                let ring_color = if disabled {
+                    color_with_alpha(st.cell_today_ring, st.cell_disabled_opacity)
+                } else {
+                    st.cell_today_ring
+                };
+                let mut border = BorderPaint::solid(st.cell_today_border_width, ring_color);
+                border.radii = Corners::all(radius).fit_to(cell_size);
+                cx.stroke_rect(cell_origin, cell_size, border)?;
+            }
+
+            let para = &self.day_glyphs[(date.day() - 1) as usize];
+            let tx = x + ((col_w - para.content.width.get()) * 0.5).max(0.0);
+            let ty = if has_dots {
+                let text_area_h = (cell_h - st.event_dot_size.get() - 3.0).max(1.0);
+                y + ((text_area_h - para.content.height.get()) * 0.5).max(0.0) + 1.0
+            } else {
+                y + ((cell_h - para.content.height.get()) * 0.5).max(0.0)
+            };
+            cx.with_offset(
+                Origin {
+                    x: px(tx),
+                    y: px(ty),
+                },
+                |cx| {
+                    cx.draw_paragraph(para.clone(), para.content, fg);
+                    Ok(())
+                },
+            )?;
+
+            if let Some(provider) = &self.day_dot
+                && let Some(custom_dot) = provider(date)
+            {
+                let mut dot_color = if selected {
+                    st.cell_selected_fg
+                } else {
+                    custom_dot
+                };
+                if disabled {
+                    dot_color = color_with_alpha(dot_color, st.cell_disabled_opacity);
+                }
+                if dot_color.alpha > 0 && dot_r > 0.0 {
+                    cx.fill_circle(
+                        Origin {
+                            x: px(x + col_w * 0.5),
+                            y: px(y + cell_h - dot_r - 2.0),
+                        },
+                        px(dot_r),
+                        Fill::Solid(dot_color),
+                    )?;
+                }
+            }
+        }
+
+        Ok(())
     }
 }
 
 impl Render for YearCalendar {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let cfg = YearCalendarConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        };
-        let visual = cx
-            .derived(move |r| cfg.compute_visual(r))
-            .expect("year_calendar visual");
-
+        let theme_rt = resolve_widget_theme(cx, self.theme);
         let icons = resolve_icons(cx, &WidgetIcons::default());
-        let first_weekday = self.first_weekday.unwrap_or(self.locale.first_weekday);
-        let selection_mode_sig = match self.selection_mode {
-            SelectionModeSource::Fixed(fixed) => cx.signal(fixed),
-            SelectionModeSource::Signal(sig) => sig,
-        };
+
+        let has_dots = self.day_dot.is_some();
+        let grid_metrics = Rc::new(Cell::new((
+            if has_dots { 26.0_f32 } else { 22.0_f32 },
+            1.0_f32,
+        )));
+
+        let variant = self.variant;
+        let style_hook = self.style_hook;
+        let style_sig = cx
+            .derived({
+                let grid_metrics = Rc::clone(&grid_metrics);
+                move |r| {
+                    let spec = YearCalendarSpec {
+                        variant: variant.as_deref(),
+                    };
+                    let mut st = match theme_rt {
+                        Some(rt) => r.read(rt.state_signal())?.theme.year_calendar_style(spec),
+                        None => UnstyledTheme.year_calendar_style(spec),
+                    };
+                    if let Some(hook) = &style_hook {
+                        hook(&mut st, r)?;
+                    }
+                    let cell_h = if has_dots {
+                        st.cell_height_with_dots.get()
+                    } else {
+                        st.cell_height.get()
+                    };
+                    grid_metrics.set((cell_h, st.cell_gap.get()));
+                    Ok(st)
+                }
+            })
+            .expect("year calendar style");
+
+        let state = self.state;
+        let locale = self.locale;
+        let first_weekday = self.first_weekday.unwrap_or(locale.first_weekday);
+        let selection_mode_src = self.selection_mode;
+        let selection_mode_sig = cx
+            .derived(move |r| {
+                Ok(match selection_mode_src {
+                    SelectionModeSource::Fixed(m) => m,
+                    SelectionModeSource::Signal(s) => *r.read(s)?,
+                })
+            })
+            .expect("year calendar selection mode");
+
         let constraints = CalendarConstraints {
             today: self.today,
             min_date: self.min_date,
             max_date: self.max_date,
-            date_enabled: self.date_enabled.clone(),
+            date_enabled: self.date_enabled,
         };
-
+        let day_dot = self.day_dot;
+        let on_change = self.on_change;
+        let on_month_click = self.on_month_click;
         let hovered_date: Signal<Option<CalendarDate>> = cx.signal(None);
-        let month_sig = self.state.displayed_month_signal();
+
+        let month_sig = state.displayed_month_signal();
         let year_sig = cx
             .derived(move |r| Ok(r.read(month_sig)?.year))
-            .expect("year_calendar year");
-        let year_label = cx
-            .derived(move |r| Ok(SharedString::from(r.read(year_sig)?.to_string())))
-            .expect("year_calendar label");
+            .expect("year calendar active year");
 
-        let weekday_letters: [SharedString; 7] = std::array::from_fn(|col| {
-            let wd = Weekday::from_days_from_monday(
-                (first_weekday.num_days_from_monday() as usize + col) as u8,
-            );
-            let full = &self.locale.weekday_short_names[wd.num_days_from_monday() as usize];
-            let first_ch = full.as_str().chars().next().unwrap_or(' ');
-            let mut buf = [0_u8; 4];
-            SharedString::from(first_ch.encode_utf8(&mut buf) as &str)
-        });
+        // Pre-shape 7 weekday headers and 31 day numbers ONCE for all 12 months.
+        let initial_style = cx.read(style_sig).expect("initial year style").clone();
+        let wd_typo = typography_with_weight(
+            initial_style.weekday_font_size,
+            initial_style.weekday_font_weight,
+        );
+        let day_typo =
+            typography_with_weight(initial_style.cell_font_size, initial_style.cell_font_weight);
+
+        let weekday_glyphs: Rc<[Rc<Paragraph>; 7]> = Rc::new(std::array::from_fn(|col| {
+            let wd =
+                Weekday::from_days_from_monday(first_weekday.num_days_from_monday() + col as u8);
+            let full = &locale.weekday_short_names[wd.num_days_from_monday() as usize];
+            let letter = full
+                .as_str()
+                .chars()
+                .next()
+                .map(|c| SharedString::from(c.to_string()))
+                .unwrap_or_else(|| full.clone());
+            cx.shape_text(letter, &wd_typo, Query::Natural)
+                .expect("shape weekday glyph")
+        }));
+
+        let day_glyphs: Rc<[Rc<Paragraph>; 31]> = Rc::new(std::array::from_fn(|idx| {
+            cx.shape_text(
+                date::day_number_str((idx + 1) as u8),
+                &day_typo,
+                Query::Natural,
+            )
+            .expect("shape day glyph")
+        }));
 
         let mut root = div()
             .w_full()
             .flex()
             .flex_col()
-            .p(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_padding)
-            }))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_gap)
-            }))
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_radius)
-            }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.root_border_style))
-            .border_fill(Property::from_signal(visual, |v| {
-                v.root_border_fill.clone()
-            }))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.root_bg.clone())
-            }))
-            .role(Role::Group)
-            .label(self.accessible_label.clone())
+            .text_color(Property::from_signal(style_sig, |st| st.text_color))
+            .role(Role::Region)
+            .label(self.accessible_label)
             .focusable()
             .tab_stop(false)
             .on_focus_within({
-                let state = self.state.clone();
-                let on_change = self.on_change.clone();
+                let state = state.clone();
+                let on_change = on_change.clone();
                 move |inside, cx| {
                     if !inside {
                         cx.set(hovered_date, None)?;
@@ -623,118 +717,171 @@ impl Render for YearCalendar {
                     }
                     Ok(())
                 }
+            })
+            .bind_base_style(style_sig, true, |st, s| {
+                s.pt(st.padding.top)
+                    .pr(st.padding.right)
+                    .pb(st.padding.bottom)
+                    .pl(st.padding.left)
+                    .gap(st.gap)
+                    .rounded(st.radius)
+                    .border(st.border_width)
+                    .border_style(st.border_style)
+                    .border_color(st.border_color)
+                    .bg(Background::Fixed(st.bg.clone()))
             });
 
         if self.show_header {
-            let mut right_actions = div().flex().flex_row().items_center().gap(px(4.0));
-            if self.show_today_button {
-                let state = self.state.clone();
-                let today_date = self.today;
-                right_actions = right_actions.child(year_today_button(
-                    self.locale.today_label.clone(),
-                    visual,
-                    move |cx| state.go_to_today(cx, today_date),
-                ));
-            }
-            right_actions = right_actions.child(year_nav_button(
-                BuiltinIcon::ChevronRight,
-                SharedString::from("Next year"),
-                icons.clone(),
-                visual,
-                {
-                    let state = self.state.clone();
-                    move |cx| {
-                        let cur = state.displayed_month(cx)?;
-                        state.set_month(cx, cur.add_months(12))
-                    }
-                },
-            ));
+            let year_label = cx
+                .derived(move |r| Ok(SharedString::from(r.read(year_sig)?.to_string())))
+                .expect("year title");
 
-            let header = div()
+            let mut left_controls = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(Property::from_signal(style_sig, |st| {
+                    AbsoluteLength::from(st.header_gap)
+                }))
+                .child(year_nav_button(
+                    BuiltinIcon::ChevronLeft,
+                    SharedString::from("Previous year"),
+                    icons.clone(),
+                    style_sig,
+                    {
+                        let state = state.clone();
+                        move |cx| {
+                            let cur = state.displayed_month(cx)?;
+                            if let Some(prev) = YearMonth::new(cur.year - 1, cur.month) {
+                                state.set_month(cx, prev)?;
+                            }
+                            Ok(())
+                        }
+                    },
+                ))
+                .child(
+                    text(year_label)
+                        .text_size(Property::from_signal(style_sig, |st| {
+                            AbsoluteLength::from(st.header_font_size)
+                        }))
+                        .font_weight(Property::from_signal(style_sig, |st| st.header_font_weight))
+                        .text_color(Property::from_signal(style_sig, |st| st.header_fg)),
+                )
+                .child(year_nav_button(
+                    BuiltinIcon::ChevronRight,
+                    SharedString::from("Next year"),
+                    icons.clone(),
+                    style_sig,
+                    {
+                        let state = state.clone();
+                        move |cx| {
+                            let cur = state.displayed_month(cx)?;
+                            if let Some(next) = YearMonth::new(cur.year + 1, cur.month) {
+                                state.set_month(cx, next)?;
+                            }
+                            Ok(())
+                        }
+                    },
+                ));
+
+            let mut header_row = div()
                 .w_full()
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_between()
-                .gap(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(v.header_gap)
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(year_nav_button(
-                            BuiltinIcon::ChevronLeft,
-                            SharedString::from("Previous year"),
-                            icons.clone(),
-                            visual,
-                            {
-                                let state = self.state.clone();
-                                move |cx| {
-                                    let cur = state.displayed_month(cx)?;
-                                    state.set_month(cx, cur.add_months(-12))
-                                }
-                            },
-                        ))
-                        .child(
-                            text(year_label)
-                                .whitespace_nowrap()
-                                .text_size(px(18.0))
-                                .font_weight(700_u16)
-                                .text_color(Property::from_signal(visual, |v| v.header_fg)),
-                        ),
-                )
-                .child(right_actions);
-            root = root.child(header);
+                .justify_between();
+
+            if self.show_today_button {
+                let state = state.clone();
+                let on_change = on_change.clone();
+                let constraints = constraints.clone();
+                let today_date = self.today;
+                let today_btn =
+                    year_today_button(locale.today_label.clone(), style_sig, move |cx| {
+                        state.go_to_today(cx, today_date)?;
+                        if *cx.read(selection_mode_sig)? == CalendarSelectionMode::Single
+                            && constraints.is_enabled(today_date)
+                        {
+                            let next =
+                                state.select_date(cx, today_date, CalendarSelectionMode::Single)?;
+                            if let Some(cb) = &on_change {
+                                cb(next, cx)?;
+                            }
+                        }
+                        Ok(())
+                    });
+                header_row = header_row.child(left_controls).child(today_btn);
+            } else {
+                left_controls = left_controls.flex_shrink(0.0);
+                header_row = header_row.child(left_controls);
+            }
+
+            root = root.child(header_row);
         }
 
-        let cols = self.columns.clamp(1, 4);
-        let row_count = 12_usize.div_ceil(cols);
-        let mut cards_grid =
-            div()
+        let cols = self.columns;
+        let rows = 12_usize.div_ceil(cols);
+        let mut grid = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(Property::from_signal(style_sig, |st| {
+                AbsoluteLength::from(st.gap)
+            }))
+            .on_hover(move |entered, cx| {
+                if !entered {
+                    cx.set(hovered_date, None)?;
+                }
+                Ok(())
+            });
+
+        for row_idx in 0..rows {
+            let mut row_div = div()
                 .w_full()
                 .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .on_hover(move |entered, cx| {
-                    if !entered {
-                        cx.set(hovered_date, None)?;
-                    }
-                    Ok(())
-                });
-
-        for row_idx in 0..row_count {
-            let mut row = div().w_full().flex().flex_row().gap(px(12.0));
+                .flex_row()
+                .gap(Property::from_signal(style_sig, |st| {
+                    AbsoluteLength::from(st.gap)
+                }));
             for col_idx in 0..cols {
                 let month_idx = row_idx * cols + col_idx;
-                if month_idx < 12 {
-                    let month_num = (month_idx + 1) as u8;
-                    let card = build_month_card(
-                        month_num,
-                        self.locale.month_names[month_idx].clone(),
-                        &weekday_letters,
-                        self.state.clone(),
-                        year_sig,
-                        first_weekday,
-                        selection_mode_sig,
-                        hovered_date,
-                        constraints.clone(),
-                        self.day_dot.clone(),
-                        self.on_change.clone(),
-                        self.on_month_click.clone(),
-                        visual,
-                    );
-                    row = row.child(card);
-                } else {
-                    row = row.child(div().flex_1().min_w(px(0.0)));
+                if month_idx >= 12 {
+                    row_div = row_div.child(div().flex_1());
+                    continue;
                 }
+                let month_num = (month_idx + 1) as u8;
+                let month_name = locale.month_names[month_idx].clone();
+                row_div = row_div.child(build_month_card(
+                    month_num,
+                    month_name,
+                    first_weekday,
+                    year_sig,
+                    state.clone(),
+                    selection_mode_sig,
+                    constraints.clone(),
+                    day_dot.clone(),
+                    hovered_date,
+                    style_sig,
+                    Rc::clone(&grid_metrics),
+                    Rc::clone(&weekday_glyphs),
+                    Rc::clone(&day_glyphs),
+                    on_change.clone(),
+                    on_month_click.clone(),
+                ));
             }
-            cards_grid = cards_grid.child(row);
+            grid = grid.child(row_div);
         }
 
-        root.child(cards_grid)
+        root = root.child(grid);
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            match decorator(root, cx) {
+                Ok(el) => el,
+                Err(_) => div().into_element(),
+            }
+        } else {
+            root.into_element()
+        }
     }
 }
 
@@ -742,77 +889,49 @@ fn year_nav_button(
     icon: BuiltinIcon,
     label: SharedString,
     icons: WidgetIcons,
-    visual: Signal<YearCalendarVisual>,
+    style_sig: Signal<YearCalendarStyle>,
     on_press: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
-) -> solor::AnyElement {
+) -> AnyElement {
     solor::component(move |cx| {
         let hovered = cx.signal(false);
         let pressed = cx.signal(false);
         let focus = FocusHandle::new();
         let focus_visible = cx.signal(false);
 
-        let bg_sig = cx
+        let nav_vis = cx
             .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(pressed)? {
-                    v.nav_pressed_bg.clone()
-                } else if *r.read(hovered)? {
-                    v.nav_hover_bg.clone()
-                } else {
-                    v.nav_bg.clone()
+                let st = r.read(style_sig)?;
+                let is_pressed = *r.read(pressed)?;
+                let is_hovered = *r.read(hovered)?;
+                Ok(YearNavVisual {
+                    size: st.nav_size,
+                    radius: st.nav_radius,
+                    bg: if is_pressed {
+                        st.nav_pressed_bg.clone()
+                    } else if is_hovered {
+                        st.nav_hover_bg.clone()
+                    } else {
+                        st.nav_bg.clone()
+                    },
+                    fg: if is_pressed || is_hovered {
+                        st.nav_hover_fg
+                    } else {
+                        st.nav_fg
+                    },
+                    focus_ring: st.focus_ring,
+                    focused: *r.read(focus_visible)?,
                 })
             })
-            .expect("year nav bg");
-        let fg_sig = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(hovered)? || *r.read(pressed)? {
-                    v.nav_hover_fg
-                } else {
-                    v.nav_fg
-                })
-            })
-            .expect("year nav fg");
-        let outline_sig = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(focus_visible)? {
-                    v.focus_outline
-                } else {
-                    (
-                        BorderStyle::None,
-                        px(0.0).into(),
-                        px(0.0).into(),
-                        Rgba::new(0, 0, 0, 0),
-                    )
-                })
-            })
-            .expect("year nav outline");
+            .expect("year nav visual");
 
-        let icon_el = icons.resolve(icon).render(
-            &IconContext {
-                size: Property::from(px(14.0)),
-                color: fg_sig,
-            },
-            cx,
-        );
+        let fg_sig = cx
+            .derived(move |r| Ok(r.read(nav_vis)?.fg))
+            .expect("year nav fg");
 
         div()
-            .w(px(28.0))
-            .h(px(28.0))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.nav_radius)
-            }))
-            .bg(Property::from_signal(bg_sig, |f| {
-                Background::Fixed(f.clone())
-            }))
-            .outline_style(Property::from_signal(outline_sig, |o| o.0))
-            .outline_width(Property::from_signal(outline_sig, |o| o.1))
-            .outline_offset(Property::from_signal(outline_sig, |o| o.2))
-            .outline_color(Property::from_signal(outline_sig, |o| o.3))
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(label)
@@ -828,8 +947,23 @@ fn year_nav_button(
             })
             .on_pointer_down(move |_, cx| cx.set(pressed, true))
             .on_pointer_up(move |_, cx| cx.set(pressed, false))
+            .on_pointer_cancel(move |_, cx| cx.set(pressed, false))
             .on_click(move |cx| on_press(cx))
-            .child(icon_el)
+            .bind_base_style(nav_vis, true, |v, s| {
+                let s = s
+                    .w(v.size)
+                    .h(v.size)
+                    .rounded(v.radius)
+                    .bg(Background::Fixed(v.bg.clone()));
+                apply_focus_outline(s, v.focus_ring, v.focused)
+            })
+            .child(icons.resolve(icon).render(
+                &IconContext {
+                    size: Property::from(px(14.0)),
+                    color: fg_sig,
+                },
+                cx,
+            ))
             .into_element()
     })
     .into_element()
@@ -837,39 +971,29 @@ fn year_nav_button(
 
 fn year_today_button(
     label: SharedString,
-    visual: Signal<YearCalendarVisual>,
+    style_sig: Signal<YearCalendarStyle>,
     on_press: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
-) -> solor::AnyElement {
+) -> AnyElement {
     solor::component(move |cx| {
         let hovered = cx.signal(false);
         let focus = FocusHandle::new();
         let focus_visible = cx.signal(false);
 
-        let bg_sig = cx
+        let btn_vis = cx
             .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(hovered)? {
-                    v.nav_hover_bg.clone()
-                } else {
-                    v.nav_bg.clone()
+                let st = r.read(style_sig)?;
+                Ok(YearTodayVisual {
+                    radius: st.nav_radius,
+                    bg: if *r.read(hovered)? {
+                        st.nav_hover_bg.clone()
+                    } else {
+                        Fill::from(TRANSPARENT)
+                    },
+                    focus_ring: st.focus_ring,
+                    focused: *r.read(focus_visible)?,
                 })
             })
-            .expect("year today bg");
-        let outline_sig = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(focus_visible)? {
-                    v.focus_outline
-                } else {
-                    (
-                        BorderStyle::None,
-                        px(0.0).into(),
-                        px(0.0).into(),
-                        Rgba::new(0, 0, 0, 0),
-                    )
-                })
-            })
-            .expect("year today outline");
+            .expect("year today visual");
 
         div()
             .h(px(28.0))
@@ -877,16 +1001,6 @@ fn year_today_button(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.nav_radius)
-            }))
-            .bg(Property::from_signal(bg_sig, |f| {
-                Background::Fixed(f.clone())
-            }))
-            .outline_style(Property::from_signal(outline_sig, |o| o.0))
-            .outline_width(Property::from_signal(outline_sig, |o| o.1))
-            .outline_offset(Property::from_signal(outline_sig, |o| o.2))
-            .outline_color(Property::from_signal(outline_sig, |o| o.3))
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(label.clone())
@@ -895,12 +1009,15 @@ fn year_today_button(
             .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_click(move |cx| on_press(cx))
+            .bind_base_style(btn_vis, false, |v, s| {
+                let s = s.rounded(v.radius).bg(Background::Fixed(v.bg.clone()));
+                apply_focus_outline(s, v.focus_ring, v.focused)
+            })
             .child(
                 text(label)
-                    .whitespace_nowrap()
                     .text_size(px(12.0))
                     .font_weight(500_u16)
-                    .text_color(Property::from_signal(visual, |v| v.cell_today_ring)),
+                    .text_color(Property::from_signal(style_sig, |st| st.cell_today_ring)),
             )
             .into_element()
     })
@@ -911,80 +1028,81 @@ fn year_today_button(
 fn build_month_card(
     month_num: u8,
     month_name: SharedString,
-    weekday_letters: &[SharedString; 7],
-    state: CalendarState,
-    year_sig: Signal<i32>,
     first_weekday: Weekday,
+    year_sig: Signal<i32>,
+    state: CalendarState,
     selection_mode_sig: Signal<CalendarSelectionMode>,
-    hovered_date: Signal<Option<CalendarDate>>,
     constraints: CalendarConstraints,
     day_dot: Option<DayDotProvider>,
-    on_change: Option<YearChangeCallback>,
+    hovered_date: Signal<Option<CalendarDate>>,
+    style_sig: Signal<YearCalendarStyle>,
+    grid_metrics: Rc<Cell<(f32, f32)>>,
+    weekday_glyphs: Rc<[Rc<Paragraph>; 7]>,
+    day_glyphs: Rc<[Rc<Paragraph>; 31]>,
+    on_change: Option<CalendarChangeCallback>,
     on_month_click: Option<MonthClickCallback>,
-    visual: Signal<YearCalendarVisual>,
-) -> solor::AnyElement {
-    let weekday_letters = weekday_letters.clone();
+) -> AnyElement {
     solor::component(move |cx| {
         let card_hovered = cx.signal(false);
         let hdr_hovered = cx.signal(false);
         let hdr_focus = FocusHandle::new();
         let hdr_focus_visible = cx.signal(false);
+        let local_hover_slot: Signal<Option<usize>> = cx.signal(None);
+        let pressed_slot: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
 
         let ym_sig = cx
             .derived(move |r| {
-                Ok(YearMonth::new(*r.read(year_sig)?, month_num)
-                    .expect("valid calendar year/month"))
+                let year = *r.read(year_sig)?;
+                Ok(YearMonth::new(year, month_num).expect("valid month 1..=12"))
             })
-            .expect("month ym");
+            .expect("month card YearMonth");
+
         let grid_start_sig = cx
             .derived(move |r| Ok(r.read(ym_sig)?.month_grid_start(first_weekday)))
-            .expect("month grid start");
+            .expect("month card grid start");
 
-        let card_bg = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(card_hovered)? {
-                    v.card_hover_bg.clone()
-                } else {
-                    v.card_bg.clone()
-                })
-            })
-            .expect("month card bg");
-        let card_border = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(card_hovered)? {
-                    v.card_hover_border_color
-                } else {
-                    v.card_border_color
-                })
-            })
-            .expect("month card border");
         let hdr_fg = cx
             .derived(move |r| {
-                let v = r.read(visual)?;
+                let st = r.read(style_sig)?;
                 Ok(if *r.read(hdr_hovered)? {
-                    v.month_header_hover_fg
+                    st.month_header_hover_fg
                 } else {
-                    v.month_header_fg
+                    st.month_header_fg
                 })
             })
             .expect("month header fg");
-        let hdr_outline = cx
+
+        let hdr_vis = cx
             .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(hdr_focus_visible)? {
-                    v.focus_outline
-                } else {
-                    (
-                        BorderStyle::None,
-                        px(0.0).into(),
-                        px(0.0).into(),
-                        Rgba::new(0, 0, 0, 0),
-                    )
+                Ok(MonthHeaderVisual {
+                    focus_ring: r.read(style_sig)?.focus_ring,
+                    focused: *r.read(hdr_focus_visible)?,
                 })
             })
-            .expect("month header outline");
+            .expect("month header visual");
+
+        let card_vis = cx
+            .derived(move |r| {
+                let st = r.read(style_sig)?;
+                let is_hovered = *r.read(card_hovered)?;
+                Ok(MonthCardVisual {
+                    padding: st.card_padding,
+                    radius: st.card_radius,
+                    border_width: st.card_border_width,
+                    border_style: st.card_border_style,
+                    border_color: if is_hovered {
+                        st.card_hover_border_color
+                    } else {
+                        st.card_border_color
+                    },
+                    bg: if is_hovered {
+                        st.card_hover_bg.clone()
+                    } else {
+                        st.card_bg.clone()
+                    },
+                })
+            })
+            .expect("month card visual");
 
         let mut month_header_row = div()
             .w_full()
@@ -1000,10 +1118,6 @@ fn build_month_card(
                     .px(px(4.0))
                     .py(px(2.0))
                     .rounded(px(6.0))
-                    .outline_style(Property::from_signal(hdr_outline, |o| o.0))
-                    .outline_width(Property::from_signal(hdr_outline, |o| o.1))
-                    .outline_offset(Property::from_signal(hdr_outline, |o| o.2))
-                    .outline_color(Property::from_signal(hdr_outline, |o| o.3))
                     .cursor(Cursor::Pointer)
                     .role(Role::Button)
                     .label(month_name.clone())
@@ -1023,11 +1137,18 @@ fn build_month_card(
                             Ok(())
                         }
                     })
+                    .bind_base_style(hdr_vis, false, |v, s| {
+                        apply_focus_outline(s, v.focus_ring, v.focused)
+                    })
                     .child(
                         text(month_name.clone())
                             .whitespace_nowrap()
-                            .text_size(px(13.0))
-                            .font_weight(600_u16)
+                            .text_size(Property::from_signal(style_sig, |st| {
+                                AbsoluteLength::from(st.month_header_font_size)
+                            }))
+                            .font_weight(Property::from_signal(style_sig, |st| {
+                                st.month_header_font_weight
+                            }))
                             .text_color(Property::from_signal(hdr_fg, |&c| c)),
                     ),
             );
@@ -1057,293 +1178,152 @@ fn build_month_card(
                 })
                 .expect("month summary dots");
 
-            let mut dots_row = div().flex().flex_row().items_center().gap(px(3.0));
-            for slot in 0..3_usize {
-                dots_row = dots_row.child(div().w(px(5.0)).h(px(5.0)).rounded(px(99.0)).bg(
-                    Property::from_signal(summary_dots, move |dots| {
-                        Background::from(dots[slot].unwrap_or_else(|| Rgba::new(0, 0, 0, 0)))
-                    }),
-                ));
-            }
-            month_header_row = month_header_row.child(dots_row);
-        }
-
-        let mut weekday_row = div().w_full().flex().flex_row().gap(px(1.0)).mb(px(2.0));
-        for letter in &weekday_letters {
-            weekday_row = weekday_row.child(
-                div()
-                    .flex_1()
-                    .h(px(18.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        text(letter.clone())
-                            .text_size(px(10.0))
-                            .font_weight(500_u16)
-                            .text_color(Property::from_signal(visual, |v| v.weekday_fg)),
-                    ),
-            );
+            let dots_badge = div().w(px(24.0)).h(px(8.0)).paint(move |pcx| {
+                let dots = *pcx.read(summary_dots)?;
+                for (count, dot) in dots.into_iter().flatten().enumerate() {
+                    let cx_pos = pcx.size.width.get() - 3.0 - (count as f32) * 8.0;
+                    pcx.fill_circle(
+                        Origin {
+                            x: px(cx_pos),
+                            y: px(4.0),
+                        },
+                        px(2.5),
+                        Fill::Solid(dot),
+                    )?;
+                }
+                Ok(())
+            });
+            month_header_row = month_header_row.child(dots_badge);
         }
 
         let sel_sig = state.selection_signal();
-        let has_dots = day_dot.is_some();
-        let cell_h = if has_dots { px(26.0) } else { px(22.0) };
-
-        let mut weeks_col = div().w_full().flex().flex_col().gap(px(1.0));
-        for week in 0..6_usize {
-            let mut week_row = div().w_full().flex().flex_row().gap(px(1.0));
-            for col in 0..7_usize {
-                let slot = week * 7 + col;
-                let state = state.clone();
-                let constraints = constraints.clone();
-                let day_dot = day_dot.clone();
-                let on_change = on_change.clone();
-
-                let cell_el = solor::component(move |cx| {
-                    let cell_hovered = cx.signal(false);
-                    let cell_state = cx
-                        .derived({
-                            let constraints = constraints.clone();
-                            let day_dot = day_dot.clone();
-                            move |r| {
-                                let date = r.read(grid_start_sig)?.add_days(slot as i64);
-                                let in_month = date.month() == month_num;
-                                if !in_month {
-                                    return Ok(MiniDayCellState {
-                                        date,
-                                        in_month: false,
-                                        disabled: true,
-                                        selected: false,
-                                        in_range: false,
-                                        is_today: false,
-                                        dot: None,
-                                    });
-                                }
-
-                                let disabled = !constraints.is_enabled(date);
-                                let sel = *r.read(sel_sig)?;
-                                let (selected, in_range) = match sel {
-                                    CalendarSelection::None => (false, false),
-                                    CalendarSelection::Single(d) => (d == date, false),
-                                    CalendarSelection::Range {
-                                        start,
-                                        end: Some(end),
-                                    } => {
-                                        let ordered = DateRange::ordered(start, end);
-                                        let endpoint = date == ordered.start || date == ordered.end;
-                                        (endpoint, !endpoint && ordered.contains(date))
-                                    }
-                                    CalendarSelection::Range { start, end: None } => {
-                                        if date == start {
-                                            (true, false)
-                                        } else if *r.read(selection_mode_sig)?
-                                            == CalendarSelectionMode::Range
-                                            && let Some(preview_end) = *r.read(hovered_date)?
-                                        {
-                                            let ordered = DateRange::ordered(start, preview_end);
-                                            (false, date != start && ordered.contains(date))
-                                        } else {
-                                            (false, false)
-                                        }
-                                    }
-                                };
-
-                                let dot = day_dot.as_ref().and_then(|f| f(date));
-                                Ok(MiniDayCellState {
-                                    date,
-                                    in_month: true,
-                                    disabled,
-                                    selected,
-                                    in_range,
-                                    is_today: date == constraints.today,
-                                    dot,
-                                })
-                            }
-                        })
-                        .expect("mini day state");
-
-                    let cell_paint = cx
-                        .derived(move |r| {
-                            let s = *r.read(cell_state)?;
-                            let v = r.read(visual)?;
-                            let hov = *r.read(cell_hovered)?;
-                            let transparent = Rgba::new(0, 0, 0, 0);
-                            if !s.in_month {
-                                return Ok(MiniDayCellPaint {
-                                    bg: transparent,
-                                    fg: transparent,
-                                    border_width: px(0.0),
-                                    border_color: transparent,
-                                    opacity: 0.0,
-                                    cursor: Cursor::Default,
-                                    dot_bg: transparent,
-                                });
-                            }
-
-                            let bg = if s.selected {
-                                v.cell_selected_bg
-                            } else if s.in_range {
-                                v.cell_range_bg
-                            } else if hov && !s.disabled {
-                                v.cell_hover_bg
-                            } else {
-                                v.cell_bg
-                            };
-                            let fg = if s.selected {
-                                v.cell_selected_fg
-                            } else if s.disabled {
-                                v.cell_disabled_fg
-                            } else if s.in_range {
-                                v.cell_range_fg
-                            } else {
-                                v.cell_fg
-                            };
-                            let (border_width, border_color) = if s.is_today && !s.selected {
-                                (px(1.25), v.cell_today_ring)
-                            } else {
-                                (px(0.0), transparent)
-                            };
-                            let dot_bg = match s.dot {
-                                Some(custom) => {
-                                    if s.selected {
-                                        v.cell_selected_fg
-                                    } else {
-                                        custom
-                                    }
-                                }
-                                None => transparent,
-                            };
-                            Ok(MiniDayCellPaint {
-                                bg,
-                                fg,
-                                border_width,
-                                border_color,
-                                opacity: if s.disabled {
-                                    v.cell_disabled_opacity
-                                } else {
-                                    1.0
-                                },
-                                cursor: if s.disabled {
-                                    Cursor::Default
-                                } else {
-                                    Cursor::Pointer
-                                },
-                                dot_bg,
-                            })
-                        })
-                        .expect("mini day paint");
-
-                    let mut cell = div()
-                        .flex_1()
-                        .h(cell_h)
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(1.0))
-                        .rounded(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(v.cell_radius)
-                        }))
-                        .bg(Property::from_signal(cell_paint, |p| {
-                            Background::from(p.bg)
-                        }))
-                        .border(Property::from_signal(cell_paint, |p| {
-                            AbsoluteLength::from(p.border_width)
-                        }))
-                        .border_style(BorderStyle::Solid)
-                        .border_color(Property::from_signal(cell_paint, |p| p.border_color))
-                        .opacity(Property::from_signal(cell_paint, |p| p.opacity))
-                        .cursor(Property::from_signal(cell_paint, |p| p.cursor))
-                        .role(Role::Button)
-                        .label(Property::from_signal(cell_state, |s| {
-                            if s.in_month {
-                                SharedString::from(s.date.format_iso())
-                            } else {
-                                SharedString::from_static("")
-                            }
-                        }))
-                        .on_hover(move |entered, cx| {
-                            cx.set(cell_hovered, entered)?;
-                            if entered {
-                                let s = *cx.read(cell_state)?;
-                                if s.in_month
-                                    && !s.disabled
-                                    && *cx.read(hovered_date)? != Some(s.date)
-                                {
-                                    cx.set(hovered_date, Some(s.date))?;
-                                }
-                            }
-                            Ok(())
-                        })
-                        .on_click({
-                            let state = state.clone();
-                            let on_change = on_change.clone();
-                            move |cx| {
-                                let s = *cx.read(cell_state)?;
-                                if !s.in_month || s.disabled {
-                                    return Ok(());
-                                }
-                                let mode = *cx.read(selection_mode_sig)?;
-                                let next = state.select_date(cx, s.date, mode)?;
-                                if next.is_complete() {
-                                    cx.set(hovered_date, None)?;
-                                }
-                                if let Some(cb) = &on_change {
-                                    cb(next, cx)?;
-                                }
-                                Ok(())
-                            }
-                        })
-                        .child(
-                            text(Property::from_signal(cell_state, |s| {
-                                if s.in_month {
-                                    date::day_number_str(s.date.day())
-                                } else {
-                                    SharedString::from_static("")
-                                }
-                            }))
-                            .text_size(px(11.0))
-                            .font_weight(500_u16)
-                            .text_color(Property::from_signal(cell_paint, |p| p.fg)),
-                        );
-
-                    if has_dots {
-                        cell = cell.child(div().w(px(3.5)).h(px(3.5)).rounded(px(99.0)).bg(
-                            Property::from_signal(cell_paint, |p| Background::from(p.dot_bg)),
-                        ));
-                    }
-
-                    cell
-                });
-                week_row = week_row.child(cell_el);
+        let days_grid = element(MonthDaysGrid {
+            month_num,
+            grid_start_sig,
+            sel_sig,
+            selection_mode_sig,
+            hovered_date,
+            local_hover_slot,
+            style_sig,
+            metrics: Rc::clone(&grid_metrics),
+            constraints: constraints.clone(),
+            day_dot: day_dot.clone(),
+            weekday_glyphs: Rc::clone(&weekday_glyphs),
+            day_glyphs: Rc::clone(&day_glyphs),
+        })
+        .w_full()
+        .role(Role::Group)
+        .cursor(Property::from_signal(local_hover_slot, |s| {
+            if s.is_some() {
+                Cursor::Pointer
+            } else {
+                Cursor::Default
             }
-            weeks_col = weeks_col.child(week_row);
-        }
+        }))
+        .on_hover_position({
+            let constraints = constraints.clone();
+            let grid_metrics = Rc::clone(&grid_metrics);
+            move |pos, cx| {
+                let Some(hp) = pos else {
+                    cx.set(local_hover_slot, None)?;
+                    return Ok(());
+                };
+                let (cell_h, gap) = grid_metrics.get();
+                let Some(slot) = hit_slot(hp.position, hp.size, cell_h, gap) else {
+                    cx.set(local_hover_slot, None)?;
+                    return Ok(());
+                };
+                let date = cx.read(grid_start_sig)?.add_days(slot as i64);
+                if date.month() == month_num && constraints.is_enabled(date) {
+                    cx.set(local_hover_slot, Some(slot))?;
+                    cx.set(hovered_date, Some(date))?;
+                } else {
+                    cx.set(local_hover_slot, None)?;
+                }
+                Ok(())
+            }
+        })
+        .on_pointer_down({
+            let constraints = constraints.clone();
+            let grid_metrics = Rc::clone(&grid_metrics);
+            let pressed_slot = Rc::clone(&pressed_slot);
+            move |event, cx| {
+                if !event.is_primary_action() {
+                    return Ok(());
+                }
+                let (cell_h, gap) = grid_metrics.get();
+                let hit = hit_slot(event.content_position(), event.content_size(), cell_h, gap)
+                    .filter(|&slot| {
+                        cx.read(grid_start_sig).ok().is_some_and(|start| {
+                            let d = start.add_days(slot as i64);
+                            d.month() == month_num && constraints.is_enabled(d)
+                        })
+                    });
+                pressed_slot.set(hit);
+                Ok(())
+            }
+        })
+        .on_pointer_up({
+            let state = state.clone();
+            let constraints = constraints.clone();
+            let grid_metrics = Rc::clone(&grid_metrics);
+            let pressed_slot = Rc::clone(&pressed_slot);
+            let on_change = on_change.clone();
+            move |event, cx| {
+                let down_slot = pressed_slot.take();
+                if !event.is_primary_action() {
+                    return Ok(());
+                }
+                let Some(down_slot) = down_slot else {
+                    return Ok(());
+                };
+                let (cell_h, gap) = grid_metrics.get();
+                let up_slot = hit_slot(event.content_position(), event.content_size(), cell_h, gap);
+                if up_slot != Some(down_slot) {
+                    return Ok(());
+                }
+                let date = cx.read(grid_start_sig)?.add_days(down_slot as i64);
+                if date.month() != month_num || !constraints.is_enabled(date) {
+                    return Ok(());
+                }
+                let mode = *cx.read(selection_mode_sig)?;
+                let next = state.select_date(cx, date, mode)?;
+                if next.is_complete() {
+                    cx.set(hovered_date, None)?;
+                }
+                if let Some(cb) = &on_change {
+                    cb(next, cx)?;
+                }
+                Ok(())
+            }
+        })
+        .on_pointer_cancel({
+            let pressed_slot = Rc::clone(&pressed_slot);
+            move |_, _| {
+                pressed_slot.set(None);
+                Ok(())
+            }
+        });
 
         div()
             .flex_1()
             .min_w(px(0.0))
-            .p(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.card_padding)
-            }))
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.card_radius)
-            }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.card_border_width)
-            }))
-            .border_style(BorderStyle::Solid)
-            .border_color(Property::from_signal(card_border, |&c| c))
-            .bg(Property::from_signal(card_bg, |f| {
-                Background::Fixed(f.clone())
-            }))
             .flex()
             .flex_col()
             .on_hover(move |entered, cx| cx.set(card_hovered, entered))
+            .bind_base_style(card_vis, true, |v, s| {
+                s.pt(v.padding.top)
+                    .pr(v.padding.right)
+                    .pb(v.padding.bottom)
+                    .pl(v.padding.left)
+                    .rounded(v.radius)
+                    .border(v.border_width)
+                    .border_style(v.border_style)
+                    .border_color(v.border_color)
+                    .bg(Background::Fixed(v.bg.clone()))
+            })
             .child(month_header_row)
-            .child(weekday_row)
-            .child(weeks_col)
+            .child(days_grid)
             .into_element()
     })
     .into_element()

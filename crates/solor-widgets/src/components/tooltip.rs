@@ -3,30 +3,23 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Context, Fill, IntoElement, Overlay,
-    OverlayAlignment, OverlayPlacement, ParentElement, Pixels, ReadContext, Rgba, SharedString,
-    Signal, Styled, TaskHandle, component, div,
+    AnchorHandle, AnchorOptions, AnyElement, Context, Div, IntoElement, Overlay, OverlayAlignment,
+    OverlayPlacement, ParentElement, Pixels, ReadContext, SharedString, Signal, Styled, TaskHandle,
+    component, div,
     keyboard::{Key, NamedKey},
-    px, rgb,
+    px,
     semantics::Role,
     sleep,
-    style::{Background, BorderStyle, BoxShadow, Property},
+    style::{Background, BorderStyle, Property, StyleRefinement},
     text,
 };
 
-use super::shared::{
-    EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context, read_dynamic_style,
-    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-    validate_component_style,
-};
-use crate::{
-    style::{Part, StateSelector, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
-};
+use super::shared::{EntranceMotion, ShortcutHint};
+use crate::appearance::{TooltipSpec, TooltipStyle, WidgetThemeRuntime, resolve_widget_theme};
 
-const TOOLTIP_PARTS: &[&str] = &["shortcut"];
+type TooltipStyleFn = Rc<dyn Fn(&mut TooltipStyle)>;
+type TooltipStyleCxFn = Rc<dyn Fn(&mut TooltipStyle, &ReadContext<'_>) -> Result<()>>;
+type TooltipDecoratorFn = Rc<dyn Fn(Div, &mut Context<'_>) -> Div>;
 
 /// Preferred side of the target element on which a [`Tooltip`] opens.
 ///
@@ -51,21 +44,6 @@ impl TooltipSide {
             Self::Bottom => OverlayPlacement::Below,
             Self::Left => OverlayPlacement::Left,
             Self::Right => OverlayPlacement::Right,
-        }
-    }
-}
-
-/// Customizable sub-part targets on a [`Tooltip`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TooltipPart {
-    /// Optional trailing keyboard shortcut label rendered beside the hint text.
-    Shortcut,
-}
-
-impl Part for TooltipPart {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Shortcut => "shortcut",
         }
     }
 }
@@ -205,9 +183,7 @@ impl TooltipState {
         match action {
             Transition::None => {}
             Transition::Immediate(next) => {
-                if *cx.read(visible_sig)? != next {
-                    cx.set(visible_sig, next)?;
-                }
+                cx.set(visible_sig, next)?;
             }
             Transition::Delayed {
                 wanted,
@@ -253,146 +229,8 @@ impl TooltipState {
 
 #[derive(Clone, PartialEq)]
 struct TooltipVisual {
-    padding_top: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    padding_bottom: AbsoluteLength,
-    padding_left: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    shadows: Rc<[BoxShadow]>,
-    text_color: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    shortcut_color: Rgba,
-    shortcut_font_size: AbsoluteLength,
-    shortcut_font_weight: u16,
-    opacity: f32,
+    style: TooltipStyle,
     animations_enabled: bool,
-    #[allow(dead_code)]
-    error: Option<StyleError>,
-}
-
-impl TooltipVisual {
-    fn error_fallback(error: StyleError) -> Self {
-        Self {
-            padding_top: px(7.0).into(),
-            padding_right: px(10.0).into(),
-            padding_bottom: px(7.0).into(),
-            padding_left: px(10.0).into(),
-            gap: px(10.0).into(),
-            radius: px(9.0).into(),
-            bg: Fill::Solid(rgb(0xb91c1c)),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: rgb(0x7f1d1d),
-            shadows: Rc::from([]),
-            text_color: rgb(0xffffff),
-            font_size: px(13.0).into(),
-            font_weight: 400,
-            shortcut_color: rgb(0xfee2e2),
-            shortcut_font_size: px(12.0).into(),
-            shortcut_font_weight: 400,
-            opacity: 1.0,
-            animations_enabled: false,
-            error: Some(error),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct TooltipStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-fn compute_tooltip_visual(
-    r: &ReadContext<'_>,
-    style_cx: &TooltipStyleContext,
-) -> Result<TooltipVisual> {
-    let state = r.read(style_cx.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
-
-    let build = || -> std::result::Result<TooltipVisual, StyleError> {
-        let recipe = state.styles.recipe("tooltip")?;
-        let context =
-            build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx.validation_cache.validate(
-            state.revision,
-            &style_cx.instance_patch,
-            &context,
-            TOOLTIP_PARTS,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, TOOLTIP_PARTS)?;
-        }
-
-        let variant = style_cx.variant.as_deref();
-        let states = StateSelector::default();
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            None,
-            &style_cx.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let shortcut = resolve_with_layers(
-            recipe,
-            variant,
-            None,
-            &style_cx.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("shortcut"),
-        )?;
-
-        let border_width = resolved_px(&root.border_width, 1.0);
-        let border_style = root.border_style.unwrap_or(if border_width.get() > 0.0 {
-            BorderStyle::Solid
-        } else {
-            BorderStyle::None
-        });
-
-        Ok(TooltipVisual {
-            padding_top: resolved_px(&root.padding_top, 7.0).into(),
-            padding_right: resolved_px(&root.padding_right, 10.0).into(),
-            padding_bottom: resolved_px(&root.padding_bottom, 7.0).into(),
-            padding_left: resolved_px(&root.padding_left, 10.0).into(),
-            gap: resolved_px(&root.gap, 10.0).into(),
-            radius: resolved_px(&root.radius, 9.0).into(),
-            bg: Fill::from(resolved_color(&root.background, rgb(0xffffff))),
-            border_width: border_width.into(),
-            border_style,
-            border_color: resolved_color(&root.border_color, Rgba::new(226, 232, 240, 255)),
-            shadows: resolved_shadows(&root.shadows),
-            text_color: resolved_color(&root.foreground, Rgba::new(15, 23, 42, 255)),
-            font_size: resolved_px(&root.font_size, 13.0).into(),
-            font_weight: root.font_weight.unwrap_or(400),
-            shortcut_color: resolved_color(&shortcut.foreground, Rgba::new(100, 116, 139, 255)),
-            shortcut_font_size: resolved_px(&shortcut.font_size, 12.0).into(),
-            shortcut_font_weight: shortcut.font_weight.unwrap_or(400),
-            opacity: resolved_opacity(&root.opacity, 1.0).clamp(0.0, 1.0),
-            animations_enabled: !state.reduced_motion,
-            error: None,
-        })
-    };
-
-    match build() {
-        Ok(visual) => Ok(visual),
-        Err(error) => Ok(TooltipVisual::error_fallback(error)),
-    }
 }
 
 /// Hover and keyboard-focus hint bubble wrapping an existing UI element.
@@ -409,10 +247,11 @@ pub struct Tooltip {
     disabled: Property<bool>,
     handle: Option<TooltipHandle>,
     variant: Option<String>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<TooltipStyleFn>,
+    style_cx_override: Option<TooltipStyleCxFn>,
+    decorator: Option<TooltipDecoratorFn>,
 }
 
 impl Tooltip {
@@ -431,10 +270,11 @@ impl Tooltip {
             disabled: false.into(),
             handle: None,
             variant: None,
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -492,70 +332,55 @@ impl Tooltip {
         self
     }
 
-    /// Selects a theme recipe variant name.
+    /// Selects a named variant.
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
-    /// Attaches a theme scope override layer.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] used to resolve this tooltip's styles.
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] used to resolve this tooltip's styles.
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, style: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(style);
+    /// Customizes the resolved [`TooltipStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut TooltipStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this tooltip's variant, part overrides, and theme token references.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "tooltip",
-            TOOLTIP_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`TooltipStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut TooltipStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the tooltip bubble [`Div`].
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Tooltip {
-    type Part = TooltipPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Tooltip {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl IntoElement for Tooltip {
     fn into_element(self) -> AnyElement {
         component(move |cx| {
-            let runtime = resolve_runtime(cx, self.theme);
-            let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-            let style_cx = Rc::new(TooltipStyleContext {
-                runtime,
-                ancestor_scopes,
-                instance_scopes: self.scopes,
-                variant: self.variant,
-                instance_patch: self.style,
-                validation_cache: PatchValidationCache::default(),
-                dynamic_patch: self.dynamic_style,
-            });
+            let theme_runtime = resolve_widget_theme(cx, self.theme);
+            let variant: Option<Rc<str>> = self.variant.map(Rc::from);
+            let style_override = self.style_override;
+            let style_cx_override = self.style_cx_override;
+            let decorator = self.decorator;
+            let user_style = Rc::new(self.user_style);
 
             let handle = self.handle.unwrap_or_else(|| TooltipHandle::new(cx));
             let visible_sig = handle.visible;
@@ -596,18 +421,39 @@ impl IntoElement for Tooltip {
 
             let popup_overlay = Overlay::new(Property::from_signal(overlay_open, |&open| open), {
                 let state = Rc::clone(&state);
-                let style_cx = Rc::clone(&style_cx);
                 move || {
                     let state = Rc::clone(&state);
-                    let style_cx = Rc::clone(&style_cx);
+                    let variant = variant.clone();
+                    let style_override = style_override.clone();
+                    let style_cx_override = style_cx_override.clone();
+                    let decorator = decorator.clone();
+                    let user_style = Rc::clone(&user_style);
                     let text_prop = text_prop.clone();
                     let shortcut_prop = shortcut_hint.as_ref().map(ShortcutHint::to_property);
 
                     component(move |cx| {
                         let visual = cx
-                            .derived({
-                                let style_cx = Rc::clone(&style_cx);
-                                move |r| compute_tooltip_visual(r, &style_cx)
+                            .derived(move |r| {
+                                let spec = TooltipSpec {
+                                    variant: variant.as_deref(),
+                                };
+                                let (mut resolved, reduced) = match theme_runtime {
+                                    Some(rt) => {
+                                        let st = r.read(rt.state_signal())?;
+                                        (st.theme.tooltip_style(spec), st.reduced_motion)
+                                    }
+                                    None => (TooltipStyle::unstyled(spec), false),
+                                };
+                                if let Some(f) = &style_override {
+                                    f(&mut resolved);
+                                }
+                                if let Some(f) = &style_cx_override {
+                                    f(&mut resolved, r)?;
+                                }
+                                Ok(TooltipVisual {
+                                    style: resolved,
+                                    animations_enabled: !reduced,
+                                })
                             })
                             .expect("tooltip visual");
 
@@ -621,32 +467,45 @@ impl IntoElement for Tooltip {
 
                         let effective_opacity = cx
                             .derived(move |r| {
-                                let base_opacity = r.read(visual)?.opacity;
+                                let base_opacity = r.read(visual)?.style.opacity;
                                 let fade_t = *r.read(fade)?;
                                 Ok((base_opacity * fade_t).clamp(0.0, 1.0))
                             })
                             .expect("tooltip effective opacity");
 
+                        let mut label_el =
+                            text(text_prop.clone()).bind_base_style(visual, true, |v, s| {
+                                s.text_color(v.style.text_color)
+                                    .text_size(v.style.font_size)
+                                    .font_weight(v.style.font_weight)
+                            });
+                        label_el.style().refine_text(&user_style);
+
                         let mut bubble = div()
                             .role(Role::Tooltip)
-                            .label(text_prop.clone())
+                            .label(text_prop)
                             .flex()
                             .flex_row()
                             .items_center()
                             .max_w(max_width)
-                            .pt(Property::from_signal(visual, |v| v.padding_top))
-                            .pr(Property::from_signal(visual, |v| v.padding_right))
-                            .pb(Property::from_signal(visual, |v| v.padding_bottom))
-                            .pl(Property::from_signal(visual, |v| v.padding_left))
-                            .gap(Property::from_signal(visual, |v| v.gap))
-                            .rounded(Property::from_signal(visual, |v| v.radius))
-                            .bg(Property::from_signal(visual, |v| {
-                                Background::Fixed(v.bg.clone())
-                            }))
-                            .border(Property::from_signal(visual, |v| v.border_width))
-                            .border_style(Property::from_signal(visual, |v| v.border_style))
-                            .border_color(Property::from_signal(visual, |v| v.border_color))
-                            .shadow(Property::from_signal(visual, |v| v.shadows.clone()))
+                            .bind_base_style(visual, true, |v, s| {
+                                let st = &v.style;
+                                s.pt(st.padding.top)
+                                    .pr(st.padding.right)
+                                    .pb(st.padding.bottom)
+                                    .pl(st.padding.left)
+                                    .gap(st.gap)
+                                    .rounded(st.radius)
+                                    .bg(Background::Fixed(st.bg.clone()))
+                                    .border(st.border_width)
+                                    .border_style(if st.border_width.get() > 0.0 {
+                                        st.border_style
+                                    } else {
+                                        BorderStyle::None
+                                    })
+                                    .border_color(st.border_color)
+                                    .shadow(Rc::clone(&st.shadows))
+                            })
                             .opacity(Property::from_signal(effective_opacity, |&o| o))
                             .on_frame_when(entrance.active(), {
                                 let entrance = entrance.clone();
@@ -659,16 +518,7 @@ impl IntoElement for Tooltip {
                                     TooltipState::sync(&state, cx)
                                 }
                             })
-                            .child(
-                                div().min_w(px(0.0)).flex_shrink(1.0).child(
-                                    text(text_prop)
-                                        .text_color(Property::from_signal(visual, |v| v.text_color))
-                                        .text_size(Property::from_signal(visual, |v| v.font_size))
-                                        .font_weight(Property::from_signal(visual, |v| {
-                                            v.font_weight
-                                        })),
-                                ),
-                            );
+                            .child(div().min_w(px(0.0)).flex_shrink(1.0).child(label_el));
 
                         if let Some(shortcut_prop) = shortcut_prop {
                             let has_shortcut = cx
@@ -681,19 +531,20 @@ impl IntoElement for Tooltip {
                                 div().flex_shrink(0.0).child(
                                     text(shortcut_prop.clone())
                                         .whitespace_nowrap()
-                                        .text_color(Property::from_signal(visual, |v| {
-                                            v.shortcut_color
-                                        }))
-                                        .text_size(Property::from_signal(visual, |v| {
-                                            v.shortcut_font_size
-                                        }))
-                                        .font_weight(Property::from_signal(visual, |v| {
-                                            v.shortcut_font_weight
-                                        })),
+                                        .bind_base_style(visual, true, |v, s| {
+                                            let st = &v.style;
+                                            s.text_color(st.shortcut_color)
+                                                .text_size(st.shortcut_font_size)
+                                                .font_weight(st.shortcut_font_weight)
+                                        }),
                                 )
                             });
                         }
 
+                        if let Some(decorator) = decorator {
+                            bubble = decorator(bubble, cx);
+                        }
+                        bubble.style().refine(&user_style);
                         bubble
                     })
                 }

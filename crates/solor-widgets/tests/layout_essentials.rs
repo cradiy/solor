@@ -6,10 +6,10 @@ use solor::{
     px,
     semantics::{Checked, Orientation, Role, SemanticNodeId},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Breadcrumb, BreadcrumbItem, BreadcrumbPart, BreadcrumbSeparator, BuiltinIcon, ControlSize,
-    Divider, DividerLabelAlign, DividerPart, ResolveContext, Tag, TagPart, ThemeRuntime,
-    ThemeStore, WidgetStyled, default_styles, default_theme, provide_theme,
+    Breadcrumb, BreadcrumbItem, BreadcrumbSeparator, BuiltinIcon, ControlSize, Divider,
+    DividerLabelAlign, Tag, WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -58,65 +58,48 @@ fn find_node_by_role_and_label(ui: &Ui, view: ViewId, role: Role, label: &str) -
 }
 
 #[test]
-fn layout_essentials_recipes_validate_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-
-        for variant in ["default", "subtle", "strong", "dashed", "dotted"] {
-            Divider::new()
-                .label("Section")
-                .variant(variant)
-                .part(DividerPart::Line, |s| s.h(px(2.0)))
-                .part(DividerPart::Label, |s| s.text_size(px(12.0)))
-                .validate(&ctx, &styles)?;
-        }
-        assert!(
-            Divider::new()
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-
-        for variant in [
-            "neutral", "outline", "primary", "accent", "success", "warning", "error", "info",
-        ] {
-            Tag::new("Beta")
-                .variant(variant)
-                .size(ControlSize::Sm)
-                .part(TagPart::Label, |s| s.font_weight(600))
-                .part(TagPart::Icon, |s| s.w(px(12.0)))
-                .part(TagPart::CloseButton, |s| s.opacity(0.9))
-                .validate(&ctx, &styles)?;
-        }
-        assert!(
-            Tag::new("Bad")
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-
-        for variant in ["default", "subtle"] {
-            Breadcrumb::new([BreadcrumbItem::new("root", "Home")])
-                .variant(variant)
-                .size(ControlSize::Md)
-                .part(BreadcrumbPart::Item, |s| s.px(px(6.0)))
-                .part(BreadcrumbPart::Current, |s| s.font_weight(700))
-                .part(BreadcrumbPart::Separator, |s| s.text_size(px(12.0)))
-                .part(BreadcrumbPart::Icon, |s| s.w(px(14.0)))
-                .part(BreadcrumbPart::Ellipsis, |s| s.min_w(px(24.0)))
-                .validate(&ctx, &styles)?;
-        }
-        assert!(
-            Breadcrumb::new([BreadcrumbItem::new("root", "Home")])
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
+fn layout_essentials_variants_and_style_hooks_build_cleanly() -> Result<()> {
+    for variant in ["default", "subtle", "strong", "dashed", "dotted"] {
+        let _div = Divider::new()
+            .label("Section")
+            .variant(variant)
+            .style_with(|s| {
+                s.line_thickness = px(2.0);
+                s.label_size = px(12.0);
+            });
     }
+
+    for variant in [
+        "neutral", "outline", "primary", "accent", "success", "warning", "error", "info",
+    ] {
+        let _tag = Tag::new("Beta")
+            .variant(variant)
+            .size(ControlSize::Sm)
+            .style_with(|s, _| {
+                s.label_weight = 600;
+                s.icon_size = px(12.0);
+            });
+    }
+
+    for variant in ["default", "subtle"] {
+        let _crumb = Breadcrumb::new([BreadcrumbItem::new("root", "Home")])
+            .variant(variant)
+            .size(ControlSize::Md)
+            .style_with(|s| {
+                s.separator_size = px(12.0);
+                s.icon_size = px(14.0);
+            })
+            .item_style_with(|s, state| {
+                s.padding_x = px(6.0);
+                if state.current {
+                    s.font_weight = 700;
+                }
+                if state.ellipsis {
+                    s.min_width = Some(px(24.0));
+                }
+            });
+    }
+
     Ok(())
 }
 
@@ -125,10 +108,9 @@ fn divider_horizontal_vertical_labeled_and_variants_render_with_bounds() -> Resu
     let mut ui = Ui::new();
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(400.0))
@@ -185,10 +167,9 @@ fn tag_static_clickable_selectable_closable_isolation_and_disabled() -> Result<(
     let sel_events = ui.context().signal(Vec::<bool>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(480.0))
@@ -286,10 +267,9 @@ fn breadcrumb_navigation_current_item_and_reactive_updates() -> Result<()> {
     let navigated = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(520.0)).h(px(160.0)).p(px(16.0)).child(
                 Breadcrumb::new(items)
@@ -347,10 +327,9 @@ fn breadcrumb_max_items_collapse_opens_menu_and_navigates_collapsed_item() -> Re
     let navigated = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(560.0)).h(px(360.0)).p(px(20.0)).child(
                 Breadcrumb::new([
@@ -394,10 +373,9 @@ fn breadcrumb_disabled_suppresses_navigation_and_overflow_menu() -> Result<()> {
     let navigated = ui.context().signal(0u32);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(480.0)).h(px(220.0)).p(px(16.0)).child(
                 Breadcrumb::new([

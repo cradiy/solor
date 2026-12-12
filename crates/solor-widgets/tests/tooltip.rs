@@ -1,4 +1,4 @@
-//! Integration tests for [`Tooltip`], [`TooltipHandle`], [`TooltipPart`], and [`TooltipSide`].
+//! Integration tests for [`Tooltip`], [`TooltipHandle`], and [`TooltipSide`].
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -18,9 +18,10 @@ use solor::{
     px,
     semantics::{Role, SemanticNodeId},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Button, ResolveContext, ThemeRuntime, ThemeStore, Token, Tooltip, TooltipHandle, TooltipPart,
-    TooltipSide, WidgetStyled, default_styles, default_theme, provide_theme,
+    Button, Tooltip, TooltipHandle, TooltipSide, TooltipSpec, TooltipStyle, WidgetThemeRuntime,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -117,38 +118,14 @@ fn collect_group_alphas(draws: &[Draw], out: &mut Vec<u8>) {
 }
 
 #[test]
-fn tooltip_recipe_validates_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    let recipe = styles.recipe("tooltip")?;
-    assert!(recipe.parts.contains("shortcut"));
-
-    for mode in ["light", "dark"] {
-        let context = ResolveContext::new(&theme, mode, "neutral")?;
-        Tooltip::new("Save file", Button::new("Save"))
-            .shortcut("Ctrl+S")
-            .part(TooltipPart::Shortcut, |s| {
-                s.text_color(Token::new("foreground_muted"))
-                    .text_size(px(12.0))
-            })
-            .validate(&context, &styles)?;
-
-        assert!(
-            Tooltip::new("Invalid variant", Button::new("Save"))
-                .variant("nonexistent")
-                .validate(&context, &styles)
-                .is_err()
-        );
-        assert!(
-            Tooltip::new("Invalid token", Button::new("Save"))
-                .part(TooltipPart::Shortcut, |s| {
-                    s.text_color(Token::new("missing_token"))
-                })
-                .validate(&context, &styles)
-                .is_err()
-        );
-    }
-
+fn tooltip_style_and_custom_callbacks() -> Result<()> {
+    let style = TooltipStyle::unstyled(TooltipSpec { variant: None });
+    assert!(style.font_size >= px(10.0));
+    let _tip = Tooltip::new("Save file", Button::new("Save"))
+        .shortcut("Ctrl+S")
+        .style_with(|s| {
+            s.shortcut_font_size = px(12.0);
+        });
     Ok(())
 }
 
@@ -164,8 +141,7 @@ fn tooltip_hover_click_dismiss_escape_and_disabled() -> Result<()> {
         let disabled_slot = Rc::clone(&disabled_slot);
         let text_slot = Rc::clone(&text_slot);
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").unwrap();
-            let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let tip_disabled = cx.signal(false);
             let tip_text = cx.signal(SharedString::from("Save document"));
             disabled_slot.set(Some(tip_disabled));
@@ -179,7 +155,7 @@ fn tooltip_hover_click_dismiss_escape_and_disabled() -> Result<()> {
                 }
             });
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()
@@ -282,10 +258,9 @@ fn tooltip_hover_click_dismiss_escape_and_disabled() -> Result<()> {
 fn tooltip_keyboard_focus_visible_shows_immediately_despite_show_delay() -> Result<()> {
     let mut ui = Ui::new();
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").unwrap();
-        let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w_full().h_full().p(px(24.0)).child(
                 Tooltip::new("Keyboard hint", Button::new("Focus Target"))
@@ -325,12 +300,11 @@ fn tooltip_sides_placement_and_shortcut_rendering() -> Result<()> {
         let view = {
             let handle_slot = Rc::clone(&handle_slot);
             ui.mount(component(move |cx| {
-                let store = ThemeStore::new(default_theme(), "light").unwrap();
-                let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+                let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
                 let handle = TooltipHandle::new(cx);
                 handle_slot.set(Some(handle.clone()));
 
-                provide_theme(
+                provide_widget_theme(
                     runtime,
                     div()
                         .w_full()
@@ -413,10 +387,9 @@ fn tooltip_sides_placement_and_shortcut_rendering() -> Result<()> {
 fn tooltip_fade_in_starts_immediately_and_settles() -> Result<()> {
     let mut ui = Ui::new();
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").unwrap();
-        let runtime = ThemeRuntime::new(cx, store, "neutral").unwrap();
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w_full()

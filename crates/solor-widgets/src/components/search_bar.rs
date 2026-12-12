@@ -1,27 +1,33 @@
-//! Pill-adaptive [`SearchBar`] widget styled through the `"search_bar"` recipe.
+//! Pill-adaptive [`SearchBar`] widget built on [`TextInput`] with the `"search_bar"` variant.
 //!
-//! The bar is a [`TextInput`] resolved from the `"search_bar"` recipe instead of `"input"`, so
-//! editing, IME composition, selection, clipboard, undo, focus handling, and the clear button
-//! behave like every other single-line field. The bar contributes its recipe-driven container
-//! geometry, a leading search icon, and an optional trailing slot.
+//! Because `SearchBar` delegates directly to [`TextInput`], editing, IME composition, selection,
+//! clipboard, undo, focus handling, and the clear button behave like every other single-line
+//! field while inheriting the active [`crate::WidgetTheme`]'s `"search_bar"` variant and
+//! supporting direct [`solor::Styled`] overrides, [`.style_with`](Self::style_with),
+//! [`.style_with_cx`](Self::style_with_cx), and [`.decorate`](Self::decorate).
 use std::rc::Rc;
 
 use anyhow::Result;
 use solor::{
-    AnyElement, Context, FocusHandle, IntoElement, Render, SharedString, Signal, px,
-    style::Property, text::TextInputState,
+    AnyElement, Context, Div, FocusHandle, IntoElement, ReadContext, Render, SharedString, Signal,
+    StyleRefinement, Styled, px, style::Property, text::TextInputState,
 };
 
 use super::TextInput;
-use crate::{icon::WidgetIcons, theme::ThemeRuntime};
+use crate::{
+    appearance::{InputState, InputStyle, WidgetThemeRuntime},
+    icon::WidgetIcons,
+};
 
 type ChangeCallback = Rc<dyn Fn(&str, &mut Context<'_>) -> Result<()>>;
 type SlotBuilder = Rc<dyn Fn(&mut Context<'_>) -> AnyElement>;
+type StyleCustomizer = Rc<dyn Fn(&mut InputStyle, InputState, &ReadContext<'_>) -> Result<()>>;
+type SearchBarDecorator = Box<dyn FnOnce(Div, Signal<InputState>, &mut Context<'_>) -> Div>;
 
-/// Leading search icon size shared by both design packs.
+/// Leading search icon size shared across themes.
 const SEARCH_ICON_SIZE: f32 = 18.0;
 
-/// Search bar widget adapting to the active design pack (`"search_bar"` recipe).
+/// Search bar widget adapting to the active [`crate::WidgetTheme`] (`"search_bar"` variant).
 pub struct SearchBar {
     state: Signal<TextInputState>,
     placeholder: Property<SharedString>,
@@ -32,7 +38,10 @@ pub struct SearchBar {
     focus_handle: Option<FocusHandle>,
     auto_focus: bool,
     icons: WidgetIcons,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: Option<Box<StyleRefinement>>,
+    style_customizer: Option<StyleCustomizer>,
+    decorator: Option<SearchBarDecorator>,
 }
 
 impl SearchBar {
@@ -49,6 +58,9 @@ impl SearchBar {
             auto_focus: false,
             icons: WidgetIcons::default(),
             theme: None,
+            user_style: None,
+            style_customizer: None,
+            decorator: None,
         }
     }
 
@@ -103,17 +115,50 @@ impl SearchBar {
         self
     }
 
-    /// Binds this search bar to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Binds this search bar to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
+    }
+
+    /// Customizes the resolved [`InputStyle`] per interaction state in pure Rust.
+    pub fn style_with(mut self, customize: impl Fn(&mut InputStyle, InputState) + 'static) -> Self {
+        self.style_customizer = Some(Rc::new(move |style, state, _| {
+            customize(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Reactive variant of [`Self::style_with`] with access to [`ReadContext`].
+    pub fn style_with_cx(
+        mut self,
+        customize: impl Fn(&mut InputStyle, InputState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_customizer = Some(Rc::new(customize));
+        self
+    }
+
+    /// Attaches a structural or custom-paint decorator to the rendered search bar frame.
+    pub fn decorate(
+        mut self,
+        decorate: impl FnOnce(Div, Signal<InputState>, &mut Context<'_>) -> Div + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(decorate));
+        self
+    }
+}
+
+impl Styled for SearchBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.user_style.get_or_insert_with(Default::default)
     }
 }
 
 impl Render for SearchBar {
     fn render(self, _cx: &mut Context<'_>) -> impl IntoElement {
         let mut input = TextInput::new(self.state)
-            .recipe("search_bar")
+            .variant("search_bar")
             .search_icon_sized(px(SEARCH_ICON_SIZE))
             .clearable(true)
             .full_width(true)
@@ -126,6 +171,15 @@ impl Render for SearchBar {
         }
         if let Some(theme) = self.theme {
             input = input.theme(theme);
+        }
+        if let Some(user_style) = self.user_style {
+            input.style().refine(&user_style);
+        }
+        if let Some(custom) = self.style_customizer {
+            input = input.style_with_cx(move |style, state, r| custom(style, state, r));
+        }
+        if let Some(decorate) = self.decorator {
+            input = input.decorate(decorate);
         }
         if let Some(cb) = self.on_change {
             input = input.on_change(move |value, cx| cb(value, cx));

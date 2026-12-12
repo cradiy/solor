@@ -1,25 +1,36 @@
-//! Symbolic style values, patches, state rules, gradients, and recipes.
+//! Compact widget style enums (`ControlSize`, `FieldChrome`, `LabelPlacement`, `RippleMode`).
 
-mod components;
-mod computed;
-mod default_sizes;
-mod defaults;
-mod gradient;
-mod patch;
-mod shadow;
 mod size;
-mod state;
-mod value;
 
-pub use components::{CORE_RECIPE_CONTRACTS, ComponentStyles, RecipeContract};
-pub use computed::{
-    ComputedStyle, Declarations, FieldChrome, LabelPlacement, Resolved, RippleMode, ShadowOverride,
-    StyleChanges, StyleProperty,
-};
-pub use defaults::default_styles;
-pub use gradient::{BorderMotion, GradientStop, ResolvedGradient, StyleGradient};
-pub use patch::{Part, PartName, Recipe, StateRule, StylePatch, WidgetStyled, resolve_style};
-pub use shadow::{IntoStyleShadows, StyleShadow};
 pub use size::ControlSize;
-pub use state::{State, StateSelector};
-pub use value::{ColorTransform, NumericTransform, StyleType, StyleValue, Token};
+
+/// Structural chrome of a text input field (controls corner rounding and floating-label placement).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FieldChrome {
+    /// Enclosed box with uniform corner rounding and border notch cutout for floating labels.
+    Outlined,
+    /// Filled container with top-only corner rounding, inset floating label, and bottom indicator bar.
+    Filled,
+}
+
+/// Placement of a field's `.label(...)` caption relative to the input box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LabelPlacement {
+    /// Conventional static form caption rendered above the input box (Neutral default).
+    #[default]
+    Outside,
+    /// Animated caption inside the input box that shrinks and floats upward on focus or non-empty text.
+    Floating,
+}
+
+/// Ink ripple feedback rendered on pointer press or keyboard activation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RippleMode {
+    /// No ink ripple.
+    #[default]
+    None,
+    /// Ripple clipped to the element's border radius (buttons, chips, tabs, list items).
+    Bounded,
+    /// Circular ripple centered on the control (checkboxes, radios, switches, icon buttons).
+    Unbounded,
+}

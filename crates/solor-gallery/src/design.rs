@@ -5,27 +5,33 @@ use anyhow::Result;
 use solor::{
     AbsoluteLength, Context, Div, IntoElement, Length, ReadContext, Rgba, SharedString, Signal,
     Styled, TransitionProperty, div,
+    keyboard::{Key, Modifier},
     platform::{ColorScheme, SystemBarAppearance, SystemBarStyle, WindowHandle},
     px, rgb,
     style::BoxShadow,
     text,
 };
 use solor_material3::{
-    ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3InputExt,
-    Material3DesignPackExt, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken,
-    TypeRole,
+    ColorSpec, Elevation, FabMenu, FabMenuItem, LoadingIndicator, M3ColorRoles, M3InputExt,
+    Material3Theme, MotionScheme, SchemeOptions, SchemeVariant, ShapeScale, SpringToken, TypeRole,
+    resolve_color_roles,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Alert, AlertKind, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button, ButtonGroup,
-    ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
-    CalendarState, Card, Checkbox, DatePicker, DesignPack, Drawer, DrawerSide, FloatingToolbar,
-    IconSource, ListItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem,
-    Progress, ProgressShape, RadioGroup, RadioOption, ResolveContext, SearchBar, Segment,
-    Segmented, Select, SelectOption, Slider, SplitButton, StyleValue, Switch, Tab, Tabs, Tag,
-    TextInput, ThemeRuntime, ThemeStore, Token, ToolbarItem, YearMonth,
+    Alert, AlertKind, AlphaSlider, AppBar, Badge, BadgeContent, BottomSheet, BuiltinIcon, Button,
+    ButtonGroup, ButtonGroupItem, Calendar, CalendarDate, CalendarSelection, CalendarSelectionMode,
+    CalendarState, Card, Checkbox, ColorPicker, ColorPickerState, ColorPickerTrigger, Combobox,
+    ComboboxOption, CommandItem, CommandPalette, ControlSize, DatePicker, Drawer, DrawerSide,
+    FloatingToolbar, IconSource, ListItem, NavigationBar, NavigationBarItem, NavigationRail,
+    NavigationRailItem, NumberInput, Progress, ProgressShape, RadioGroup, RadioOption,
+    ReorderState, ReorderableList, SearchBar, Segment, Segmented, Select, SelectOption, Slider,
+    SplitButton, Switch, Tab, TabItem, TabStrip, Table, TableAlign, TableColumn, TableRow,
+    TableSort, Tabs, Tag, TagsInput, TagsInputState, TextInput, ThemeMode, ThemePalette,
+    ToolbarItem, TreeCheckMode, TreeNode, TreeView, WidgetTheme, WidgetThemeRuntime, YearMonth,
+    apply_reorder,
 };
 
-use crate::{LINE, label};
+use crate::label;
 
 const DESIGNS: [(&str, &str); 2] = [("neutral", "Neutral"), ("material3", "Material 3")];
 const SEEDS: [u32; 6] = [0x6750a4, 0x0b57d0, 0x146c2e, 0xb3261e, 0x8c4f00, 0x006a6a];
@@ -48,7 +54,8 @@ fn variant_name(variant: SchemeVariant) -> &'static str {
 /// Application-wide design selection shared by the header and the design page.
 #[derive(Clone)]
 pub(super) struct DesignControls {
-    theme: ThemeRuntime,
+    widget_theme: WidgetThemeRuntime,
+    roles: Signal<M3ColorRoles>,
     window: Option<WindowHandle>,
     design: Signal<SharedString>,
     mode: Signal<SharedString>,
@@ -63,7 +70,7 @@ pub(super) struct DesignControls {
 impl DesignControls {
     pub(super) fn new(
         cx: &mut Context<'_>,
-        theme: ThemeRuntime,
+        widget_theme: WidgetThemeRuntime,
         window: Option<WindowHandle>,
     ) -> Self {
         let initial_dark = window
@@ -71,6 +78,9 @@ impl DesignControls {
             .and_then(WindowHandle::color_scheme)
             .is_some_and(|scheme| scheme == ColorScheme::Dark);
         let initial_accent = window.as_ref().and_then(WindowHandle::accent_color);
+        let initial_seed = initial_accent.unwrap_or_else(|| rgb(SEEDS[0]));
+        let initial_variant = variant_name(SchemeVariant::TonalSpot);
+        let initial_contrast = CONTRASTS[0].0;
         let design = cx.signal(SharedString::from(DESIGNS[0].0));
         let mode = cx.signal(SharedString::from(if initial_dark {
             "dark"
@@ -80,20 +90,25 @@ impl DesignControls {
         let material = cx
             .derived(move |r| Ok(r.read(design)?.as_str() == "material3"))
             .expect("material design flag");
+        let roles = cx.signal(resolve_color_roles(
+            &Self::build_scheme_options(initial_variant, initial_contrast, initial_seed),
+            initial_dark,
+        ));
         let controls = Self {
-            theme,
+            widget_theme,
+            roles,
             window,
             design,
             mode,
-            variant: cx.signal(SharedString::from(variant_name(SchemeVariant::TonalSpot))),
-            contrast: cx.signal(SharedString::from(CONTRASTS[0].0)),
-            seed: cx.signal(initial_accent.unwrap_or_else(|| rgb(SEEDS[0]))),
+            variant: cx.signal(SharedString::from(initial_variant)),
+            contrast: cx.signal(SharedString::from(initial_contrast)),
+            seed: cx.signal(initial_seed),
             system_accent: cx.signal(initial_accent),
             use_system_accent: cx.signal(initial_accent.is_some()),
             material,
         };
         if initial_dark {
-            let _ = theme.set_mode(cx, "dark");
+            let _ = widget_theme.set(cx, NeutralTheme::dark());
         }
         controls.sync_system_bars(initial_dark);
         controls
@@ -114,7 +129,7 @@ impl DesignControls {
         });
     }
 
-    /// Synchronizes host reduced-motion, light/dark appearance, and dynamic accent color into [`ThemeRuntime`].
+    /// Synchronizes host reduced-motion, light/dark appearance, and dynamic accent color into [`WidgetThemeRuntime`].
     pub(super) fn bind_window(&self, cx: &mut Context<'_>, window: &WindowHandle) {
         #[derive(Default)]
         struct HostSync {
@@ -130,7 +145,7 @@ impl DesignControls {
         let initial_motion = window.prefers_reduced_motion();
         let initial_scheme = window.color_scheme();
         let initial_accent = window.accent_color();
-        let _ = self.theme.set_reduced_motion(cx, initial_motion);
+        let _ = self.widget_theme.set_reduced_motion(cx, initial_motion);
         let sync = Rc::new(RefCell::new(HostSync {
             reduced: initial_motion,
             scheme: initial_scheme,
@@ -184,7 +199,7 @@ impl DesignControls {
             .bind_to(cx);
 
         let controls = self.clone();
-        let state_sig = self.theme.state_signal();
+        let widget_state_sig = self.widget_theme.state_signal();
         cx.spawn(move |async_cx| async move {
             let mut current_motion = initial_motion;
             loop {
@@ -209,7 +224,9 @@ impl DesignControls {
                     && next_motion != current_motion
                 {
                     current_motion = next_motion;
-                    async_cx.update_in_place(state_sig, |s| s.reduced_motion = current_motion)?;
+                    async_cx.update_in_place(widget_state_sig, |s| {
+                        s.reduced_motion = current_motion;
+                    })?;
                 }
                 if let Some(Some(scheme)) = scheme_update {
                     let mode_str = match scheme {
@@ -234,11 +251,8 @@ impl DesignControls {
         });
     }
 
-    fn build_pack(design: &str, variant: &str, contrast: &str, seed: Rgba) -> DesignPack {
-        if design != "material3" {
-            return DesignPack::neutral();
-        }
-        DesignPack::material3(SchemeOptions {
+    fn build_scheme_options(variant: &str, contrast: &str, seed: Rgba) -> SchemeOptions {
+        SchemeOptions {
             seed,
             variant: SchemeVariant::ALL
                 .into_iter()
@@ -249,28 +263,37 @@ impl DesignControls {
                 .find(|(name, _)| *name == contrast)
                 .map_or(0.0, |(_, level)| *level),
             spec: ColorSpec::Spec2025,
-        })
+        }
     }
 
-    fn pack(&self, cx: &Context<'_>) -> Result<DesignPack> {
+    fn build_widget_theme(
+        design: &str,
+        options: SchemeOptions,
+        mode: ThemeMode,
+    ) -> Rc<dyn WidgetTheme> {
+        if design == "material3" {
+            Rc::new(Material3Theme::new(options, mode))
+        } else {
+            Rc::new(NeutralTheme::new(mode))
+        }
+    }
+
+    fn apply(&self, cx: &mut Context<'_>) -> Result<()> {
         let design = cx.read(self.design)?.clone();
         let variant = cx.read(self.variant)?.clone();
         let contrast = cx.read(self.contrast)?.clone();
         let seed = *cx.read(self.seed)?;
-        Ok(Self::build_pack(
-            design.as_str(),
-            variant.as_str(),
-            contrast.as_str(),
-            seed,
-        ))
-    }
+        let is_dark = cx.read(self.mode)?.as_str() == "dark";
+        let theme_mode = if is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
 
-    fn apply(&self, cx: &mut Context<'_>) -> Result<()> {
-        let pack = self.pack(cx)?;
-        self.theme.apply_design(cx, pack)?;
-        let mode = cx.read(self.mode)?.to_string();
-        let is_dark = mode == "dark";
-        self.theme.set_mode(cx, mode)?;
+        let options = Self::build_scheme_options(variant.as_str(), contrast.as_str(), seed);
+        cx.set(self.roles, resolve_color_roles(&options, is_dark))?;
+        let next_widget_theme = Self::build_widget_theme(design.as_str(), options, theme_mode);
+        self.widget_theme.set_rc(cx, next_widget_theme)?;
         self.sync_system_bars(is_dark);
         Ok(())
     }
@@ -280,18 +303,22 @@ impl DesignControls {
         let variant = async_cx.read(self.variant, |v| v.clone())?;
         let contrast = async_cx.read(self.contrast, |v| v.clone())?;
         let seed = async_cx.read(self.seed, |v| *v)?;
-        let mode = async_cx.read(self.mode, |v| v.clone())?;
-        let pack = Self::build_pack(design.as_str(), variant.as_str(), contrast.as_str(), seed);
-        pack.validate()?;
-        let store = ThemeStore::new(pack.theme, mode.as_str())?;
-        let state_sig = self.theme.state_signal();
-        async_cx.update_in_place(state_sig, |s| {
-            s.store = Rc::new(store);
-            s.styles = Rc::new(pack.styles);
-            s.style_set = pack.style_set;
+        let is_dark = async_cx.read(self.mode, |v| v.as_str() == "dark")?;
+        let theme_mode = if is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+
+        let options = Self::build_scheme_options(variant.as_str(), contrast.as_str(), seed);
+        async_cx.set(self.roles, resolve_color_roles(&options, is_dark))?;
+        let next_widget_theme = Self::build_widget_theme(design.as_str(), options, theme_mode);
+        let widget_state_sig = self.widget_theme.state_signal();
+        async_cx.update_in_place(widget_state_sig, |s| {
+            s.theme = next_widget_theme;
             s.revision = s.revision.wrapping_add(1);
         })?;
-        self.sync_system_bars(mode.as_str() == "dark");
+        self.sync_system_bars(is_dark);
         Ok(())
     }
 
@@ -309,7 +336,7 @@ impl DesignControls {
     }
 
     fn options(&self, cx: &mut Context<'_>, compact: bool) -> Div {
-        let caption_color = themed(cx, self.theme, "foreground_secondary");
+        let caption_color = themed(cx, self.widget_theme, "foreground_secondary");
         let mode_controls = self.clone();
         let mode = Segmented::new(
             [("light", "Light"), ("dark", "Dark")].map(|(id, name)| Segment::new(id, name)),
@@ -347,9 +374,9 @@ impl DesignControls {
             })
             .expect("dynamic accent color");
         let dynamic_controls = self.clone();
-        let dynamic_border = themed(cx, self.theme, "edge_strong");
-        let dynamic_fg = themed(cx, self.theme, "foreground");
-        let dynamic_bg = themed(cx, self.theme, "surface");
+        let dynamic_border = themed(cx, self.widget_theme, "edge_strong");
+        let dynamic_fg = themed(cx, self.widget_theme, "foreground");
+        let dynamic_bg = themed(cx, self.widget_theme, "surface");
         let seeds = div()
             .flex_row()
             .flex_wrap()
@@ -449,35 +476,73 @@ fn field(caption: &'static str, color: Signal<Rgba>, control: impl IntoElement) 
         .child(control)
 }
 
-fn resolve(r: &ReadContext<'_>, theme: ThemeRuntime, token: &str) -> Result<Rgba> {
-    let state = r.read(theme.state_signal())?;
-    let context = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-    // Material roles are absent from the neutral pack; render them transparent there.
-    Ok(context
-        .resolve(&StyleValue::from(Token::<Rgba>::new(token)))
-        .unwrap_or(Rgba::new(0, 0, 0, 0)))
+pub(super) fn palette_color(palette: &ThemePalette, token: &str) -> Rgba {
+    match token {
+        "canvas" => palette.canvas,
+        "surface" => palette.surface,
+        "surface_raised" => palette.surface_raised,
+        "surface_sunken" | "muted_surface" => palette.surface_sunken,
+        "foreground" => palette.foreground,
+        "foreground_secondary" => palette.foreground_secondary,
+        "foreground_muted" => palette.foreground_muted,
+        "foreground_disabled" => palette.foreground_disabled,
+        "edge" | "border" => palette.border,
+        "edge_strong" | "border_strong" => palette.border_strong,
+        "divider" => palette.divider,
+        "primary" => palette.primary,
+        "on_primary" => palette.on_primary,
+        "primary_subtle" => palette.primary_subtle,
+        "primary_foreground" => palette.on_selection,
+        "accent" => palette.accent,
+        "on_accent" => palette.on_accent,
+        "selection" => palette.selection,
+        "on_selection" => palette.on_selection,
+        "success" => palette.success,
+        "warning" => palette.warning,
+        "error" => palette.error,
+        "on_error" => palette.on_error,
+        "focus_ring" => palette.focus_ring,
+        "surface_inverse" => palette.foreground,
+        "foreground_inverse" => palette.canvas,
+        _ => Rgba::new(0, 0, 0, 0),
+    }
+}
+
+fn resolve(r: &ReadContext<'_>, theme: WidgetThemeRuntime, token: &str) -> Result<Rgba> {
+    let palette = r.read(theme.state_signal())?.theme.palette();
+    Ok(palette_color(&palette, token))
 }
 
 pub(super) fn themed_color(
     cx: &mut Context<'_>,
-    theme: ThemeRuntime,
+    theme: WidgetThemeRuntime,
     token: &'static str,
 ) -> Signal<Rgba> {
     themed(cx, theme, token)
 }
 
-fn themed(cx: &mut Context<'_>, theme: ThemeRuntime, token: &'static str) -> Signal<Rgba> {
+fn themed(cx: &mut Context<'_>, theme: WidgetThemeRuntime, token: &'static str) -> Signal<Rgba> {
     cx.derived(move |r| resolve(r, theme, token))
         .expect("themed color")
 }
 
-fn swatches(
+fn role_color(
     cx: &mut Context<'_>,
-    theme: ThemeRuntime,
+    roles: Signal<M3ColorRoles>,
+    pick: fn(&M3ColorRoles) -> Rgba,
+) -> Signal<Rgba> {
+    cx.derived(move |r| Ok(pick(r.read(roles)?)))
+        .expect("material3 role color")
+}
+
+fn palette_swatches(
+    cx: &mut Context<'_>,
+    theme: WidgetThemeRuntime,
     pairs: &[(&'static str, &'static str)],
     compact: bool,
 ) -> Div {
     let tile_w = if compact { px(164.) } else { px(168.) };
+    let border = themed(cx, theme, "edge");
     div()
         .flex_row()
         .flex_wrap()
@@ -489,11 +554,38 @@ fn swatches(
                 .p(px(10.))
                 .rounded(px(10.))
                 .border(px(1.))
-                .border_color(LINE)
+                .border_color(border)
                 .justify_end()
                 .bg(themed(cx, theme, fill))
                 .text_color(themed(cx, theme, ink))
                 .child(text(fill).text_size(px(12.)).line_height(px(16.)))
+        }))
+}
+
+fn role_swatches(
+    cx: &mut Context<'_>,
+    roles: Signal<M3ColorRoles>,
+    entries: &[RoleSwatch],
+    compact: bool,
+) -> Div {
+    let tile_w = if compact { px(164.) } else { px(168.) };
+    let border = role_color(cx, roles, |r| r.outline_variant);
+    div()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(8.))
+        .children(entries.iter().map(|&(name, fill, ink)| {
+            div()
+                .w(tile_w)
+                .h(px(64.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .border(px(1.))
+                .border_color(border)
+                .justify_end()
+                .bg(role_color(cx, roles, fill))
+                .text_color(role_color(cx, roles, ink))
+                .child(text(name).text_size(px(12.)).line_height(px(16.)))
         }))
 }
 
@@ -527,7 +619,7 @@ fn row(
 
 fn sampler(
     cx: &mut Context<'_>,
-    theme: ThemeRuntime,
+    theme: WidgetThemeRuntime,
     material: Signal<bool>,
     compact: bool,
 ) -> Div {
@@ -1279,45 +1371,456 @@ fn sampler(
         .child(row("Alerts", caption_color, alerts_wrap, compact))
 }
 
-const SEMANTIC: [(&str, &str); 14] = [
+fn data_workbench(cx: &mut Context<'_>, theme: WidgetThemeRuntime, compact: bool) -> Div {
+    let surface_bg = themed(cx, theme, "surface");
+    let canvas_bg = themed(cx, theme, "canvas");
+    let border_fg = themed(cx, theme, "edge");
+    let fg_color = themed(cx, theme, "foreground");
+    let muted_fg = themed(cx, theme, "foreground_secondary");
+
+    let tabs = cx.signal(vec![
+        TabItem::new("overview", "Overview"),
+        TabItem::new("tokens", "Design Tokens").accent(rgb(0x6750a4)),
+        TabItem::new("metrics", "Performance").dirty(true),
+        TabItem::new("settings", "Settings"),
+    ]);
+    let active_tab = cx.signal(Some(SharedString::from("tokens")));
+    let selected_scheme = cx.signal(Some(SharedString::from("tonal")));
+    let selected_contrast = cx.signal(Some(SharedString::from("medium")));
+    let tags_state = TagsInputState::new(cx);
+    let _ = tags_state.set_tags(cx, ["material3", "expressive", "route-c"]);
+    let color_state = ColorPickerState::new(cx, rgb(0x6750a4));
+    let reorder_state = ReorderState::new(cx);
+    let reorder_items = cx.signal(vec![
+        SharedString::from("Primary Surface"),
+        SharedString::from("Navigation Chrome"),
+        SharedString::from("Data Table Layer"),
+    ]);
+    let last_command = cx.signal(SharedString::from("Select a command below"));
+
+    let panel = |title: &'static str, body: Div| {
+        div()
+            .flex_col()
+            .items_stretch()
+            .min_w(px(0.))
+            .gap(px(10.))
+            .p(px(14.))
+            .rounded(px(12.))
+            .bg(canvas_bg)
+            .border(px(1.))
+            .border_color(border_fg)
+            .child(label(title, 12., 16.).text_color(muted_fg))
+            .child(body)
+    };
+
+    let number_panel = panel(
+        "NumberInput (Outlined & Filled)",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                NumberInput::new()
+                    .default_value(48.0)
+                    .prefix("Gap")
+                    .suffix("dp")
+                    .full_width(true),
+            )
+            .child(
+                NumberInput::new()
+                    .variant("filled")
+                    .default_value(1.25)
+                    .step(0.25)
+                    .precision(2)
+                    .prefix("Scale")
+                    .suffix("x")
+                    .full_width(true),
+            ),
+    );
+
+    let combobox_panel = panel(
+        "Combobox (Searchable Select)",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                Combobox::new(
+                    selected_scheme,
+                    vec![
+                        ComboboxOption::new("tonal", "Tonal Spot"),
+                        ComboboxOption::new("vibrant", "Vibrant"),
+                        ComboboxOption::new("expressive", "Expressive"),
+                    ],
+                )
+                .variant("outlined")
+                .full_width(true),
+            )
+            .child(
+                Combobox::new(
+                    selected_contrast,
+                    vec![
+                        ComboboxOption::new("std", "Standard"),
+                        ComboboxOption::new("medium", "Medium"),
+                        ComboboxOption::new("high", "High"),
+                    ],
+                )
+                .variant("filled")
+                .full_width(true),
+            ),
+    );
+
+    let tags_panel = panel(
+        "TagsInput (Chips & Pill Tags)",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                TagsInput::new(tags_state.clone())
+                    .placeholder("Add tag...")
+                    .full_width(true),
+            )
+            .child(
+                TagsInput::new(tags_state)
+                    .variant("filled")
+                    .pill_tags(true)
+                    .full_width(true),
+            ),
+    );
+
+    let palette_widget = div()
+        .flex_col()
+        .items_stretch()
+        .min_w(px(0.))
+        .gap(px(6.))
+        .child(
+            CommandPalette::inline(vec![
+                CommandItem::new("theme", "Switch Design System")
+                    .description("Toggle between Neutral and Material 3")
+                    .group("Appearance")
+                    .icon(BuiltinIcon::Search)
+                    .shortcut(Key::K.with(Modifier::Secondary)),
+                CommandItem::new("contrast", "Increase Contrast")
+                    .description("Apply HCT Medium or High contrast")
+                    .group("Appearance")
+                    .shortcut(Key::C.with(Modifier::Secondary)),
+                CommandItem::new("export", "Export Theme Tokens")
+                    .description("Write resolved roles snapshot")
+                    .group("Workspace")
+                    .shortcut(Key::E.with(Modifier::Secondary)),
+            ])
+            .variant("compact")
+            .on_invoke(move |item, cx| {
+                cx.set(
+                    last_command,
+                    SharedString::from(format!("Ran command: {}", item.label)),
+                )
+            })
+            .w_full(),
+        )
+        .child(
+            text(solor::style::Property::from_signal(
+                last_command,
+                Clone::clone,
+            ))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(muted_fg),
+        );
+
+    let color_panel = panel(
+        "ColorPicker + AlphaSlider + Trigger",
+        div()
+            .flex_col()
+            .items_stretch()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        ColorPickerTrigger::from_state(color_state)
+                            .size(ControlSize::Sm)
+                            .active(true),
+                    )
+                    .child(ColorPickerTrigger::from_state(color_state).size(ControlSize::Md)),
+            )
+            .child(ColorPicker::new(color_state).size(ControlSize::Sm).w_full())
+            .child(AlphaSlider::new(color_state)),
+    );
+
+    let reorder_panel = panel(
+        "ReorderableList (Drag Handles)",
+        div().w_full().min_w(px(0.)).child(
+            ReorderableList::new(reorder_state, reorder_items, move |id, ctx| {
+                div()
+                    .w_full()
+                    .h(px(42.))
+                    .px(px(10.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(ctx.default_handle())
+                    .child(text(id.clone()).text_size(px(13.)).text_color(fg_color))
+            })
+            .on_reorder(move |ev, cx| {
+                cx.update_in_place(reorder_items, |items| {
+                    apply_reorder(items, ev.from, ev.to);
+                })
+            })
+            .w_full()
+            .h(px(176.)),
+        ),
+    );
+
+    let table_widget = Table::new(
+        if compact {
+            vec![
+                TableColumn::new("service", "Service")
+                    .flex(1.4)
+                    .sortable(true),
+                TableColumn::new("latency", "P95")
+                    .width(px(72.))
+                    .align(TableAlign::Right)
+                    .sortable(true),
+                TableColumn::new("status", "Status").flex(1.0),
+            ]
+        } else {
+            vec![
+                TableColumn::new("service", "Service")
+                    .width(px(190.))
+                    .sortable(true),
+                TableColumn::new("region", "Region")
+                    .width(px(120.))
+                    .sortable(true),
+                TableColumn::new("latency", "P95")
+                    .width(px(86.))
+                    .align(TableAlign::Right)
+                    .sortable(true),
+                TableColumn::new("status", "Status")
+                    .flex(1.0)
+                    .sortable(true),
+            ]
+        },
+        if compact {
+            vec![
+                TableRow::new("r1", ["solor-render-cpu", "4.2 ms", "Healthy"]),
+                TableRow::new("r2", ["solor-widgets", "2.8 ms", "Healthy"]),
+                TableRow::new("r3", ["solor-material3", "6.1 ms", "Active"]),
+                TableRow::new("r4", ["solor-gallery", "3.4 ms", "Healthy"]),
+            ]
+        } else {
+            vec![
+                TableRow::new("r1", ["solor-render-cpu", "us-west-2", "4.2 ms", "Healthy"]),
+                TableRow::new("r2", ["solor-widgets", "eu-central-1", "2.8 ms", "Healthy"]),
+                TableRow::new("r3", ["solor-material3", "ap-east-1", "6.1 ms", "Active"]),
+                TableRow::new("r4", ["solor-gallery", "us-east-1", "3.4 ms", "Healthy"]),
+            ]
+        },
+    )
+    .striped(true)
+    .checkable(true)
+    .default_selected(["r2"])
+    .default_checked(["r1", "r2"])
+    .default_sort(Some(TableSort::asc("service")))
+    .w_full()
+    .h(px(236.));
+
+    let tree_widget = TreeView::new(vec![
+        TreeNode::new("crates", "crates").badge("5").children([
+            TreeNode::new("widgets", "solor-widgets")
+                .badge("M3e")
+                .children([
+                    TreeNode::new("table", "table/mod.rs"),
+                    TreeNode::new("tree", "tree_view/mod.rs"),
+                    TreeNode::new("tabs", "tab_strip.rs"),
+                ]),
+            TreeNode::new("neutral", "solor-neutral"),
+            TreeNode::new("m3", "solor-material3"),
+        ]),
+        TreeNode::new("cargo", "Cargo.toml").badge("ws"),
+    ])
+    .default_expand_all(true)
+    .checkable(TreeCheckMode::Cascade)
+    .default_checked(["table", "tree"])
+    .selected("widgets")
+    .w_full()
+    .h(px(236.));
+
+    let tab_strip_bar = div()
+        .w_full()
+        .min_w(px(0.))
+        .rounded(px(10.))
+        .overflow_hidden()
+        .border(px(1.))
+        .border_color(border_fg)
+        .child(TabStrip::new(tabs).active(active_tab).w_full());
+
+    let (row_inputs, row_pickers, row_data) = if compact {
+        (
+            div()
+                .flex_col()
+                .items_stretch()
+                .gap(px(12.))
+                .child(number_panel)
+                .child(combobox_panel)
+                .child(tags_panel),
+            div()
+                .flex_col()
+                .items_stretch()
+                .gap(px(12.))
+                .child(palette_widget)
+                .child(color_panel)
+                .child(reorder_panel),
+            div()
+                .flex_col()
+                .items_stretch()
+                .gap(px(12.))
+                .child(table_widget)
+                .child(tree_widget),
+        )
+    } else {
+        (
+            div()
+                .flex_row()
+                .flex_wrap()
+                .items_stretch()
+                .gap(px(12.))
+                .child(number_panel.w(px(250.)))
+                .child(combobox_panel.w(px(260.)))
+                .child(tags_panel.flex_1().min_w(px(260.))),
+            div()
+                .flex_row()
+                .flex_wrap()
+                .items_stretch()
+                .gap(px(12.))
+                .child(palette_widget.flex_1().min_w(px(320.)))
+                .child(color_panel.w(px(280.)))
+                .child(reorder_panel.flex_1().min_w(px(240.))),
+            div()
+                .flex_row()
+                .flex_wrap()
+                .items_stretch()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(380.))
+                        .items_stretch()
+                        .child(table_widget),
+                )
+                .child(div().w(px(300.)).items_stretch().child(tree_widget)),
+        )
+    };
+
+    div()
+        .items_stretch()
+        .gap(px(14.))
+        .p(px(if compact { 14. } else { 20. }))
+        .rounded(px(16.))
+        .bg(surface_bg)
+        .text_color(fg_color)
+        .child(tab_strip_bar)
+        .child(row_inputs)
+        .child(row_pickers)
+        .child(row_data)
+}
+
+const SEMANTIC: [(&str, &str); 12] = [
     ("canvas", "foreground"),
     ("surface", "foreground"),
     ("surface_raised", "foreground"),
-    ("muted_surface", "foreground_secondary"),
+    ("surface_sunken", "foreground_secondary"),
     ("primary", "on_primary"),
     ("primary_subtle", "primary_foreground"),
     ("accent", "on_accent"),
-    ("accent_subtle", "accent_foreground"),
-    ("success", "on_success"),
-    ("warning", "on_warning"),
+    ("selection", "on_selection"),
+    ("success", "on_primary"),
+    ("warning", "on_primary"),
     ("error", "on_error"),
-    ("info", "on_info"),
     ("edge", "foreground"),
-    ("surface_inverse", "foreground_inverse"),
 ];
 
-const ROLES: [(&str, &str); 18] = [
-    ("m3_primary", "m3_on_primary"),
-    ("m3_primary_container", "m3_on_primary_container"),
-    ("m3_secondary", "m3_on_secondary"),
-    ("m3_secondary_container", "m3_on_secondary_container"),
-    ("m3_tertiary", "m3_on_tertiary"),
-    ("m3_tertiary_container", "m3_on_tertiary_container"),
-    ("m3_error", "m3_on_error"),
-    ("m3_error_container", "m3_on_error_container"),
-    ("m3_surface_dim", "m3_on_surface"),
-    ("m3_surface", "m3_on_surface"),
-    ("m3_surface_bright", "m3_on_surface"),
-    ("m3_surface_container_lowest", "m3_on_surface"),
-    ("m3_surface_container_low", "m3_on_surface"),
-    ("m3_surface_container", "m3_on_surface"),
-    ("m3_surface_container_high", "m3_on_surface"),
-    ("m3_surface_container_highest", "m3_on_surface"),
-    ("m3_inverse_surface", "m3_inverse_on_surface"),
-    ("m3_outline", "m3_surface"),
+type RoleSwatch = (
+    &'static str,
+    fn(&M3ColorRoles) -> Rgba,
+    fn(&M3ColorRoles) -> Rgba,
+);
+
+const ROLES: [RoleSwatch; 18] = [
+    ("m3_primary", |r| r.primary, |r| r.on_primary),
+    (
+        "m3_primary_container",
+        |r| r.primary_container,
+        |r| r.on_primary_container,
+    ),
+    ("m3_secondary", |r| r.secondary, |r| r.on_secondary),
+    (
+        "m3_secondary_container",
+        |r| r.secondary_container,
+        |r| r.on_secondary_container,
+    ),
+    ("m3_tertiary", |r| r.tertiary, |r| r.on_tertiary),
+    (
+        "m3_tertiary_container",
+        |r| r.tertiary_container,
+        |r| r.on_tertiary_container,
+    ),
+    ("m3_error", |r| r.error, |r| r.on_error),
+    (
+        "m3_error_container",
+        |r| r.error_container,
+        |r| r.on_error_container,
+    ),
+    ("m3_surface_dim", |r| r.surface_dim, |r| r.on_surface),
+    ("m3_surface", |r| r.surface, |r| r.on_surface),
+    ("m3_surface_bright", |r| r.surface_bright, |r| r.on_surface),
+    (
+        "m3_surface_container_lowest",
+        |r| r.surface_container_lowest,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_surface_container_low",
+        |r| r.surface_container_low,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_surface_container",
+        |r| r.surface_container,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_surface_container_high",
+        |r| r.surface_container_high,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_surface_container_highest",
+        |r| r.surface_container_highest,
+        |r| r.on_surface,
+    ),
+    (
+        "m3_inverse_surface",
+        |r| r.inverse_surface,
+        |r| r.inverse_on_surface,
+    ),
+    ("m3_outline", |r| r.outline, |r| r.surface),
 ];
 
-fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> Div {
+fn elevation_surface(roles: &M3ColorRoles, level: Elevation) -> Rgba {
+    match level {
+        Elevation::Level0 => roles.surface,
+        Elevation::Level1 => roles.surface_container_low,
+        Elevation::Level2 => roles.surface_container,
+        Elevation::Level3 => roles.surface_container_high,
+        Elevation::Level4 | Elevation::Level5 => roles.surface_container_highest,
+    }
+}
+
+fn m3_foundations(cx: &mut Context<'_>, roles: Signal<M3ColorRoles>, compact: bool) -> Div {
     let morphed = cx.signal(false);
     let morph_radius = solor::style::Property::from_signal(morphed, |active| {
         AbsoluteLength::from(if *active {
@@ -1343,8 +1846,8 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
                 .w(px(74.))
                 .h(px(48.))
                 .rounded(shape.radius())
-                .bg(themed(cx, theme, "m3_secondary_container"))
-                .text_color(themed(cx, theme, "m3_on_secondary_container"))
+                .bg(role_color(cx, roles, |r| r.secondary_container))
+                .text_color(role_color(cx, roles, |r| r.on_secondary_container))
                 .items_center()
                 .justify_center()
                 .child(text(shape.label()).text_size(px(12.)).line_height(px(16.)))
@@ -1358,8 +1861,8 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
                     TransitionProperty::BorderRadius,
                     SpringToken::FastSpatial.transition(MotionScheme::Expressive),
                 )
-                .bg(themed(cx, theme, "m3_primary"))
-                .text_color(themed(cx, theme, "m3_on_primary"))
+                .bg(role_color(cx, roles, |r| r.primary))
+                .text_color(role_color(cx, roles, |r| r.on_primary))
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
@@ -1374,28 +1877,21 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
     let elevations = div().flex_row().flex_wrap().gap(px(12.)).children(
         Elevation::ALL.into_iter().enumerate().map(|(idx, level)| {
             let shadows = cx
-                .derived(move |r| -> Result<std::rc::Rc<[BoxShadow]>> {
-                    let state = r.read(theme.state_signal())?;
-                    let context = ResolveContext::new(
-                        state.store.theme(),
-                        state.store.mode(),
-                        &state.style_set,
-                    )?;
-                    let resolved: Vec<BoxShadow> = level
-                        .shadows()
-                        .into_iter()
-                        .filter_map(|s| s.resolve(&context).ok())
-                        .collect();
-                    Ok(std::rc::Rc::from(resolved))
+                .derived(move |r| -> Result<Rc<[BoxShadow]>> {
+                    let shadow_tint = r.read(roles)?.shadow;
+                    Ok(level.box_shadows(shadow_tint))
                 })
                 .expect("elevation shadows");
+            let fill = cx
+                .derived(move |r| Ok(elevation_surface(r.read(roles)?, level)))
+                .expect("elevation surface");
             div()
                 .w(px(116.))
                 .h(px(64.))
                 .p(px(10.))
                 .rounded(ShapeScale::Medium.radius())
-                .bg(themed(cx, theme, level.surface_token()))
-                .text_color(themed(cx, theme, "m3_on_surface"))
+                .bg(fill)
+                .text_color(role_color(cx, roles, |r| r.on_surface))
                 .shadow(shadows)
                 .justify_end()
                 .child(
@@ -1406,8 +1902,8 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
         }),
     );
 
-    let caption_color = themed(cx, theme, "m3_on_surface_variant");
-    let motion_fill = themed(cx, theme, "m3_tertiary_container");
+    let caption_color = role_color(cx, roles, |r| r.on_surface_variant);
+    let motion_fill = role_color(cx, roles, |r| r.tertiary_container);
     let motion_bar = |caption: &'static str, scheme: MotionScheme, token: SpringToken| {
         let bar = div()
             .w(spring_width.clone())
@@ -1479,7 +1975,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
             .line_height(style.line_height)
             .font_weight(style.weight)
             .letter_spacing(style.tracking)
-            .text_color(themed(cx, theme, "m3_on_surface"));
+            .text_color(role_color(cx, roles, |r| r.on_surface));
             if compact {
                 div()
                     .flex_col()
@@ -1570,7 +2066,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
         text(title)
             .text_size(px(15.))
             .line_height(px(22.))
-            .text_color(themed(cx, theme, "m3_on_surface"))
+            .text_color(role_color(cx, roles, |r| r.on_surface))
     };
 
     div()
@@ -1578,7 +2074,7 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
         .gap(px(16.))
         .p(px(20.))
         .rounded(ShapeScale::Large.radius())
-        .bg(themed(cx, theme, "m3_surface"))
+        .bg(role_color(cx, roles, |r| r.surface))
         .child(m3_heading(
             cx,
             "Material 3 Expressive buttons (press for ripple & shape morph)",
@@ -1596,11 +2092,12 @@ fn m3_foundations(cx: &mut Context<'_>, theme: ThemeRuntime, compact: bool) -> D
         .child(type_scale)
 }
 
-/// Design page: selection controls, a widget sampler, and the resolved color tokens.
+/// Design page: selection controls, a widget sampler, and the resolved color palette.
 pub(super) fn page(controls: DesignControls, compact: bool) -> impl IntoElement {
     solor::component(move |cx| {
-        let theme = controls.theme;
-        let semantic = swatches(cx, theme, &SEMANTIC, compact);
+        let theme = controls.widget_theme;
+        let roles = controls.roles;
+        let semantic = palette_swatches(cx, theme, &SEMANTIC, compact);
         let page_bg = themed(cx, theme, "canvas");
         let page_fg = themed(cx, theme, "foreground");
         div()
@@ -1619,18 +2116,20 @@ pub(super) fn page(controls: DesignControls, compact: bool) -> impl IntoElement 
             )
             .child(controls.options(cx, compact))
             .child(sampler(cx, theme, controls.material, compact))
+            .child(label("Composite & data widgets", 17., 26.))
+            .child(data_workbench(cx, theme, compact))
             .child_when(controls.material, move || {
                 solor::component(move |cx| {
                     div()
                         .items_stretch()
                         .gap(px(14.))
                         .child(label("Material 3 foundations", 17., 26.))
-                        .child(m3_foundations(cx, theme, compact))
+                        .child(m3_foundations(cx, roles, compact))
                         .child(label("Material 3 color roles", 17., 26.))
-                        .child(swatches(cx, theme, &ROLES, compact))
+                        .child(role_swatches(cx, roles, &ROLES, compact))
                 })
             })
-            .child(label("Widget tokens", 17., 26.))
+            .child(label("Theme palette", 17., 26.))
             .child(semantic)
     })
 }

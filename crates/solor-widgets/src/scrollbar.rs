@@ -1,5 +1,5 @@
 //! A retained scrollbar for scrollable viewports.
-use crate::{
+use solor::{
     Context, Div, Fill, IntoElement, ListScrollHandle, PaintContext, Pixels, Render, ScrollAxis,
     ScrollHandle, ScrollPosition, Signal, StyleRefinement, Styled, div,
     layout::{Origin, Size},
@@ -78,10 +78,10 @@ impl ScrollSource {
         }
     }
 
-    fn observe(&self, cx: &mut Context<'_>) -> Rc<crate::scroll_position::PositionSignal> {
+    fn observe(&self, cx: &mut Context<'_>) -> Rc<Signal<Option<ScrollPosition>>> {
         match self {
-            Self::List(handle) => handle.observe(cx),
-            Self::Container(handle, axis) => handle.observe(*axis, cx),
+            Self::List(handle) => handle.observe_position(cx),
+            Self::Container(handle, axis) => handle.observe_position(*axis, cx),
         }
     }
 
@@ -94,7 +94,7 @@ impl ScrollSource {
 
     fn scroll_by(&self, delta: Pixels, cx: &mut Context<'_>) -> anyhow::Result<f64> {
         match self {
-            Self::List(handle) => handle.scroll_by(delta.into(), cx),
+            Self::List(handle) => handle.scroll_by_px(f64::from(delta), cx),
             Self::Container(handle, axis) => {
                 let mut movement = ScrollDelta::default();
                 *axis.select(&mut movement.x, &mut movement.y) = delta;

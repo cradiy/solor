@@ -25,6 +25,7 @@ anyhow.workspace = true
 log.workspace = true
 solor = { workspace = true, default-features = true }
 solor-widgets.workspace = true
+solor-neutral.workspace = true
 solor-material3.workspace = true
 solor-io.workspace = true
 solor-platform.workspace = true

@@ -10,15 +10,16 @@ use std::{
     time::Duration,
 };
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, Instant, IntoElement, Length,
-    ListScrollHandle, Pixels, Pressable, ReadContext, Render, Rgba, ScrollAlignment, ScrollHandle,
-    SharedString, Signal, Styled, Transition, TransitionProperty, component, div,
+    AbsoluteLength, AnyElement, Checked, Context, Div, Fill, FocusHandle, Instant, IntoElement,
+    Length, ListScrollHandle, Pixels, ReadContext, Render, ScrollAlignment, ScrollHandle,
+    SharedString, Signal, StyleRefinement, Styled, Transition, TransitionProperty, component, div,
     keyboard::Shortcut,
     percent,
     pointer::PointerId,
-    px, rgb,
+    px,
     semantics::{Role, SemanticAction},
     style::{Align, Background, BorderStyle, Cursor, Display, Position, Property, TextAlign},
     text, uniform_list,
@@ -26,28 +27,25 @@ use solor::{
 
 use super::{
     ThemedScrollbar,
-    shared::{
-        IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
-        resolved_background, resolved_border_fill, resolved_color, resolved_opacity, resolved_px,
-        validate_component_style,
-    },
+    shared::{IntoSelectionValue, SelectionValue, key_context},
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        TableCheckboxState, TableCheckboxStyle, TableHeaderCellStyle, TableHeaderState,
+        TableRowState, TableRowStyle, TableSpec, TableStyle, UnstyledTheme, WidgetTheme,
+        WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 pub use model::{
     IntoTableColumns, IntoTableRows, TableAction, TableAlign, TableCellContext,
     TableCellRenderState, TableColumn, TableColumns, TableContextMenuEvent, TableHeaderContext,
-    TablePart, TableRow, TableRows, TableSelectionMode, TableSort, TableSortDirection,
+    TableRow, TableRows, TableSelectionMode, TableSort, TableSortDirection,
 };
 use model::{
-    TABLE_PARTS, clamp_column_width, collect_enabled_row_ids, cycle_sort, default_table_bindings,
+    clamp_column_width, collect_enabled_row_ids, cycle_sort, default_table_bindings,
     header_check_state, select_row_range, sort_row_indices, step_enabled_row,
 };
 
@@ -69,6 +67,14 @@ type ReadOrderedFn =
     Rc<dyn Fn(&Context<'_>) -> Result<(Rc<[TableColumn]>, Rc<[TableRow]>, Vec<usize>)>>;
 type CommitSelectionFn =
     Rc<dyn Fn(Vec<SharedString>, Option<SharedString>, &mut Context<'_>) -> Result<()>>;
+type TableStyleModifier = Rc<dyn Fn(&mut TableStyle, &ReadContext<'_>) -> Result<()>>;
+type TableHeaderCellStyleModifier =
+    Rc<dyn Fn(&mut TableHeaderCellStyle, TableHeaderState, &ReadContext<'_>) -> Result<()>>;
+type TableRowStyleModifier =
+    Rc<dyn Fn(&mut TableRowStyle, TableRowState, &ReadContext<'_>) -> Result<()>>;
+type TableCheckboxStyleModifier =
+    Rc<dyn Fn(&mut TableCheckboxStyle, TableCheckboxState, &ReadContext<'_>) -> Result<()>>;
+type TableDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 const CHECKBOX_COL_WIDTH_PX: f32 = 36.0;
 const DOUBLE_CLICK_MAX_INTERVAL: Duration = Duration::from_millis(500);
@@ -103,171 +109,29 @@ struct ColumnResizeDrag {
 
 #[derive(Clone, Debug, PartialEq)]
 struct TableChromeVisual {
-    width: Length,
-    height: Length,
-    min_width: Length,
-    min_height: Length,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    header_height: Pixels,
-    header_bg: Fill,
-    header_border_color: Rgba,
-    resize_handle_w: Pixels,
-    resize_handle_fg: Rgba,
-    resize_border_fg: Rgba,
-    row_height: Pixels,
-    row_border_color: Rgba,
-    row_focus_ring_color: Rgba,
-    cell_px: Pixels,
-    cell_font_size: Pixels,
-    cell_font_weight: u16,
-    cell_fg: Rgba,
-    cell_disabled_fg: Rgba,
-    empty_px: Pixels,
-    empty_py: Pixels,
-    empty_font_size: Pixels,
-    empty_fg: Rgba,
-    striped_bg: Rgba,
+    style: TableStyle,
     animations_enabled: bool,
-}
-
-impl TableChromeVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: Length::from(px(640.0)),
-            height: Length::from(px(320.0)),
-            min_width: Length::from(px(200.0)),
-            min_height: Length::from(px(120.0)),
-            radius: px(8.0).into(),
-            bg: Fill::Solid(rgb(0xffffff)),
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            header_height: px(36.0),
-            header_bg: Fill::Solid(rgb(0xf0f0f0)),
-            header_border_color: rgb(0xe7e9ee),
-            resize_handle_w: px(6.0),
-            resize_handle_fg: err,
-            resize_border_fg: rgb(0xd9d9d9),
-            row_height: px(34.0),
-            row_border_color: rgb(0xe7e9ee),
-            row_focus_ring_color: err,
-            cell_px: px(12.0),
-            cell_font_size: px(14.0),
-            cell_font_weight: 400,
-            cell_fg: rgb(0x202126),
-            cell_disabled_fg: rgb(0x929292),
-            empty_px: px(16.0),
-            empty_py: px(28.0),
-            empty_font_size: px(13.0),
-            empty_fg: rgb(0x626c7b),
-            striped_bg: Rgba::new(0, 0, 0, 6),
-            animations_enabled: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct HeaderCellVisual {
-    px: Pixels,
-    gap: Pixels,
-    bg: Fill,
-    fg: Rgba,
-    font_size: Pixels,
-    font_weight: u16,
-}
-
-impl HeaderCellVisual {
-    fn error_fallback() -> Self {
-        Self {
-            px: px(12.0),
-            gap: px(6.0),
-            bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            fg: rgb(0x505866),
-            font_size: px(12.5),
-            font_weight: 600,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct RowVisual {
-    bg: Fill,
-    fg: Rgba,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-impl RowVisual {
-    fn error_fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            bg: Fill::Solid(transparent),
-            fg: rgb(0x202126),
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: transparent,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct CheckboxVisual {
-    size: Pixels,
-    radius: AbsoluteLength,
-    border_width: Pixels,
-    border_fill: Fill,
-    bg: Fill,
-    fg: Rgba,
-    opacity: f32,
-}
-
-impl CheckboxVisual {
-    fn error_fallback() -> Self {
-        Self {
-            size: px(15.0),
-            radius: px(4.0).into(),
-            border_width: px(1.0),
-            border_fill: Fill::Solid(rgb(0x8893a3)),
-            bg: Fill::Solid(rgb(0xffffff)),
-            fg: rgb(0xffffff),
-            opacity: 1.0,
-        }
-    }
 }
 
 #[derive(Clone)]
 struct TableStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_modifier: Option<TableStyleModifier>,
+    header_cell_style_modifier: Option<TableHeaderCellStyleModifier>,
+    row_style_modifier: Option<TableRowStyleModifier>,
+    checkbox_style_modifier: Option<TableCheckboxStyleModifier>,
 }
 
 impl TableStyleConfig {
+    fn spec(&self) -> TableSpec<'_> {
+        TableSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
+        }
+    }
+
     fn compute_chrome(
         &self,
         r: &ReadContext<'_>,
@@ -276,120 +140,32 @@ impl TableStyleConfig {
         header_h_override: Option<Pixels>,
         row_h_override: Option<Pixels>,
     ) -> Result<TableChromeVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<TableChromeVisual, StyleError> {
-            let recipe = state.styles.recipe("table")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !TABLE_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new("table.parts", "unsupported table part"));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                TABLE_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, TABLE_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let states = build_state_selector(disabled, false, false, focus_visible, false, false);
-            let resolve = |part: Option<&str>, sel| {
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    sel,
-                    part,
+        let spec = self.spec();
+        let (mut style, animations_enabled) = match &self.runtime {
+            Some(rt) => {
+                let theme_state = r.read(rt.state_signal())?;
+                (
+                    theme_state.theme.table_style(spec, focus_visible, disabled),
+                    !theme_state.reduced_motion,
                 )
-            };
-
-            let root = resolve(None, &states)?;
-            let header = resolve(Some("header"), &states)?;
-            let resize_handle = resolve(Some("resize_handle"), &states)?;
-            let row = resolve(Some("row"), &states)?;
-            let cell = resolve(Some("cell"), &states)?;
-            let dis_states = build_state_selector(true, false, false, false, false, false);
-            let cell_dis = resolve(Some("cell"), &dis_states)?;
-            let empty = resolve(Some("empty"), &states)?;
-
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(focus_visible, disabled, &root.focus_ring_color);
-
-            let fg = resolved_color(&root.foreground, rgb(0x202126));
-            let is_dark = state.store.mode() == "dark";
-            let striped_bg = if is_dark {
-                Rgba::new(255, 255, 255, 8)
-            } else {
-                Rgba::new(16, 24, 40, 8)
-            };
-
-            Ok(TableChromeVisual {
-                width: match root.width {
-                    crate::style::Resolved::Value(w) => Length::from(w),
-                    _ => Length::from(px(640.0)),
-                },
-                height: match root.height {
-                    crate::style::Resolved::Value(h) => Length::from(h),
-                    _ => Length::from(px(320.0)),
-                },
-                min_width: match root.min_width {
-                    crate::style::Resolved::Value(w) => Length::from(w),
-                    _ => Length::from(px(200.0)),
-                },
-                min_height: match root.min_height {
-                    crate::style::Resolved::Value(h) => Length::from(h),
-                    _ => Length::from(px(120.0)),
-                },
-                radius: resolved_px(&root.radius, 8.0).into(),
-                bg: resolved_background(&root, rgb(0xffffff)),
-                border_width: resolved_px(&root.border_width, 1.0),
-                border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-                border_fill: resolved_border_fill(&root, rgb(0xd9d9d9)),
-                opacity: resolved_opacity(&root.opacity, 1.0),
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-                header_height: header_h_override
-                    .unwrap_or_else(|| resolved_px(&header.height, 36.0))
-                    .max(px(20.0)),
-                header_bg: resolved_background(&header, rgb(0xf0f0f0)),
-                header_border_color: resolved_color(&header.border_color, rgb(0xe7e9ee)),
-                resize_handle_w: resolved_px(&resize_handle.width, 6.0).max(px(4.0)),
-                resize_handle_fg: resolved_color(&resize_handle.background, rgb(0x1677ff)),
-                resize_border_fg: resolved_color(&resize_handle.border_color, rgb(0xd9d9d9)),
-                row_height: row_h_override
-                    .unwrap_or_else(|| resolved_px(&row.height, 34.0))
-                    .max(px(20.0)),
-                row_border_color: resolved_color(&row.border_color, rgb(0xe7e9ee)),
-                row_focus_ring_color: resolved_color(&row.focus_ring_color, rgb(0x2866c7)),
-                cell_px: resolved_px(&cell.padding_left, 12.0),
-                cell_font_size: resolved_px(&cell.font_size, 14.0),
-                cell_font_weight: cell.font_weight.unwrap_or(400),
-                cell_fg: resolved_color(&cell.foreground, fg),
-                cell_disabled_fg: resolved_color(&cell_dis.foreground, rgb(0x929292)),
-                empty_px: resolved_px(&empty.padding_left, 16.0),
-                empty_py: resolved_px(&empty.padding_top, 28.0),
-                empty_font_size: resolved_px(&empty.font_size, 13.0),
-                empty_fg: resolved_color(&empty.foreground, rgb(0x626c7b)),
-                striped_bg,
-                animations_enabled: !state.reduced_motion,
-            })
+            }
+            None => (
+                UnstyledTheme.table_style(spec, focus_visible, disabled),
+                true,
+            ),
         };
-
-        Ok(build().unwrap_or_else(|_| TableChromeVisual::error_fallback()))
+        if let Some(modifier) = &self.style_modifier {
+            modifier(&mut style, r)?;
+        }
+        style.header_height = header_h_override
+            .unwrap_or(style.header_height)
+            .max(px(20.0));
+        style.row_height = row_h_override.unwrap_or(style.row_height).max(px(20.0));
+        style.resize_handle_width = style.resize_handle_width.max(px(4.0));
+        Ok(TableChromeVisual {
+            style,
+            animations_enabled,
+        })
     }
 
     fn compute_header_cell(
@@ -398,48 +174,26 @@ impl TableStyleConfig {
         disabled: bool,
         hovered: bool,
         pressed: bool,
-    ) -> Result<HeaderCellVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<HeaderCellVisual, StyleError> {
-            let recipe = state.styles.recipe("table")?;
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let states = build_state_selector(
-                disabled,
-                !disabled && hovered,
-                !disabled && pressed,
-                false,
-                false,
-                false,
-            );
-            let size_layer = recipe.size(self.size);
-            let hc = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some("header_cell"),
-            )?;
-
-            Ok(HeaderCellVisual {
-                px: resolved_px(&hc.padding_left, 12.0),
-                gap: resolved_px(&hc.gap, 6.0),
-                bg: resolved_background(&hc, Rgba::new(0, 0, 0, 0)),
-                fg: resolved_color(&hc.foreground, rgb(0x505866)),
-                font_size: resolved_px(&hc.font_size, 12.5),
-                font_weight: hc.font_weight.unwrap_or(600),
-            })
+    ) -> Result<TableHeaderCellStyle> {
+        let spec = self.spec();
+        let state = TableHeaderState {
+            hovered: !disabled && hovered,
+            pressed: !disabled && pressed,
+            disabled,
         };
-
-        Ok(build().unwrap_or_else(|_| HeaderCellVisual::error_fallback()))
+        let mut style = match &self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .table_header_cell_style(spec, state),
+            None => UnstyledTheme.table_header_cell_style(spec, state),
+        };
+        if let Some(modifier) = &self.header_cell_style_modifier {
+            modifier(&mut style, state, r)?;
+        }
+        Ok(style)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn compute_row(
         &self,
         r: &ReadContext<'_>,
@@ -447,83 +201,27 @@ impl TableStyleConfig {
         hovered: bool,
         selected: bool,
         focused_row: bool,
-        striped_tint: Option<Rgba>,
-    ) -> Result<RowVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<RowVisual, StyleError> {
-            let recipe = state.styles.recipe("table")?;
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let states = build_state_selector(
-                disabled,
-                !disabled && hovered,
-                false,
-                !disabled && focused_row,
-                selected,
-                false,
-            );
-            let size_layer = recipe.size(self.size);
-            let row = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some("row"),
-            )?;
-            let cell = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some("cell"),
-            )?;
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let bg = if !selected
-                && !hovered
-                && let Some(tint) = striped_tint
-            {
-                Fill::Solid(tint)
-            } else {
-                resolved_background(&row, transparent)
-            };
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                if focused_row && !disabled {
-                    (
-                        BorderStyle::Solid,
-                        px(1.5).into(),
-                        px(-2.0).into(),
-                        resolved_color(&row.focus_ring_color, rgb(0x2866c7)),
-                    )
-                } else {
-                    (
-                        BorderStyle::None,
-                        px(0.0).into(),
-                        px(0.0).into(),
-                        transparent,
-                    )
-                };
-
-            Ok(RowVisual {
-                bg,
-                fg: resolved_color(&cell.foreground, rgb(0x202126)),
-                opacity: resolved_opacity(&row.opacity, 1.0),
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-            })
+        striped: bool,
+    ) -> Result<TableRowStyle> {
+        let spec = self.spec();
+        let state = TableRowState {
+            hovered: !disabled && hovered,
+            selected,
+            focused: !disabled && focused_row,
+            striped,
+            disabled,
         };
-
-        Ok(build().unwrap_or_else(|_| RowVisual::error_fallback()))
+        let mut style = match &self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .table_row_style(spec, state),
+            None => UnstyledTheme.table_row_style(spec, state),
+        };
+        if let Some(modifier) = &self.row_style_modifier {
+            modifier(&mut style, state, r)?;
+        }
+        Ok(style)
     }
 
     fn compute_checkbox(
@@ -532,46 +230,24 @@ impl TableStyleConfig {
         disabled: bool,
         hovered: bool,
         checked: Checked,
-    ) -> Result<CheckboxVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<CheckboxVisual, StyleError> {
-            let recipe = state.styles.recipe("table")?;
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let states = build_state_selector(
-                disabled,
-                !disabled && hovered,
-                false,
-                false,
-                checked == Checked::Checked,
-                checked == Checked::Mixed,
-            );
-            let size_layer = recipe.size(self.size);
-            let cb = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some("checkbox"),
-            )?;
-
-            Ok(CheckboxVisual {
-                size: resolved_px(&cb.width, 15.0),
-                radius: resolved_px(&cb.radius, 4.0).into(),
-                border_width: resolved_px(&cb.border_width, 1.0),
-                border_fill: resolved_border_fill(&cb, rgb(0x8893a3)),
-                bg: resolved_background(&cb, rgb(0xffffff)),
-                fg: resolved_color(&cb.foreground, rgb(0xffffff)),
-                opacity: resolved_opacity(&cb.opacity, 1.0),
-            })
+    ) -> Result<TableCheckboxStyle> {
+        let spec = self.spec();
+        let state = TableCheckboxState {
+            checked,
+            hovered: !disabled && hovered,
+            disabled,
         };
-
-        Ok(build().unwrap_or_else(|_| CheckboxVisual::error_fallback()))
+        let mut style = match &self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .table_checkbox_style(spec, state),
+            None => UnstyledTheme.table_checkbox_style(spec, state),
+        };
+        if let Some(modifier) = &self.checkbox_style_modifier {
+            modifier(&mut style, state, r)?;
+        }
+        Ok(style)
     }
 }
 
@@ -621,7 +297,6 @@ fn compute_col_layout(col: &TableColumn, widths: &HashMap<SharedString, Pixels>)
 
 /// Virtualized multi-column data table supporting sorting, resizable columns, selection,
 /// tri-state row checking, custom cell/header renderers, and keyboard navigation.
-#[derive(Clone)]
 pub struct Table {
     columns: TableColumns,
     rows: TableRows,
@@ -661,12 +336,15 @@ pub struct Table {
     focus_handle: Option<FocusHandle>,
     key_bindings: Vec<(Shortcut, TableAction)>,
     icons: WidgetIcons,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_modifier: Option<TableStyleModifier>,
+    header_cell_style_modifier: Option<TableHeaderCellStyleModifier>,
+    row_style_modifier: Option<TableRowStyleModifier>,
+    checkbox_style_modifier: Option<TableCheckboxStyleModifier>,
+    decorator: Option<TableDecorator>,
 }
 
 impl Table {
@@ -711,12 +389,15 @@ impl Table {
             focus_handle: None,
             key_bindings: default_table_bindings(),
             icons: WidgetIcons::default(),
-            size: None,
+            size: ControlSize::Md,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_modifier: None,
+            header_cell_style_modifier: None,
+            row_style_modifier: None,
+            checkbox_style_modifier: None,
+            decorator: None,
         }
     }
 
@@ -982,57 +663,118 @@ impl Table {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"plain"`, `"compact"`, or `"comfortable"`).
+    /// Selects a named variant (`"default"`, `"plain"`, `"compact"`, or `"comfortable"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor theme.
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`TableStyle`] after theme resolution.
+    pub fn style_with(mut self, f: impl Fn(&mut TableStyle) + 'static) -> Self {
+        self.style_modifier = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates this table's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "table",
-            TABLE_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`TableStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut TableStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_modifier = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`TableHeaderCellStyle`] per header state.
+    pub fn header_cell_style_with(
+        mut self,
+        f: impl Fn(&mut TableHeaderCellStyle, TableHeaderState) + 'static,
+    ) -> Self {
+        self.header_cell_style_modifier = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`TableHeaderCellStyle`] with reactive [`ReadContext`] access.
+    pub fn header_cell_style_with_cx(
+        mut self,
+        f: impl Fn(&mut TableHeaderCellStyle, TableHeaderState, &ReadContext<'_>) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.header_cell_style_modifier = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`TableRowStyle`] per row state.
+    pub fn row_style_with(
+        mut self,
+        f: impl Fn(&mut TableRowStyle, TableRowState) + 'static,
+    ) -> Self {
+        self.row_style_modifier = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`TableRowStyle`] with reactive [`ReadContext`] access.
+    pub fn row_style_with_cx(
+        mut self,
+        f: impl Fn(&mut TableRowStyle, TableRowState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.row_style_modifier = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`TableCheckboxStyle`] per checkbox state.
+    pub fn checkbox_style_with(
+        mut self,
+        f: impl Fn(&mut TableCheckboxStyle, TableCheckboxState) + 'static,
+    ) -> Self {
+        self.checkbox_style_modifier = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`TableCheckboxStyle`] with reactive [`ReadContext`] access.
+    pub fn checkbox_style_with_cx(
+        mut self,
+        f: impl Fn(&mut TableCheckboxStyle, TableCheckboxState, &ReadContext<'_>) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.checkbox_style_modifier = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or transforms the built table container before it is returned from [`Render`].
+    pub fn decorate<E: IntoElement + 'static>(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<E> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(move |div, cx| Ok(f(div, cx)?.into_element())));
+        self
     }
 }
 
-impl WidgetStyled for Table {
-    type Part = TablePart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Table {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
@@ -1087,12 +829,14 @@ fn render_checkbox_indicator(
         .flex_shrink(0.0)
         .w(Property::from_signal(cb_visual, |v| Length::from(v.size)))
         .h(Property::from_signal(cb_visual, |v| Length::from(v.size)))
-        .rounded(Property::from_signal(cb_visual, |v| v.radius))
+        .rounded(Property::from_signal(cb_visual, |v| {
+            AbsoluteLength::from(v.radius)
+        }))
         .border(Property::from_signal(cb_visual, |v| {
             AbsoluteLength::from(v.border_width)
         }))
         .border_style(BorderStyle::Solid)
-        .border_fill(Property::from_signal(cb_visual, |v| v.border_fill.clone()))
+        .border_color(Property::from_signal(cb_visual, |v| v.border_color))
         .bg(Property::from_signal(cb_visual, |v| {
             Background::Fixed(v.bg.clone())
         }))
@@ -1131,8 +875,8 @@ fn render_checkbox_indicator(
 
 impl Render for Table {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
         let focus_handle = self.focus_handle.unwrap_or_default();
 
@@ -1151,13 +895,12 @@ impl Render for Table {
 
         let cfg = TableStyleConfig {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_modifier: self.style_modifier,
+            header_cell_style_modifier: self.header_cell_style_modifier,
+            row_style_modifier: self.row_style_modifier,
+            checkbox_style_modifier: self.checkbox_style_modifier,
         };
 
         let row_h_override = self.row_height;
@@ -1181,7 +924,7 @@ impl Render for Table {
             .read(chrome)
             .map(|c| {
                 if c.animations_enabled {
-                    Duration::from_millis(120)
+                    c.style.transition_duration
                 } else {
                     Duration::ZERO
                 }
@@ -1555,14 +1298,16 @@ impl Render for Table {
                 .flex_row()
                 .items_stretch()
                 .h(Property::from_signal(chrome, |c| {
-                    Length::from(c.header_height)
+                    Length::from(c.style.header_height)
                 }))
                 .bg(Property::from_signal(chrome, |c| {
-                    Background::Fixed(c.header_bg.clone())
+                    Background::Fixed(c.style.header_bg.clone())
                 }))
                 .border_b(px(1.0))
                 .border_style(BorderStyle::Solid)
-                .border_bottom_color(Property::from_signal(chrome, |c| c.header_border_color))
+                .border_bottom_color(Property::from_signal(chrome, |c| {
+                    c.style.header_border_color
+                }))
                 .role(Role::Row);
 
             if checkable {
@@ -1617,7 +1362,7 @@ impl Render for Table {
                             d.border_r(px(1.0))
                                 .border_style(BorderStyle::Solid)
                                 .border_right_color(Property::from_signal(chrome, |c| {
-                                    c.header_border_color
+                                    c.style.header_border_color
                                 }))
                         })
                         .cursor(Property::from_signal(is_disabled, |&d| {
@@ -1766,10 +1511,10 @@ impl Render for Table {
                             .items_center()
                             .justify_content(main_justify)
                             .pl(Property::from_signal(hc_visual, |v| {
-                                AbsoluteLength::from(v.px)
+                                AbsoluteLength::from(v.padding_x)
                             }))
                             .pr(Property::from_signal(hc_visual, |v| {
-                                AbsoluteLength::from(v.px)
+                                AbsoluteLength::from(v.padding_x)
                             }))
                             .gap(Property::from_signal(hc_visual, |v| {
                                 AbsoluteLength::from(v.gap)
@@ -1841,7 +1586,7 @@ impl Render for Table {
                                 d.border_r(px(1.0))
                                     .border_style(BorderStyle::Solid)
                                     .border_right_color(Property::from_signal(chrome, |c| {
-                                        c.header_border_color
+                                        c.style.header_border_color
                                     }))
                             })
                             .role(Role::ColumnHeader)
@@ -1884,7 +1629,7 @@ impl Render for Table {
                                 .bottom(px(0.0))
                                 .right(px(0.0))
                                 .w(Property::from_signal(chrome, |c| {
-                                    Length::from(c.resize_handle_w)
+                                    Length::from(c.style.resize_handle_width)
                                 }))
                                 .flex()
                                 .flex_row()
@@ -2031,7 +1776,7 @@ impl Render for Table {
                                             d.child(div().w(px(1.0)).h_full().bg(
                                                 Property::from_signal(chrome, |c| {
                                                     Background::Fixed(Fill::Solid(
-                                                        c.resize_border_fg,
+                                                        c.style.resize_border_fg,
                                                     ))
                                                 }),
                                             ))
@@ -2052,7 +1797,7 @@ impl Render for Table {
                                                 ))
                                                 .bg(Property::from_signal(chrome, |c| {
                                                     Background::Fixed(Fill::Solid(
-                                                        c.resize_handle_fg,
+                                                        c.style.resize_handle_fg,
                                                     ))
                                                 })),
                                         ),
@@ -2077,7 +1822,10 @@ impl Render for Table {
             .derived(move |r| Ok(r.read_prop(&striped_prop)?))
             .expect("table striped");
 
-        let initial_row_h = cx.read(chrome).map(|c| c.row_height).unwrap_or(px(34.0));
+        let initial_row_h = cx
+            .read(chrome)
+            .map(|c| c.style.row_height)
+            .unwrap_or(px(34.0));
         let list = uniform_list(ordered_ids, initial_row_h, {
             let cfg = cfg.clone();
             let columns_source = columns_source.clone();
@@ -2160,20 +1908,8 @@ impl Render for Table {
                                 let hovered = *r.read(row_hovered)?;
                                 let selected = *r.read(row_selected)?;
                                 let focused = *r.read(row_focused)? && *r.read(focus_visible)?;
-                                let striped_active = *r.read(is_striped)?;
-                                let striped_tint = if striped_active && display_idx % 2 == 1 {
-                                    Some(r.read(chrome)?.striped_bg)
-                                } else {
-                                    None
-                                };
-                                cfg.compute_row(
-                                    r,
-                                    disabled,
-                                    hovered,
-                                    selected,
-                                    focused,
-                                    striped_tint,
-                                )
+                                let striped = *r.read(is_striped)? && display_idx % 2 == 1;
+                                cfg.compute_row(r, disabled, hovered, selected, focused, striped)
                             }
                         })
                         .expect("table row visual");
@@ -2195,7 +1931,7 @@ impl Render for Table {
                     let mut row_div = div()
                         .w_full()
                         .h(Property::from_signal(chrome, |c| {
-                            Length::from(c.row_height)
+                            Length::from(c.style.row_height)
                         }))
                         .flex()
                         .flex_row()
@@ -2206,11 +1942,17 @@ impl Render for Table {
                         .opacity(Property::from_signal(row_visual, |v| v.opacity))
                         .border_b(px(1.0))
                         .border_style(BorderStyle::Solid)
-                        .border_bottom_color(Property::from_signal(chrome, |c| c.row_border_color))
-                        .outline_style(Property::from_signal(row_visual, |v| v.outline_style))
-                        .outline_width(Property::from_signal(row_visual, |v| v.outline_width))
-                        .outline_offset(Property::from_signal(row_visual, |v| v.outline_offset))
-                        .outline_color(Property::from_signal(row_visual, |v| v.outline_color))
+                        .border_bottom_color(Property::from_signal(chrome, |c| {
+                            c.style.row_border_color
+                        }))
+                        .outline_style(Property::from_signal(row_visual, |v| v.focus_ring.style))
+                        .outline_width(Property::from_signal(row_visual, |v| {
+                            AbsoluteLength::from(v.focus_ring.width)
+                        }))
+                        .outline_offset(Property::from_signal(row_visual, |v| {
+                            AbsoluteLength::from(v.focus_ring.offset)
+                        }))
+                        .outline_color(Property::from_signal(row_visual, |v| v.focus_ring.color))
                         .cursor(Property::from_signal(row_disabled_sig, |&d| {
                             if d {
                                 Cursor::NotAllowed
@@ -2369,7 +2111,7 @@ impl Render for Table {
                                     d.border_r(px(1.0))
                                         .border_style(BorderStyle::Solid)
                                         .border_right_color(Property::from_signal(chrome, |c| {
-                                            c.row_border_color
+                                            c.style.row_border_color
                                         }))
                                 })
                                 .cursor(Property::from_signal(row_disabled_sig, |&d| {
@@ -2442,9 +2184,11 @@ impl Render for Table {
                                 .text_align(text_align)
                                 .text_color(Property::from_signal(row_visual, move |v| v.fg))
                                 .text_size(Property::from_signal(chrome, |c| {
-                                    AbsoluteLength::from(c.cell_font_size)
+                                    AbsoluteLength::from(c.style.cell_font_size)
                                 }))
-                                .font_weight(Property::from_signal(chrome, |c| c.cell_font_weight))
+                                .font_weight(Property::from_signal(chrome, |c| {
+                                    c.style.cell_font_weight
+                                }))
                                 .into_element()
                         };
 
@@ -2461,16 +2205,16 @@ impl Render for Table {
                                 .flex_grow(Property::from_signal(col_layout, |l| l.flex_grow))
                                 .flex_shrink(Property::from_signal(col_layout, |l| l.flex_shrink))
                                 .pl(Property::from_signal(chrome, |c| {
-                                    AbsoluteLength::from(c.cell_px)
+                                    AbsoluteLength::from(c.style.cell_padding_x)
                                 }))
                                 .pr(Property::from_signal(chrome, |c| {
-                                    AbsoluteLength::from(c.cell_px)
+                                    AbsoluteLength::from(c.style.cell_padding_x)
                                 }))
                                 .when(column_borders, |d| {
                                     d.border_r(px(1.0))
                                         .border_style(BorderStyle::Solid)
                                         .border_right_color(Property::from_signal(chrome, |c| {
-                                            c.row_border_color
+                                            c.style.row_border_color
                                         }))
                                 })
                                 .role(Role::Cell)
@@ -2505,17 +2249,17 @@ impl Render for Table {
             } else {
                 div()
                     .px(Property::from_signal(chrome, |c| {
-                        AbsoluteLength::from(c.empty_px)
+                        AbsoluteLength::from(c.style.empty_padding_x)
                     }))
                     .py(Property::from_signal(chrome, |c| {
-                        AbsoluteLength::from(c.empty_py)
+                        AbsoluteLength::from(c.style.empty_padding_y)
                     }))
                     .child(
                         text(self.empty_text)
                             .text_size(Property::from_signal(chrome, |c| {
-                                AbsoluteLength::from(c.empty_font_size)
+                                AbsoluteLength::from(c.style.empty_font_size)
                             }))
-                            .text_color(Property::from_signal(chrome, |c| c.empty_fg)),
+                            .text_color(Property::from_signal(chrome, |c| c.style.empty_fg)),
                     )
                     .into_element()
             });
@@ -2550,6 +2294,11 @@ impl Render for Table {
         let show_scrollbar = self.show_scrollbar;
         let show_header = self.show_header;
 
+        let mut v_scrollbar = ThemedScrollbar::for_list(&v_scroll).variant("thin");
+        if let Some(rt) = explicit_theme {
+            v_scrollbar = v_scrollbar.theme(rt);
+        }
+
         let mut v_gutter = div()
             .h_full()
             .flex_shrink(0.0)
@@ -2562,15 +2311,15 @@ impl Render for Table {
                         .w_full()
                         .flex_shrink(0.0)
                         .h(Property::from_signal(chrome, |c| {
-                            Length::from(c.header_height)
+                            Length::from(c.style.header_height)
                         }))
                         .bg(Property::from_signal(chrome, |c| {
-                            Background::Fixed(c.header_bg.clone())
+                            Background::Fixed(c.style.header_bg.clone())
                         }))
                         .border_b(px(1.0))
                         .border_style(BorderStyle::Solid)
                         .border_bottom_color(Property::from_signal(chrome, |c| {
-                            c.header_border_color
+                            c.style.header_border_color
                         })),
                 )
             })
@@ -2582,11 +2331,7 @@ impl Render for Table {
                     .flex()
                     .flex_row()
                     .items_stretch()
-                    .child(
-                        ThemedScrollbar::for_list(&v_scroll)
-                            .variant("thin")
-                            .theme(cfg.runtime),
-                    ),
+                    .child(v_scrollbar),
             );
         if !show_scrollbar {
             v_gutter = v_gutter.display(Display::None);
@@ -2596,6 +2341,11 @@ impl Render for Table {
             }));
         }
 
+        let mut h_scrollbar = ThemedScrollbar::horizontal(&h_scroll).variant("thin");
+        if let Some(rt) = explicit_theme {
+            h_scrollbar = h_scrollbar.theme(rt);
+        }
+
         let mut h_gutter = div()
             .w_full()
             .px(px(2.0))
@@ -2603,11 +2353,7 @@ impl Render for Table {
             .flex()
             .flex_row()
             .items_stretch()
-            .child(
-                ThemedScrollbar::horizontal(&h_scroll)
-                    .variant("thin")
-                    .theme(cfg.runtime),
-            );
+            .child(h_scrollbar);
         if !show_scrollbar {
             h_gutter = h_gutter.display(Display::None);
         } else if let Some(overflow_sig) = has_h_overflow {
@@ -2638,27 +2384,25 @@ impl Render for Table {
 
         let key_bindings: Rc<[(Shortcut, TableAction)]> = Rc::from(self.key_bindings);
 
-        div()
+        let mut root = div()
             .flex()
             .flex_col()
-            .w(Property::from_signal(chrome, |c| c.width))
-            .h(Property::from_signal(chrome, |c| c.height))
-            .min_w(Property::from_signal(chrome, |c| c.min_width))
-            .min_h(Property::from_signal(chrome, |c| c.min_height))
-            .rounded(Property::from_signal(chrome, |c| c.radius))
-            .bg(Property::from_signal(chrome, |c| {
-                Background::Fixed(c.bg.clone())
-            }))
-            .border(Property::from_signal(chrome, |c| {
-                AbsoluteLength::from(c.border_width)
-            }))
-            .border_style(Property::from_signal(chrome, |c| c.border_style))
-            .border_fill(Property::from_signal(chrome, |c| c.border_fill.clone()))
-            .opacity(Property::from_signal(chrome, |c| c.opacity))
-            .outline_style(Property::from_signal(chrome, |c| c.outline_style))
-            .outline_width(Property::from_signal(chrome, |c| c.outline_width))
-            .outline_offset(Property::from_signal(chrome, |c| c.outline_offset))
-            .outline_color(Property::from_signal(chrome, |c| c.outline_color))
+            .bind_base_style(chrome, true, |c, s| {
+                s.w(c.style.width)
+                    .h(c.style.height)
+                    .min_w(c.style.min_width)
+                    .min_h(c.style.min_height)
+                    .rounded(c.style.radius)
+                    .bg(Background::Fixed(c.style.bg.clone()))
+                    .border(c.style.border_width)
+                    .border_style(c.style.border_style)
+                    .border_color(c.style.border_color)
+                    .opacity(c.style.opacity)
+                    .outline_style(c.style.focus_ring.style)
+                    .outline_width(c.style.focus_ring.width)
+                    .outline_offset(c.style.focus_ring.offset)
+                    .outline_color(c.style.focus_ring.color)
+            })
             .role(Role::Table)
             .label(self.accessible_label)
             .disabled(disabled_prop.clone())
@@ -2775,6 +2519,12 @@ impl Render for Table {
                 }
                 Ok(())
             })
-            .child(inner)
+            .child(inner);
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            decorator(root, cx).unwrap_or_else(|_| div().into_element())
+        } else {
+            root.into_element()
+        }
     }
 }

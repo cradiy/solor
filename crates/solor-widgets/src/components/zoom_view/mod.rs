@@ -5,151 +5,24 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, Instant, IntoElement, Length, Pixels,
-    ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, div,
+    AbsoluteLength, AnyElement, Context, Div, FocusHandle, Instant, IntoElement, Length,
+    ReadContext, Render, ScrollHandle, SharedString, StyleRefinement, Styled, div,
     keyboard::{Key, KeyState, NamedKey},
-    percent, px, rgb,
+    percent, px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property, Transform},
+    style::{Background, Cursor, Property, Transform},
 };
 pub use state::{ZoomSnapshot, ZoomState};
 use state::{clamp_pan, fitted_size};
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-    resolved_opacity, resolved_px, validate_component_style,
-};
-use crate::{
-    style::{Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+use crate::appearance::{
+    FocusRingStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, ZoomViewSpec, ZoomViewStyle,
+    resolve_widget_theme,
 };
 
 type ZoomCallback = Rc<dyn Fn(ZoomSnapshot, &mut Context<'_>) -> Result<()>>;
-
-const ZOOM_VIEW_PARTS: &[&str] = &["viewport", "content"];
-
-/// Sub-part selectors exposed by [`ZoomView`] via [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ZoomViewPart {
-    /// Outer clipping viewport container (`overflow_hidden`).
-    Viewport,
-    /// Inner aspect-fitted content stage wrapper.
-    Content,
-}
-
-impl Part for ZoomViewPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Viewport => "viewport",
-            Self::Content => "content",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ZoomViewVisual {
-    radius: Pixels,
-    bg: Fill,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-impl ZoomViewVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            radius: px(12.0),
-            bg: Fill::Solid(rgb(0xffffff)),
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct ZoomViewConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-impl ZoomViewConfig {
-    fn compute_visual(&self, r: &ReadContext<'_>, focus_visible: bool) -> Result<ZoomViewVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<ZoomViewVisual, StyleError> {
-            let recipe = state.styles.recipe("zoom_view")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !ZOOM_VIEW_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "zoom_view.parts",
-                    "unsupported zoom_view part",
-                ));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                ZOOM_VIEW_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, ZOOM_VIEW_PARTS)?;
-            }
-            let states = build_state_selector(false, false, false, focus_visible, false, false);
-            let vp = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                None,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some("viewport"),
-            )?;
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(focus_visible, false, &vp.focus_ring_color);
-            Ok(ZoomViewVisual {
-                radius: resolved_px(&vp.radius, 12.0),
-                bg: resolved_background(&vp, rgb(0xf3f5f8)),
-                border_width: resolved_px(&vp.border_width, 1.0),
-                border_style: vp.border_style.unwrap_or(BorderStyle::Solid),
-                border_fill: resolved_border_fill(&vp, rgb(0xd9d9d9)),
-                opacity: resolved_opacity(&vp.opacity, 1.0),
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-            })
-        };
-
-        Ok(build().unwrap_or_else(|_| ZoomViewVisual::error_fallback()))
-    }
-}
+type ZoomViewStyleHook = Rc<dyn Fn(&mut ZoomViewStyle, &ReadContext<'_>) -> Result<()>>;
+type ZoomViewDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 /// Bounded fit-first viewport supporting pointer-anchored wheel zoom, double-click zoom toggle,
 /// clamped panning, and keyboard shortcuts (`+`/`-`/`0`/Arrows).
@@ -162,10 +35,10 @@ pub struct ZoomView {
     accessible_label: Property<SharedString>,
     on_change: Option<ZoomCallback>,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<ZoomViewStyleHook>,
+    decorator: Option<ZoomViewDecorator>,
 }
 
 impl ZoomView {
@@ -180,10 +53,10 @@ impl ZoomView {
             accessible_label: Property::from(SharedString::from("Zoomable viewport")),
             on_change: None,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -226,74 +99,80 @@ impl ZoomView {
         self
     }
 
-    /// Attaches a theme scope layer to this widget.
-    pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
-        self.scopes.push(scope.into());
-        self
-    }
-
-    /// Pins this widget to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] override signal.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ZoomViewStyle`].
+    pub fn style_with(mut self, f: impl Fn(&mut ZoomViewStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates this widget's variant, part overrides, and scopes against `ctx` and `styles`.
-    pub fn validate(
-        &self,
-        ctx: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            ctx,
-            styles,
-            "zoom_view",
-            ZOOM_VIEW_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`ZoomViewStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ZoomViewStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for ZoomView {
-    type Part = ZoomViewPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for ZoomView {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for ZoomView {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-
-        let cfg = ZoomViewConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        };
-
+        let runtime = resolve_widget_theme(cx, self.theme);
         let focus = FocusHandle::new();
         let focus_visible = cx.signal(false);
         let dragging = cx.signal(false);
+
+        let variant = self.variant;
+        let style_hook = self.style_hook;
         let visual = cx
-            .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute_visual(r, *r.read(focus_visible)?)
+            .derived(move |r| {
+                let spec = ZoomViewSpec {
+                    variant: variant.as_deref(),
+                };
+                let mut style = match runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.zoom_view_style(spec),
+                    None => UnstyledTheme.zoom_view_style(spec),
+                };
+                if let Some(hook) = &style_hook {
+                    hook(&mut style, r)?;
+                }
+                Ok(style)
             })
             .expect("zoom view visual");
+
+        let active_ring = cx
+            .derived(move |r| {
+                if *r.read(focus_visible)? {
+                    Ok(r.read(visual)?.focus_ring)
+                } else {
+                    Ok(FocusRingStyle::NONE)
+                }
+            })
+            .expect("zoom view focus ring");
 
         let (measure_handle, metrics_sig) = ScrollHandle::with_metrics_signal(cx);
         let snap_sig = self.state.state_signal();
@@ -394,26 +273,26 @@ impl Render for ZoomView {
             .track_scroll(&measure_handle)
             .child(stage);
 
-        let root = div()
+        let mut root = div()
             .w_full()
             .h_full()
             .overflow_hidden()
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.radius)
+            .bind_base_style(visual, true, |v, s| {
+                s.rounded(v.radius)
+                    .border(v.border_width)
+                    .border_style(v.border_style)
+                    .border_color(v.border_color)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .opacity(v.opacity)
+            })
+            .outline_style(Property::from_signal(active_ring, |r| r.style))
+            .outline_width(Property::from_signal(active_ring, |r| {
+                AbsoluteLength::from(r.width)
             }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.border_width)
+            .outline_offset(Property::from_signal(active_ring, |r| {
+                AbsoluteLength::from(r.offset)
             }))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
+            .outline_color(Property::from_signal(active_ring, |r| r.color))
             .cursor(Property::from_signal(cursor_sig, |&c| c))
             .role(Role::Region)
             .label(self.accessible_label)
@@ -555,8 +434,13 @@ impl Render for ZoomView {
                     }
                 }
                 Ok(())
-            });
+            })
+            .child(measure_viewport);
 
-        root.child(measure_viewport)
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element());
+        }
+        root.into_element()
     }
 }

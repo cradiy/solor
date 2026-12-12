@@ -6,25 +6,21 @@ use solor::{
     style::{Background, BorderStyle, Property},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     Calendar, CalendarDate, CalendarDayLabel, CalendarSelection, CalendarSelectionMode,
-    CalendarState, ControlSize, DatePicker, ResolveContext, Segment, Segmented, Switch,
-    ThemeRuntime, ThemeStore, Token, Weekday, YearMonth, default_theme, provide_theme,
+    CalendarState, ControlSize, DatePicker, Segment, Segmented, Switch, ThemePalette, Weekday,
+    WidgetThemeRuntime, YearMonth, provide_widget_theme,
 };
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn format_selection(sel: CalendarSelection) -> SharedString {
@@ -57,8 +53,7 @@ fn main() -> Result<()> {
         options,
         Ui::new(),
         component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let dark_mode = cx.signal(false);
 
             let inline_mode = cx.signal(CalendarSelectionMode::Single);
@@ -106,12 +101,12 @@ fn main() -> Result<()> {
                     .expect("range readout")
             };
 
-            let root_bg = token_color(runtime, "muted_surface", cx);
-            let card_bg = token_color(runtime, "surface", cx);
-            let well_bg = token_color(runtime, "surface_raised", cx);
-            let heading_fg = token_color(runtime, "foreground", cx);
-            let muted_fg = token_color(runtime, "foreground_secondary", cx);
-            let border_col = token_color(runtime, "edge", cx);
+            let root_bg = palette_color(runtime, |p| p.surface_sunken, cx);
+            let card_bg = palette_color(runtime, |p| p.surface, cx);
+            let well_bg = palette_color(runtime, |p| p.surface_raised, cx);
+            let heading_fg = palette_color(runtime, |p| p.foreground, cx);
+            let muted_fg = palette_color(runtime, |p| p.foreground_secondary, cx);
+            let border_col = palette_color(runtime, |p| p.border, cx);
 
             let annotations = |d: CalendarDate| -> Option<CalendarDayLabel> {
                 if d.day() == 1 || d.day() == 15 {
@@ -387,8 +382,14 @@ fn main() -> Result<()> {
                                 )
                                 .child(Switch::new(dark_mode).on_change(move |dark, cx| {
                                     cx.set(dark_mode, dark)?;
-                                    runtime.set_mode(cx, if dark { "dark" } else { "light" })?;
-                                    Ok(())
+                                    runtime.set(
+                                        cx,
+                                        if dark {
+                                            NeutralTheme::dark()
+                                        } else {
+                                            NeutralTheme::light()
+                                        },
+                                    )
                                 })),
                         ),
                 )
@@ -404,7 +405,7 @@ fn main() -> Result<()> {
                         .child(picker_card),
                 );
 
-            provide_theme(runtime, body)
+            provide_widget_theme(runtime, body)
         }),
     )
 }

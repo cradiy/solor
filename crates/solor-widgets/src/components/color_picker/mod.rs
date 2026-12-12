@@ -5,14 +5,15 @@ pub mod state;
 
 use std::{cell::RefCell, rc::Rc};
 
+use crate::{Adjustable, Interactive, Pressable};
 use anyhow::Result;
 pub use color::{
     Hsva, format_hex_color, format_hsl_color, format_hsv_color, format_rgb_color, parse_hex_color,
 };
 use solor::{
-    AbsoluteLength, Adjustable, AnyElement, Checkerboard, ColorStop, Context, Fill, FocusHandle,
-    IntoElement, Length, Orientation, Pixels, Pressable, ReadContext, Render, Rgba, SharedString,
-    Signal, Styled, checkerboard, div,
+    AbsoluteLength, AnyElement, Checkerboard, ColorStop, Context, Div, Fill, FocusHandle,
+    IntoElement, Length, Orientation, Pixels, ReadContext, Render, Rgba, SharedString, Signal,
+    StyleRefinement, Styled, checkerboard, div,
     keyboard::{Key, KeyState, NamedKey},
     layout::{Origin, Size},
     linear_gradient, percent,
@@ -22,63 +23,25 @@ use solor::{
     style::{Background, BorderStyle, Corners, Cursor, Property},
     text,
 };
+
 pub use state::{ColorPickerEvent, ColorPickerState};
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-    resolved_color, resolved_opacity, resolved_px, validate_component_style,
-};
 use crate::{
-    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        ColorPickerSpec, ColorPickerStyle, ColorPickerTriggerState, ColorPickerTriggerStyle,
+        FocusRingStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
     },
+    style::ControlSize,
 };
 
 type RgbaCallback = Rc<dyn Fn(Rgba, &mut Context<'_>) -> Result<()>>;
 type EventCallback = Rc<dyn Fn(ColorPickerEvent, &mut Context<'_>) -> Result<()>>;
 type VoidCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
-
-const COLOR_PICKER_PARTS: &[&str] = &[
-    "area",
-    "hue_track",
-    "marker",
-    "alpha_track",
-    "trigger",
-    "swatch",
-];
-
-/// Sub-part selectors exposed by [`ColorPicker`], [`AlphaSlider`], and [`ColorPickerTrigger`]
-/// through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ColorPickerPart {
-    /// Two-dimensional saturation/value field.
-    Area,
-    /// Spectrum hue rail (vertical or horizontal).
-    HueTrack,
-    /// Selection ring/bar inside [`Self::Area`], [`Self::HueTrack`], or [`Self::AlphaTrack`].
-    Marker,
-    /// Translucent checkerboard alpha track.
-    AlphaTrack,
-    /// Outer container of [`ColorPickerTrigger`].
-    Trigger,
-    /// Checkerboard color preview square inside [`ColorPickerTrigger`].
-    Swatch,
-}
-
-impl Part for ColorPickerPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Area => "area",
-            Self::HueTrack => "hue_track",
-            Self::Marker => "marker",
-            Self::AlphaTrack => "alpha_track",
-            Self::Trigger => "trigger",
-            Self::Swatch => "swatch",
-        }
-    }
-}
+type ColorPickerStyleHook = Rc<dyn Fn(&mut ColorPickerStyle, &ReadContext<'_>) -> Result<()>>;
+type ColorPickerTriggerStyleHook = Rc<
+    dyn Fn(&mut ColorPickerTriggerStyle, ColorPickerTriggerState, &ReadContext<'_>) -> Result<()>,
+>;
+type ColorPickerDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 #[derive(Clone, Default)]
 struct ColorCallbacks {
@@ -243,393 +206,88 @@ fn attach_track_pointer(
     })
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct PickerChromeVisual {
-    width: Length,
-    padding: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    area_height: Pixels,
-    area_radius: Pixels,
-    area_border_color: Rgba,
-    hue_thickness: Pixels,
-    hue_radius: Pixels,
-    hue_border_color: Rgba,
-    marker_size: Pixels,
-    marker_color: Rgba,
-    alpha_width: Length,
-    alpha_height: Pixels,
-    alpha_radius: Pixels,
-    alpha_border_color: Rgba,
-    checker_color: Rgba,
-}
-
-impl PickerChromeVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: Length::Auto,
-            padding: px(14.0),
-            gap: px(12.0),
-            radius: px(12.0).into(),
-            bg: Fill::Solid(rgb(0xffffff)),
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            opacity: 1.0,
-            area_height: px(220.0),
-            area_radius: px(8.0),
-            area_border_color: err,
-            hue_thickness: px(24.0),
-            hue_radius: px(12.0),
-            hue_border_color: err,
-            marker_size: px(16.0),
-            marker_color: rgb(0xffffff),
-            alpha_width: Length::Auto,
-            alpha_height: px(18.0),
-            alpha_radius: px(9.0),
-            alpha_border_color: err,
-            checker_color: Rgba::new(140, 148, 160, 100),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct FocusRingVisual {
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TriggerVisual {
-    height: Pixels,
-    padding_left: Pixels,
-    padding_right: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    font_size: Pixels,
-    font_weight: u16,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    swatch_size: Pixels,
-    swatch_radius: Pixels,
-    swatch_border_color: Rgba,
-    checker_color: Rgba,
-}
-
-impl TriggerVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            height: px(36.0),
-            padding_left: px(6.0),
-            padding_right: px(8.0),
-            gap: px(8.0),
-            radius: px(8.0).into(),
-            bg: Fill::Solid(rgb(0xffffff)),
-            fg: err,
-            font_size: px(13.5),
-            font_weight: 500,
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            swatch_size: px(24.0),
-            swatch_radius: px(6.0),
-            swatch_border_color: err,
-            checker_color: Rgba::new(140, 148, 160, 100),
-        }
-    }
-}
-
 #[derive(Clone)]
-struct ColorPickerConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct ColorPickerResolver {
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_hook: Option<ColorPickerStyleHook>,
 }
 
-impl ColorPickerConfig {
-    #[allow(clippy::too_many_arguments)]
-    fn compute_chrome(
+impl ColorPickerResolver {
+    fn spec(&self) -> ColorPickerSpec<'_> {
+        ColorPickerSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
+        }
+    }
+
+    fn resolve(
         &self,
         r: &ReadContext<'_>,
         disabled: bool,
         area_h_override: Option<Pixels>,
         hue_w_override: Option<Pixels>,
         marker_override: Option<Pixels>,
-    ) -> Result<PickerChromeVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<PickerChromeVisual, StyleError> {
-            let recipe = state.styles.recipe("color_picker")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !COLOR_PICKER_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "color_picker.parts",
-                    "unsupported color_picker part",
-                ));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                COLOR_PICKER_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, COLOR_PICKER_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let states = build_state_selector(disabled, false, false, false, false, false);
-            let resolve = |part: Option<&str>| {
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    part,
-                )
-            };
-
-            let root = resolve(None)?;
-            let area = resolve(Some("area"))?;
-            let hue = resolve(Some("hue_track"))?;
-            let marker = resolve(Some("marker"))?;
-            let alpha = resolve(Some("alpha_track"))?;
-            let is_dark = state.store.mode() == "dark";
-            let checker_color = if is_dark {
-                Rgba::new(255, 255, 255, 42)
-            } else {
-                Rgba::new(120, 128, 140, 68)
-            };
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let width = match root.width {
-                Resolved::Value(w) => Length::from(w),
-                _ => Length::Auto,
-            };
-            let alpha_width = match alpha.width {
-                Resolved::Value(w) => Length::from(w),
-                _ => Length::Auto,
-            };
-
-            let hue_thickness = hue_w_override.unwrap_or_else(|| resolved_px(&hue.width, 24.0));
-            let alpha_height = resolved_px(&alpha.height, 18.0);
-
-            Ok(PickerChromeVisual {
-                width,
-                padding: resolved_px(&root.padding_left, 14.0),
-                gap: resolved_px(&root.gap, 12.0),
-                radius: resolved_px(&root.radius, 12.0).into(),
-                bg: resolved_background(&root, rgb(0xffffff)),
-                border_width: resolved_px(&root.border_width, 1.0),
-                border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-                border_fill: resolved_border_fill(&root, rgb(0xd9d9d9)),
-                opacity: resolved_opacity(&root.opacity, 1.0),
-                area_height: area_h_override
-                    .unwrap_or_else(|| resolved_px(&area.height, 220.0))
-                    .max(px(48.0)),
-                area_radius: resolved_px(&area.radius, 8.0),
-                area_border_color: resolved_color(&area.border_color, transparent),
-                hue_thickness: hue_thickness.max(px(12.0)),
-                hue_radius: resolved_px(&hue.radius, hue_thickness.get() * 0.5),
-                hue_border_color: resolved_color(&hue.border_color, transparent),
-                marker_size: marker_override
-                    .unwrap_or_else(|| resolved_px(&marker.width, 16.0))
-                    .max(px(8.0)),
-                marker_color: resolved_color(&marker.border_color, rgb(0xffffff)),
-                alpha_width,
-                alpha_height: alpha_height.max(px(12.0)),
-                alpha_radius: resolved_px(&alpha.radius, alpha_height.get() * 0.5),
-                alpha_border_color: resolved_color(&alpha.border_color, transparent),
-                checker_color,
-            })
+    ) -> Result<ColorPickerStyle> {
+        let spec = self.spec();
+        let mut style = match self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .color_picker_style(spec, disabled),
+            None => UnstyledTheme.color_picker_style(spec, disabled),
         };
-
-        Ok(build().unwrap_or_else(|_| PickerChromeVisual::error_fallback()))
+        if let Some(h) = area_h_override {
+            style.area_height = h.max(px(48.0));
+        }
+        if let Some(w) = hue_w_override {
+            style.hue_thickness = w.max(px(12.0));
+            style.hue_radius = px(style.hue_thickness.get() * 0.5);
+        }
+        if let Some(m) = marker_override {
+            style.marker_size = m.max(px(8.0));
+        }
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, r)?;
+        }
+        style.area_height = style.area_height.max(px(48.0));
+        style.hue_thickness = style.hue_thickness.max(px(12.0));
+        style.marker_size = style.marker_size.max(px(8.0));
+        style.alpha_height = style.alpha_height.max(px(12.0));
+        Ok(style)
     }
+}
 
-    fn compute_focus_ring(
+#[derive(Clone)]
+struct ColorPickerTriggerResolver {
+    runtime: Option<WidgetThemeRuntime>,
+    variant: Option<String>,
+    size: ControlSize,
+    style_hook: Option<ColorPickerTriggerStyleHook>,
+}
+
+impl ColorPickerTriggerResolver {
+    fn resolve(
         &self,
         r: &ReadContext<'_>,
-        part: &'static str,
-        disabled: bool,
-        focus_visible: bool,
-    ) -> Result<FocusRingVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<FocusRingVisual, StyleError> {
-            let recipe = state.styles.recipe("color_picker")?;
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let states = build_state_selector(
-                disabled,
-                false,
-                false,
-                !disabled && focus_visible,
-                false,
-                false,
-            );
-            let size_layer = recipe.size(self.size);
-            let style = resolve_with_layers(
-                recipe,
-                self.variant.as_deref(),
-                size_layer,
-                &self.instance_patch,
-                dynamic_style,
-                &context,
-                &states,
-                Some(part),
-            )?;
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(focus_visible, disabled, &style.focus_ring_color);
-            Ok(FocusRingVisual {
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-            })
+        state: ColorPickerTriggerState,
+    ) -> Result<ColorPickerTriggerStyle> {
+        let spec = ColorPickerSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
         };
-
-        Ok(build().unwrap_or(FocusRingVisual {
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-        }))
-    }
-
-    fn compute_trigger(
-        &self,
-        r: &ReadContext<'_>,
-        disabled: bool,
-        hovered: bool,
-        pressed: bool,
-        focus_visible: bool,
-        active: bool,
-    ) -> Result<TriggerVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<TriggerVisual, StyleError> {
-            let recipe = state.styles.recipe("color_picker")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !COLOR_PICKER_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "color_picker.parts",
-                    "unsupported color_picker part",
-                ));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                COLOR_PICKER_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, COLOR_PICKER_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let states = build_state_selector(
-                disabled,
-                !disabled && hovered,
-                !disabled && pressed,
-                !disabled && focus_visible,
-                active,
-                false,
-            );
-            let resolve = |part: &'static str| {
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    Some(part),
-                )
-            };
-
-            let trigger = resolve("trigger")?;
-            let swatch = resolve("swatch")?;
-            let (outline_style, outline_width, outline_offset, outline_color) =
-                focus_ring(focus_visible, disabled, &trigger.focus_ring_color);
-            let is_dark = state.store.mode() == "dark";
-            let checker_color = if is_dark {
-                Rgba::new(255, 255, 255, 52)
-            } else {
-                Rgba::new(120, 128, 140, 80)
-            };
-
-            let swatch_size = resolved_px(&swatch.width, 24.0);
-            Ok(TriggerVisual {
-                height: resolved_px(&trigger.height, 36.0),
-                padding_left: resolved_px(&trigger.padding_left, 6.0),
-                padding_right: resolved_px(&trigger.padding_right, 8.0),
-                gap: resolved_px(&trigger.gap, 8.0),
-                radius: resolved_px(&trigger.radius, 8.0).into(),
-                bg: resolved_background(&trigger, rgb(0xffffff)),
-                fg: resolved_color(&trigger.foreground, rgb(0x1f2329)),
-                font_size: resolved_px(&trigger.font_size, 13.5),
-                font_weight: trigger.font_weight.unwrap_or(500),
-                border_width: resolved_px(&trigger.border_width, 1.0),
-                border_style: trigger.border_style.unwrap_or(BorderStyle::Solid),
-                border_fill: resolved_border_fill(&trigger, rgb(0xd9d9d9)),
-                opacity: resolved_opacity(&trigger.opacity, 1.0),
-                outline_style,
-                outline_width,
-                outline_offset,
-                outline_color,
-                swatch_size,
-                swatch_radius: resolved_px(&swatch.radius, 6.0),
-                swatch_border_color: resolved_color(&swatch.border_color, Rgba::new(0, 0, 0, 28)),
-                checker_color,
-            })
+        let mut style = match self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .color_picker_trigger_style(spec, state),
+            None => UnstyledTheme.color_picker_trigger_style(spec, state),
         };
-
-        Ok(build().unwrap_or_else(|_| TriggerVisual::error_fallback()))
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, state, r)?;
+        }
+        Ok(style)
     }
 }
 
@@ -678,8 +336,7 @@ fn checkerboard_fill(color: Rgba, cell_px: f32) -> Fill {
 #[derive(Clone)]
 struct PickerTrackCtx {
     state: ColorPickerState,
-    cfg: ColorPickerConfig,
-    chrome: Signal<PickerChromeVisual>,
+    chrome: Signal<ColorPickerStyle>,
     is_disabled: Signal<bool>,
     callbacks: ColorCallbacks,
 }
@@ -692,7 +349,6 @@ fn render_sv_area(
 ) -> AnyElement {
     let PickerTrackCtx {
         state,
-        cfg,
         chrome,
         is_disabled,
         callbacks,
@@ -701,10 +357,13 @@ fn render_sv_area(
     let hsva_sig = state.hsva_signal();
     let focus_visible = cx.signal(false);
     let ring_vis = cx
-        .derived({
-            let cfg = cfg.clone();
-            move |r| {
-                cfg.compute_focus_ring(r, "area", *r.read(is_disabled)?, *r.read(focus_visible)?)
+        .derived(move |r| {
+            let disabled = *r.read(is_disabled)?;
+            let fv = *r.read(focus_visible)?;
+            if !disabled && fv {
+                Ok(r.read(chrome)?.focus_ring)
+            } else {
+                Ok(FocusRingStyle::NONE)
             }
         })
         .expect("color picker area focus ring");
@@ -741,10 +400,14 @@ fn render_sv_area(
         .rounded(Property::from_signal(chrome, |c| {
             AbsoluteLength::from(c.area_radius)
         }))
-        .outline_style(Property::from_signal(ring_vis, |v| v.outline_style))
-        .outline_width(Property::from_signal(ring_vis, |v| v.outline_width))
-        .outline_offset(Property::from_signal(ring_vis, |v| v.outline_offset))
-        .outline_color(Property::from_signal(ring_vis, |v| v.outline_color))
+        .outline_style(Property::from_signal(ring_vis, |v| v.style))
+        .outline_width(Property::from_signal(ring_vis, |v| {
+            AbsoluteLength::from(v.width)
+        }))
+        .outline_offset(Property::from_signal(ring_vis, |v| {
+            AbsoluteLength::from(v.offset)
+        }))
+        .outline_color(Property::from_signal(ring_vis, |v| v.color))
         .cursor(Property::from_signal(is_disabled, |&d| {
             if d {
                 Cursor::NotAllowed
@@ -854,7 +517,6 @@ fn render_hue_track(
 ) -> AnyElement {
     let PickerTrackCtx {
         state,
-        cfg,
         chrome,
         is_disabled,
         callbacks,
@@ -866,15 +528,13 @@ fn render_hue_track(
         .expect("color picker hue");
     let focus_visible = cx.signal(false);
     let ring_vis = cx
-        .derived({
-            let cfg = cfg.clone();
-            move |r| {
-                cfg.compute_focus_ring(
-                    r,
-                    "hue_track",
-                    *r.read(is_disabled)?,
-                    *r.read(focus_visible)?,
-                )
+        .derived(move |r| {
+            let disabled = *r.read(is_disabled)?;
+            let fv = *r.read(focus_visible)?;
+            if !disabled && fv {
+                Ok(r.read(chrome)?.focus_ring)
+            } else {
+                Ok(FocusRingStyle::NONE)
             }
         })
         .expect("color picker hue focus ring");
@@ -907,10 +567,14 @@ fn render_hue_track(
         .rounded(Property::from_signal(chrome, |c| {
             AbsoluteLength::from(c.hue_radius)
         }))
-        .outline_style(Property::from_signal(ring_vis, |v| v.outline_style))
-        .outline_width(Property::from_signal(ring_vis, |v| v.outline_width))
-        .outline_offset(Property::from_signal(ring_vis, |v| v.outline_offset))
-        .outline_color(Property::from_signal(ring_vis, |v| v.outline_color))
+        .outline_style(Property::from_signal(ring_vis, |v| v.style))
+        .outline_width(Property::from_signal(ring_vis, |v| {
+            AbsoluteLength::from(v.width)
+        }))
+        .outline_offset(Property::from_signal(ring_vis, |v| {
+            AbsoluteLength::from(v.offset)
+        }))
+        .outline_color(Property::from_signal(ring_vis, |v| v.color))
         .cursor(Property::from_signal(is_disabled, move |&d| {
             if d {
                 Cursor::NotAllowed
@@ -1058,7 +722,6 @@ fn render_hue_track(
 
 /// Interactive color picker combining a 2D saturation/value canvas with a hue spectrum track
 /// and optional inline alpha slider.
-#[derive(Clone)]
 pub struct ColorPicker {
     state: ColorPickerState,
     horizontal_hue: bool,
@@ -1070,12 +733,12 @@ pub struct ColorPicker {
     hue_label: Property<SharedString>,
     disabled: Property<bool>,
     callbacks: ColorCallbacks,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<ColorPickerStyleHook>,
+    decorator: Option<ColorPickerDecorator>,
 }
 
 impl ColorPicker {
@@ -1092,12 +755,12 @@ impl ColorPicker {
             hue_label: Property::from(SharedString::from("Hue")),
             disabled: Property::from(false),
             callbacks: ColorCallbacks::default(),
-            size: None,
+            size: ControlSize::Md,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -1187,74 +850,66 @@ impl ColorPicker {
 
     /// Applies a [`ControlSize`] density preset (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named `"color_picker"` recipe variant (`"default"` or `"plain"`).
+    /// Selects a named variant (`"default"` or `"plain"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
-    /// Appends a theme scope layer applied when resolving this component's recipe.
-    pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
-        self.scopes.push(scope.into());
-        self
-    }
-
-    /// Overrides the theme runtime used by this widget.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] layered on top of static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ColorPickerStyle`] before rendering.
+    pub fn style_with(mut self, f: impl Fn(&mut ColorPickerStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates the recipe, parts, variant, and instance patches against `context` and `styles`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "color_picker",
-            COLOR_PICKER_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`ColorPickerStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ColorPickerStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for ColorPicker {
-    type Part = ColorPickerPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for ColorPicker {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for ColorPicker {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
 
-        let cfg = ColorPickerConfig {
+        let resolver = ColorPickerResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes.clone(),
             variant: self.variant.clone(),
             size: self.size,
-            instance_patch: self.style.clone(),
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_hook: self.style_hook,
         };
 
         let disabled_prop = self.disabled.clone();
@@ -1267,14 +922,13 @@ impl Render for ColorPicker {
         let marker_s = self.marker_size;
         let chrome = cx
             .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute_chrome(r, *r.read(is_disabled)?, area_h, hue_w, marker_s)
+                let resolver = resolver.clone();
+                move |r| resolver.resolve(r, *r.read(is_disabled)?, area_h, hue_w, marker_s)
             })
             .expect("color picker chrome");
 
         let track_ctx = PickerTrackCtx {
             state: self.state,
-            cfg,
             chrome,
             is_disabled,
             callbacks: self.callbacks.clone(),
@@ -1308,12 +962,12 @@ impl Render for ColorPicker {
         let inline_alpha = self.show_alpha.then(|| {
             let mut alpha = AlphaSlider::new(self.state)
                 .disabled(Property::from_signal(is_disabled, |&d| d))
-                .theme(runtime);
-            if let Some(size) = self.size {
-                alpha = alpha.size(size);
+                .size(self.size);
+            if let Some(rt) = explicit_theme {
+                alpha = alpha.theme(rt);
             }
-            for scope in &self.scopes {
-                alpha = alpha.scope(scope.clone());
+            if let Some(variant) = &self.variant {
+                alpha = alpha.variant(variant.clone());
             }
             if let Some(cb) = &self.callbacks.on_preview {
                 let cb = Rc::clone(cb);
@@ -1334,44 +988,47 @@ impl Render for ColorPicker {
             alpha
         });
 
-        div()
-            .w(Property::from_signal(chrome, |c| c.width))
+        let mut root = div()
             .flex()
             .flex_col()
-            .p(Property::from_signal(chrome, |c| {
-                AbsoluteLength::from(c.padding)
-            }))
-            .gap(Property::from_signal(chrome, |c| {
-                AbsoluteLength::from(c.gap)
-            }))
-            .rounded(Property::from_signal(chrome, |c| c.radius))
-            .border(Property::from_signal(chrome, |c| {
-                AbsoluteLength::from(c.border_width)
-            }))
-            .border_style(Property::from_signal(chrome, |c| c.border_style))
-            .border_fill(Property::from_signal(chrome, |c| c.border_fill.clone()))
-            .bg(Property::from_signal(chrome, |c| {
-                Background::Fixed(c.bg.clone())
-            }))
-            .opacity(Property::from_signal(chrome, |c| c.opacity))
+            .bind_base_style(chrome, true, |c, s| {
+                s.w(c.width)
+                    .p(c.padding)
+                    .gap(c.gap)
+                    .rounded(c.radius)
+                    .border(c.border_width)
+                    .border_style(if c.border_width.get() > 0.0 {
+                        c.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(c.border_color)
+                    .bg(Background::Fixed(c.bg.clone()))
+                    .opacity(c.opacity)
+            })
             .child(sv_and_hue)
-            .when_some(inline_alpha, |d, slider| d.child(slider))
+            .when_some(inline_alpha, |d, slider| d.child(slider));
+
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().into_element());
+        }
+        root.into_element()
     }
 }
 
 /// Standalone horizontal opacity slider with checkerboard backdrop bound to [`ColorPickerState`].
-#[derive(Clone)]
 pub struct AlphaSlider {
     state: ColorPickerState,
     disabled: Property<bool>,
     accessible_label: Property<SharedString>,
     callbacks: ColorCallbacks,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<ColorPickerStyleHook>,
+    decorator: Option<ColorPickerDecorator>,
 }
 
 impl AlphaSlider {
@@ -1382,12 +1039,12 @@ impl AlphaSlider {
             disabled: Property::from(false),
             accessible_label: Property::from(SharedString::from("Alpha")),
             callbacks: ColorCallbacks::default(),
-            size: None,
+            size: ControlSize::Md,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -1441,74 +1098,65 @@ impl AlphaSlider {
 
     /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named `"color_picker"` recipe variant.
+    /// Selects a named variant.
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
-    /// Appends a theme scope layer applied when resolving this component's recipe.
-    pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
-        self.scopes.push(scope.into());
-        self
-    }
-
-    /// Overrides the theme runtime used by this widget.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] layered on top of static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ColorPickerStyle`] before rendering.
+    pub fn style_with(mut self, f: impl Fn(&mut ColorPickerStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates the recipe, parts, variant, and instance patches against `context` and `styles`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "color_picker",
-            COLOR_PICKER_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`ColorPickerStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ColorPickerStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built track [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for AlphaSlider {
-    type Part = ColorPickerPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for AlphaSlider {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for AlphaSlider {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let runtime = resolve_widget_theme(cx, self.theme);
 
-        let cfg = ColorPickerConfig {
+        let resolver = ColorPickerResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_hook: self.style_hook,
         };
 
         let disabled_prop = self.disabled;
@@ -1518,22 +1166,20 @@ impl Render for AlphaSlider {
 
         let chrome = cx
             .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute_chrome(r, *r.read(is_disabled)?, None, None, None)
+                let resolver = resolver.clone();
+                move |r| resolver.resolve(r, *r.read(is_disabled)?, None, None, None)
             })
             .expect("alpha slider chrome");
 
         let focus_visible = cx.signal(false);
         let ring_vis = cx
-            .derived({
-                let cfg = cfg.clone();
-                move |r| {
-                    cfg.compute_focus_ring(
-                        r,
-                        "alpha_track",
-                        *r.read(is_disabled)?,
-                        *r.read(focus_visible)?,
-                    )
+            .derived(move |r| {
+                let disabled = *r.read(is_disabled)?;
+                let fv = *r.read(focus_visible)?;
+                if !disabled && fv {
+                    Ok(r.read(chrome)?.focus_ring)
+                } else {
+                    Ok(FocusRingStyle::NONE)
                 }
             })
             .expect("alpha slider focus ring");
@@ -1569,21 +1215,24 @@ impl Render for AlphaSlider {
         .orientation(Orientation::Horizontal);
 
         let track = div()
-            .w(Property::from_signal(chrome, |c| match c.alpha_width {
-                Length::Auto => percent(100.0),
-                other => other,
+            .bind_base_style(chrome, true, |c, s| {
+                let w = match c.alpha_width {
+                    Length::Auto => percent(100.0),
+                    other => other,
+                };
+                s.w(w)
+                    .h(c.alpha_height)
+                    .rounded(c.alpha_radius)
+                    .opacity(c.opacity)
+            })
+            .outline_style(Property::from_signal(ring_vis, |v| v.style))
+            .outline_width(Property::from_signal(ring_vis, |v| {
+                AbsoluteLength::from(v.width)
             }))
-            .h(Property::from_signal(chrome, |c| {
-                Length::from(c.alpha_height)
+            .outline_offset(Property::from_signal(ring_vis, |v| {
+                AbsoluteLength::from(v.offset)
             }))
-            .rounded(Property::from_signal(chrome, |c| {
-                AbsoluteLength::from(c.alpha_radius)
-            }))
-            .opacity(Property::from_signal(chrome, |c| c.opacity))
-            .outline_style(Property::from_signal(ring_vis, |v| v.outline_style))
-            .outline_width(Property::from_signal(ring_vis, |v| v.outline_width))
-            .outline_offset(Property::from_signal(ring_vis, |v| v.outline_offset))
-            .outline_color(Property::from_signal(ring_vis, |v| v.outline_color))
+            .outline_color(Property::from_signal(ring_vis, |v| v.color))
             .cursor(Property::from_signal(is_disabled, |&d| {
                 if d {
                     Cursor::NotAllowed
@@ -1697,7 +1346,7 @@ impl Render for AlphaSlider {
                 Ok(())
             });
 
-        attach_track_pointer(
+        let mut root = attach_track_pointer(
             track,
             TrackPadding::HorizontalHalfHeight,
             is_disabled,
@@ -1707,7 +1356,12 @@ impl Render for AlphaSlider {
                 }
                 Ok(())
             },
-        )
+        );
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().into_element());
+        }
+        root.into_element()
     }
 }
 
@@ -1720,12 +1374,12 @@ pub struct ColorPickerTrigger {
     disabled: Property<bool>,
     on_press: Option<VoidCallback>,
     accessible_label: Option<Property<SharedString>>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<ColorPickerTriggerStyleHook>,
+    decorator: Option<ColorPickerDecorator>,
 }
 
 impl ColorPickerTrigger {
@@ -1739,12 +1393,12 @@ impl ColorPickerTrigger {
             disabled: Property::from(false),
             on_press: None,
             accessible_label: None,
-            size: None,
+            size: ControlSize::Md,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -1793,74 +1447,73 @@ impl ColorPickerTrigger {
 
     /// Applies a [`ControlSize`] density preset (`Sm` `28px`, `Md` `36px`, or `Lg` `44px`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named `"color_picker"` recipe variant.
+    /// Selects a named variant.
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
-    /// Appends a theme scope layer applied when resolving this component's recipe.
-    pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
-        self.scopes.push(scope.into());
-        self
-    }
-
-    /// Overrides the theme runtime used by this widget.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] layered on top of static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ColorPickerTriggerStyle`] before rendering.
+    pub fn style_with(
+        mut self,
+        f: impl Fn(&mut ColorPickerTriggerStyle, ColorPickerTriggerState) + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates the recipe, parts, variant, and instance patches against `context` and `styles`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "color_picker",
-            COLOR_PICKER_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`ColorPickerTriggerStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(
+            &mut ColorPickerTriggerStyle,
+            ColorPickerTriggerState,
+            &ReadContext<'_>,
+        ) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for ColorPickerTrigger {
-    type Part = ColorPickerPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for ColorPickerTrigger {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for ColorPickerTrigger {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let runtime = resolve_widget_theme(cx, self.theme);
 
-        let cfg = ColorPickerConfig {
+        let resolver = ColorPickerTriggerResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_hook: self.style_hook,
         };
 
         let hovered = cx.signal(false);
@@ -1887,16 +1540,17 @@ impl Render for ColorPickerTrigger {
 
         let visual = cx
             .derived({
-                let cfg = cfg.clone();
+                let resolver = resolver.clone();
                 move |r| {
-                    cfg.compute_trigger(
-                        r,
-                        *r.read(is_disabled)?,
-                        *r.read(hovered)?,
-                        *r.read(pressed)?,
-                        *r.read(focus_visible)?,
-                        *r.read(is_active)?,
-                    )
+                    let disabled = *r.read(is_disabled)?;
+                    let state = ColorPickerTriggerState {
+                        hovered: !disabled && *r.read(hovered)?,
+                        pressed: !disabled && *r.read(pressed)?,
+                        focused: !disabled && *r.read(focus_visible)?,
+                        active: *r.read(is_active)?,
+                        disabled,
+                    };
+                    resolver.resolve(r, state)
                 }
             })
             .expect("color picker trigger visual");
@@ -1918,11 +1572,7 @@ impl Render for ColorPickerTrigger {
             None
         };
 
-        let pr = if label_el.is_some() {
-            Property::from_signal(visual, |v| AbsoluteLength::from(v.padding_right))
-        } else {
-            Property::from_signal(visual, |v| AbsoluteLength::from(v.padding_left))
-        };
+        let has_label = label_el.is_some();
 
         let swatch = div()
             .flex_shrink(0.0)
@@ -1965,28 +1615,31 @@ impl Render for ColorPickerTrigger {
             .flex_row()
             .flex_shrink(0.0)
             .items_center()
-            .h(Property::from_signal(visual, |v| Length::from(v.height)))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
-            .pr(pr)
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.gap)
-            }))
-            .rounded(Property::from_signal(visual, |v| v.radius))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
+            .bind_base_style(visual, true, move |v, s| {
+                let pr = if has_label {
+                    v.padding_right
+                } else {
+                    v.padding_left
+                };
+                s.h(v.height)
+                    .pl(v.padding_left)
+                    .pr(pr)
+                    .gap(v.gap)
+                    .rounded(v.radius)
+                    .border(v.border_width)
+                    .border_style(if v.border_width.get() > 0.0 {
+                        v.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(v.border_color)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .opacity(v.opacity)
+                    .outline_style(v.focus_ring.style)
+                    .outline_width(v.focus_ring.width)
+                    .outline_offset(v.focus_ring.offset)
+                    .outline_color(v.focus_ring.color)
+            })
             .label(a11y_label)
             .disabled(is_disabled)
             .on_hover(move |entered, cx| cx.set(hovered, entered))
@@ -2017,6 +1670,10 @@ impl Render for ColorPickerTrigger {
                 .pressable(press);
         }
 
-        root
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().into_element());
+        }
+        root.into_element()
     }
 }

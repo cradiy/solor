@@ -4,55 +4,45 @@ pub mod model;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
-    ReadContext, Render, Rgba, SharedString, Signal, Styled, Transition, TransitionProperty, div,
+    AbsoluteLength, AnyElement, Context, Div, Fill, FocusHandle, IntoElement, Length, ReadContext,
+    Render, Rgba, SharedString, Signal, StyleRefinement, Styled, Transition, TransitionProperty,
+    div,
     keyboard::Shortcut,
     percent,
     pointer::PointerId,
-    px, rgb,
+    px,
     semantics::{Role, SemanticAction, SemanticActionKind},
-    style::{Background, BorderStyle, Cursor, PointerEvents, Property, Visibility},
+    style::{Background, BorderStyle, Corners, Cursor, PointerEvents, Property, Visibility},
     text,
     text::{CaretMove, TextInputPurpose, TextInputState},
 };
 
 use super::{
     InputValidation, TextInput,
-    shared::{
-        IntoValueBinding, PatchValidationCache, ValueBinding, build_resolve_context,
-        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
-        resolved_background, resolved_border_fill, resolved_color, resolved_opacity, resolved_px,
-        validate_component_style,
-    },
+    shared::{IntoValueBinding, ValueBinding, key_context},
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, PartName, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        FocusRingStyle, NumberInputSpec, NumberInputState, NumberInputStyle, UnstyledTheme,
+        WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
+    style::{ControlSize, FieldChrome},
 };
 
-pub use model::{NumberInputAction, NumberInputPart, NumberStepperStyle};
+pub use model::{NumberInputAction, NumberStepperStyle};
 use model::{NumberSpec, default_number_input_bindings};
 
 type NumericCallback = Rc<dyn Fn(f64, &mut Context<'_>) -> Result<()>>;
 type VoidCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type ReadCurrentValueFn = Rc<dyn Fn(&Context<'_>) -> Result<f64>>;
 type ApplyValueFn = Rc<dyn Fn(&mut Context<'_>, f64, bool) -> Result<()>>;
-
-const NUMBER_INPUT_PARTS: &[&str] = &[
-    "input",
-    "placeholder",
-    "caret",
-    "selection",
-    "prefix",
-    "suffix",
-    "stepper",
-    "stepper_button",
-];
+type NumberInputStyleHook =
+    Rc<dyn Fn(&mut NumberInputStyle, NumberInputState, &ReadContext<'_>) -> Result<()>>;
+type NumberInputDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 #[derive(Clone, Copy, Debug)]
 struct ScrubDrag {
@@ -64,114 +54,18 @@ struct ScrubDrag {
 
 #[derive(Clone, Debug, PartialEq)]
 struct NumberInputVisual {
-    width: Length,
-    min_width: Length,
-    height: Length,
-    inner_height: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    input_px: Pixels,
-    input_fg: Rgba,
-    input_font_size: Pixels,
-    input_font_weight: u16,
-    placeholder_fg: Rgba,
-    caret_fg: Rgba,
-    caret_width: Pixels,
-    selection_bg: Rgba,
-    prefix_px_left: Pixels,
-    prefix_px_right: Pixels,
-    prefix_fg: Rgba,
-    prefix_font_size: Pixels,
-    prefix_font_weight: u16,
-    suffix_pr: Pixels,
-    suffix_pl: Pixels,
-    suffix_fg: Rgba,
-    suffix_font_size: Pixels,
-    suffix_font_weight: u16,
-    stepper_width: Pixels,
-    stepper_border_color: Rgba,
-    stepper_bg: Fill,
-    inc_bg: Fill,
-    inc_fg: Rgba,
-    inc_opacity: f32,
-    dec_bg: Fill,
-    dec_fg: Rgba,
-    dec_opacity: f32,
+    style: NumberInputStyle,
     animations_enabled: bool,
-}
-
-impl NumberInputVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: Length::from(px(160.0)),
-            min_width: Length::from(px(88.0)),
-            height: Length::from(px(34.0)),
-            inner_height: px(32.0),
-            radius: px(8.0).into(),
-            bg: Fill::Solid(rgb(0xffffff)),
-            fg: rgb(0x202126),
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            input_px: px(10.0),
-            input_fg: rgb(0x202126),
-            input_font_size: px(14.0),
-            input_font_weight: 400,
-            placeholder_fg: rgb(0x626c7b),
-            caret_fg: err,
-            caret_width: px(1.5),
-            selection_bg: Rgba::new(185, 28, 28, 48),
-            prefix_px_left: px(8.0),
-            prefix_px_right: px(4.0),
-            prefix_fg: rgb(0x626c7b),
-            prefix_font_size: px(12.5),
-            prefix_font_weight: 500,
-            suffix_pr: px(8.0),
-            suffix_pl: px(4.0),
-            suffix_fg: rgb(0x626c7b),
-            suffix_font_size: px(12.5),
-            suffix_font_weight: 400,
-            stepper_width: px(24.0),
-            stepper_border_color: rgb(0xe7e9ee),
-            stepper_bg: Fill::Solid(rgb(0xffffff)),
-            inc_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            inc_fg: rgb(0x505866),
-            inc_opacity: 1.0,
-            dec_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            dec_fg: rgb(0x505866),
-            dec_opacity: 1.0,
-            animations_enabled: false,
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn compute_number_input_visual(
     r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    ancestor_scopes: &[ThemeScope],
-    instance_scopes: &[ThemeScope],
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<&str>,
-    size: Option<ControlSize>,
-    instance_patch: &StylePatch,
-    validation_cache: &PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
     full_width: bool,
+    style_hook: Option<&NumberInputStyleHook>,
     disabled_sig: Signal<bool>,
     invalid_sig: Signal<bool>,
     hovered: Signal<bool>,
@@ -186,173 +80,45 @@ fn compute_number_input_visual(
     dec_pressed: Signal<bool>,
     dec_enabled: Signal<bool>,
 ) -> Result<NumberInputVisual> {
-    let state = r.read(runtime.state_signal())?;
     let disabled = *r.read(disabled_sig)?;
     let invalid = *r.read(invalid_sig)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_focused = !disabled && *r.read(focused)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let is_prefix_hovered = !disabled && *r.read(prefix_hovered)?;
-    let is_prefix_scrubbing = !disabled && *r.read(prefix_scrubbing)?;
-    let can_inc = *r.read(inc_enabled)?;
-    let can_dec = *r.read(dec_enabled)?;
-    let is_inc_hovered = *r.read(inc_hovered)?;
-    let is_inc_pressed = *r.read(inc_pressed)?;
-    let is_dec_hovered = *r.read(dec_hovered)?;
-    let is_dec_pressed = *r.read(dec_pressed)?;
-    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
-
-    let build_visual = || -> std::result::Result<NumberInputVisual, StyleError> {
-        let recipe = state.styles.recipe("number_input")?;
-        let size_layer = recipe.size(size);
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !NUMBER_INPUT_PARTS.contains(&part.as_str()))
-        {
-            return Err(StyleError::new(
-                "number_input.parts",
-                "unsupported number_input part",
-            ));
-        }
-
-        let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        validation_cache.validate(state.revision, instance_patch, &context, NUMBER_INPUT_PARTS)?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, NUMBER_INPUT_PARTS)?;
-        }
-
-        let effective_variant = if invalid && variant != Some("invalid") {
-            Some("invalid")
-        } else {
-            variant
-        };
-        let states = build_state_selector(
-            disabled,
-            is_hovered,
-            false,
-            is_focus_visible || is_focused,
-            false,
-            false,
-        );
-        let prefix_states = build_state_selector(
-            disabled,
-            is_prefix_hovered,
-            is_prefix_scrubbing,
-            false,
-            false,
-            false,
-        );
-        let inc_states = build_state_selector(
-            disabled || !can_inc,
-            is_inc_hovered,
-            is_inc_pressed,
-            false,
-            false,
-            false,
-        );
-        let dec_states = build_state_selector(
-            disabled || !can_dec,
-            is_dec_hovered,
-            is_dec_pressed,
-            false,
-            false,
-            false,
-        );
-
-        let resolve_part = |part: Option<&str>, sel| {
-            resolve_with_layers(
-                recipe,
-                effective_variant,
-                size_layer,
-                instance_patch,
-                dynamic_style,
-                &context,
-                sel,
-                part,
-            )
-        };
-
-        let root = resolve_part(None, &states)?;
-        let input = resolve_part(Some("input"), &states)?;
-        let placeholder = resolve_part(Some("placeholder"), &states)?;
-        let caret = resolve_part(Some("caret"), &states)?;
-        let selection = resolve_part(Some("selection"), &states)?;
-        let prefix = resolve_part(Some("prefix"), &prefix_states)?;
-        let suffix = resolve_part(Some("suffix"), &states)?;
-        let stepper = resolve_part(Some("stepper"), &states)?;
-        let inc_btn = resolve_part(Some("stepper_button"), &inc_states)?;
-        let dec_btn = resolve_part(Some("stepper_button"), &dec_states)?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let fg = resolved_color(&root.foreground, rgb(0x202126));
-        let height_px = resolved_px(&root.height, 34.0);
-        let border_width = resolved_px(&root.border_width, 1.0);
-        let inner_height = (height_px - border_width * 2.0).max(px(16.0));
-        let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring(is_focus_visible, disabled, &root.focus_ring_color);
-
-        let width = if full_width {
-            percent(100.0)
-        } else {
-            match root.width {
-                crate::style::Resolved::Value(w) => Length::from(w),
-                _ => Length::from(px(160.0)),
-            }
-        };
-        let min_width = match root.min_width {
-            crate::style::Resolved::Value(w) => Length::from(w),
-            _ => Length::from(px(88.0)),
-        };
-
-        Ok(NumberInputVisual {
-            width,
-            min_width,
-            height: Length::from(height_px),
-            inner_height,
-            radius: resolved_px(&root.radius, 8.0).into(),
-            bg: resolved_background(&root, rgb(0xffffff)),
-            fg,
-            border_width,
-            border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-            border_fill: resolved_border_fill(&root, rgb(0xd9d9d9)),
-            opacity: resolved_opacity(&root.opacity, 1.0),
-            outline_style,
-            outline_width,
-            outline_offset,
-            outline_color,
-            input_px: resolved_px(&input.padding_left, 10.0),
-            input_fg: resolved_color(&input.foreground, fg),
-            input_font_size: resolved_px(&input.font_size, 14.0),
-            input_font_weight: input.font_weight.unwrap_or(400),
-            placeholder_fg: resolved_color(&placeholder.foreground, rgb(0x626c7b)),
-            caret_fg: resolved_color(&caret.foreground, rgb(0x1677ff)),
-            caret_width: resolved_px(&caret.width, 1.5),
-            selection_bg: resolved_color(&selection.background, Rgba::new(22, 119, 255, 48)),
-            prefix_px_left: resolved_px(&prefix.padding_left, 8.0),
-            prefix_px_right: resolved_px(&prefix.padding_right, 4.0),
-            prefix_fg: resolved_color(&prefix.foreground, rgb(0x626c7b)),
-            prefix_font_size: resolved_px(&prefix.font_size, 12.5),
-            prefix_font_weight: prefix.font_weight.unwrap_or(500),
-            suffix_pr: resolved_px(&suffix.padding_right, 8.0),
-            suffix_pl: px(4.0),
-            suffix_fg: resolved_color(&suffix.foreground, rgb(0x626c7b)),
-            suffix_font_size: resolved_px(&suffix.font_size, 12.5),
-            suffix_font_weight: suffix.font_weight.unwrap_or(400),
-            stepper_width: resolved_px(&stepper.width, 24.0),
-            stepper_border_color: resolved_color(&stepper.border_color, rgb(0xe7e9ee)),
-            stepper_bg: resolved_background(&stepper, rgb(0xffffff)),
-            inc_bg: resolved_background(&inc_btn, transparent),
-            inc_fg: resolved_color(&inc_btn.foreground, rgb(0x505866)),
-            inc_opacity: resolved_opacity(&inc_btn.opacity, 1.0),
-            dec_bg: resolved_background(&dec_btn, transparent),
-            dec_fg: resolved_color(&dec_btn.foreground, rgb(0x505866)),
-            dec_opacity: resolved_opacity(&dec_btn.opacity, 1.0),
-            animations_enabled: !state.reduced_motion,
-        })
+    let state = NumberInputState {
+        focused: !disabled && *r.read(focused)?,
+        focus_visible: !disabled && *r.read(focus_visible)?,
+        hovered: !disabled && *r.read(hovered)?,
+        disabled,
+        invalid,
+        prefix_hovered: !disabled && *r.read(prefix_hovered)?,
+        prefix_scrubbing: !disabled && *r.read(prefix_scrubbing)?,
+        inc_hovered: *r.read(inc_hovered)?,
+        inc_pressed: *r.read(inc_pressed)?,
+        can_inc: *r.read(inc_enabled)?,
+        dec_hovered: *r.read(dec_hovered)?,
+        dec_pressed: *r.read(dec_pressed)?,
+        can_dec: *r.read(dec_enabled)?,
     };
-
-    Ok(build_visual().unwrap_or_else(|_| NumberInputVisual::error_fallback()))
+    let spec = NumberInputSpec {
+        variant,
+        size,
+        full_width,
+    };
+    let (mut style, animations_enabled) = match runtime {
+        Some(rt) => {
+            let theme_state = r.read(rt.state_signal())?;
+            (
+                theme_state.theme.number_input_style(spec, state),
+                !theme_state.reduced_motion,
+            )
+        }
+        None => (UnstyledTheme.number_input_style(spec, state), true),
+    };
+    if let Some(hook) = style_hook {
+        hook(&mut style, state, r)?;
+    }
+    Ok(NumberInputVisual {
+        style,
+        animations_enabled,
+    })
 }
 
 fn set_input_text(cx: &mut Context<'_>, state: Signal<TextInputState>, text: &str) -> Result<()> {
@@ -367,7 +133,6 @@ fn set_input_text(cx: &mut Context<'_>, state: Signal<TextInputState>, text: &st
 }
 
 /// Editable numeric input with bounds, steppers, pointer scrubbing, and `Role::SpinButton` semantics.
-#[derive(Clone)]
 pub struct NumberInput {
     value: Option<ValueBinding<f64>>,
     default_value: f64,
@@ -391,13 +156,13 @@ pub struct NumberInput {
     on_focus: Option<VoidCallback>,
     on_blur: Option<VoidCallback>,
     key_bindings: Vec<(Shortcut, NumberInputAction)>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
     icons: WidgetIcons,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<NumberInputStyleHook>,
+    decorator: Option<NumberInputDecorator>,
 }
 
 impl Default for NumberInput {
@@ -432,13 +197,13 @@ impl NumberInput {
             on_focus: None,
             on_blur: None,
             key_bindings: default_number_input_bindings(),
-            size: None,
+            size: ControlSize::Md,
             variant: None,
             icons: WidgetIcons::default(),
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -654,11 +419,11 @@ impl NumberInput {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"invalid"`, or `"filled"`).
+    /// Selects a named variant (`"default"`, `"invalid"`, or `"filled"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -670,54 +435,53 @@ impl NumberInput {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`NumberInputStyle`] before rendering.
+    pub fn style_with(
+        mut self,
+        f: impl Fn(&mut NumberInputStyle, NumberInputState) + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates this input's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "number_input",
-            NUMBER_INPUT_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`NumberInputStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut NumberInputStyle, NumberInputState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for NumberInput {
-    type Part = NumberInputPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for NumberInput {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for NumberInput {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let resolved_icons = resolve_icons(cx, &self.icons);
         let focus_handle = self.focus_handle.unwrap_or_default();
 
@@ -836,25 +600,18 @@ impl Render for NumberInput {
 
         let variant = self.variant;
         let size = self.size;
-        let instance_scopes = self.scopes;
-        let instance_patch = self.style;
-        let dynamic_patch = self.dynamic_style;
         let full_width = self.full_width;
-        let validation_cache = PatchValidationCache::default();
+        let style_hook = self.style_hook;
 
         let visual = cx
             .derived(move |r| {
                 compute_number_input_visual(
                     r,
                     runtime,
-                    &ancestor_scopes,
-                    &instance_scopes,
                     variant.as_deref(),
                     size,
-                    &instance_patch,
-                    &validation_cache,
-                    dynamic_patch,
                     full_width,
+                    style_hook.as_ref(),
                     is_disabled,
                     is_invalid,
                     hovered,
@@ -873,36 +630,6 @@ impl Render for NumberInput {
             .expect("number_input visual");
 
         let transparent = Rgba::new(0, 0, 0, 0);
-        let embedded_input_style = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(StylePatch::default()
-                    .h(v.inner_height)
-                    .min_w(px(0.0))
-                    .px(v.input_px)
-                    .rounded(px(0.0))
-                    .border(px(0.0))
-                    .border_color(transparent)
-                    .bg(transparent)
-                    .text_color(v.input_fg)
-                    .text_size(v.input_font_size)
-                    .font_weight(v.input_font_weight)
-                    .focus_visible(|s| s.border_color(transparent).focus_ring_color(transparent))
-                    .disabled_style(|s| {
-                        s.bg(transparent)
-                            .border_color(transparent)
-                            .text_color(v.input_fg)
-                            .opacity(1.0)
-                    })
-                    .part(PartName("placeholder".into()), |s| {
-                        s.text_color(v.placeholder_fg)
-                    })
-                    .part(PartName("caret".into()), |s| {
-                        s.text_color(v.caret_fg).w(v.caret_width)
-                    })
-                    .part(PartName("selection".into()), |s| s.bg(v.selection_bg)))
-            })
-            .expect("number_input embedded input style");
 
         let prefix_prop = self.prefix;
         let suffix_prop = self.suffix;
@@ -1034,8 +761,33 @@ impl Render for NumberInput {
             .focus_handle(focus_handle)
             .full_width(true)
             .auto_focus(self.auto_focus)
-            .theme(runtime)
-            .dynamic_style(embedded_input_style)
+            .style_with_cx(move |s, _, r| {
+                let v = &r.read(visual)?.style;
+                s.height = percent(100.0);
+                s.min_width = px(0.0).into();
+                s.padding.top = px(0.0);
+                s.padding.bottom = px(0.0);
+                s.padding.left = v.input_padding_x;
+                s.padding.right = v.input_padding_x;
+                s.radius = Corners::all(px(0.0));
+                s.border_width = px(0.0);
+                s.border_fill = Fill::Solid(transparent);
+                s.bg = Fill::Solid(transparent);
+                s.shadows = Rc::from([]);
+                s.opacity = 1.0;
+                s.focus_ring = FocusRingStyle::NONE;
+                s.chrome = FieldChrome::Outlined;
+                s.indicator_height = px(0.0);
+                s.indicator_color = transparent;
+                s.text_color = v.input_fg;
+                s.font_size = v.input_font_size;
+                s.font_weight = v.input_font_weight;
+                s.placeholder_color = v.placeholder_fg;
+                s.caret_color = v.caret_fg;
+                s.caret_width = v.caret_width;
+                s.selection_bg = v.selection_bg;
+                Ok(())
+            })
             .on_change(move |_, cx| cx.set(is_editing, true))
             .on_focus({
                 let read_current_value = Rc::clone(&read_current_value);
@@ -1065,9 +817,9 @@ impl Render for NumberInput {
                     Ok(())
                 }
             });
-
-        text_input.style_mut().properties.padding_top =
-            crate::style::StyleProperty::Set(px(0.0).into());
+        if let Some(rt) = explicit_theme {
+            text_input = text_input.theme(rt);
+        }
 
         let input_area = div()
             .relative()
@@ -1096,7 +848,7 @@ impl Render for NumberInput {
                     .flex_row()
                     .items_center()
                     .px(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.input_px)
+                        AbsoluteLength::from(v.style.input_padding_x)
                     }))
                     .pointer_events(PointerEvents::None)
                     .visibility(Visibility::When(needs_text_sync))
@@ -1104,11 +856,13 @@ impl Render for NumberInput {
                         text(Property::from_signal(formatted_value, Clone::clone))
                             .w_full()
                             .whitespace_nowrap()
-                            .text_color(Property::from_signal(visual, |v| v.input_fg))
+                            .text_color(Property::from_signal(visual, |v| v.style.input_fg))
                             .text_size(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(v.input_font_size)
+                                AbsoluteLength::from(v.style.input_font_size)
                             }))
-                            .font_weight(Property::from_signal(visual, |v| v.input_font_weight)),
+                            .font_weight(Property::from_signal(visual, |v| {
+                                v.style.input_font_weight
+                            })),
                     ),
             );
 
@@ -1125,10 +879,10 @@ impl Render for NumberInput {
                 .h_full()
                 .items_center()
                 .pl(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(v.prefix_px_left)
+                    AbsoluteLength::from(v.style.prefix_padding_left)
                 }))
                 .pr(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(v.prefix_px_right)
+                    AbsoluteLength::from(v.style.prefix_padding_right)
                 }))
                 .cursor(Property::from_signal(edit_blocked, move |&blocked| {
                     if blocked {
@@ -1143,11 +897,13 @@ impl Render for NumberInput {
                 .child(
                     text(prefix_text)
                         .whitespace_nowrap()
-                        .text_color(Property::from_signal(visual, |v| v.prefix_fg))
+                        .text_color(Property::from_signal(visual, |v| v.style.prefix_fg))
                         .text_size(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(v.prefix_font_size)
+                            AbsoluteLength::from(v.style.prefix_font_size)
                         }))
-                        .font_weight(Property::from_signal(visual, |v| v.prefix_font_weight)),
+                        .font_weight(Property::from_signal(visual, |v| {
+                            v.style.prefix_font_weight
+                        })),
                 );
 
             if can_scrub {
@@ -1283,10 +1039,10 @@ impl Render for NumberInput {
                 .h_full()
                 .items_center()
                 .pl(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(v.suffix_pl)
+                    AbsoluteLength::from(v.style.suffix_padding_left)
                 }))
                 .pr(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(v.suffix_pr)
+                    AbsoluteLength::from(v.style.suffix_padding_right)
                 }))
                 .on_pointer_down(move |event, cx| {
                     if event.is_primary_action() && !*cx.read(is_disabled)? {
@@ -1297,11 +1053,13 @@ impl Render for NumberInput {
                 .child(
                     text(suffix_text)
                         .whitespace_nowrap()
-                        .text_color(Property::from_signal(visual, |v| v.suffix_fg))
+                        .text_color(Property::from_signal(visual, |v| v.style.suffix_fg))
                         .text_size(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(v.suffix_font_size)
+                            AbsoluteLength::from(v.style.suffix_font_size)
                         }))
-                        .font_weight(Property::from_signal(visual, |v| v.suffix_font_weight)),
+                        .font_weight(Property::from_signal(visual, |v| {
+                            v.style.suffix_font_weight
+                        })),
                 )
                 .into_element()
         });
@@ -1315,7 +1073,7 @@ impl Render for NumberInput {
                                     enabled_sig: Signal<bool>| {
             let fg_sig = cx
                 .derived(move |r| {
-                    let v = r.read(visual)?;
+                    let v = &r.read(visual)?.style;
                     Ok(if is_inc { v.inc_fg } else { v.dec_fg })
                 })
                 .expect("stepper icon fg");
@@ -1350,13 +1108,17 @@ impl Render for NumberInput {
                 .justify_center()
                 .bg(Property::from_signal(visual, move |v| {
                     Background::Fixed(if is_inc {
-                        v.inc_bg.clone()
+                        v.style.inc_bg.clone()
                     } else {
-                        v.dec_bg.clone()
+                        v.style.dec_bg.clone()
                     })
                 }))
                 .opacity(Property::from_signal(visual, move |v| {
-                    if is_inc { v.inc_opacity } else { v.dec_opacity }
+                    if is_inc {
+                        v.style.inc_opacity
+                    } else {
+                        v.style.dec_opacity
+                    }
                 }))
                 .cursor(Property::from_signal(enabled_sig, |&ok| {
                     if ok {
@@ -1382,13 +1144,7 @@ impl Render for NumberInput {
             .items_center()
             .overflow_hidden()
             .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(
-                    (match v.radius {
-                        AbsoluteLength::Pixels(p) => p,
-                        _ => px(8.0),
-                    } - v.border_width)
-                        .max(px(0.0)),
-                )
+                AbsoluteLength::from((v.style.radius - v.style.border_width).max(px(0.0)))
             }));
 
         if self.stepper == NumberStepperStyle::Split {
@@ -1402,13 +1158,15 @@ impl Render for NumberInput {
                 dec_enabled,
             )
             .w(Property::from_signal(visual, |v| {
-                Length::from(v.stepper_width)
+                Length::from(v.style.stepper_width)
             }))
             .h_full()
             .flex_shrink(0.0)
             .border_r(px(1.0))
             .border_style(BorderStyle::Solid)
-            .border_right_color(Property::from_signal(visual, |v| v.stepper_border_color));
+            .border_right_color(Property::from_signal(visual, |v| {
+                v.style.stepper_border_color
+            }));
             inner = inner.child(dec_btn);
         }
 
@@ -1436,7 +1194,9 @@ impl Render for NumberInput {
                 .min_h(px(0.0))
                 .border_b(px(1.0))
                 .border_style(BorderStyle::Solid)
-                .border_bottom_color(Property::from_signal(visual, |v| v.stepper_border_color));
+                .border_bottom_color(Property::from_signal(visual, |v| {
+                    v.style.stepper_border_color
+                }));
 
                 let down_btn = make_stepper_btn(
                     false,
@@ -1457,14 +1217,16 @@ impl Render for NumberInput {
                     .flex_shrink(0.0)
                     .h_full()
                     .w(Property::from_signal(visual, |v| {
-                        Length::from(v.stepper_width)
+                        Length::from(v.style.stepper_width)
                     }))
                     .bg(Property::from_signal(visual, |v| {
-                        Background::Fixed(v.stepper_bg.clone())
+                        Background::Fixed(v.style.stepper_bg.clone())
                     }))
                     .border_l(px(1.0))
                     .border_style(BorderStyle::Solid)
-                    .border_left_color(Property::from_signal(visual, |v| v.stepper_border_color))
+                    .border_left_color(Property::from_signal(visual, |v| {
+                        v.style.stepper_border_color
+                    }))
                     .child(up_btn)
                     .child(down_btn);
                 inner = inner.child(stepper_col);
@@ -1480,13 +1242,15 @@ impl Render for NumberInput {
                     inc_enabled,
                 )
                 .w(Property::from_signal(visual, |v| {
-                    Length::from(v.stepper_width)
+                    Length::from(v.style.stepper_width)
                 }))
                 .h_full()
                 .flex_shrink(0.0)
                 .border_l(px(1.0))
                 .border_style(BorderStyle::Solid)
-                .border_left_color(Property::from_signal(visual, |v| v.stepper_border_color));
+                .border_left_color(Property::from_signal(visual, |v| {
+                    v.style.stepper_border_color
+                }));
                 inner = inner.child(inc_btn);
             }
             NumberStepperStyle::Hidden => {}
@@ -1496,7 +1260,7 @@ impl Render for NumberInput {
             .read(visual)
             .map(|v| {
                 if v.animations_enabled {
-                    Duration::from_millis(140)
+                    v.style.transition_duration
                 } else {
                     Duration::ZERO
                 }
@@ -1513,23 +1277,26 @@ impl Render for NumberInput {
             .flex_row()
             .items_center()
             .when(!self.full_width, |d| d.flex_shrink(0.0))
-            .w(Property::from_signal(visual, |v| v.width))
-            .min_w(Property::from_signal(visual, |v| v.min_width))
-            .h(Property::from_signal(visual, |v| v.height))
-            .rounded(Property::from_signal(visual, |v| v.radius))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
+            .bind_base_style(visual, true, |v, s| {
+                let st = &v.style;
+                s.w(st.width)
+                    .min_w(st.min_width)
+                    .h(st.height)
+                    .rounded(st.radius)
+                    .bg(Background::Fixed(st.bg.clone()))
+                    .border(st.border_width)
+                    .border_style(if st.border_width.get() > 0.0 {
+                        st.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(st.border_color)
+                    .opacity(st.opacity)
+                    .outline_style(st.focus_ring.style)
+                    .outline_width(st.focus_ring.width)
+                    .outline_offset(st.focus_ring.offset)
+                    .outline_color(st.focus_ring.color)
+            })
             .transition(
                 [
                     TransitionProperty::BackgroundColor,
@@ -1657,6 +1424,10 @@ impl Render for NumberInput {
             root = root.value_range(lo, hi);
         }
 
-        root
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().into_element());
+        }
+        root.into_element()
     }
 }

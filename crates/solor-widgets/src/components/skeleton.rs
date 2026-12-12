@@ -4,44 +4,24 @@ use std::{cell::Cell, f32::consts::PI, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, ColorStop, Context, Fill, IntoElement, Length, Pixels, ReadContext,
-    Render, Rgba, Signal, Styled, div,
+    AbsoluteLength, AnyElement, ColorStop, Context, Div, Fill, IntoElement, Length, Pixels,
+    ReadContext, Render, Rgba, Signal, StyleRefinement, Styled, div,
     layout::{Origin, Size},
-    linear_gradient, percent, px, rgb,
+    linear_gradient, percent, px,
     semantics::Role,
     style::{Corners, Display, Property},
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, validate_component_style,
-};
 use crate::{
-    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        SkeletonSpec, SkeletonStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
+        resolve_widget_theme,
     },
+    style::ControlSize,
 };
 
-const SKELETON_PARTS: &[&str] = &["block", "line"];
-
-/// Sub-part selectors exposed by [`Skeleton`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SkeletonPart {
-    /// Block container used by [`SkeletonShape::Rect`], [`SkeletonShape::Circle`], and [`SkeletonShape::Pill`].
-    Block,
-    /// Individual line bar used by [`SkeletonShape::Text`].
-    Line,
-}
-
-impl Part for SkeletonPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Block => "block",
-            Self::Line => "line",
-        }
-    }
-}
+type SkeletonStyleHook = Rc<dyn Fn(&mut SkeletonStyle, &ReadContext<'_>) -> Result<()>>;
+type SkeletonDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 /// Geometry preset rendered by [`Skeleton`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -127,163 +107,28 @@ pub(crate) fn compute_line_widths(lines: usize, last_line_width: f32) -> Vec<f32
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct SkeletonVisual {
-    width: Length,
-    height: Length,
-    gap: Pixels,
+struct SkeletonResolved {
+    style: SkeletonStyle,
     block_radius: Pixels,
-    line_height: Pixels,
-    line_radius: Pixels,
-    base_color: Rgba,
-    highlight_color: Rgba,
-    opacity: f32,
     animate_motion: bool,
-}
-
-impl SkeletonVisual {
-    fn error_fallback() -> Self {
-        Self {
-            width: Length::Auto,
-            height: Length::Auto,
-            gap: px(8.0),
-            block_radius: px(8.0),
-            line_height: px(13.0),
-            line_radius: px(6.0),
-            base_color: rgb(0xe7e9ee),
-            highlight_color: rgb(0xf6f7f9),
-            opacity: 1.0,
-            animate_motion: false,
-        }
-    }
-}
-
-#[derive(Clone)]
-struct SkeletonConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-impl SkeletonConfig {
-    fn compute_visual(
-        &self,
-        r: &ReadContext<'_>,
-        shape: SkeletonShape,
-        animation: SkeletonAnimation,
-    ) -> Result<SkeletonVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<SkeletonVisual, StyleError> {
-            let recipe = state.styles.recipe("skeleton")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !SKELETON_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "skeleton.parts",
-                    "unsupported skeleton part",
-                ));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                SKELETON_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, SKELETON_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let states = build_state_selector(false, false, false, false, false, false);
-            let resolve = |part: Option<&str>| {
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    part,
-                )
-            };
-
-            let root = resolve(None)?;
-            let block = resolve(Some("block"))?;
-            let line = resolve(Some("line"))?;
-
-            let surface_part = if shape == SkeletonShape::Text {
-                &line
-            } else {
-                &block
-            };
-            let base_color = resolved_color(&surface_part.background, rgb(0xe7e9ee));
-            let highlight_color = resolved_color(&surface_part.foreground, rgb(0xf8fafc));
-
-            let width = match root.width {
-                Resolved::Value(w) => Length::from(w),
-                _ => match shape {
-                    SkeletonShape::Circle => Length::from(px(40.0)),
-                    SkeletonShape::Rect | SkeletonShape::Pill | SkeletonShape::Text => {
-                        percent(100.0)
-                    }
-                },
-            };
-            let height = match root.height {
-                Resolved::Value(h) => Length::from(h),
-                _ => match shape {
-                    SkeletonShape::Circle => width,
-                    SkeletonShape::Pill => Length::from(px(28.0)),
-                    SkeletonShape::Rect => Length::from(px(72.0)),
-                    SkeletonShape::Text => Length::Auto,
-                },
-            };
-
-            Ok(SkeletonVisual {
-                width,
-                height,
-                gap: resolved_px(&root.gap, 8.0),
-                block_radius: match shape {
-                    SkeletonShape::Circle | SkeletonShape::Pill => px(999.0),
-                    _ => resolved_px(&block.radius, 8.0),
-                },
-                line_height: resolved_px(&line.height, 13.0),
-                line_radius: resolved_px(&line.radius, 6.0),
-                base_color,
-                highlight_color,
-                opacity: resolved_opacity(&root.opacity, 1.0),
-                animate_motion: animation != SkeletonAnimation::None && !state.reduced_motion,
-            })
-        };
-
-        Ok(build().unwrap_or_else(|_| SkeletonVisual::error_fallback()))
-    }
 }
 
 /// Non-interactive loading placeholder block, circle, or text stack with optional child swap.
 pub struct Skeleton {
     shape: SkeletonShape,
+    explicit_width: Option<Length>,
+    explicit_height: Option<Length>,
     lines: usize,
     last_line_width: f32,
     animation: SkeletonAnimation,
     loading: Property<bool>,
     child: Option<AnyElement>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<SkeletonStyleHook>,
+    decorator: Option<SkeletonDecorator>,
 }
 
 impl Skeleton {
@@ -291,31 +136,36 @@ impl Skeleton {
     pub fn new() -> Self {
         Self {
             shape: SkeletonShape::Rect,
+            explicit_width: None,
+            explicit_height: None,
             lines: 3,
             last_line_width: 0.65,
             animation: SkeletonAnimation::Shimmer,
             loading: Property::from(true),
             child: None,
-            size: None,
+            size: ControlSize::Md,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
     /// Creates a fixed-size rectangular placeholder block (`width` × `height`).
     pub fn rect(width: Pixels, height: Pixels) -> Self {
-        Self::new().w(width).h(height)
+        let mut s = Self::new();
+        s.explicit_width = Some(Length::from(width));
+        s.explicit_height = Some(Length::from(height));
+        s
     }
 
     /// Creates a circular placeholder (`diameter` × `diameter`), useful for avatar placeholders.
     pub fn circle(diameter: Pixels) -> Self {
-        Self::new()
-            .shape(SkeletonShape::Circle)
-            .w(diameter)
-            .h(diameter)
+        let mut s = Self::new().shape(SkeletonShape::Circle);
+        s.explicit_width = Some(Length::from(diameter));
+        s.explicit_height = Some(Length::from(diameter));
+        s
     }
 
     /// Creates a stacked multi-line text placeholder with `lines` bars (`>= 1`).
@@ -376,49 +226,47 @@ impl Skeleton {
 
     /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named `"skeleton"` recipe variant (`"default"` or `"subtle"`).
+    /// Selects a named variant (`"default"` or `"subtle"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
-    /// Appends a theme scope layer applied when resolving this component's recipe.
-    pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
-        self.scopes.push(scope.into());
-        self
-    }
-
-    /// Overrides the theme runtime used by this widget.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] used by this widget.
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] layered on top of static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`SkeletonStyle`] for this instance (Layer 3).
+    pub fn style_with(mut self, f: impl Fn(&mut SkeletonStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates the recipe, parts, variant, and instance patches against `context` and `styles`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "skeleton",
-            SKELETON_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`SkeletonStyle`] with reactive signal access (Layer 3).
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut SkeletonStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or transforms the root skeleton container after styling (Layer 4).
+    pub fn decorate(
+        mut self,
+        decorator: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(decorator));
+        self
     }
 }
 
@@ -428,11 +276,9 @@ impl Default for Skeleton {
     }
 }
 
-impl WidgetStyled for Skeleton {
-    type Part = SkeletonPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Skeleton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
@@ -462,20 +308,20 @@ fn build_skeleton_fill(
 }
 
 fn paint_skeleton_bar(
-    visual: Signal<SkeletonVisual>,
+    resolved: Signal<SkeletonResolved>,
     phase: Signal<f32>,
     animation: SkeletonAnimation,
     is_line: bool,
-) -> impl Styled + IntoElement {
+) -> Div {
     div().paint(move |paint_cx| {
-        let v = paint_cx.read(visual)?.clone();
+        let v = paint_cx.read(resolved)?.clone();
         let w = paint_cx.size.width.get();
         let h = paint_cx.size.height.get();
         if w <= 0.0 || h <= 0.0 {
             return Ok(());
         }
         let radius = if is_line {
-            v.line_radius.get()
+            v.style.line_radius.get()
         } else {
             v.block_radius.get()
         };
@@ -489,8 +335,8 @@ fn paint_skeleton_bar(
             animation,
             v.animate_motion,
             cur_phase,
-            v.base_color,
-            v.highlight_color,
+            v.style.base_color,
+            v.style.highlight_color,
         );
         paint_cx.fill_rounded_rect(
             Origin {
@@ -509,37 +355,61 @@ fn paint_skeleton_bar(
 
 impl Render for Skeleton {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-
-        let cfg = SkeletonConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        };
+        let theme_rt = resolve_widget_theme(cx, self.theme);
 
         let shape = self.shape;
         let animation = self.animation;
+        let variant = self.variant;
+        let size = self.size;
+        let style_hook = self.style_hook;
+
         let loading_prop = self.loading;
         let is_loading = cx
             .derived(move |r| Ok(r.read_prop(&loading_prop)?))
             .expect("skeleton loading signal");
 
-        let visual = cx
-            .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute_visual(r, shape, animation)
+        let resolved = cx
+            .derived(move |r| {
+                let spec = SkeletonSpec {
+                    variant: variant.as_deref(),
+                    size,
+                };
+                let (mut style, reduced_motion) = match theme_rt {
+                    Some(rt) => {
+                        let snap = r.read(rt.state_signal())?;
+                        (snap.theme.skeleton_style(spec), snap.reduced_motion)
+                    }
+                    None => (UnstyledTheme.skeleton_style(spec), false),
+                };
+                if let Some(hook) = &style_hook {
+                    hook(&mut style, r)?;
+                }
+                let block_radius = match shape {
+                    SkeletonShape::Circle | SkeletonShape::Pill => px(999.0),
+                    _ => style.block_radius,
+                };
+                Ok(SkeletonResolved {
+                    style,
+                    block_radius,
+                    animate_motion: animation != SkeletonAnimation::None && !reduced_motion,
+                })
             })
-            .expect("skeleton visual");
+            .expect("skeleton resolved");
+
+        let default_width = self.explicit_width.unwrap_or(match shape {
+            SkeletonShape::Circle => Length::from(px(40.0)),
+            SkeletonShape::Rect | SkeletonShape::Pill | SkeletonShape::Text => percent(100.0),
+        });
+        let default_height = self.explicit_height.unwrap_or(match shape {
+            SkeletonShape::Circle => default_width,
+            SkeletonShape::Pill => Length::from(px(28.0)),
+            SkeletonShape::Rect => Length::from(px(72.0)),
+            SkeletonShape::Text => Length::Auto,
+        });
 
         let phase = cx.signal(0.0_f32);
         let phase_active = cx
-            .derived(move |r| Ok(*r.read(is_loading)? && r.read(visual)?.animate_motion))
+            .derived(move |r| Ok(*r.read(is_loading)? && r.read(resolved)?.animate_motion))
             .expect("skeleton phase active");
         let anim_start = Rc::new(Cell::new(None::<Duration>));
 
@@ -551,33 +421,33 @@ impl Render for Skeleton {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.gap)
+                    .gap(Property::from_signal(resolved, |v| {
+                        AbsoluteLength::from(v.style.gap)
                     }))
-                    .opacity(Property::from_signal(visual, |v| v.opacity));
+                    .opacity(Property::from_signal(resolved, |v| v.style.opacity));
 
                 for frac in widths {
-                    let bar = paint_skeleton_bar(visual, phase, animation, true)
+                    let bar = paint_skeleton_bar(resolved, phase, animation, true)
                         .w(percent(frac * 100.0))
-                        .h(Property::from_signal(visual, |v| {
-                            Length::from(v.line_height)
+                        .h(Property::from_signal(resolved, |v| {
+                            Length::from(v.style.line_height)
                         }));
                     col = col.child(bar);
                 }
                 col.into_element()
             }
             SkeletonShape::Rect | SkeletonShape::Circle | SkeletonShape::Pill => {
-                paint_skeleton_bar(visual, phase, animation, false)
+                paint_skeleton_bar(resolved, phase, animation, false)
                     .w_full()
-                    .h(Property::from_signal(visual, |v| v.height))
+                    .h(default_height)
                     .flex_shrink(0.0)
-                    .opacity(Property::from_signal(visual, |v| v.opacity))
+                    .opacity(Property::from_signal(resolved, |v| v.style.opacity))
                     .into_element()
             }
         };
 
         let skeleton_wrapper = div()
-            .w(Property::from_signal(visual, |v| v.width))
+            .w(default_width)
             .display(Property::from_signal(is_loading, |&loading| {
                 if loading {
                     Display::Flex
@@ -601,7 +471,7 @@ impl Render for Skeleton {
             })
             .child(placeholder_body);
 
-        if let Some(child_el) = self.child {
+        let mut root = if let Some(child_el) = self.child {
             let content_wrapper = div()
                 .w_full()
                 .display(Property::from_signal(is_loading, |&loading| {
@@ -615,14 +485,23 @@ impl Render for Skeleton {
                 .child(child_el);
 
             div()
-                .w(Property::from_signal(visual, |v| v.width))
+                .w(default_width)
                 .flex()
                 .flex_col()
                 .child(skeleton_wrapper)
                 .child(content_wrapper)
-                .into_element()
         } else {
-            skeleton_wrapper.into_element()
+            skeleton_wrapper
+        };
+
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            match decorator(root, cx) {
+                Ok(el) => el,
+                Err(_) => div().into_element(),
+            }
+        } else {
+            root.into_element()
         }
     }
 }

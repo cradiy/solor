@@ -12,10 +12,7 @@ use solor::{
     semantics::Role,
     text,
 };
-use solor_widgets::{
-    ResolveContext, SplitAxis, SplitPane, SplitPanePart, SplitSizing, WidgetStyled, default_styles,
-    default_theme,
-};
+use solor_widgets::{SplitAxis, SplitPane, SplitSizing};
 
 fn mouse_sample(x: f32, y: f32) -> PointerSample {
     PointerSample {
@@ -88,28 +85,14 @@ fn key_down(ui: &mut Ui, view: ViewId, key: Key, shift: bool) -> Result<()> {
 }
 
 #[test]
-fn split_pane_recipe_validates_parts_variants_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "ghost", "grip"] {
-            let pane = SplitPane::horizontal(div(), div())
-                .variant(variant)
-                .part(SplitPanePart::First, |s| s.p(px(4.0)))
-                .part(SplitPanePart::Second, |s| s.p(px(4.0)))
-                .part(SplitPanePart::Handle, |s| s.w(px(2.0)))
-                .part(SplitPanePart::HandleGrip, |s| s.h(px(24.0)));
-            pane.validate(&ctx, &styles)?;
-        }
-        assert!(
-            SplitPane::horizontal(div(), div())
-                .variant("missing_variant")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
+fn split_pane_variants_and_style_hooks_build_cleanly() -> Result<()> {
+    for variant in ["default", "ghost", "grip"] {
+        let _pane = SplitPane::horizontal(div(), div())
+            .variant(variant)
+            .style_with(|s| {
+                s.handle_thickness = px(2.0);
+                s.grip_length = px(24.0);
+            });
     }
 
     Ok(())

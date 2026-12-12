@@ -21,6 +21,8 @@ Use plain values for fixed declarations. Use `Signal<T>` for data that changes w
 | `cx.update_in_place(signal, edit)?` | Borrow a large or non-cloneable value mutably. Each call schedules notification. |
 | `cx.notify(signal)?` | Notify after a change made through interior mutability or another external write path. |
 
+Do not wrap plain `cx.set(signal, next)?` calls in `if *cx.read(signal)? != next` — `cx.set` already compares with `PartialEq` and skips queuing subscribers when equal. Pre-check with `cx.read` only when gating extra side effects (such as invoking an `on_change` callback), when calling `cx.update_in_place` (which always notifies), or when skipping an expensive allocation/computation for `next`.
+
 ## Model a custom value
 
 Suppose a download has a changing byte count and total size. A progress bar consumes both together. Keep them in one struct so paint always sees a consistent pair. The type below needs neither cloning nor equality for the chosen update path.

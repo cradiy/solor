@@ -5,8 +5,9 @@ use solor::{
     keyboard::{Key, KeyBinding},
     layout::{Origin, Size},
     pointer::PointerEvent,
-    px, rgb, scrollbar, text, uniform_list,
+    px, rgb, text, uniform_list,
 };
+use solor_widgets::scrollbar;
 
 const COLORS: usize = 1 << 24;
 

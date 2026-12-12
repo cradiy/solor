@@ -1,11 +1,12 @@
 //! Scrollbar geometry and pointer routing through submitted frames.
 use anyhow::Result;
 use solor::{
-    Draw, ListScrollHandle, ScrollbarThumbStyle, Styled, Ui, ViewId, component, div,
+    Draw, ListScrollHandle, Styled, Ui, ViewId, component, div,
     layout::{Origin, Size},
     pointer::{PointerButton, PointerId, PointerInput, PointerKind, PointerSample, ScrollDelta},
-    px, rgb, scrollbar, uniform_list,
+    px, rgb, uniform_list,
 };
+use solor_widgets::{Interactive, Pressable, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar};
 
 fn submit(ui: &mut Ui, view: ViewId, height: f32) -> Result<Vec<Draw>> {
     ui.flush()?;
@@ -672,7 +673,7 @@ fn container_progress_repaints_on_both_axes_and_viewport_changes() -> Result<()>
 
 #[test]
 fn two_scrollbars_share_a_viewport_and_route_input_by_axis() -> Result<()> {
-    use solor::{ScrollHandle, horizontal_scrollbar, style::Overflow};
+    use solor::{ScrollHandle, style::Overflow};
     use std::{cell::Cell, rc::Rc};
 
     let mut ui = Ui::new();
@@ -757,7 +758,7 @@ fn two_scrollbars_share_a_viewport_and_route_input_by_axis() -> Result<()> {
 
 #[test]
 fn horizontal_painter_follows_its_axis_through_resize() -> Result<()> {
-    use solor::{ScrollAxis, ScrollHandle, horizontal_scrollbar, style::Overflow};
+    use solor::{ScrollAxis, ScrollHandle, style::Overflow};
     use std::{cell::Cell, rc::Rc};
 
     let mut ui = Ui::new();
@@ -955,7 +956,7 @@ fn revealing_a_content_rectangle_moves_each_axis_only_as_far_as_needed() -> Resu
 
 #[test]
 fn overlay_scrollbar_passes_pointer_through_when_fit_and_supports_reveal_when() -> Result<()> {
-    use solor::{Pixels, Pressable, ScrollHandle};
+    use solor::{Pixels, ScrollHandle};
 
     let mut ui = Ui::new();
     let handle = ScrollHandle::new();
@@ -1046,5 +1047,55 @@ fn overlay_scrollbar_passes_pointer_through_when_fit_and_supports_reveal_when() 
     assert_eq!(*ui.context().read(clicks)?, 1);
     assert_eq!(handle.metrics().unwrap().offset.y, px(120.0));
 
+    Ok(())
+}
+
+#[test]
+fn growing_offscreen_content_resizes_the_thumb_in_the_first_cpu_frame() -> Result<()> {
+    use solor::{
+        platform::{WindowEvent, WindowHandler},
+        raster::RasterScale,
+    };
+    use solor_render_cpu::CpuWindow;
+
+    let mut window = CpuWindow::mount(
+        Ui::new(),
+        component(|cx| {
+            let count = cx.signal(20usize);
+            let handle = ListScrollHandle::new();
+            div()
+                .flex_row()
+                .items_stretch()
+                .bg(rgb(0xffffff))
+                .child(
+                    uniform_list(count, px(10.0), move |_| {
+                        div().on_click(move |cx| cx.set(count, 40))
+                    })
+                    .scroll_handle(&handle)
+                    .flex_1(),
+                )
+                .child(scrollbar(&handle).p(px(0.0)))
+        }),
+    )?;
+    let size = Size {
+        width: px(120.0),
+        height: px(100.0),
+    };
+    let sample = |window: &mut CpuWindow| -> Result<[u8; 2]> {
+        let frame = window.frame(size, RasterScale::ONE)?;
+        let red = |y: usize| frame.rgba[4 * (y * 120 + 118)];
+        let channels = [red(10), red(38)];
+        window.frame_submitted()?;
+        Ok(channels)
+    };
+    assert_eq!(sample(&mut window)?, [0x99, 0x99]);
+    for input in [
+        PointerInput::Down(point(2.0, 2.0), PointerButton::Primary),
+        PointerInput::Up(point(2.0, 2.0), PointerButton::Primary),
+    ] {
+        window.event(WindowEvent::Pointer(input))?;
+    }
+    assert_eq!(sample(&mut window)?, [0x99, 0xff]);
+    assert!(window.next_redraw().is_none());
     Ok(())
 }

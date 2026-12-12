@@ -1,4 +1,4 @@
-//! Data-driven inline month/year [`Calendar`] and popover [`DatePicker`] widgets.
+//! Data-driven inline month/year [`Calendar`], popover [`DatePicker`], and 12-month [`YearCalendar`] widgets.
 pub mod date;
 pub mod picker;
 pub mod state;
@@ -8,14 +8,14 @@ use std::rc::Rc;
 
 use anyhow::Result;
 pub use date::{CalendarDate, CalendarLocale, DateRange, Weekday, YearMonth};
-pub use picker::{DatePicker, DatePickerPart};
+pub use picker::DatePicker;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, ListItems, Pixels, ReadContext,
-    Render, Rgba, SharedString, Signal, Styled, div,
+    AbsoluteLength, AnyElement, Context, Div, Fill, FocusHandle, IntoElement, ListItems,
+    ReadContext, Render, Rgba, SharedString, Signal, StyleRefinement, Styled, div,
     keyboard::{Key, KeyState, NamedKey},
-    px, rgb,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Property},
+    style::{Background, BorderStyle, Cursor, Property},
     text,
 };
 use state::SelectionModeSource;
@@ -23,308 +23,50 @@ pub use state::{
     CalendarDayLabel, CalendarPanelView, CalendarSelection, CalendarSelectionMode, CalendarState,
     IntoSelectionMode, year_page_start,
 };
-pub use year::{YearCalendar, YearCalendarPart};
+pub use year::YearCalendar;
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-    read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-    resolved_color, resolved_px, resolved_shadows, validate_component_style,
-};
 use crate::{
-    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        CalendarSpec, CalendarStyle, FocusRingStyle, UnstyledTheme, WidgetTheme,
+        WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
 };
 
 pub(crate) type DatePredicate = Rc<dyn Fn(CalendarDate) -> bool>;
 type DayLabelProvider = Rc<dyn Fn(CalendarDate) -> Option<CalendarDayLabel>>;
 type CalendarChangeCallback = Rc<dyn Fn(CalendarSelection, &mut Context<'_>) -> Result<()>>;
+type CalendarStyleHook = Rc<dyn Fn(&mut CalendarStyle, &ReadContext<'_>) -> Result<()>>;
+type CalendarDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
-const CALENDAR_PARTS: &[&str] = &[
-    "root",
-    "header",
-    "nav_button",
-    "weekday_header",
-    "day_cell",
-    "day_label",
-    "footer",
-];
-
-/// Sub-part selectors exposed by [`Calendar`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CalendarPart {
-    /// Outer bordered calendar container.
-    Root,
-    /// Top navigation header containing prev/next buttons and month/year switches.
-    Header,
-    /// Previous/next and month/year drill-down navigation buttons.
-    NavButton,
-    /// Row of weekday column headers (`Mo`..`Su`).
-    WeekdayHeader,
-    /// Individual day, month, or year grid button.
-    DayCell,
-    /// Optional sub-label rendered below the day number.
-    DayLabel,
-    /// Bottom action bar containing Today / Clear buttons.
-    Footer,
-}
-
-impl Part for CalendarPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Root => "root",
-            Self::Header => "header",
-            Self::NavButton => "nav_button",
-            Self::WeekdayHeader => "weekday_header",
-            Self::DayCell => "day_cell",
-            Self::DayLabel => "day_label",
-            Self::Footer => "footer",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct CalendarConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-#[derive(Clone, PartialEq)]
-struct CalendarChromeVisual {
-    root_width: Pixels,
-    root_bg: Fill,
-    root_border_width: Pixels,
-    root_border_style: BorderStyle,
-    root_border_fill: Fill,
-    root_radius: Pixels,
-    root_padding: Pixels,
-    root_gap: Pixels,
-    root_shadows: Rc<[BoxShadow]>,
-    header_fg: Rgba,
-    header_gap: Pixels,
-    nav_size: Pixels,
-    nav_radius: Pixels,
-    nav_bg: Fill,
-    nav_hover_bg: Fill,
-    nav_pressed_bg: Fill,
-    nav_fg: Rgba,
-    nav_hover_fg: Rgba,
-    weekday_fg: Rgba,
-    cell_height: Pixels,
-    cell_radius: Pixels,
-    cell_bg: Fill,
-    cell_fg: Rgba,
-    cell_hover_bg: Fill,
-    cell_selected_bg: Fill,
-    cell_selected_fg: Rgba,
-    cell_range_bg: Fill,
-    cell_range_fg: Rgba,
-    cell_today_ring: Rgba,
-    cell_disabled_fg: Rgba,
-    cell_disabled_opacity: f32,
-    label_fg: Rgba,
-    footer_border: Rgba,
-    footer_gap: Pixels,
-    focus_outline: (
-        BorderStyle,
-        solor::AbsoluteLength,
-        solor::AbsoluteLength,
-        Rgba,
-    ),
-}
-
-impl CalendarChromeVisual {
-    fn error_fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            root_width: px(322.0),
-            root_bg: Fill::from(rgb(0xffffff)),
-            root_border_width: px(1.0),
-            root_border_style: BorderStyle::Solid,
-            root_border_fill: Fill::from(rgb(0xd9d9d9)),
-            root_radius: px(12.0),
-            root_padding: px(12.0),
-            root_gap: px(8.0),
-            root_shadows: Rc::from([]),
-            header_fg: rgb(0x1f2937),
-            header_gap: px(4.0),
-            nav_size: px(28.0),
-            nav_radius: px(8.0),
-            nav_bg: Fill::from(transparent),
-            nav_hover_bg: Fill::from(rgb(0xf3f4f6)),
-            nav_pressed_bg: Fill::from(rgb(0xe5e7eb)),
-            nav_fg: rgb(0x6b7280),
-            nav_hover_fg: rgb(0x1f2937),
-            weekday_fg: rgb(0x6b7280),
-            cell_height: px(34.0),
-            cell_radius: px(8.0),
-            cell_bg: Fill::from(transparent),
-            cell_fg: rgb(0x1f2937),
-            cell_hover_bg: Fill::from(rgb(0xf3f4f6)),
-            cell_selected_bg: Fill::from(rgb(0x2563eb)),
-            cell_selected_fg: rgb(0xffffff),
-            cell_range_bg: Fill::from(solor::rgba(0x2563eb24)),
-            cell_range_fg: rgb(0x1f2937),
-            cell_today_ring: rgb(0x2563eb),
-            cell_disabled_fg: rgb(0x9ca3af),
-            cell_disabled_opacity: 0.45,
-            label_fg: rgb(0x6b7280),
-            footer_border: rgb(0xe5e7eb),
-            footer_gap: px(8.0),
-            focus_outline: (
-                BorderStyle::None,
-                px(0.0).into(),
-                px(0.0).into(),
-                transparent,
-            ),
-        }
-    }
-}
-
-impl CalendarConfig {
-    fn compute_visual(&self, r: &ReadContext<'_>) -> Result<CalendarChromeVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let styles = &state.styles;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<CalendarChromeVisual, StyleError> {
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            let recipe = styles.recipe("calendar")?;
-            let empty_patch = StylePatch::default();
-            validate_component_style(
-                &context,
-                styles,
-                "calendar",
-                CALENDAR_PARTS,
-                &self.instance_scopes,
-                &empty_patch,
-                self.variant.as_deref(),
-            )?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                CALENDAR_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, CALENDAR_PARTS)?;
-            }
-
-            let resolve = |part: Option<&str>,
-                           hovered: bool,
-                           pressed: bool,
-                           selected: bool,
-                           indeterminate: bool,
-                           disabled: bool,
-                           focus_visible: bool| {
-                let states = build_state_selector(
-                    disabled,
-                    hovered,
-                    pressed,
-                    focus_visible,
-                    selected,
-                    indeterminate,
-                );
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    None,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    part,
-                )
-            };
-
-            let transparent = Rgba::new(0, 0, 0, 0);
-            let root = resolve(Some("root"), false, false, false, false, false, false)?;
-            let header = resolve(Some("header"), false, false, false, false, false, false)?;
-            let nav_rest = resolve(Some("nav_button"), false, false, false, false, false, false)?;
-            let nav_hover = resolve(Some("nav_button"), true, false, false, false, false, false)?;
-            let nav_press = resolve(Some("nav_button"), false, true, false, false, false, false)?;
-            let weekday = resolve(
-                Some("weekday_header"),
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-            )?;
-            let cell_rest = resolve(Some("day_cell"), false, false, false, false, false, false)?;
-            let cell_hover = resolve(Some("day_cell"), true, false, false, false, false, false)?;
-            let cell_sel = resolve(Some("day_cell"), false, false, true, false, false, false)?;
-            let cell_rng = resolve(Some("day_cell"), false, false, false, true, false, false)?;
-            let cell_dis = resolve(Some("day_cell"), false, false, false, false, true, false)?;
-            let day_label = resolve(Some("day_label"), false, false, false, false, false, false)?;
-            let footer = resolve(Some("footer"), false, false, false, false, false, false)?;
-            let focus_outline = focus_ring(true, false, &cell_rest.focus_ring_color);
-
-            Ok(CalendarChromeVisual {
-                root_width: resolved_px(&root.width, 322.0),
-                root_bg: resolved_background(&root, rgb(0xffffff)),
-                root_border_width: resolved_px(&root.border_width, 1.0),
-                root_border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-                root_border_fill: resolved_border_fill(&root, rgb(0xd9d9d9)),
-                root_radius: resolved_px(&root.radius, 12.0),
-                root_padding: resolved_px(&root.padding_left, 12.0),
-                root_gap: resolved_px(&root.gap, 8.0),
-                root_shadows: resolved_shadows(&root.shadows),
-                header_fg: resolved_color(&header.foreground, rgb(0x1f2937)),
-                header_gap: resolved_px(&header.gap, 4.0),
-                nav_size: resolved_px(&nav_rest.height, 28.0),
-                nav_radius: resolved_px(&nav_rest.radius, 8.0),
-                nav_bg: resolved_background(&nav_rest, transparent),
-                nav_hover_bg: resolved_background(&nav_hover, rgb(0xf3f4f6)),
-                nav_pressed_bg: resolved_background(&nav_press, rgb(0xe5e7eb)),
-                nav_fg: resolved_color(&nav_rest.foreground, rgb(0x6b7280)),
-                nav_hover_fg: resolved_color(&nav_hover.foreground, rgb(0x1f2937)),
-                weekday_fg: resolved_color(&weekday.foreground, rgb(0x6b7280)),
-                cell_height: resolved_px(&cell_rest.height, 34.0),
-                cell_radius: resolved_px(&cell_rest.radius, 8.0),
-                cell_bg: resolved_background(&cell_rest, transparent),
-                cell_fg: resolved_color(&cell_rest.foreground, rgb(0x1f2937)),
-                cell_hover_bg: resolved_background(&cell_hover, rgb(0xf3f4f6)),
-                cell_selected_bg: resolved_background(&cell_sel, rgb(0x2563eb)),
-                cell_selected_fg: resolved_color(&cell_sel.foreground, rgb(0xffffff)),
-                cell_range_bg: resolved_background(&cell_rng, solor::rgba(0x2563eb24)),
-                cell_range_fg: resolved_color(&cell_rng.foreground, rgb(0x1f2937)),
-                cell_today_ring: resolved_color(&cell_rest.border_color, rgb(0x2563eb)),
-                cell_disabled_fg: resolved_color(&cell_dis.foreground, rgb(0x9ca3af)),
-                cell_disabled_opacity: super::shared::resolved_opacity(&cell_dis.opacity, 0.45),
-                label_fg: resolved_color(&day_label.foreground, rgb(0x6b7280)),
-                footer_border: resolved_color(&footer.border_color, rgb(0xe5e7eb)),
-                footer_gap: resolved_px(&footer.gap, 8.0),
-                focus_outline,
-            })
-        };
-
-        Ok(build().unwrap_or_else(|_| CalendarChromeVisual::error_fallback()))
-    }
-}
+const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
 
 #[derive(Clone)]
 pub(crate) struct CalendarConstraints {
-    pub(crate) today: CalendarDate,
-    pub(crate) min_date: Option<CalendarDate>,
-    pub(crate) max_date: Option<CalendarDate>,
-    pub(crate) date_enabled: Option<DatePredicate>,
+    pub today: CalendarDate,
+    pub min_date: Option<CalendarDate>,
+    pub max_date: Option<CalendarDate>,
+    pub date_enabled: Option<DatePredicate>,
 }
 
 impl CalendarConstraints {
-    pub(crate) fn is_enabled(&self, date: CalendarDate) -> bool {
-        self.min_date.is_none_or(|min_d| date >= min_d)
-            && self.max_date.is_none_or(|max_d| date <= max_d)
-            && self.date_enabled.as_ref().is_none_or(|f| f(date))
+    pub fn is_enabled(&self, date: CalendarDate) -> bool {
+        if let Some(min) = self.min_date
+            && date < min
+        {
+            return false;
+        }
+        if let Some(max) = self.max_date
+            && date > max
+        {
+            return false;
+        }
+        if let Some(pred) = &self.date_enabled
+            && !pred(date)
+        {
+            return false;
+        }
+        true
     }
 }
 
@@ -341,6 +83,61 @@ struct DayCellRenderData {
     is_focused: bool,
     label: Option<CalendarDayLabel>,
     aria_label: SharedString,
+}
+
+#[derive(Clone, PartialEq)]
+struct NavButtonVisual {
+    size: solor::Pixels,
+    radius: solor::Pixels,
+    bg: Fill,
+    fg: Rgba,
+    focus_ring: FocusRingStyle,
+    focused: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct PillButtonVisual {
+    radius: solor::Pixels,
+    bg: Fill,
+    focus_ring: FocusRingStyle,
+    focused: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct DayCellBoxVisual {
+    height: solor::Pixels,
+    radius: solor::Pixels,
+    bg: Fill,
+    border_width: solor::Pixels,
+    border_style: BorderStyle,
+    border_color: Rgba,
+    opacity: f32,
+    cursor: Cursor,
+}
+
+#[derive(Clone, PartialEq)]
+struct SubgridCellVisual {
+    radius: solor::Pixels,
+    bg: Fill,
+    fg: Rgba,
+}
+
+pub(crate) fn apply_focus_outline(
+    s: StyleRefinement,
+    ring: FocusRingStyle,
+    visible: bool,
+) -> StyleRefinement {
+    if visible {
+        s.outline_style(ring.style)
+            .outline_width(ring.width)
+            .outline_offset(ring.offset)
+            .outline_color(ring.color)
+    } else {
+        s.outline_style(BorderStyle::None)
+            .outline_width(px(0.0))
+            .outline_offset(px(0.0))
+            .outline_color(TRANSPARENT)
+    }
 }
 
 /// Interactive inline month/year calendar supporting single-date and range selection,
@@ -361,10 +158,10 @@ pub struct Calendar {
     on_change: Option<CalendarChangeCallback>,
     accessible_label: Property<SharedString>,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<CalendarStyleHook>,
+    decorator: Option<CalendarDecorator>,
 }
 
 impl Calendar {
@@ -386,10 +183,10 @@ impl Calendar {
             on_change: None,
             accessible_label: Property::from(SharedString::from("Calendar")),
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -423,7 +220,7 @@ impl Calendar {
         self
     }
 
-    /// Sets the latest selectable civil date (inclusive).
+    /// Sets the latest selectable date (inclusive).
     pub fn max_date(mut self, date: impl Into<CalendarDate>) -> Self {
         self.max_date = Some(date.into());
         self
@@ -477,53 +274,49 @@ impl Calendar {
         self
     }
 
-    /// Selects a named `"calendar"` recipe variant (`"default"`, `"plain"`, `"compact"`).
+    /// Selects a named variant (`"default"`, `"plain"`, `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Overrides the [`ThemeRuntime`] instead of reading ancestor `provide_theme`.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading ancestor `provide_widget_theme`.
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Pushes a [`ThemeScope`] override onto this calendar.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
+    /// Customizes the resolved [`CalendarStyle`] for this calendar instance (Layer 3).
+    pub fn style_with(mut self, f: impl Fn(&mut CalendarStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Binds a dynamic [`StylePatch`] override signal.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`CalendarStyle`] with access to reactive signals (Layer 3).
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut CalendarStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
         self
     }
 
-    /// Validates style overrides against the resolved theme and `"calendar"` recipe.
-    pub fn validate(
-        &self,
-        ctx: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            ctx,
-            styles,
-            "calendar",
-            CALENDAR_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Wraps or transforms the root calendar element after styling (Layer 4).
+    pub fn decorate(
+        mut self,
+        decorator: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(decorator));
+        self
     }
 }
 
-impl WidgetStyled for Calendar {
-    type Part = CalendarPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Calendar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
@@ -531,99 +324,81 @@ fn nav_icon_button(
     icon: BuiltinIcon,
     label: SharedString,
     icons: WidgetIcons,
-    visual: Signal<CalendarChromeVisual>,
+    style_sig: Signal<CalendarStyle>,
     on_press: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
-) -> solor::AnyElement {
+) -> AnyElement {
     solor::component(move |cx| {
         let hovered = cx.signal(false);
         let pressed = cx.signal(false);
         let focus = FocusHandle::new();
         let focus_visible = cx.signal(false);
 
-        let bg_sig = cx
+        let nav_vis = cx
             .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(pressed)? {
-                    v.nav_pressed_bg.clone()
-                } else if *r.read(hovered)? {
-                    v.nav_hover_bg.clone()
-                } else {
-                    v.nav_bg.clone()
+                let st = r.read(style_sig)?;
+                let is_pressed = *r.read(pressed)?;
+                let is_hovered = *r.read(hovered)?;
+                Ok(NavButtonVisual {
+                    size: st.nav_size,
+                    radius: st.nav_radius,
+                    bg: if is_pressed {
+                        st.nav_pressed_bg.clone()
+                    } else if is_hovered {
+                        st.nav_hover_bg.clone()
+                    } else {
+                        st.nav_bg.clone()
+                    },
+                    fg: if is_pressed || is_hovered {
+                        st.nav_hover_fg
+                    } else {
+                        st.nav_fg
+                    },
+                    focus_ring: st.focus_ring,
+                    focused: *r.read(focus_visible)?,
                 })
             })
-            .expect("nav button bg");
-        let fg_sig = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(hovered)? || *r.read(pressed)? {
-                    v.nav_hover_fg
-                } else {
-                    v.nav_fg
-                })
-            })
-            .expect("nav button fg");
-        let outline_sig = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                let vis = *r.read(focus_visible)?;
-                Ok(if vis {
-                    v.focus_outline
-                } else {
-                    (
-                        BorderStyle::None,
-                        px(0.0).into(),
-                        px(0.0).into(),
-                        Rgba::new(0, 0, 0, 0),
-                    )
-                })
-            })
-            .expect("nav outline");
+            .expect("calendar nav visual");
 
-        let glyph = icons.resolve(icon).render(
-            &IconContext {
-                size: Property::from(px(14.0)),
-                color: fg_sig,
-            },
-            cx,
-        );
+        let fg_sig = cx
+            .derived(move |r| Ok(r.read(nav_vis)?.fg))
+            .expect("calendar nav fg");
 
         div()
-            .w(Property::from_signal(visual, |v| {
-                solor::Length::from(v.nav_size)
-            }))
-            .h(Property::from_signal(visual, |v| {
-                solor::Length::from(v.nav_size)
-            }))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.nav_radius)
-            }))
-            .bg(Property::from_signal(bg_sig, |f| {
-                Background::Fixed(f.clone())
-            }))
-            .outline_style(Property::from_signal(outline_sig, |o| o.0))
-            .outline_width(Property::from_signal(outline_sig, |o| o.1))
-            .outline_offset(Property::from_signal(outline_sig, |o| o.2))
-            .outline_color(Property::from_signal(outline_sig, |o| o.3))
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(label)
             .tab_stop(true)
             .track_focus(focus)
             .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))
-            .on_hover(move |entered, cx| cx.set(hovered, entered))
-            .on_pointer_down(move |ev, cx| {
-                if ev.is_primary_action() {
-                    cx.set(pressed, true)?;
+            .on_hover(move |entered, cx| {
+                cx.set(hovered, entered)?;
+                if !entered {
+                    cx.set(pressed, false)?;
                 }
                 Ok(())
             })
+            .on_pointer_down(move |_, cx| cx.set(pressed, true))
             .on_pointer_up(move |_, cx| cx.set(pressed, false))
             .on_pointer_cancel(move |_, cx| cx.set(pressed, false))
             .on_click(move |cx| on_press(cx))
-            .child(glyph)
+            .bind_base_style(nav_vis, true, |v, s| {
+                let s = s
+                    .w(v.size)
+                    .h(v.size)
+                    .rounded(v.radius)
+                    .bg(Background::Fixed(v.bg.clone()));
+                apply_focus_outline(s, v.focus_ring, v.focused)
+            })
+            .child(icons.resolve(icon).render(
+                &IconContext {
+                    size: Property::from(px(14.0)),
+                    color: fg_sig,
+                },
+                cx,
+            ))
             .into_element()
     })
     .into_element()
@@ -632,41 +407,30 @@ fn nav_icon_button(
 fn header_pill_button(
     label: Signal<SharedString>,
     aria_label: SharedString,
-    trailing_chevron: Option<(WidgetIcons, Signal<CalendarChromeVisual>)>,
-    visual: Signal<CalendarChromeVisual>,
+    trailing_chevron: Option<(WidgetIcons, Signal<CalendarStyle>)>,
+    style_sig: Signal<CalendarStyle>,
     on_press: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
-) -> solor::AnyElement {
+) -> AnyElement {
     solor::component(move |cx| {
         let hovered = cx.signal(false);
         let focus = FocusHandle::new();
         let focus_visible = cx.signal(false);
 
-        let bg_sig = cx
+        let pill_vis = cx
             .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(hovered)? {
-                    v.nav_hover_bg.clone()
-                } else {
-                    Fill::from(Rgba::new(0, 0, 0, 0))
+                let st = r.read(style_sig)?;
+                Ok(PillButtonVisual {
+                    radius: st.nav_radius,
+                    bg: if *r.read(hovered)? {
+                        st.nav_hover_bg.clone()
+                    } else {
+                        Fill::from(TRANSPARENT)
+                    },
+                    focus_ring: st.focus_ring,
+                    focused: *r.read(focus_visible)?,
                 })
             })
-            .expect("header pill bg");
-        let outline_sig = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                let vis = *r.read(focus_visible)?;
-                Ok(if vis {
-                    v.focus_outline
-                } else {
-                    (
-                        BorderStyle::None,
-                        px(0.0).into(),
-                        px(0.0).into(),
-                        Rgba::new(0, 0, 0, 0),
-                    )
-                })
-            })
-            .expect("header pill outline");
+            .expect("header pill visual");
 
         let mut row = div()
             .h(px(28.0))
@@ -675,16 +439,6 @@ fn header_pill_button(
             .flex_row()
             .items_center()
             .gap(px(4.0))
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.nav_radius)
-            }))
-            .bg(Property::from_signal(bg_sig, |f| {
-                Background::Fixed(f.clone())
-            }))
-            .outline_style(Property::from_signal(outline_sig, |o| o.0))
-            .outline_width(Property::from_signal(outline_sig, |o| o.1))
-            .outline_offset(Property::from_signal(outline_sig, |o| o.2))
-            .outline_color(Property::from_signal(outline_sig, |o| o.3))
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(aria_label)
@@ -693,16 +447,22 @@ fn header_pill_button(
             .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_click(move |cx| on_press(cx))
+            .bind_base_style(pill_vis, false, |v, s| {
+                let s = s.rounded(v.radius).bg(Background::Fixed(v.bg.clone()));
+                apply_focus_outline(s, v.focus_ring, v.focused)
+            })
             .child(
                 text(label)
-                    .text_size(px(14.0))
-                    .font_weight(600_u16)
-                    .text_color(Property::from_signal(visual, |v| v.header_fg)),
+                    .text_size(Property::from_signal(style_sig, |st| {
+                        AbsoluteLength::from(st.header_font_size)
+                    }))
+                    .font_weight(Property::from_signal(style_sig, |st| st.header_font_weight))
+                    .text_color(Property::from_signal(style_sig, |st| st.header_fg)),
             );
 
-        if let Some((icons, v_sig)) = trailing_chevron {
+        if let Some((icons, st_sig)) = trailing_chevron {
             let fg_sig = cx
-                .derived(move |r| Ok(r.read(v_sig)?.nav_fg))
+                .derived(move |r| Ok(r.read(st_sig)?.nav_fg))
                 .expect("chevron fg");
             row = row.child(icons.resolve(BuiltinIcon::ChevronDown).render(
                 &IconContext {
@@ -720,40 +480,29 @@ fn header_pill_button(
 
 fn footer_action_button(
     label: SharedString,
-    visual: Signal<CalendarChromeVisual>,
+    style_sig: Signal<CalendarStyle>,
     on_press: impl Fn(&mut Context<'_>) -> Result<()> + 'static,
-) -> solor::AnyElement {
+) -> AnyElement {
     solor::component(move |cx| {
         let hovered = cx.signal(false);
         let focus = FocusHandle::new();
         let focus_visible = cx.signal(false);
 
-        let bg_sig = cx
+        let btn_vis = cx
             .derived(move |r| {
-                let v = r.read(visual)?;
-                Ok(if *r.read(hovered)? {
-                    v.nav_hover_bg.clone()
-                } else {
-                    Fill::from(Rgba::new(0, 0, 0, 0))
+                let st = r.read(style_sig)?;
+                Ok(PillButtonVisual {
+                    radius: st.nav_radius,
+                    bg: if *r.read(hovered)? {
+                        st.nav_hover_bg.clone()
+                    } else {
+                        Fill::from(TRANSPARENT)
+                    },
+                    focus_ring: st.focus_ring,
+                    focused: *r.read(focus_visible)?,
                 })
             })
-            .expect("footer action bg");
-        let outline_sig = cx
-            .derived(move |r| {
-                let v = r.read(visual)?;
-                let vis = *r.read(focus_visible)?;
-                Ok(if vis {
-                    v.focus_outline
-                } else {
-                    (
-                        BorderStyle::None,
-                        px(0.0).into(),
-                        px(0.0).into(),
-                        Rgba::new(0, 0, 0, 0),
-                    )
-                })
-            })
-            .expect("footer outline");
+            .expect("footer btn visual");
 
         div()
             .h(px(28.0))
@@ -761,16 +510,6 @@ fn footer_action_button(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.nav_radius)
-            }))
-            .bg(Property::from_signal(bg_sig, |f| {
-                Background::Fixed(f.clone())
-            }))
-            .outline_style(Property::from_signal(outline_sig, |o| o.0))
-            .outline_width(Property::from_signal(outline_sig, |o| o.1))
-            .outline_offset(Property::from_signal(outline_sig, |o| o.2))
-            .outline_color(Property::from_signal(outline_sig, |o| o.3))
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(label.clone())
@@ -779,11 +518,15 @@ fn footer_action_button(
             .on_focus_visible(move |vis, cx| cx.set(focus_visible, vis))
             .on_hover(move |entered, cx| cx.set(hovered, entered))
             .on_click(move |cx| on_press(cx))
+            .bind_base_style(btn_vis, false, |v, s| {
+                let s = s.rounded(v.radius).bg(Background::Fixed(v.bg.clone()));
+                apply_focus_outline(s, v.focus_ring, v.focused)
+            })
             .child(
                 text(label)
                     .text_size(px(12.0))
                     .font_weight(500_u16)
-                    .text_color(Property::from_signal(visual, |v| v.cell_today_ring)),
+                    .text_color(Property::from_signal(style_sig, |st| st.footer_action_fg)),
             )
             .into_element()
     })
@@ -792,22 +535,26 @@ fn footer_action_button(
 
 impl Render for Calendar {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_rt = resolve_widget_theme(cx, self.theme);
         let icons = resolve_icons(cx, &WidgetIcons::default());
 
-        let cfg = CalendarConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        };
-        let visual = cx
-            .derived(move |r| cfg.compute_visual(r))
-            .expect("calendar visual");
+        let variant = self.variant;
+        let style_hook = self.style_hook;
+        let style_sig = cx
+            .derived(move |r| {
+                let spec = CalendarSpec {
+                    variant: variant.as_deref(),
+                };
+                let mut st = match theme_rt {
+                    Some(rt) => r.read(rt.state_signal())?.theme.calendar_style(spec),
+                    None => UnstyledTheme.calendar_style(spec),
+                };
+                if let Some(hook) = &style_hook {
+                    hook(&mut st, r)?;
+                }
+                Ok(st)
+            })
+            .expect("calendar style");
 
         let state = self.state;
         let locale = self.locale;
@@ -882,21 +629,21 @@ impl Render for Calendar {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(v.header_gap)
+                            .gap(Property::from_signal(style_sig, |st| {
+                                AbsoluteLength::from(st.header_gap)
                             }))
                             .child(header_pill_button(
                                 month_label,
                                 SharedString::from("Choose month"),
-                                Some((icons.clone(), visual)),
-                                visual,
+                                Some((icons.clone(), style_sig)),
+                                style_sig,
                                 move |cx| st_m.set_panel_view(cx, CalendarPanelView::Months),
                             ))
                             .child(header_pill_button(
                                 year_label,
                                 SharedString::from("Choose year"),
-                                Some((icons.clone(), visual)),
-                                visual,
+                                Some((icons.clone(), style_sig)),
+                                style_sig,
                                 move |cx| st_y.set_panel_view(cx, CalendarPanelView::Years),
                             ))
                             .into_element()
@@ -906,8 +653,8 @@ impl Render for Calendar {
                         header_pill_button(
                             year_label,
                             SharedString::from("Choose year"),
-                            Some((icons.clone(), visual)),
-                            visual,
+                            Some((icons.clone(), style_sig)),
+                            style_sig,
                             move |cx| st_y.set_panel_view(cx, CalendarPanelView::Years),
                         )
                     }
@@ -918,9 +665,13 @@ impl Render for Calendar {
                         .items_center()
                         .child(
                             text(year_range_label)
-                                .text_size(px(14.0))
-                                .font_weight(600_u16)
-                                .text_color(Property::from_signal(visual, |v| v.header_fg)),
+                                .text_size(Property::from_signal(style_sig, |st| {
+                                    AbsoluteLength::from(st.header_font_size)
+                                }))
+                                .font_weight(Property::from_signal(style_sig, |st| {
+                                    st.header_font_weight
+                                }))
+                                .text_color(Property::from_signal(style_sig, |st| st.header_fg)),
                         )
                         .into_element(),
                 }
@@ -946,7 +697,7 @@ impl Render for Calendar {
                 BuiltinIcon::ChevronRight,
                 locale.next_label.clone(),
                 icons.clone(),
-                visual,
+                style_sig,
                 {
                     let state = state.clone();
                     move |cx| state.next_page(cx)
@@ -961,7 +712,7 @@ impl Render for Calendar {
                         BuiltinIcon::Clear,
                         SharedString::from("Back to days"),
                         icons.clone(),
-                        visual,
+                        style_sig,
                         move |cx| state.set_panel_view(cx, CalendarPanelView::Days),
                     )
                 }
@@ -977,7 +728,7 @@ impl Render for Calendar {
                 BuiltinIcon::ChevronLeft,
                 locale.prev_label.clone(),
                 icons.clone(),
-                visual,
+                style_sig,
                 {
                     let state = state.clone();
                     move |cx| state.prev_page(cx)
@@ -1086,10 +837,12 @@ impl Render for Calendar {
                 let day_label_provider = day_label_provider.clone();
                 let on_change = on_change.clone();
                 move |key: SharedString| match key.as_str() {
-                    "months" => {
-                        build_months_grid(state.clone(), locale.month_short_names.clone(), visual)
-                    }
-                    "years" => build_years_grid(state.clone(), visual),
+                    "months" => build_months_grid(
+                        state.clone(),
+                        locale.month_short_names.clone(),
+                        style_sig,
+                    ),
+                    "years" => build_years_grid(state.clone(), style_sig),
                     _ => build_days_grid(
                         state.clone(),
                         locale.clone(),
@@ -1100,38 +853,16 @@ impl Render for Calendar {
                         hovered_date,
                         grid_focus_visible,
                         selection_mode_sig,
-                        visual,
+                        style_sig,
                         on_change.clone(),
                     ),
                 }
             });
 
         let mut root = div()
-            .w(Property::from_signal(visual, |v| {
-                solor::Length::from(v.root_width)
-            }))
             .flex()
             .flex_col()
-            .p(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_padding)
-            }))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_gap)
-            }))
-            .rounded(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_radius)
-            }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.root_border_style))
-            .border_fill(Property::from_signal(visual, |v| {
-                v.root_border_fill.clone()
-            }))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.root_bg.clone())
-            }))
-            .shadow(Property::from_signal(visual, |v| v.root_shadows.clone()))
+            .text_color(Property::from_signal(style_sig, |st| st.cell_fg))
             .focusable()
             .tab_stop(false)
             .on_focus_within({
@@ -1149,6 +880,20 @@ impl Render for Calendar {
                     Ok(())
                 }
             })
+            .bind_base_style(style_sig, true, |st, s| {
+                s.w(st.width)
+                    .pt(st.padding.top)
+                    .pr(st.padding.right)
+                    .pb(st.padding.bottom)
+                    .pl(st.padding.left)
+                    .gap(st.gap)
+                    .rounded(st.radius)
+                    .border(st.border_width)
+                    .border_style(st.border_style)
+                    .border_color(st.border_color)
+                    .bg(Background::Fixed(st.bg.clone()))
+                    .shadow(Rc::clone(&st.shadows))
+            })
             .child(header)
             .child(body_grid);
 
@@ -1158,13 +903,13 @@ impl Render for Calendar {
                 .pt(px(8.0))
                 .border_t(px(1.0))
                 .border_style(BorderStyle::Solid)
-                .border_color(Property::from_signal(visual, |v| v.footer_border))
+                .border_color(Property::from_signal(style_sig, |st| st.footer_border))
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(v.footer_gap)
+                .gap(Property::from_signal(style_sig, |st| {
+                    AbsoluteLength::from(st.footer_gap)
                 }));
 
             if self.show_today_button {
@@ -1174,7 +919,7 @@ impl Render for Calendar {
                 let today_date = self.today;
                 footer = footer.child(footer_action_button(
                     locale.today_label.clone(),
-                    visual,
+                    style_sig,
                     move |cx| {
                         state.go_to_today(cx, today_date)?;
                         if *cx.read(selection_mode_sig)? == CalendarSelectionMode::Single
@@ -1198,7 +943,7 @@ impl Render for Calendar {
                 let on_change = on_change.clone();
                 footer = footer.child(footer_action_button(
                     locale.clear_label.clone(),
-                    visual,
+                    style_sig,
                     move |cx| {
                         state.clear(cx)?;
                         if let Some(cb) = &on_change {
@@ -1212,7 +957,15 @@ impl Render for Calendar {
             root = root.child(footer);
         }
 
-        root
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            match decorator(root, cx) {
+                Ok(el) => el,
+                Err(_) => div().into_element(),
+            }
+        } else {
+            root.into_element()
+        }
     }
 }
 
@@ -1227,9 +980,9 @@ fn build_days_grid(
     hovered_date: Signal<Option<CalendarDate>>,
     grid_focus_visible: Signal<bool>,
     selection_mode_sig: Signal<CalendarSelectionMode>,
-    visual: Signal<CalendarChromeVisual>,
+    style_sig: Signal<CalendarStyle>,
     on_change: Option<CalendarChangeCallback>,
-) -> solor::AnyElement {
+) -> AnyElement {
     let month_sig = state.displayed_month_signal();
     let sel_sig = state.selection_signal();
     let focus_date_sig = state.focused_date_signal();
@@ -1247,9 +1000,13 @@ fn build_days_grid(
                 .justify_center()
                 .child(
                     text(wd_name)
-                        .text_size(px(11.0))
-                        .font_weight(500_u16)
-                        .text_color(Property::from_signal(visual, |v| v.weekday_fg)),
+                        .text_size(Property::from_signal(style_sig, |st| {
+                            AbsoluteLength::from(st.weekday_font_size)
+                        }))
+                        .font_weight(Property::from_signal(style_sig, |st| {
+                            st.weekday_font_weight
+                        }))
+                        .text_color(Property::from_signal(style_sig, |st| st.weekday_fg)),
                 ),
         );
     }
@@ -1343,97 +1100,83 @@ fn build_days_grid(
                     })
                     .expect("day cell data");
 
-                let bg_sig = cx
+                let box_vis = cx
                     .derived(move |r| {
                         let d = r.read(cell_data)?;
-                        let v = r.read(visual)?;
+                        let st = r.read(style_sig)?;
                         let hov = *r.read(cell_hovered)?;
-                        Ok(if !d.visible {
-                            Fill::from(Rgba::new(0, 0, 0, 0))
-                        } else if d.selected {
-                            v.cell_selected_bg.clone()
-                        } else if d.in_range {
-                            v.cell_range_bg.clone()
-                        } else if hov && !d.disabled {
-                            v.cell_hover_bg.clone()
+                        let height = if has_labels {
+                            st.cell_height.max(px(44.0))
                         } else {
-                            v.cell_bg.clone()
+                            st.cell_height
+                        };
+                        let bg = if !d.visible {
+                            Fill::from(TRANSPARENT)
+                        } else if d.selected {
+                            st.cell_selected_bg.clone()
+                        } else if d.in_range {
+                            st.cell_range_bg.clone()
+                        } else if hov && !d.disabled {
+                            st.cell_hover_bg.clone()
+                        } else {
+                            st.cell_bg.clone()
+                        };
+                        let opacity = if !d.visible {
+                            0.0
+                        } else if d.disabled {
+                            st.cell_disabled_opacity
+                        } else if d.is_outside {
+                            st.cell_outside_opacity
+                        } else {
+                            1.0
+                        };
+                        let (border_width, border_style, border_color) = if d.is_focused {
+                            (px(2.0), BorderStyle::Solid, st.focus_ring.color)
+                        } else if d.visible && d.is_today && !d.selected {
+                            (
+                                st.cell_today_border_width,
+                                BorderStyle::Solid,
+                                st.cell_today_ring,
+                            )
+                        } else {
+                            (px(0.0), BorderStyle::None, TRANSPARENT)
+                        };
+                        Ok(DayCellBoxVisual {
+                            height,
+                            radius: st.cell_radius,
+                            bg,
+                            border_width,
+                            border_style,
+                            border_color,
+                            opacity,
+                            cursor: if d.visible && !d.disabled {
+                                Cursor::Pointer
+                            } else {
+                                Cursor::Default
+                            },
                         })
                     })
-                    .expect("day cell bg");
+                    .expect("day cell box visual");
 
                 let fg_sig = cx
                     .derived(move |r| {
                         let d = r.read(cell_data)?;
-                        let v = r.read(visual)?;
+                        let st = r.read(style_sig)?;
                         Ok(if !d.visible {
-                            Rgba::new(0, 0, 0, 0)
+                            TRANSPARENT
                         } else if d.selected {
-                            v.cell_selected_fg
+                            st.cell_selected_fg
                         } else if d.disabled {
-                            v.cell_disabled_fg
+                            st.cell_disabled_fg
                         } else if d.in_range {
-                            v.cell_range_fg
+                            st.cell_range_fg
                         } else if d.is_outside {
-                            v.weekday_fg
+                            st.cell_outside_fg
                         } else {
-                            v.cell_fg
+                            st.cell_fg
                         })
                     })
                     .expect("day cell fg");
-
-                let opacity_sig = cx
-                    .derived(move |r| {
-                        let d = r.read(cell_data)?;
-                        let v = r.read(visual)?;
-                        Ok(if !d.visible {
-                            0.0
-                        } else if d.disabled {
-                            v.cell_disabled_opacity
-                        } else if d.is_outside {
-                            0.62
-                        } else {
-                            1.0
-                        })
-                    })
-                    .expect("day cell opacity");
-
-                let border_sig = cx
-                    .derived(move |r| {
-                        let d = r.read(cell_data)?;
-                        let v = r.read(visual)?;
-                        Ok(if d.is_focused {
-                            (
-                                AbsoluteLength::from(px(2.0)),
-                                BorderStyle::Solid,
-                                v.focus_outline.3,
-                            )
-                        } else if d.visible && d.is_today && !d.selected {
-                            (
-                                AbsoluteLength::from(px(1.5)),
-                                BorderStyle::Solid,
-                                v.cell_today_ring,
-                            )
-                        } else {
-                            (
-                                AbsoluteLength::from(px(0.0)),
-                                BorderStyle::None,
-                                Rgba::new(0, 0, 0, 0),
-                            )
-                        })
-                    })
-                    .expect("day cell border");
-
-                let cursor_sig = cx
-                    .derived(move |r| {
-                        let d = r.read(cell_data)?;
-                        Ok(if d.visible && !d.disabled {
-                            Cursor::Pointer
-                        } else {
-                            Cursor::Default
-                        })
-                    })
-                    .expect("day cell cursor");
 
                 let day_text_sig = cx
                     .derived(move |r| Ok(r.read(cell_data)?.day_text.clone()))
@@ -1441,37 +1184,18 @@ fn build_days_grid(
 
                 let mut cell = div()
                     .flex_1()
-                    .h(Property::from_signal(visual, move |v| {
-                        let h = if has_labels {
-                            v.cell_height.max(px(44.0))
-                        } else {
-                            v.cell_height
-                        };
-                        solor::Length::from(h)
-                    }))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
                     .gap(px(1.0))
-                    .rounded(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.cell_radius)
-                    }))
-                    .bg(Property::from_signal(bg_sig, |f| {
-                        Background::Fixed(f.clone())
-                    }))
-                    .border(Property::from_signal(border_sig, |b| b.0))
-                    .border_style(Property::from_signal(border_sig, |b| b.1))
-                    .border_color(Property::from_signal(border_sig, |b| b.2))
-                    .opacity(Property::from_signal(opacity_sig, |&o| o))
-                    .cursor(Property::from_signal(cursor_sig, |&c| c))
                     .role(Role::Button)
                     .label(Property::from_signal(cell_data, |d| d.aria_label.clone()))
                     .on_hover(move |entered, cx| {
                         cx.set(cell_hovered, entered)?;
                         if entered {
                             let d = cx.read(cell_data)?;
-                            if d.visible && !d.disabled && *cx.read(hovered_date)? != Some(d.date) {
+                            if d.visible && !d.disabled {
                                 cx.set(hovered_date, Some(d.date))?;
                             }
                         }
@@ -1496,10 +1220,22 @@ fn build_days_grid(
                             Ok(())
                         }
                     })
+                    .bind_base_style(box_vis, true, |v, s| {
+                        s.h(v.height)
+                            .rounded(v.radius)
+                            .bg(Background::Fixed(v.bg.clone()))
+                            .border(v.border_width)
+                            .border_style(v.border_style)
+                            .border_color(v.border_color)
+                            .opacity(v.opacity)
+                            .cursor(v.cursor)
+                    })
                     .child(
                         text(day_text_sig)
-                            .text_size(px(13.0))
-                            .font_weight(500_u16)
+                            .text_size(Property::from_signal(style_sig, |st| {
+                                AbsoluteLength::from(st.cell_font_size)
+                            }))
+                            .font_weight(Property::from_signal(style_sig, |st| st.cell_font_weight))
                             .text_color(Property::from_signal(fg_sig, |&c| c)),
                     );
 
@@ -1516,25 +1252,27 @@ fn build_days_grid(
                     let sub_fg = cx
                         .derived(move |r| {
                             let d = r.read(cell_data)?;
-                            let v = r.read(visual)?;
+                            let st = r.read(style_sig)?;
                             Ok(if !d.visible || d.label.is_none() {
-                                Rgba::new(0, 0, 0, 0)
+                                TRANSPARENT
                             } else if d.selected {
-                                v.cell_selected_fg
+                                st.cell_selected_fg
                             } else if d.disabled {
-                                v.cell_disabled_fg
+                                st.cell_disabled_fg
                             } else if let Some(lbl) = &d.label
                                 && let Some(custom) = lbl.color
                             {
                                 custom
                             } else {
-                                v.label_fg
+                                st.day_label_fg
                             })
                         })
                         .expect("day sub color");
                     cell = cell.child(
                         text(sub_text)
-                            .text_size(px(9.0))
+                            .text_size(Property::from_signal(style_sig, |st| {
+                                AbsoluteLength::from(st.day_label_font_size)
+                            }))
                             .text_color(Property::from_signal(sub_fg, |&c| c)),
                     );
                 }
@@ -1552,8 +1290,8 @@ fn build_days_grid(
 fn build_months_grid(
     state: CalendarState,
     month_short_names: [SharedString; 12],
-    visual: Signal<CalendarChromeVisual>,
-) -> solor::AnyElement {
+    style_sig: Signal<CalendarStyle>,
+) -> AnyElement {
     let month_sig = state.displayed_month_signal();
     let mut grid = div().w_full().flex().flex_col().gap(px(6.0));
     for row_idx in 0..4_usize {
@@ -1564,31 +1302,28 @@ fn build_months_grid(
             let state = state.clone();
             let cell = solor::component(move |cx| {
                 let hovered = cx.signal(false);
-                let selected = cx
-                    .derived(move |r| Ok(r.read(month_sig)?.month == month_num))
-                    .expect("month cell selected");
-                let bg_sig = cx
+                let cell_vis = cx
                     .derived(move |r| {
-                        let v = r.read(visual)?;
-                        Ok(if *r.read(selected)? {
-                            v.cell_selected_bg.clone()
-                        } else if *r.read(hovered)? {
-                            v.cell_hover_bg.clone()
-                        } else {
-                            v.cell_bg.clone()
+                        let st = r.read(style_sig)?;
+                        let selected = r.read(month_sig)?.month == month_num;
+                        let hov = *r.read(hovered)?;
+                        Ok(SubgridCellVisual {
+                            radius: st.cell_radius,
+                            bg: if selected {
+                                st.cell_selected_bg.clone()
+                            } else if hov {
+                                st.cell_hover_bg.clone()
+                            } else {
+                                st.cell_bg.clone()
+                            },
+                            fg: if selected {
+                                st.cell_selected_fg
+                            } else {
+                                st.cell_fg
+                            },
                         })
                     })
-                    .expect("month cell bg");
-                let fg_sig = cx
-                    .derived(move |r| {
-                        let v = r.read(visual)?;
-                        Ok(if *r.read(selected)? {
-                            v.cell_selected_fg
-                        } else {
-                            v.cell_fg
-                        })
-                    })
-                    .expect("month cell fg");
+                    .expect("month cell visual");
 
                 div()
                     .flex_1()
@@ -1596,12 +1331,6 @@ fn build_months_grid(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.cell_radius)
-                    }))
-                    .bg(Property::from_signal(bg_sig, |f| {
-                        Background::Fixed(f.clone())
-                    }))
                     .cursor(Cursor::Pointer)
                     .role(Role::Button)
                     .label(name.clone())
@@ -1613,11 +1342,16 @@ fn build_months_grid(
                         }
                         state.set_panel_view(cx, CalendarPanelView::Days)
                     })
+                    .bind_base_style(cell_vis, false, |v, s| {
+                        s.rounded(v.radius).bg(Background::Fixed(v.bg.clone()))
+                    })
                     .child(
                         text(name)
-                            .text_size(px(13.0))
-                            .font_weight(500_u16)
-                            .text_color(Property::from_signal(fg_sig, |&c| c)),
+                            .text_size(Property::from_signal(style_sig, |st| {
+                                AbsoluteLength::from(st.cell_font_size)
+                            }))
+                            .font_weight(Property::from_signal(style_sig, |st| st.cell_font_weight))
+                            .text_color(Property::from_signal(cell_vis, |v| v.fg)),
                     )
             });
             row = row.child(cell);
@@ -1627,10 +1361,7 @@ fn build_months_grid(
     grid.into_element()
 }
 
-fn build_years_grid(
-    state: CalendarState,
-    visual: Signal<CalendarChromeVisual>,
-) -> solor::AnyElement {
+fn build_years_grid(state: CalendarState, style_sig: Signal<CalendarStyle>) -> AnyElement {
     let month_sig = state.displayed_month_signal();
     let mut grid = div().w_full().flex().flex_col().gap(px(6.0));
     for row_idx in 0..4_usize {
@@ -1646,31 +1377,28 @@ fn build_years_grid(
                 let year_text = cx
                     .derived(move |r| Ok(SharedString::from(r.read(year_sig)?.to_string())))
                     .expect("year cell text");
-                let selected = cx
-                    .derived(move |r| Ok(r.read(month_sig)?.year == *r.read(year_sig)?))
-                    .expect("year cell selected");
-                let bg_sig = cx
+                let cell_vis = cx
                     .derived(move |r| {
-                        let v = r.read(visual)?;
-                        Ok(if *r.read(selected)? {
-                            v.cell_selected_bg.clone()
-                        } else if *r.read(hovered)? {
-                            v.cell_hover_bg.clone()
-                        } else {
-                            v.cell_bg.clone()
+                        let st = r.read(style_sig)?;
+                        let selected = r.read(month_sig)?.year == *r.read(year_sig)?;
+                        let hov = *r.read(hovered)?;
+                        Ok(SubgridCellVisual {
+                            radius: st.cell_radius,
+                            bg: if selected {
+                                st.cell_selected_bg.clone()
+                            } else if hov {
+                                st.cell_hover_bg.clone()
+                            } else {
+                                st.cell_bg.clone()
+                            },
+                            fg: if selected {
+                                st.cell_selected_fg
+                            } else {
+                                st.cell_fg
+                            },
                         })
                     })
-                    .expect("year cell bg");
-                let fg_sig = cx
-                    .derived(move |r| {
-                        let v = r.read(visual)?;
-                        Ok(if *r.read(selected)? {
-                            v.cell_selected_fg
-                        } else {
-                            v.cell_fg
-                        })
-                    })
-                    .expect("year cell fg");
+                    .expect("year cell visual");
 
                 div()
                     .flex_1()
@@ -1678,12 +1406,6 @@ fn build_years_grid(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.cell_radius)
-                    }))
-                    .bg(Property::from_signal(bg_sig, |f| {
-                        Background::Fixed(f.clone())
-                    }))
                     .cursor(Cursor::Pointer)
                     .role(Role::Button)
                     .label(Property::from_signal(year_text, Clone::clone))
@@ -1696,11 +1418,16 @@ fn build_years_grid(
                         }
                         state.set_panel_view(cx, CalendarPanelView::Months)
                     })
+                    .bind_base_style(cell_vis, false, |v, s| {
+                        s.rounded(v.radius).bg(Background::Fixed(v.bg.clone()))
+                    })
                     .child(
                         text(year_text)
-                            .text_size(px(13.0))
-                            .font_weight(500_u16)
-                            .text_color(Property::from_signal(fg_sig, |&c| c)),
+                            .text_size(Property::from_signal(style_sig, |st| {
+                                AbsoluteLength::from(st.cell_font_size)
+                            }))
+                            .font_weight(Property::from_signal(style_sig, |st| st.cell_font_weight))
+                            .text_color(Property::from_signal(cell_vis, |v| v.fg)),
                     )
             });
             row = row.child(cell);

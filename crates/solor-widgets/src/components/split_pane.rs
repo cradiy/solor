@@ -7,29 +7,27 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, Instant, IntoElement, Length, Pixels,
-    ReadContext, Render, Rgba, SharedString, Signal, div,
+    AbsoluteLength, AnyElement, Context, Div, FocusHandle, Instant, IntoElement, Length, Pixels,
+    ReadContext, Render, SharedString, Signal, StyleRefinement, div,
     keyboard::{Key, NamedKey},
     layout::Origin,
-    px, rgb,
+    px,
     semantics::{Orientation, Role},
     style::{Background, BorderStyle, Cursor, Property, Styled, Visibility},
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, read_dynamic_style,
-    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, validate_component_style,
-};
-use crate::{
-    style::{Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+use crate::appearance::{
+    SplitPaneSpec, SplitPaneStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
+    resolve_widget_theme,
 };
 
-const SPLIT_PANE_PARTS: &[&str] = &["first", "second", "handle", "handle_grip"];
 const DOUBLE_CLICK_MAX_INTERVAL: Duration = Duration::from_millis(400);
 const DOUBLE_CLICK_MAX_DISTANCE_PX: f32 = 6.0;
+
+type ResizeCallback = Rc<dyn Fn(Pixels, f32, &mut Context<'_>) -> Result<()>>;
+type CollapseCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
+type SplitPaneStyleHook = Rc<dyn Fn(&mut SplitPaneStyle, &ReadContext<'_>) -> Result<()>>;
+type SplitPaneDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 /// Orientation of a [`SplitPane`] container.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,186 +48,6 @@ pub enum SplitSizing {
     FixedFirst,
     /// Pins the second pane's logical extent in pixels while the first pane flexes.
     FixedSecond,
-}
-
-/// Sub-part selectors exposed by [`SplitPane`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SplitPanePart {
-    /// Container wrapping the first (leading or top) pane.
-    First,
-    /// Container wrapping the second (trailing or bottom) pane.
-    Second,
-    /// Interactive divider strip between panes (`width` controls thickness along split axis).
-    Handle,
-    /// Optional pill grip centered inside wider handles (`"grip"` variant).
-    HandleGrip,
-}
-
-impl Part for SplitPanePart {
-    fn name(&self) -> &str {
-        match self {
-            Self::First => "first",
-            Self::Second => "second",
-            Self::Handle => "handle",
-            Self::HandleGrip => "handle_grip",
-        }
-    }
-}
-
-type ResizeCallback = Rc<dyn Fn(Pixels, f32, &mut Context<'_>) -> Result<()>>;
-type CollapseCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
-
-#[derive(Clone, Debug, PartialEq)]
-struct SplitPaneVisual {
-    root_bg: Fill,
-    first_bg: Fill,
-    second_bg: Fill,
-    handle_thickness: f32,
-    handle_active_thickness: f32,
-    handle_rest_bg: Rgba,
-    handle_hover_bg: Rgba,
-    handle_pressed_bg: Rgba,
-    handle_focus_bg: Rgba,
-    handle_focus_ring: Rgba,
-    handle_disabled_opacity: f32,
-    grip_thickness: f32,
-    grip_length: f32,
-    grip_radius: f32,
-    grip_rest_bg: Rgba,
-    grip_hover_bg: Rgba,
-    grip_pressed_bg: Rgba,
-}
-
-impl SplitPaneVisual {
-    fn fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        Self {
-            root_bg: Fill::from(transparent),
-            first_bg: Fill::from(transparent),
-            second_bg: Fill::from(transparent),
-            handle_thickness: 1.0,
-            handle_active_thickness: 3.0,
-            handle_rest_bg: rgb(0xd9d9d9),
-            handle_hover_bg: rgb(0x3b82f6),
-            handle_pressed_bg: rgb(0x3b82f6),
-            handle_focus_bg: rgb(0x3b82f6),
-            handle_focus_ring: rgb(0x3b82f6),
-            handle_disabled_opacity: 0.45,
-            grip_thickness: 4.0,
-            grip_length: 28.0,
-            grip_radius: 2.0,
-            grip_rest_bg: rgb(0x9aa4b2),
-            grip_hover_bg: rgb(0x3b82f6),
-            grip_pressed_bg: rgb(0x3b82f6),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct SplitPaneStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-}
-
-fn compute_split_pane_visual(
-    r: &ReadContext<'_>,
-    style_cx: &SplitPaneStyleContext,
-) -> Result<SplitPaneVisual> {
-    let state = r.read(style_cx.runtime.state_signal())?;
-    let dyn_patch = read_dynamic_style(r, style_cx.dynamic_patch)?;
-
-    let build = || -> Result<SplitPaneVisual, StyleError> {
-        let context =
-            build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        let recipe = state.styles.recipes.get("split_pane").ok_or_else(|| {
-            StyleError::new("split_pane", "missing 'split_pane' component recipe")
-        })?;
-        let variant = style_cx.variant.as_deref();
-        if let Some(name) = variant
-            && !recipe.variants.contains_key(name)
-        {
-            return Err(StyleError::new(
-                "split_pane",
-                format!("unknown variant '{name}'"),
-            ));
-        }
-        style_cx.validation_cache.validate(
-            state.revision,
-            &style_cx.instance_patch,
-            &context,
-            SPLIT_PANE_PARTS,
-        )?;
-        if let Some(patch) = dyn_patch {
-            patch.validate(&context, SPLIT_PANE_PARTS)?;
-        }
-
-        let rest_sel = build_state_selector(false, false, false, false, false, false);
-        let hover_sel = build_state_selector(false, true, false, false, false, false);
-        let press_sel = build_state_selector(false, false, true, false, false, false);
-        let focus_sel = build_state_selector(false, false, false, true, false, false);
-        let disabled_sel = build_state_selector(true, false, false, false, false, false);
-
-        let resolve_part = |part_name: Option<&str>, selector: &crate::style::StateSelector| {
-            resolve_with_layers(
-                recipe,
-                variant,
-                None,
-                &style_cx.instance_patch,
-                dyn_patch,
-                &context,
-                selector,
-                part_name,
-            )
-        };
-
-        let root = resolve_part(None, &rest_sel)?;
-        let first = resolve_part(Some("first"), &rest_sel)?;
-        let second = resolve_part(Some("second"), &rest_sel)?;
-        let handle_r = resolve_part(Some("handle"), &rest_sel)?;
-        let handle_h = resolve_part(Some("handle"), &hover_sel)?;
-        let handle_p = resolve_part(Some("handle"), &press_sel)?;
-        let handle_f = resolve_part(Some("handle"), &focus_sel)?;
-        let handle_d = resolve_part(Some("handle"), &disabled_sel)?;
-        let grip_r = resolve_part(Some("handle_grip"), &rest_sel)?;
-        let grip_h = resolve_part(Some("handle_grip"), &hover_sel)?;
-        let grip_p = resolve_part(Some("handle_grip"), &press_sel)?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let handle_thickness = resolved_px(&handle_r.width, 1.0).get().max(1.0);
-        let handle_active_thickness = resolved_px(&handle_h.width, handle_thickness.max(3.0))
-            .get()
-            .max(handle_thickness);
-
-        Ok(SplitPaneVisual {
-            root_bg: Fill::from(resolved_color(&root.background, transparent)),
-            first_bg: Fill::from(resolved_color(&first.background, transparent)),
-            second_bg: Fill::from(resolved_color(&second.background, transparent)),
-            handle_thickness,
-            handle_active_thickness,
-            handle_rest_bg: resolved_color(&handle_r.background, rgb(0xd9d9d9)),
-            handle_hover_bg: resolved_color(&handle_h.background, rgb(0x3b82f6)),
-            handle_pressed_bg: resolved_color(&handle_p.background, rgb(0x3b82f6)),
-            handle_focus_bg: resolved_color(&handle_f.background, rgb(0x3b82f6)),
-            handle_focus_ring: resolved_color(&handle_f.focus_ring_color, rgb(0x3b82f6)),
-            handle_disabled_opacity: resolved_opacity(&handle_d.opacity, 0.45),
-            grip_thickness: resolved_px(&grip_r.width, 4.0).get().max(1.0),
-            grip_length: resolved_px(&grip_r.height, 28.0).get().max(4.0),
-            grip_radius: resolved_px(&grip_r.radius, 2.0).get().max(0.0),
-            grip_rest_bg: resolved_color(&grip_r.background, rgb(0x9aa4b2)),
-            grip_hover_bg: resolved_color(&grip_h.background, rgb(0x3b82f6)),
-            grip_pressed_bg: resolved_color(&grip_p.background, rgb(0x3b82f6)),
-        })
-    };
-
-    Ok(build().unwrap_or_else(|error| {
-        log::warn!("SplitPane style error: {error}");
-        SplitPaneVisual::fallback()
-    }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -463,11 +281,11 @@ pub struct SplitPane {
     focus_handle: Option<FocusHandle>,
     on_resize: Option<ResizeCallback>,
     on_collapse_change: Option<CollapseCallback>,
-    theme: Option<ThemeRuntime>,
-    scopes: Vec<ThemeScope>,
+    theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    user_style: StyleRefinement,
+    style_hook: Option<SplitPaneStyleHook>,
+    decorator: Option<SplitPaneDecorator>,
 }
 
 impl SplitPane {
@@ -499,10 +317,10 @@ impl SplitPane {
             on_resize: None,
             on_collapse_change: None,
             theme: None,
-            scopes: Vec::new(),
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -665,73 +483,76 @@ impl SplitPane {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading ancestor `provide_theme`.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"ghost"`, `"grip"`).
+    /// Selects a named variant (`"default"`, `"ghost"`, `"grip"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, style: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(style);
+    /// Customizes the resolved [`SplitPaneStyle`].
+    pub fn style_with(mut self, f: impl Fn(&mut SplitPaneStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates style patches against the resolved theme and `"split_pane"` recipe.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "split_pane",
-            SPLIT_PANE_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`SplitPaneStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut SplitPaneStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for SplitPane {
-    type Part = SplitPanePart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for SplitPane {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for SplitPane {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let style_cx = Rc::new(SplitPaneStyleContext {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-        });
+        let runtime = resolve_widget_theme(cx, self.theme);
+        let variant = self.variant;
+        let style_hook = self.style_hook;
         let visual = cx
-            .derived({
-                let style_cx = Rc::clone(&style_cx);
-                move |r| compute_split_pane_visual(r, &style_cx)
+            .derived(move |r| {
+                let spec = SplitPaneSpec {
+                    variant: variant.as_deref(),
+                };
+                let mut style = match runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.split_pane_style(spec),
+                    None => UnstyledTheme.split_pane_style(spec),
+                };
+                if let Some(hook) = &style_hook {
+                    hook(&mut style, r)?;
+                }
+                style.handle_thickness = style.handle_thickness.max(px(1.0));
+                style.handle_active_thickness =
+                    style.handle_active_thickness.max(style.handle_thickness);
+                style.grip_thickness = style.grip_thickness.max(px(1.0));
+                style.grip_length = style.grip_length.max(px(4.0));
+                style.grip_radius = style.grip_radius.max(px(0.0));
+                Ok(style)
             })
             .expect("split_pane visual");
 
@@ -895,11 +716,11 @@ impl Render for SplitPane {
                 let active = *r.read(handle_hovered)?
                     || *r.read(handle_dragging)?
                     || *r.read(handle_focused)?;
-                Ok(Length::from(px(if active && !*r.read(disabled_sig)? {
+                Ok(Length::from(if active && !*r.read(disabled_sig)? {
                     vis.handle_active_thickness
                 } else {
                     vis.handle_thickness
-                })))
+                }))
             })
             .expect("split_pane bar thickness");
 
@@ -948,7 +769,7 @@ impl Render for SplitPane {
         let show_grip = cx
             .derived(move |r| {
                 let vis = r.read(visual)?;
-                Ok(vis.handle_thickness >= vis.grip_thickness + 1.0)
+                Ok(vis.handle_thickness.get() >= vis.grip_thickness.get() + 1.0)
             })
             .expect("split_pane show grip");
 
@@ -979,24 +800,24 @@ impl Render for SplitPane {
         bar = bar.child_when(show_grip, move || match axis {
             SplitAxis::Horizontal => div()
                 .w(Property::from_signal(visual, |v| {
-                    Length::from(px(v.grip_thickness))
+                    Length::from(v.grip_thickness)
                 }))
                 .h(Property::from_signal(visual, |v| {
-                    Length::from(px(v.grip_length))
+                    Length::from(v.grip_length)
                 }))
                 .rounded(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(px(v.grip_radius))
+                    AbsoluteLength::from(v.grip_radius)
                 }))
                 .bg(Property::from_signal(grip_bg, |&c| Background::from(c))),
             SplitAxis::Vertical => div()
                 .w(Property::from_signal(visual, |v| {
-                    Length::from(px(v.grip_length))
+                    Length::from(v.grip_length)
                 }))
                 .h(Property::from_signal(visual, |v| {
-                    Length::from(px(v.grip_thickness))
+                    Length::from(v.grip_thickness)
                 }))
                 .rounded(Property::from_signal(visual, |v| {
-                    AbsoluteLength::from(px(v.grip_radius))
+                    AbsoluteLength::from(v.grip_radius)
                 }))
                 .bg(Property::from_signal(grip_bg, |&c| Background::from(c))),
         });
@@ -1048,7 +869,7 @@ impl Render for SplitPane {
                     if *cx.read(disabled_sig)? || !event.is_primary_action() {
                         return Ok(());
                     }
-                    let handle_t = cx.read(visual)?.handle_thickness;
+                    let handle_t = cx.read(visual)?.handle_thickness.get();
                     let total = container_extent.get().max(handle_t);
                     let usable = (total - handle_t).max(0.0);
                     let coord = match axis {
@@ -1158,7 +979,7 @@ impl Render for SplitPane {
                     if *cx.read(disabled_sig)? {
                         return Ok(());
                     }
-                    let handle_t = cx.read(visual)?.handle_thickness;
+                    let handle_t = cx.read(visual)?.handle_thickness.get();
                     let total = container_extent.get();
                     let usable = if total > handle_t {
                         total - handle_t
@@ -1268,7 +1089,7 @@ impl Render for SplitPane {
                 .top(px(0.0))
                 .bottom(px(0.0))
                 .left(Property::from_signal(visual, move |v| {
-                    Length::from(px(-((hit_size.get() - v.handle_thickness) * 0.5)))
+                    Length::from(px(-((hit_size.get() - v.handle_thickness.get()) * 0.5)))
                 }))
                 .w(hit_size)
                 .flex_col(),
@@ -1276,7 +1097,7 @@ impl Render for SplitPane {
                 .left(px(0.0))
                 .right(px(0.0))
                 .top(Property::from_signal(visual, move |v| {
-                    Length::from(px(-((hit_size.get() - v.handle_thickness) * 0.5)))
+                    Length::from(px(-((hit_size.get() - v.handle_thickness.get()) * 0.5)))
                 }))
                 .h(hit_size)
                 .flex_row(),
@@ -1289,7 +1110,7 @@ impl Render for SplitPane {
                 .flex_shrink(0.0)
                 .h_full()
                 .w(Property::from_signal(visual, |v| {
-                    Length::from(px(v.handle_thickness))
+                    Length::from(v.handle_thickness)
                 }))
                 .child(hit_target),
             SplitAxis::Vertical => div()
@@ -1298,7 +1119,7 @@ impl Render for SplitPane {
                 .flex_shrink(0.0)
                 .w_full()
                 .h(Property::from_signal(visual, |v| {
-                    Length::from(px(v.handle_thickness))
+                    Length::from(v.handle_thickness)
                 }))
                 .child(hit_target),
         };
@@ -1309,9 +1130,9 @@ impl Render for SplitPane {
             .h_full()
             .flex()
             .items_stretch()
-            .bg(Property::from_signal(visual, |v| {
-                Background::from(v.root_bg.clone())
-            }))
+            .bind_base_style(visual, false, |v, s| {
+                s.bg(Background::Fixed(v.root_bg.clone()))
+            })
             .paint(move |paint_cx| {
                 let extent = match axis {
                     SplitAxis::Horizontal => paint_cx.size.width.get(),
@@ -1321,11 +1142,16 @@ impl Render for SplitPane {
                 Ok(())
             });
 
-        let root = match axis {
+        let mut root = match axis {
             SplitAxis::Horizontal => root.flex_row(),
             SplitAxis::Vertical => root.flex_col(),
         };
+        root = root.child(first_pane).child(sash_slot).child(second_pane);
+        root.style().refine(&self.user_style);
 
-        root.child(first_pane).child(sash_slot).child(second_pane)
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element());
+        }
+        root.into_element()
     }
 }

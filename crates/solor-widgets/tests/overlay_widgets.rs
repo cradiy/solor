@@ -19,10 +19,8 @@ use solor::{
     text::{TextInputEvent, TextInputState},
 };
 use solor_widgets::{
-    AlertDialog, BuiltinIcon, Button, ControlSize, Dialog, DialogPart, Popover, PopoverPart,
-    ResolveContext, TextArea, TextInput, ThemeRuntime, ThemeStore, Token, WidgetIcons,
-    WidgetStyled, default_styles, default_theme, key_context, provide_icons, provide_theme,
-    provide_window_insets,
+    AlertDialog, BuiltinIcon, Button, ControlSize, Dialog, Popover, TextArea, TextInput,
+    WidgetIcons, key_context, provide_icons, provide_window_insets,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -97,77 +95,18 @@ fn find_dialog_bounds(ui: &Ui, view: ViewId, role: Role, label: &str) -> Result<
 }
 
 #[test]
-fn dialog_and_popover_recipes_validate_parts_variants_sizes_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
+fn dialog_and_popover_sizes_and_custom_style_callbacks() -> Result<()> {
     let mut ui = Ui::new();
-    let dummy_open = ui.context().signal(false);
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-
-        for variant in ["default", "alert", "wide"] {
-            let d = Dialog::new(dummy_open)
-                .variant(variant)
-                .part(DialogPart::Backdrop, |s| s.opacity(0.9))
-                .part(DialogPart::Surface, |s| s.p(px(24.0)))
-                .part(DialogPart::Header, |s| s.gap(px(6.0)))
-                .part(DialogPart::Title, |s| s.font_weight(700))
-                .part(DialogPart::Description, |s| s.text_size(px(13.0)))
-                .part(DialogPart::Body, |s| s.gap(px(10.0)))
-                .part(DialogPart::Footer, |s| s.gap(px(12.0)))
-                .part(DialogPart::CloseButton, |s| s.w(px(30.0)).h(px(30.0)));
-            d.validate(&ctx, &styles)?;
-        }
-        assert!(
-            Dialog::new(dummy_open)
-                .variant("missing")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-        assert!(
-            Dialog::new(dummy_open)
-                .part(DialogPart::Surface, |s| s.bg(Token::new("unknown_token")))
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-
-        let a = AlertDialog::new(dummy_open, "Delete?").variant("alert");
-        a.validate(&ctx, &styles)?;
-
-        for variant in ["default", "compact"] {
-            let p = Popover::new("Info", |_| div())
-                .variant(variant)
-                .part(PopoverPart::Popup, |s| s.p(px(16.0)))
-                .part(PopoverPart::Header, |s| s.gap(px(4.0)))
-                .part(PopoverPart::Title, |s| s.font_weight(700))
-                .part(PopoverPart::Description, |s| s.text_size(px(12.0)))
-                .part(PopoverPart::Body, |s| s.gap(px(8.0)))
-                .part(PopoverPart::CloseButton, |s| s.w(px(26.0)).h(px(26.0)));
-            p.validate(&ctx, &styles)?;
-        }
-        assert!(
-            Popover::new("Info", |_| div())
-                .variant("missing")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-    }
-
     let open_wide = ui.context().signal(true);
-    let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        provide_theme(
-            runtime,
-            div().w(px(800.0)).h(px(600.0)).child(
-                Dialog::new(open_wide)
-                    .variant("wide")
-                    .size(ControlSize::Lg)
-                    .title("Wide"),
-            ),
+    let view = ui.mount(component(move |_cx| {
+        div().w(px(800.0)).h(px(600.0)).child(
+            Dialog::new(open_wide)
+                .variant("wide")
+                .size(ControlSize::Lg)
+                .title("Wide")
+                .style_with(|s| {
+                    s.title_weight = 700;
+                }),
         )
     }))?;
 

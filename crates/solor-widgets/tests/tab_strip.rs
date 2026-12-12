@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc, task::Waker, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    Draw, SharedString, Styled, Ui, ViewId, WindowControl, component, div,
+    Draw, IntoElement, SharedString, Styled, Ui, ViewId, WindowControl, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers},
     layout::{Origin, Size},
     platform::SurfaceRect,
@@ -13,9 +13,9 @@ use solor::{
     text,
 };
 use solor_widgets::{
-    ControlSize, ResolveContext, TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem,
-    TabStrip, TabStripClosePolicy, TabStripHandle, TabStripPart, TitleBar, TitleBarPlatform,
-    TitleBarWindowControls, Token, WidgetStyled, default_styles, default_theme,
+    ControlSize, TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip,
+    TabStripClosePolicy, TabStripHandle, TabStripSpec, TitleBar, TitleBarPlatform,
+    TitleBarWindowControls, UnstyledTheme, WidgetTheme,
 };
 
 fn mouse_sample(x: f32, y: f32) -> PointerSample {
@@ -133,48 +133,30 @@ fn key_press(ui: &mut Ui, view: ViewId, key: Key) -> Result<()> {
 }
 
 #[test]
-fn tab_strip_recipe_validates_parts_variants_sizes_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
+fn tab_strip_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
     let mut ui = Ui::new();
     let tabs = ui.context().signal(vec![TabItem::new("a", "Alpha")]);
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["chrome", "default", "pill", "compact"] {
-            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
-                let strip = TabStrip::new(tabs)
-                    .variant(variant)
-                    .size(size)
-                    .part(TabStripPart::Track, |s| s.gap(px(2.0)))
-                    .part(TabStripPart::Tab, |s| s.px(px(12.0)))
-                    .part(TabStripPart::TabIcon, |s| s.w(px(16.0)))
-                    .part(TabStripPart::TabLabel, |s| s.text_size(px(13.0)))
-                    .part(TabStripPart::CloseButton, |s| s.w(px(16.0)))
-                    .part(TabStripPart::Divider, |s| s.w(px(1.0)))
-                    .part(TabStripPart::AddButton, |s| s.w(px(24.0)))
-                    .part(TabStripPart::DropIndicator, |s| s.border(px(2.0)))
-                    .part(TabStripPart::PreviewCard, |s| s.w(px(280.0)));
-                strip.validate(&ctx, &styles)?;
-            }
-        }
+    for variant in ["chrome", "default", "pill", "compact"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let style = UnstyledTheme.tab_strip_style(TabStripSpec {
+                variant: Some(variant),
+                size,
+            });
+            assert!(style.height.get() > 0.0);
+            assert!(style.tab_height.get() > 0.0);
+            assert_eq!(style.preview_width, px(256.0));
 
-        assert!(
-            TabStrip::new(tabs)
-                .variant("missing_variant")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-        assert!(
-            TabStrip::new(tabs)
-                .part(TabStripPart::Tab, |s| {
-                    s.text_color(Token::new("unknown_token"))
+            let _strip = TabStrip::new(tabs)
+                .variant(variant)
+                .size(size)
+                .h(px(42.0))
+                .style_with(|s| {
+                    s.tab_height = px(34.0);
+                    s.preview_width = px(280.0);
                 })
-                .validate(&ctx, &styles)
-                .is_err()
-        );
+                .decorate(|d, _| Ok(d.into_element()));
+        }
     }
 
     Ok(())

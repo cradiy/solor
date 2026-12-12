@@ -1,7 +1,7 @@
 //! One-shot positioning for retained list viewports.
 use crate::{
     Context, ListScrollPosition, Signal,
-    scroll_position::{PositionObservers, PositionSignal},
+    scroll_position::{PositionObservers, ScrollPosition},
     state::Runtime,
 };
 use anyhow::{Result, ensure};
@@ -190,7 +190,9 @@ impl ListScrollHandle {
         self.0.published.get()
     }
 
-    pub(crate) fn observe(&self, cx: &mut Context<'_>) -> Rc<PositionSignal> {
+    /// Creates a signal owned by the current scope that tracks this list's vertical scroll
+    /// position. Dropping the returned `Rc` stops future frame publications to the signal.
+    pub fn observe_position(&self, cx: &mut Context<'_>) -> Rc<Signal<Option<ScrollPosition>>> {
         self.0
             .observers
             .observe(cx, self.position().map(Into::into))
@@ -208,17 +210,6 @@ impl ListScrollHandle {
         };
         let used = self.move_by(delta, position, cx)?;
         if delta != 0.0 {
-            self.clear();
-        }
-        Ok(used)
-    }
-
-    pub(crate) fn scroll_by(&self, delta: f64, cx: &mut Context<'_>) -> Result<f64> {
-        let Some(position) = self.position() else {
-            return Ok(0.0);
-        };
-        let used = self.move_by(delta, position, cx)?;
-        if used != 0.0 {
             self.clear();
         }
         Ok(used)

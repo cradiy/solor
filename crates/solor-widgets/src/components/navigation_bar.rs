@@ -1,36 +1,37 @@
-//! Horizontal [`NavigationBar`] widget styled through the `"navigation_bar"` recipe.
+//! Horizontal [`NavigationBar`] widget styled through [`crate::WidgetTheme`].
 //!
-//! Renders top-level destinations in a horizontal bar. When the `"indicator"` sub-part defines
-//! positive width and height, wraps each icon/glyph in an indicator container above the label;
-//! otherwise highlights the destination item container as a whole.
+//! Renders top-level destinations in a horizontal bar. When `indicator_width` and `indicator_height`
+//! are positive, wraps each icon/glyph in an indicator pill above the label; otherwise highlights
+//! the destination item container as a whole.
 use std::{rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, IntoElement, Length, Pressable, ReadContext, Render, Rgba,
+    AbsoluteLength, Context, Div, Fill, IntoElement, Length, ReadContext, Render, Rgba,
     SharedString, Signal, Styled, Transition, TransitionProperty, div,
     platform::WindowInsets,
-    px, rgb,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, Cursor, Property},
+    style::{Background, BorderStyle, Cursor, PointerEvents, Property, StyleRefinement},
     text,
 };
 
-use super::{
-    interaction::{FeedbackLayer, FeedbackSpec},
-    shared::{
-        build_resolve_context, focus_ring_from, resolve_with_layers, resolved_color, resolved_px,
-    },
-};
+use super::{interaction::LazyFeedback, shared::ActiveIndicatorMotion};
 use crate::{
-    icon::{IconContext, IconSource},
-    style::{Resolved, State, StateSelector, StylePatch},
-    theme::{
-        ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack, resolve_window_insets,
+    appearance::{
+        NavigationBarItemStyle, NavigationBarStyle, NavigationItemState, WidgetThemeRuntime,
+        resolve_widget_theme, resolve_window_insets,
     },
+    icon::{IconContext, IconSource},
 };
 
 type ChangeCallback<T> = Rc<dyn Fn(&T, &mut Context<'_>) -> Result<()>>;
+type NavBarStyleFn = Rc<dyn Fn(&mut NavigationBarStyle)>;
+type NavBarItemStyleFn = Rc<dyn Fn(&mut NavigationBarItemStyle, NavigationItemState)>;
+type NavBarItemStyleCxFn =
+    Rc<dyn Fn(&mut NavigationBarItemStyle, NavigationItemState, &ReadContext<'_>) -> Result<()>>;
+type NavBarDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 
 /// A single destination entry inside a [`NavigationBar`].
 #[derive(Clone)]
@@ -73,227 +74,19 @@ impl<T> NavigationBarItem<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct BarContainerVisual {
-    height: f32,
-    pad_x: f32,
-    gap: f32,
-    radius: f32,
-    bg: Rgba,
-    border_width: f32,
-    border_color: Rgba,
-    animations_enabled: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct BarItemVisual {
-    pad_x: f32,
-    pad_y: f32,
-    gap: f32,
-    radius: f32,
-    bg: Rgba,
-    fg: Rgba,
-    font_size: f32,
-    font_weight: u16,
-    opacity: f32,
-    ind_w: f32,
-    ind_h: f32,
-    ind_radius: f32,
-    ind_bg: Rgba,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    feedback: FeedbackSpec,
-}
-
-fn compute_bar_container(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    scopes: &[ThemeScope],
-) -> Result<BarContainerVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let fallback = BarContainerVisual {
-        height: 60.0,
-        pad_x: 8.0,
-        gap: 4.0,
-        radius: 12.0,
-        bg: rgb(0xffffff),
-        border_width: 1.0,
-        border_color: rgb(0xdadce0),
-        animations_enabled: !state.reduced_motion,
-    };
-    let (Ok(recipe), Ok(ctx)) = (
-        state.styles.recipe("navigation_bar"),
-        build_resolve_context(state, scopes, &[]),
-    ) else {
-        return Ok(fallback);
-    };
-    let Ok(root) = resolve_with_layers(
-        recipe,
-        None,
-        None,
-        &StylePatch::default(),
-        None,
-        &ctx,
-        &StateSelector::default(),
-        None,
-    ) else {
-        return Ok(fallback);
-    };
-    Ok(BarContainerVisual {
-        height: resolved_px(&root.height, 60.0).get(),
-        pad_x: resolved_px(&root.padding_left, 8.0).get(),
-        gap: resolved_px(&root.gap, 4.0).get(),
-        radius: resolved_px(&root.radius, 12.0).get(),
-        bg: resolved_color(&root.background, rgb(0xffffff)),
-        border_width: resolved_px(&root.border_width, 0.0).get(),
-        border_color: resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0)),
-        animations_enabled: !state.reduced_motion,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_bar_item(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    scopes: &[ThemeScope],
-    selected: bool,
-    hovered: bool,
-    pressed: bool,
-    focus_visible: bool,
-    disabled: bool,
-) -> Result<BarItemVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let fallback = BarItemVisual {
-        pad_x: 12.0,
-        pad_y: 6.0,
-        gap: 4.0,
-        radius: 8.0,
-        bg: Rgba::new(0, 0, 0, 0),
-        fg: rgb(0x49454f),
-        font_size: 12.0,
-        font_weight: 500,
-        opacity: if disabled { 0.45 } else { 1.0 },
-        ind_w: 0.0,
-        ind_h: 0.0,
-        ind_radius: 8.0,
-        ind_bg: Rgba::new(0, 0, 0, 0),
-        outline_style: BorderStyle::None,
-        outline_width: px(0.0).into(),
-        outline_offset: px(0.0).into(),
-        outline_color: Rgba::new(0, 0, 0, 0),
-        feedback: FeedbackSpec::default(),
-    };
-    let (Ok(recipe), Ok(ctx)) = (
-        state.styles.recipe("navigation_bar"),
-        build_resolve_context(state, scopes, &[]),
-    ) else {
-        return Ok(fallback);
-    };
-    let mut sel = StateSelector::default();
-    if selected {
-        sel.0.insert(State::Selected);
-    }
-    if disabled {
-        sel.0.insert(State::Disabled);
-    } else {
-        if hovered {
-            sel.0.insert(State::Hovered);
-        }
-        if pressed {
-            sel.0.insert(State::Pressed);
-        }
-        if focus_visible {
-            sel.0.insert(State::FocusVisible);
-        }
-    }
-    let (Ok(item), Ok(ind)) = (
-        resolve_with_layers(
-            recipe,
-            None,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &sel,
-            Some("item"),
-        ),
-        resolve_with_layers(
-            recipe,
-            None,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            &sel,
-            Some("indicator"),
-        ),
-    ) else {
-        return Ok(fallback);
-    };
-    let radius = resolved_px(&item.radius, 8.0).get();
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring_from(focus_visible, disabled, &item);
-    let opacity = match item.opacity {
-        Resolved::Value(o) => o,
-        Resolved::Clear | Resolved::Unset => {
-            if disabled {
-                0.45
-            } else {
-                1.0
-            }
-        }
-    };
-    let state_opacity = match item.state_layer_opacity {
-        Resolved::Value(o) => o,
-        Resolved::Clear | Resolved::Unset => 0.0,
-    };
-    let ind_w = resolved_px(&ind.width, 0.0).get();
-    let ind_h = resolved_px(&ind.height, 0.0).get();
-    let ind_radius = resolved_px(&ind.radius, 8.0).get();
-    let feedback_radius = if ind_w > 0.0 && ind_h > 0.0 {
-        ind_radius
-    } else {
-        radius
-    };
-    let feedback = FeedbackSpec {
-        color: resolved_color(&item.state_layer_color, Rgba::new(0, 0, 0, 0)),
-        state_opacity: if disabled { 0.0 } else { state_opacity },
-        ripple: if disabled { None } else { item.ripple },
-        radius: px(feedback_radius).into(),
-        animations_enabled: !state.reduced_motion && !disabled,
-    };
-    Ok(BarItemVisual {
-        pad_x: resolved_px(&item.padding_left, 12.0).get(),
-        pad_y: resolved_px(&item.padding_top, 6.0).get(),
-        gap: resolved_px(&item.gap, 4.0).get(),
-        radius,
-        bg: resolved_color(&item.background, Rgba::new(0, 0, 0, 0)),
-        fg: resolved_color(&item.foreground, rgb(0x525866)),
-        font_size: resolved_px(&item.font_size, 12.0).get(),
-        font_weight: item.font_weight.unwrap_or(500),
-        opacity,
-        ind_w,
-        ind_h,
-        ind_radius,
-        ind_bg: resolved_color(&ind.background, Rgba::new(0, 0, 0, 0)),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-        feedback,
-    })
-}
-
-/// Horizontal navigation bar adapting to the active design pack (`"navigation_bar"` recipe).
+/// Horizontal navigation bar adapting to the active [`crate::WidgetTheme`].
 pub struct NavigationBar<T: Clone + PartialEq + 'static> {
     selected: Signal<T>,
     items: Vec<NavigationBarItem<T>>,
     on_change: Option<ChangeCallback<T>>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
     safe_area: bool,
     insets: Option<Signal<WindowInsets>>,
+    user_style: StyleRefinement,
+    style_override: Option<NavBarStyleFn>,
+    item_override: Option<NavBarItemStyleFn>,
+    item_cx_override: Option<NavBarItemStyleCxFn>,
+    decorator: Option<NavBarDecoratorFn>,
 }
 
 impl<T: Clone + PartialEq + 'static> NavigationBar<T> {
@@ -306,6 +99,11 @@ impl<T: Clone + PartialEq + 'static> NavigationBar<T> {
             theme: None,
             safe_area: false,
             insets: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            item_override: None,
+            item_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -315,8 +113,8 @@ impl<T: Clone + PartialEq + 'static> NavigationBar<T> {
         self
     }
 
-    /// Binds this navigation bar to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Binds this navigation bar to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
@@ -334,21 +132,78 @@ impl<T: Clone + PartialEq + 'static> NavigationBar<T> {
         self.insets = Some(insets);
         self
     }
+
+    /// Customizes the bar container's [`NavigationBarStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut NavigationBarStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each destination item's [`NavigationBarItemStyle`].
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut NavigationBarItemStyle, NavigationItemState) + 'static,
+    ) -> Self {
+        self.item_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each destination item's [`NavigationBarItemStyle`] with reactive [`ReadContext`].
+    pub fn item_style_with_cx(
+        mut self,
+        f: impl Fn(&mut NavigationBarItemStyle, NavigationItemState, &ReadContext<'_>) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.item_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the navigation bar's root [`Div`].
+    pub fn decorate(mut self, f: impl FnOnce(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
+    }
+}
+
+impl<T: Clone + PartialEq + 'static> Styled for NavigationBar<T> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
+    }
 }
 
 impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let insets_sig = self
             .safe_area
             .then(|| resolve_window_insets(cx, self.insets));
-        let scopes_bar = Rc::clone(&ancestor_scopes);
+        let style_override = self.style_override;
+        let item_override = self.item_override;
+        let item_cx_override = self.item_cx_override;
+
         let container = cx
-            .derived(move |r| compute_bar_container(r, runtime, &scopes_bar))
+            .derived(move |r| {
+                let mut resolved = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.navigation_bar_style(),
+                    None => NavigationBarStyle::unstyled(),
+                };
+                if let Some(f) = &style_override {
+                    f(&mut resolved);
+                }
+                Ok(resolved)
+            })
             .expect("navigation bar container visual");
-        let initial = *cx.read(container).expect("bar container");
-        let timing = if initial.animations_enabled {
+
+        let reduced_motion = theme_runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
+            .unwrap_or(false);
+        let animate_sig = cx
+            .derived(move |r| match theme_runtime {
+                Some(rt) => Ok(!r.read(rt.state_signal())?.reduced_motion),
+                None => Ok(true),
+            })
+            .expect("bar animate signal");
+        let timing = if !reduced_motion {
             Transition::new(Duration::from_millis(160)).ease_out()
         } else {
             Transition::new(Duration::ZERO)
@@ -359,15 +214,9 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             .flex()
             .flex_row()
             .items_center()
-            .h(Property::from_signal(container, |v| {
-                Length::from(px(v.height))
-            }))
-            .px(Property::from_signal(container, |v| {
-                AbsoluteLength::from(px(v.pad_x))
-            }))
-            .gap(Property::from_signal(container, |v| {
-                AbsoluteLength::from(px(v.gap))
-            }))
+            .bind_base_style(container, true, |v, s| {
+                s.h(v.height).px(v.padding_x).gap(v.gap)
+            })
             .role(Role::Group);
 
         for item in self.items {
@@ -381,24 +230,47 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 .derived(move |r| Ok(*r.read(selected_sig)? == item_value))
                 .expect("bar item selected");
 
-            let scopes = Rc::clone(&ancestor_scopes);
             let item_visual = cx
-                .derived(move |r| {
-                    compute_bar_item(
-                        r,
-                        runtime,
-                        &scopes,
-                        *r.read(is_selected)?,
-                        *r.read(hovered)?,
-                        *r.read(pressed)?,
-                        *r.read(focus_visible)?,
-                        item_disabled,
-                    )
+                .derived({
+                    let item_override = item_override.clone();
+                    let item_cx_override = item_cx_override.clone();
+                    move |r| {
+                        let st = NavigationItemState {
+                            selected: *r.read(is_selected)?,
+                            hovered: !item_disabled && *r.read(hovered)?,
+                            pressed: !item_disabled && *r.read(pressed)?,
+                            focused: !item_disabled && *r.read(focus_visible)?,
+                            disabled: item_disabled,
+                        };
+                        let (mut resolved, reduced) = match theme_runtime {
+                            Some(rt) => {
+                                let state = r.read(rt.state_signal())?;
+                                (
+                                    state.theme.navigation_bar_item_style(st),
+                                    state.reduced_motion,
+                                )
+                            }
+                            None => (NavigationBarItemStyle::unstyled(st), false),
+                        };
+                        if reduced {
+                            resolved.feedback.animations_enabled = false;
+                        }
+                        if item_disabled {
+                            resolved.feedback.state_opacity = 0.0;
+                            resolved.feedback.ripple = None;
+                        }
+                        if let Some(f) = &item_override {
+                            f(&mut resolved, st);
+                        }
+                        if let Some(f) = &item_cx_override {
+                            f(&mut resolved, st, r)?;
+                        }
+                        Ok(resolved)
+                    }
                 })
                 .expect("bar item visual");
 
-            let fb_spec = cx.derived(move |r| Ok(r.read(item_visual)?.feedback)).ok();
-            let feedback = fb_spec.and_then(|s| FeedbackLayer::mount(cx, s, pressed).ok());
+            let feedback = LazyFeedback::new(cx);
 
             let on_change = self.on_change.clone();
             let click_value = item.value.clone();
@@ -416,37 +288,74 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             })
             .pressed_signal(pressed);
 
+            let indicator_active = cx
+                .derived(move |r| {
+                    let v = r.read(item_visual)?;
+                    Ok(v.indicator_active
+                        && v.indicator_width.get() > 0.0
+                        && v.indicator_height.get() > 0.0)
+                })
+                .expect("bar indicator active");
+            let indicator_motion = ActiveIndicatorMotion::new(cx, indicator_active, animate_sig);
+
             let mut indicator = div()
                 .relative()
                 .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(Property::from_signal(item_visual, |v| {
-                    Length::from(px(if v.ind_w > 0.0 { v.ind_w } else { 20.0 }))
-                }))
-                .h(Property::from_signal(item_visual, |v| {
-                    Length::from(px(if v.ind_h > 0.0 { v.ind_h } else { 20.0 }))
-                }))
-                .rounded(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(if v.ind_w > 0.0 && v.ind_h > 0.0 {
-                        v.ind_radius
+                .bind_base_style(item_visual, true, |v, s| {
+                    let has_ind = v.indicator_width.get() > 0.0 && v.indicator_height.get() > 0.0;
+                    s.w(if v.indicator_width.get() > 0.0 {
+                        v.indicator_width
                     } else {
-                        0.0
-                    }))
-                }))
-                .bg(Property::from_signal(item_visual, |v| {
-                    Background::Fixed(Fill::Solid(if v.ind_w > 0.0 && v.ind_h > 0.0 {
-                        v.ind_bg
+                        px(20.0)
+                    })
+                    .h(if v.indicator_height.get() > 0.0 {
+                        v.indicator_height
                     } else {
-                        Rgba::new(0, 0, 0, 0)
-                    }))
-                }))
-                .transition([TransitionProperty::BackgroundColor], timing);
+                        px(20.0)
+                    })
+                    .rounded(if has_ind {
+                        v.indicator_radius
+                    } else {
+                        px(0.0)
+                    })
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .inset(px(0.0))
+                        .pointer_events(PointerEvents::None)
+                        .bind_base_style(item_visual, true, |v, s| {
+                            let has_ind =
+                                v.indicator_width.get() > 0.0 && v.indicator_height.get() > 0.0;
+                            s.rounded(if has_ind { v.indicator_radius } else { px(0.0) })
+                                .bg(Background::Fixed(if has_ind {
+                                    v.indicator_bg.clone()
+                                } else {
+                                    Fill::Solid(Rgba::new(0, 0, 0, 0))
+                                }))
+                        })
+                        .opacity(indicator_motion.opacity())
+                        .transform(indicator_motion.transform())
+                        .on_frame_when(indicator_motion.needs_frame(), {
+                            let motion = indicator_motion.clone();
+                            move |now, cx| motion.step(now, cx)
+                        }),
+                );
+
+            indicator = feedback.attach(
+                indicator,
+                item_visual,
+                |v| v.feedback,
+                move |cx| Ok(*cx.read(pressed)?),
+                cx,
+            );
 
             if let Some(icon) = item.icon {
                 let icon_fg = cx
-                    .derived(move |r| Ok(r.read(item_visual)?.fg))
+                    .derived(move |r| Ok(r.read(item_visual)?.icon_color))
                     .expect("bar icon fg");
                 let icon_ctx = IconContext {
                     size: Property::from(Length::from(px(20.0))),
@@ -459,38 +368,30 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                     text(glyph)
                         .whitespace_nowrap()
                         .text_size(px(14.0))
-                        .text_color(Property::from_signal(item_visual, |v| v.fg)),
+                        .bind_base_style(item_visual, false, |v, s| s.text_color(v.icon_color)),
                 );
             }
 
             let label = item.label.clone();
-            let mut btn = div()
+            let btn = div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w(px(64.0))
                 .items_center()
                 .justify_center()
-                .px(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.pad_x))
-                }))
-                .py(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.pad_y))
-                }))
-                .gap(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.gap))
-                }))
-                .rounded(Property::from_signal(item_visual, |v| {
-                    AbsoluteLength::from(px(v.radius))
-                }))
-                .bg(Property::from_signal(item_visual, |v| {
-                    Background::Fixed(Fill::Solid(v.bg))
-                }))
-                .opacity(Property::from_signal(item_visual, |v| v.opacity))
-                .outline_style(Property::from_signal(item_visual, |v| v.outline_style))
-                .outline_width(Property::from_signal(item_visual, |v| v.outline_width))
-                .outline_offset(Property::from_signal(item_visual, |v| v.outline_offset))
-                .outline_color(Property::from_signal(item_visual, |v| v.outline_color))
+                .bind_base_style(item_visual, true, |v, s| {
+                    s.px(v.padding_x)
+                        .py(v.padding_y)
+                        .gap(v.gap)
+                        .rounded(v.radius)
+                        .bg(Background::Fixed(v.bg.clone()))
+                        .opacity(v.opacity)
+                        .outline_style(v.focus_ring.style)
+                        .outline_width(v.focus_ring.width)
+                        .outline_offset(v.focus_ring.offset)
+                        .outline_color(v.focus_ring.color)
+                })
                 .cursor(if item_disabled {
                     Cursor::NotAllowed
                 } else {
@@ -503,46 +404,47 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
                 .transition([TransitionProperty::BackgroundColor], timing)
                 .on_hover(move |entered, cx| cx.set(hovered, entered))
                 .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
-                .pressable(press);
-
-            if let Some(layer) = feedback {
-                btn = layer.attach_pointer(btn);
-                indicator =
-                    layer.attach_layers(indicator, initial.animations_enabled && !item_disabled);
-            }
-
-            btn = btn.child(indicator).child(
-                text(label)
-                    .whitespace_nowrap()
-                    .text_size(Property::from_signal(item_visual, |v| {
-                        AbsoluteLength::from(px(v.font_size))
-                    }))
-                    .font_weight(Property::from_signal(item_visual, |v| v.font_weight))
-                    .text_color(Property::from_signal(item_visual, |v| v.fg))
-                    .transition([TransitionProperty::TextColor], timing),
-            );
+                .on_pointer_down(move |event, cx| {
+                    if event.is_primary_action() {
+                        let spec = cx.read(item_visual)?.feedback;
+                        feedback.begin(spec, None, cx)?;
+                    }
+                    Ok(())
+                })
+                .pressable(press)
+                .child(indicator)
+                .child(
+                    text(label)
+                        .whitespace_nowrap()
+                        .bind_base_style(item_visual, true, |v, s| {
+                            s.text_size(v.font_size)
+                                .font_weight(v.font_weight)
+                                .text_color(v.fg)
+                        })
+                        .transition([TransitionProperty::TextColor], timing),
+                );
 
             bar_row = bar_row.child(btn);
         }
 
-        let apply_chrome = |node: solor::Div| {
-            node.rounded(Property::from_signal(container, |v| {
-                AbsoluteLength::from(px(v.radius))
-            }))
-            .bg(Property::from_signal(container, |v| {
-                Background::Fixed(Fill::Solid(v.bg))
-            }))
-            .border(Property::from_signal(container, |v| {
-                AbsoluteLength::from(px(v.border_width))
-            }))
-            .border_style(BorderStyle::Solid)
-            .border_color(Property::from_signal(container, |v| v.border_color))
+        let apply_chrome = |node: Div| {
+            node.bind_base_style(container, true, |v, s| {
+                s.rounded(v.radius)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .border(v.border_width)
+                    .border_style(if v.border_width.get() > 0.0 {
+                        BorderStyle::Solid
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(v.border_color)
+            })
         };
 
-        if let Some(insets) = insets_sig {
+        let mut root = if let Some(insets) = insets_sig {
             let total_height = cx
                 .derived(move |r| {
-                    let h = r.read(container)?.height;
+                    let h = r.read(container)?.height.get();
                     let i = r.read(insets)?;
                     let bottom = i.safe_area.bottom.saturating_sub(i.consumed.bottom).get();
                     Ok(Length::from(px(h + bottom)))
@@ -568,6 +470,12 @@ impl<T: Clone + PartialEq + 'static> Render for NavigationBar<T> {
             )
         } else {
             apply_chrome(bar_row)
+        };
+
+        if let Some(decorator) = self.decorator {
+            root = decorator(root, cx);
         }
+        root.style().refine(&self.user_style);
+        root
     }
 }

@@ -1,4 +1,4 @@
-//! Shared style resolution and unified motion helpers for `solor-widgets` components.
+//! Shared motion, selection binding, key-context, and shortcut helpers for `solor-widgets`.
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -6,352 +6,11 @@ use std::{
 };
 
 use solor::{
-    Context, Instant, OverlayPlacement, Pixels, ReadContext, Rgba, SharedString, Signal,
+    Context, Instant, OverlayPlacement, ReadContext, SharedString, Signal,
     keyboard::{Key, Shortcut},
     px,
-    style::{BorderStyle, BoxShadow, Property, Transform},
+    style::{Property, Transform},
 };
-
-use crate::{
-    style::{Resolved, State, StateSelector, StylePatch},
-    theme::{ResolveContext, StyleError, ThemeRuntimeState, ThemeScope},
-};
-
-pub(crate) fn resolved_px(prop: &Resolved<Pixels>, default: f32) -> Pixels {
-    match prop {
-        Resolved::Value(v) => *v,
-        Resolved::Clear => solor::px(0.0),
-        Resolved::Unset => solor::px(default),
-    }
-}
-
-pub(crate) fn resolved_color(prop: &Resolved<Rgba>, default: Rgba) -> Rgba {
-    match prop {
-        Resolved::Value(c) => *c,
-        Resolved::Clear => Rgba::new(0, 0, 0, 0),
-        Resolved::Unset => default,
-    }
-}
-
-pub(crate) fn resolved_opacity(prop: &Resolved<f32>, default: f32) -> f32 {
-    match prop {
-        Resolved::Value(v) => *v,
-        Resolved::Clear | Resolved::Unset => default,
-    }
-}
-
-pub(crate) fn resolved_background(
-    style: &crate::style::ComputedStyle,
-    default: Rgba,
-) -> solor::Fill {
-    if let Some(gradient) = &style.background_gradient {
-        solor::Fill::Gradient(gradient.to_solor(0.0))
-    } else {
-        solor::Fill::Solid(resolved_color(&style.background, default))
-    }
-}
-
-pub(crate) fn resolved_border_fill(
-    style: &crate::style::ComputedStyle,
-    default: Rgba,
-) -> solor::Fill {
-    if let Some(gradient) = &style.border_gradient {
-        solor::Fill::Gradient(gradient.to_solor(0.0))
-    } else {
-        solor::Fill::Solid(resolved_color(&style.border_color, default))
-    }
-}
-
-pub(crate) fn resolved_shadows(prop: &Resolved<Rc<[BoxShadow]>>) -> Rc<[BoxShadow]> {
-    match prop {
-        Resolved::Value(shadows) => shadows.clone(),
-        Resolved::Clear | Resolved::Unset => Rc::from([]),
-    }
-}
-
-pub(crate) fn build_resolve_context<'a>(
-    state: &'a ThemeRuntimeState,
-    ancestor_scopes: &'a [ThemeScope],
-    instance_scopes: &'a [ThemeScope],
-) -> Result<ResolveContext<'a>, StyleError> {
-    let mut context =
-        ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-    for scope in ancestor_scopes {
-        context = context.scoped(scope)?;
-    }
-    for scope in instance_scopes {
-        context = context.scoped(scope)?;
-    }
-    Ok(context)
-}
-
-pub(crate) fn build_state_selector(
-    disabled: bool,
-    hovered: bool,
-    pressed: bool,
-    focus_visible: bool,
-    selected: bool,
-    indeterminate: bool,
-) -> StateSelector {
-    let mut states = StateSelector::default();
-    if disabled {
-        states.0.insert(State::Disabled);
-    } else {
-        if hovered {
-            states.0.insert(State::Hovered);
-        }
-        if pressed {
-            states.0.insert(State::Pressed);
-        }
-        if focus_visible {
-            states.0.insert(State::FocusVisible);
-        }
-    }
-    if selected {
-        states.0.insert(State::Selected);
-    }
-    if indeterminate {
-        states.0.insert(State::Indeterminate);
-    }
-    states
-}
-
-pub(crate) fn validate_component_style(
-    context: &ResolveContext<'_>,
-    styles: &crate::style::ComponentStyles,
-    recipe_name: &str,
-    parts: &[&str],
-    scopes: &[ThemeScope],
-    style: &StylePatch,
-    variant: Option<&str>,
-) -> Result<(), StyleError> {
-    let mut scoped = context.clone();
-    for scope in scopes {
-        scoped = scoped.scoped(scope)?;
-    }
-    style.validate(&scoped, parts)?;
-    if let Some(variant) = variant {
-        let recipe = styles.recipe(recipe_name)?;
-        if !recipe.variants.contains_key(variant) {
-            return Err(StyleError::new(
-                format!("variants.{variant}"),
-                "unknown variant",
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn focus_ring(
-    focus_visible: bool,
-    disabled: bool,
-    ring_color: &Resolved<Rgba>,
-) -> (
-    BorderStyle,
-    solor::AbsoluteLength,
-    solor::AbsoluteLength,
-    Rgba,
-) {
-    let transparent = Rgba::new(0, 0, 0, 0);
-    if focus_visible && !disabled {
-        (
-            BorderStyle::Solid,
-            solor::px(2.0).into(),
-            solor::px(2.0).into(),
-            resolved_color(ring_color, Rgba::new(40, 102, 199, 255)),
-        )
-    } else {
-        (
-            BorderStyle::None,
-            solor::px(0.0).into(),
-            solor::px(0.0).into(),
-            transparent,
-        )
-    }
-}
-
-pub(crate) fn focus_ring_from(
-    focus_visible: bool,
-    disabled: bool,
-    style: &crate::style::ComputedStyle,
-) -> (
-    BorderStyle,
-    solor::AbsoluteLength,
-    solor::AbsoluteLength,
-    Rgba,
-) {
-    let transparent = Rgba::new(0, 0, 0, 0);
-    if focus_visible && !disabled {
-        (
-            BorderStyle::Solid,
-            resolved_px(&style.focus_ring_width, 2.0).into(),
-            resolved_px(&style.focus_ring_offset, 2.0).into(),
-            resolved_color(&style.focus_ring_color, Rgba::new(40, 102, 199, 255)),
-        )
-    } else {
-        (
-            BorderStyle::None,
-            solor::px(0.0).into(),
-            solor::px(0.0).into(),
-            transparent,
-        )
-    }
-}
-
-pub(crate) fn read_dynamic_style<'a>(
-    r: &'a ReadContext<'_>,
-    dynamic_patch: Option<Signal<StylePatch>>,
-) -> anyhow::Result<Option<&'a StylePatch>> {
-    Ok(match dynamic_patch {
-        Some(sig) => Some(r.read(sig)?),
-        None => None,
-    })
-}
-
-/// Stack-allocated overlay sequence of extra [`StylePatch`] references (size -> instance -> dynamic).
-pub(crate) struct StyleLayers<'a> {
-    buf: [Option<&'a StylePatch>; 4],
-    len: usize,
-}
-
-impl<'a> StyleLayers<'a> {
-    const EMPTY: &'a StylePatch = &StylePatch {
-        properties: crate::style::Declarations {
-            background_gradient: None,
-            border_gradient: None,
-            border_motion: None,
-            border_style: None,
-            field_chrome: None,
-            label_placement: None,
-            ripple: None,
-            font_weight: None,
-            shadows: crate::style::ShadowOverride::Unset,
-            width: crate::style::StyleProperty::Unset,
-            height: crate::style::StyleProperty::Unset,
-            min_width: crate::style::StyleProperty::Unset,
-            min_height: crate::style::StyleProperty::Unset,
-            font_size: crate::style::StyleProperty::Unset,
-            padding_top: crate::style::StyleProperty::Unset,
-            padding_right: crate::style::StyleProperty::Unset,
-            padding_bottom: crate::style::StyleProperty::Unset,
-            padding_left: crate::style::StyleProperty::Unset,
-            gap: crate::style::StyleProperty::Unset,
-            radius: crate::style::StyleProperty::Unset,
-            border_width: crate::style::StyleProperty::Unset,
-            background: crate::style::StyleProperty::Unset,
-            foreground: crate::style::StyleProperty::Unset,
-            border_color: crate::style::StyleProperty::Unset,
-            focus_ring_color: crate::style::StyleProperty::Unset,
-            focus_ring_width: crate::style::StyleProperty::Unset,
-            focus_ring_offset: crate::style::StyleProperty::Unset,
-            state_layer_color: crate::style::StyleProperty::Unset,
-            state_layer_opacity: crate::style::StyleProperty::Unset,
-            opacity: crate::style::StyleProperty::Unset,
-            scale: crate::style::StyleProperty::Unset,
-        },
-        states: Vec::new(),
-        parts: std::collections::BTreeMap::new(),
-    };
-
-    pub(crate) fn from_parts(
-        size: Option<&'a StylePatch>,
-        instance: &'a StylePatch,
-        dynamic: Option<&'a StylePatch>,
-    ) -> Self {
-        let mut layers = Self {
-            buf: [None; 4],
-            len: 0,
-        };
-        if let Some(size) = size {
-            layers.push(size);
-        }
-        layers.push(instance);
-        if let Some(dynamic) = dynamic {
-            layers.push(dynamic);
-        }
-        layers
-    }
-
-    pub(crate) fn push(&mut self, patch: &'a StylePatch) {
-        if !patch.is_empty() && self.len < self.buf.len() {
-            self.buf[self.len] = Some(patch);
-            self.len += 1;
-        }
-    }
-
-    pub(crate) fn fill_slice<'b>(&self, out: &'b mut [&'a StylePatch; 4]) -> &'b [&'a StylePatch] {
-        let mut count = 0usize;
-        for slot in &self.buf[..self.len] {
-            if let Some(patch) = *slot {
-                out[count] = patch;
-                count += 1;
-            }
-        }
-        &out[..count]
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn resolve(
-        &self,
-        recipe: &crate::style::Recipe,
-        variant: Option<&str>,
-        context: &ResolveContext<'_>,
-        states: &StateSelector,
-        part: Option<&str>,
-    ) -> Result<crate::style::ComputedStyle, StyleError> {
-        let mut buf = [Self::EMPTY; 4];
-        recipe.resolve_layers(variant, self.fill_slice(&mut buf), context, states, part)
-    }
-}
-
-type CachedValidation = (u64, Result<(), StyleError>);
-
-/// Caches static [`StylePatch::validate`] outcomes per theme runtime `revision`.
-///
-/// Cloning shares the underlying cache cell across derived visual signals on the same widget instance.
-#[derive(Clone, Default)]
-pub(crate) struct PatchValidationCache {
-    cached: Rc<RefCell<Option<CachedValidation>>>,
-}
-
-impl PatchValidationCache {
-    pub(crate) fn validate(
-        &self,
-        revision: u64,
-        patch: &StylePatch,
-        context: &ResolveContext<'_>,
-        parts: &[&str],
-    ) -> Result<(), StyleError> {
-        if patch.is_empty() {
-            return Ok(());
-        }
-        if let Some((cached_rev, cached_res)) = self.cached.borrow().as_ref()
-            && *cached_rev == revision
-        {
-            return cached_res.clone();
-        }
-        let res = patch.validate(context, parts);
-        *self.cached.borrow_mut() = Some((revision, res.clone()));
-        res
-    }
-}
-
-/// Resolves a component recipe cleanly across `(size, instance, dynamic)` layers without cloning patches.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_with_layers(
-    recipe: &crate::style::Recipe,
-    variant: Option<&str>,
-    size_layer: Option<&StylePatch>,
-    instance: &StylePatch,
-    dynamic: Option<&StylePatch>,
-    context: &ResolveContext<'_>,
-    states: &StateSelector,
-    part: Option<&str>,
-) -> Result<crate::style::ComputedStyle, StyleError> {
-    let layers = StyleLayers::from_parts(size_layer, instance, dynamic);
-    let mut buf = [StyleLayers::EMPTY; 4];
-    recipe.resolve_layers(variant, layers.fill_slice(&mut buf), context, states, part)
-}
 
 pub(crate) const FIRST_FRAME_LEAD: Duration = Duration::from_millis(16);
 
@@ -500,6 +159,173 @@ pub(crate) fn placement_entrance_transform(
         OverlayPlacement::Left => (shift, 0.0),
     };
     Rc::from([Transform::Translate(px(tx).into(), px(ty).into())])
+}
+
+struct ActiveIndicatorState {
+    from_scale: f32,
+    from_alpha: f32,
+    target: bool,
+    start_frame: Option<Duration>,
+}
+
+/// Single-axis horizontal center unfold/fold motion for Material 3 active indicators
+/// (`NavigationRail`, `NavigationBar`, `Tabs`).
+///
+/// Mirrors Material 3's `ActiveIndicatorTransform`:
+/// - Entering (`false -> true`): unfolds horizontally from center (`scaleX: 0 -> 1`) via a fast
+///   expressive spatial spring while fading in rapidly so the center flip/unfold reads clearly.
+/// - Exiting (`true -> false`): folds horizontally back to center (`scaleX: 1 -> 0`) via a clean
+///   ease-out while keeping its fill visible until near the center axis.
+/// - Uses paint-only `Transform::Scale(scale_x, 1.0)` + `opacity` (zero per-frame layout work,
+///   zero idle frames once settled).
+#[derive(Clone)]
+pub(crate) struct ActiveIndicatorMotion {
+    active_sig: Signal<bool>,
+    animate_sig: Signal<bool>,
+    settled_target: Signal<bool>,
+    animating: Signal<bool>,
+    live_state: Signal<(f32, f32)>,
+    render_state: Signal<(f32, f32)>,
+    needs_frame: Signal<bool>,
+    inner: Rc<RefCell<ActiveIndicatorState>>,
+}
+
+impl ActiveIndicatorMotion {
+    pub(crate) fn new(
+        cx: &mut Context<'_>,
+        active_sig: Signal<bool>,
+        animate_sig: Signal<bool>,
+    ) -> Self {
+        let initial_active = cx.read(active_sig).copied().unwrap_or(false);
+        let initial_pair = if initial_active {
+            (1.0_f32, 1.0_f32)
+        } else {
+            (0.001_f32, 0.0_f32)
+        };
+        let settled_target = cx.signal(initial_active);
+        let animating = cx.signal(false);
+        let live_state = cx.signal(initial_pair);
+        let render_state = cx
+            .derived(move |r| {
+                let active = *r.read(active_sig)?;
+                if !*r.read(animate_sig)? {
+                    return Ok(if active { (1.0, 1.0) } else { (0.001, 0.0) });
+                }
+                Ok(*r.read(live_state)?)
+            })
+            .expect("active indicator render state");
+        let needs_frame = cx
+            .derived(move |r| {
+                if !*r.read(animate_sig)? {
+                    return Ok(false);
+                }
+                Ok(*r.read(animating)? || *r.read(active_sig)? != *r.read(settled_target)?)
+            })
+            .expect("active indicator needs_frame");
+        Self {
+            active_sig,
+            animate_sig,
+            settled_target,
+            animating,
+            live_state,
+            render_state,
+            needs_frame,
+            inner: Rc::new(RefCell::new(ActiveIndicatorState {
+                from_scale: initial_pair.0,
+                from_alpha: initial_pair.1,
+                target: initial_active,
+                start_frame: None,
+            })),
+        }
+    }
+
+    pub(crate) fn needs_frame(&self) -> Signal<bool> {
+        self.needs_frame
+    }
+
+    pub(crate) fn transform(&self) -> Property<Rc<[Transform]>> {
+        Property::from_signal(self.render_state, |&(sx, alpha)| {
+            if alpha <= 1e-4 || (sx - 1.0).abs() <= 1e-3 {
+                Rc::from([])
+            } else {
+                Rc::from([Transform::Scale(sx.max(0.001), 1.0)])
+            }
+        })
+    }
+
+    pub(crate) fn opacity(&self) -> Property<f32> {
+        Property::from_signal(self.render_state, |&(_, alpha)| alpha)
+    }
+
+    pub(crate) fn step(&self, now: Duration, cx: &mut Context<'_>) -> anyhow::Result<()> {
+        let target = *cx.read(self.active_sig)?;
+        let animate = *cx.read(self.animate_sig)?;
+        if !animate {
+            let pair = if target { (1.0, 1.0) } else { (0.001, 0.0) };
+            {
+                let mut inner = self.inner.borrow_mut();
+                inner.from_scale = pair.0;
+                inner.from_alpha = pair.1;
+                inner.target = target;
+                inner.start_frame = None;
+            }
+            cx.set(self.live_state, pair)?;
+            cx.set(self.settled_target, target)?;
+            cx.set(self.animating, false)?;
+            return Ok(());
+        }
+
+        let (cur_scale, cur_alpha) = *cx.read(self.live_state)?;
+        let (from_scale, from_alpha, start) = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.start_frame.is_none() || inner.target != target {
+                inner.from_scale = cur_scale;
+                inner.from_alpha = cur_alpha;
+                inner.target = target;
+                inner.start_frame = Some(now);
+            }
+            (
+                inner.from_scale,
+                inner.from_alpha,
+                inner.start_frame.unwrap_or(now),
+            )
+        };
+
+        let elapsed = now.saturating_sub(start).saturating_add(FIRST_FRAME_LEAD);
+        let (next_scale, next_alpha, done) = if target {
+            let (p, done) = solor::Transition::spring(900.0, 0.85).sample(elapsed);
+            let sx = (from_scale + (1.0 - from_scale) * p).max(0.001);
+            let alpha_t = (p / 0.25).clamp(0.0, 1.0);
+            let alpha = (from_alpha + (1.0 - from_alpha) * alpha_t).clamp(0.0, 1.0);
+            (sx, alpha, done)
+        } else {
+            let (p, done) = solor::Transition::new(Duration::from_millis(190))
+                .ease_out()
+                .sample(elapsed);
+            let rem = (1.0 - p).clamp(0.0, 1.0);
+            let sx = (from_scale * rem).max(0.001);
+            let alpha = (from_alpha * (rem / 0.65).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            (sx, alpha, done)
+        };
+
+        if done {
+            let pair = if target { (1.0, 1.0) } else { (0.001, 0.0) };
+            {
+                let mut inner = self.inner.borrow_mut();
+                inner.from_scale = pair.0;
+                inner.from_alpha = pair.1;
+                inner.target = target;
+                inner.start_frame = None;
+            }
+            cx.set(self.live_state, pair)?;
+            cx.set(self.settled_target, target)?;
+            cx.set(self.animating, false)?;
+        } else {
+            cx.set(self.live_state, (next_scale, next_alpha))?;
+            cx.set(self.animating, true)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn circle_points(
@@ -795,49 +621,7 @@ impl From<Property<SharedString>> for ShortcutHint {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use solor::rgb;
-
     use super::*;
-    use crate::{
-        style::{StyleValue, Token, WidgetStyled},
-        theme::{ModeValues, StyleSet, Theme, TokenDefinition},
-    };
-
-    #[test]
-    fn patch_validation_cache_hits_same_revision_and_revalidates_on_bump() {
-        let mut tokens_a = BTreeMap::new();
-        tokens_a.insert(
-            "only_a".into(),
-            TokenDefinition::Color(ModeValues::empty().mode("a", rgb(0x112233))),
-        );
-        let theme = Theme {
-            modes: BTreeSet::from(["a".into(), "b".into()]),
-            style_sets: BTreeMap::from([(
-                "base".into(),
-                StyleSet {
-                    extends: None,
-                    tokens: tokens_a,
-                },
-            )]),
-        };
-
-        let ctx_a = ResolveContext::new(&theme, "a", "base").unwrap();
-        let ctx_b = ResolveContext::new(&theme, "b", "base").unwrap();
-        let patch = StylePatch::default().text_color(StyleValue::from(Token::new("only_a")));
-
-        let cache = PatchValidationCache::default();
-        let cloned = cache.clone();
-
-        // Revision 0 validates against mode "a" and populates cache shared with clones.
-        assert!(cache.validate(0, &patch, &ctx_a, &[]).is_ok());
-        // Same revision 0 reuses cached result rather than re-evaluating against `ctx_b`.
-        assert!(cloned.validate(0, &patch, &ctx_b, &[]).is_ok());
-
-        // Bumping revision invalidates the cached outcome and re-validates against `ctx_b`.
-        assert!(cloned.validate(1, &patch, &ctx_b, &[]).is_err());
-    }
 
     #[test]
     fn value_transition_advances_first_frame_retargets_and_settles() {

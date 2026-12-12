@@ -17,10 +17,11 @@ use solor::{
     semantics::{Role, SemanticAction},
     style::BoxShadow,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    ControlSize, Progress, ProgressPart, ProgressShape, ResolveContext, Slider, SliderPart,
-    SliderRange, ThemeRuntime, ThemeScope, ThemeStore, Token, WidgetStyled, default_styles,
-    default_theme, provide_theme,
+    ControlSize, Progress, ProgressShape, ProgressSpec, ProgressState, Slider, SliderRange,
+    SliderSpec, SliderState, SliderStyle, ThemeMode, UnstyledTheme, WidgetTheme,
+    WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -243,14 +244,13 @@ fn slider_pointer_jump_drag_keyboard_semantic_and_disabled() -> Result<()> {
 fn progress_bar_and_ring_determinate_indeterminate_variants_and_paint() -> Result<()> {
     let mut ui = Ui::new();
     let value = ui.context().signal(Some(1.4_f32));
-    let runtime_sig = ui.context().signal(None::<ThemeRuntime>);
+    let runtime_sig = ui.context().signal(None::<WidgetThemeRuntime>);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, UnstyledTheme);
         let _ = cx.set(runtime_sig, Some(runtime));
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(360.0))
@@ -324,41 +324,38 @@ fn progress_bar_and_ring_determinate_indeterminate_variants_and_paint() -> Resul
 
 #[test]
 fn range_recipes_validate_parts_variants_and_sizes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+    for theme in [NeutralTheme::light(), NeutralTheme::dark()] {
+        let slider_style = theme.slider_style(
+            SliderSpec {
+                variant: None,
+                size: ControlSize::Md,
+                wavy: false,
+            },
+            SliderState::default(),
+        );
+        assert!(slider_style.track_height.get() > 0.0);
+        let progress_style = theme.progress_style(
+            ProgressSpec {
+                variant: Some("warning"),
+                size: ControlSize::Md,
+                shape: ProgressShape::Bar,
+            },
+            ProgressState::default(),
+        );
+        assert!(progress_style.thickness.get() > 0.0);
+    }
 
-    let ctx = ResolveContext::new(&theme, "light", "neutral")?;
+    let _sl = Slider::new(50.0).invalid(true).style_with(|s, _| {
+        s.track_height = px(8.0);
+        s.track_radius = px(4.0);
+        s.thumb_width = px(22.0);
+        s.thumb_height = px(22.0);
+    });
 
-    let sl = Slider::new(50.0)
-        .variant("invalid")
-        .part(SliderPart::Track, |s| s.h(px(8.0)))
-        .part(SliderPart::Fill, |s| s.rounded(px(4.0)))
-        .part(SliderPart::Thumb, |s| s.w(px(22.0)).h(px(22.0)));
-    sl.validate(&ctx, &styles)?;
-
-    assert!(
-        Slider::new(0.0)
-            .variant("missing")
-            .validate(&ctx, &styles)
-            .is_err()
-    );
-
-    let pr = Progress::new(0.5)
-        .variant("warning")
-        .part(ProgressPart::Track, |s| s.h(px(8.0)))
-        .part(ProgressPart::Fill, |s| {
-            s.bg(Token::<solor::Rgba>::new("primary"))
-        })
-        .part(ProgressPart::Label, |s| s.font_weight(600));
-    pr.validate(&ctx, &styles)?;
-
-    assert!(
-        Progress::new(0.5)
-            .bg(Token::<solor::Rgba>::new("missing"))
-            .validate(&ctx, &styles)
-            .is_err()
-    );
+    let _pr = Progress::new(0.5).variant("warning").style_with(|s, _| {
+        s.thickness = px(8.0);
+        s.label_weight = 600;
+    });
 
     let mut ui = Ui::new();
     let view = ui.mount(component(|_| {
@@ -394,7 +391,6 @@ fn range_recipes_validate_parts_variants_and_sizes() -> Result<()> {
     assert!(r_lg.size.width > r_sm.size.width);
     assert!(r_lg.size.height > r_sm.size.height);
 
-    let _ = ThemeScope::new();
     Ok(())
 }
 
@@ -410,16 +406,35 @@ fn collect_shadows(draws: &[Draw], out: &mut Vec<BoxShadow<solor::Pixels>>) {
 
 #[test]
 fn slider_thumb_paints_theme_aware_shadows_and_clears_when_disabled() -> Result<()> {
+    struct ShadowSliderTheme(ThemeMode);
+    impl WidgetTheme for ShadowSliderTheme {
+        fn mode(&self) -> ThemeMode {
+            self.0
+        }
+        fn slider_style(&self, spec: SliderSpec<'_>, state: SliderState) -> SliderStyle {
+            let mut style = SliderStyle::unstyled(spec, state);
+            if !state.disabled {
+                let alpha = if self.0.is_dark() { 96 } else { 36 };
+                style.thumb_shadows = std::rc::Rc::from([BoxShadow::new(
+                    px(0.0),
+                    px(1.0),
+                    solor::Rgba::new(0, 0, 0, alpha),
+                )
+                .blur(px(3.0))]);
+            }
+            style
+        }
+    }
+
     let mut ui = Ui::new();
     let disabled = ui.context().signal(false);
-    let runtime_sig = ui.context().signal(None::<ThemeRuntime>);
+    let runtime_sig = ui.context().signal(None::<WidgetThemeRuntime>);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, ShadowSliderTheme(ThemeMode::Light));
         let _ = cx.set(runtime_sig, Some(runtime));
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(340.0)).h(px(100.0)).p(px(12.0)).child(
                 Slider::new(50.0)
@@ -444,7 +459,7 @@ fn slider_thumb_paints_theme_aware_shadows_and_clears_when_disabled() -> Result<
     let runtime = ui.context().read(runtime_sig)?.expect("runtime");
     {
         let mut cx = ui.context();
-        runtime.set_mode(&mut cx, "dark")?;
+        runtime.set(&mut cx, ShadowSliderTheme(ThemeMode::Dark))?;
     }
     accept(&mut ui, view, 340.0, 100.0)?;
     let mut dark_draws = Vec::new();

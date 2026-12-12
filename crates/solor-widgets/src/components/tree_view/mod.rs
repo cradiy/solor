@@ -12,14 +12,14 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Checked, Context, Fill, FocusHandle, Instant, IntoElement, Length,
-    ListScrollHandle, Pixels, ReadContext, Render, Rgba, ScrollAlignment, SharedString, Signal,
-    Styled, component, div,
+    AbsoluteLength, AnyElement, Checked, Context, Div, Fill, FocusHandle, Instant, IntoElement,
+    Length, ListScrollHandle, Pixels, ReadContext, Render, Rgba, ScrollAlignment, SharedString,
+    Signal, StyleRefinement, Styled, component, div,
     keyboard::{Key, Modifier, NamedKey, Shortcut},
     layout::Origin,
-    px, rgb,
+    px,
     semantics::{Role, SemanticActionKind},
-    style::{Background, BorderStyle, Cursor, Display, Position, Property, Transform},
+    style::{Background, Display, Position, Property, Transform},
     text,
     text::TextInputState,
     uniform_list,
@@ -27,29 +27,25 @@ use solor::{
 
 use super::{
     TextInput, ThemedScrollbar,
-    shared::{
-        IntoSelectionValue, PatchValidationCache, SelectionValue, build_resolve_context,
-        build_state_selector, focus_ring, key_context, read_dynamic_style, resolve_with_layers,
-        resolved_color, resolved_opacity, resolved_px, validate_component_style,
-    },
+    shared::{IntoSelectionValue, SelectionValue, key_context},
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, Resolved, ResolvedGradient, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        TreeCheckboxState, TreeCheckboxStyle, TreeRowState, TreeRowStyle, TreeViewSpec,
+        TreeViewStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 use model::{
-    FlattenedTree, TREE_VIEW_PARTS, TreeNodesSource, TreeRowKey, collect_all_branch_ids,
-    compute_checked_map, default_tree_bindings, find_first_enabled_child,
-    find_nearest_enabled_ancestor, flatten_tree, resolve_drop_target, step_visible_enabled,
-    toggle_checked_node,
+    FlattenedTree, TreeNodesSource, TreeRowKey, collect_all_branch_ids, compute_checked_map,
+    default_tree_bindings, find_first_enabled_child, find_nearest_enabled_ancestor, flatten_tree,
+    resolve_drop_target, step_visible_enabled, toggle_checked_node,
 };
 pub use model::{
     IntoTreeNodes, TreeCheckMode, TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode,
-    TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeViewAction, TreeViewPart,
+    TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeViewAction,
     apply_tree_drop,
 };
 
@@ -63,7 +59,12 @@ type RenameCallback = Rc<dyn Fn(SharedString, SharedString, &mut Context<'_>) ->
 type RenameCancelCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type DropCallback = Rc<dyn Fn(TreeDropEvent, &mut Context<'_>) -> Result<()>>;
 type RowRenderer = Rc<dyn Fn(&TreeRowContext, &mut Context<'_>) -> AnyElement>;
-type ResolvedTreeParts = std::result::Result<Vec<ComputedStyle>, StyleError>;
+type TreeViewStyleModifier = Rc<dyn Fn(&mut TreeViewStyle, &ReadContext<'_>) -> Result<()>>;
+type TreeRowStyleModifier =
+    Rc<dyn Fn(&mut TreeRowStyle, TreeRowState, &ReadContext<'_>) -> Result<()>>;
+type TreeCheckboxStyleModifier =
+    Rc<dyn Fn(&mut TreeCheckboxStyle, TreeCheckboxState, &ReadContext<'_>) -> Result<()>>;
+type TreeViewDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 const DEFAULT_ROW_HEIGHT_PX: f32 = 28.0;
 const MIN_ROW_HEIGHT_PX: f32 = 16.0;
@@ -74,445 +75,104 @@ const DRAG_START_THRESHOLD_PX: f32 = 6.0;
 
 #[derive(Clone)]
 struct TreeStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_modifier: Option<TreeViewStyleModifier>,
+    row_style_modifier: Option<TreeRowStyleModifier>,
+    checkbox_style_modifier: Option<TreeCheckboxStyleModifier>,
 }
 
 impl TreeStyleConfig {
-    fn resolve_parts(
+    fn spec(&self) -> TreeViewSpec<'_> {
+        TreeViewSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
+        }
+    }
+
+    fn compute_root(
         &self,
         r: &ReadContext<'_>,
-        states: &crate::style::StateSelector,
-        parts: &[Option<&str>],
-    ) -> Result<ResolvedTreeParts> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<_, StyleError> {
-            let recipe = state.styles.recipe("tree_view")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !TREE_VIEW_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "tree_view.parts",
-                    "unsupported tree_view part",
-                ));
+        disabled_prop: &Property<bool>,
+        focus_visible_sig: Signal<bool>,
+    ) -> Result<TreeViewStyle> {
+        let disabled = r.read_prop(disabled_prop)?;
+        let focus_visible = !disabled && *r.read(focus_visible_sig)?;
+        let spec = self.spec();
+        let mut style = match &self.runtime {
+            Some(rt) => {
+                r.read(rt.state_signal())?
+                    .theme
+                    .tree_view_style(spec, focus_visible, disabled)
             }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                TREE_VIEW_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, TREE_VIEW_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let variant = self.variant.as_deref();
-            let mut resolved = Vec::with_capacity(parts.len());
-            for part in parts {
-                resolved.push(resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    states,
-                    *part,
-                )?);
-            }
-            Ok(resolved)
+            None => UnstyledTheme.tree_view_style(spec, focus_visible, disabled),
         };
-
-        Ok(build())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TreeRootVisual {
-    width: Length,
-    min_width: Length,
-    height: Length,
-    padding_top: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    padding_bottom: AbsoluteLength,
-    padding_left: AbsoluteLength,
-    radius: AbsoluteLength,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    bg: Fill,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    guide_width: AbsoluteLength,
-    guide_bg: Fill,
-    drop_height: AbsoluteLength,
-    drop_bg: Fill,
-    drop_border_color: Rgba,
-    empty_px: AbsoluteLength,
-    empty_py: AbsoluteLength,
-    empty_font_size: AbsoluteLength,
-    empty_fg: Rgba,
-    default_row_height: Pixels,
-}
-
-impl TreeRootVisual {
-    fn error_fallback(disabled: bool) -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: px(260.0).into(),
-            min_width: px(160.0).into(),
-            height: px(280.0).into(),
-            padding_top: px(4.0).into(),
-            padding_right: px(4.0).into(),
-            padding_bottom: px(4.0).into(),
-            padding_left: px(4.0).into(),
-            radius: px(8.0).into(),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: err,
-            bg: Fill::Solid(rgb(0xffffff)),
-            opacity: if disabled { 0.65 } else { 1.0 },
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            guide_width: px(1.0).into(),
-            guide_bg: Fill::Solid(rgb(0xe7e9ee)),
-            drop_height: px(2.0).into(),
-            drop_bg: Fill::Solid(rgb(0x2563eb)),
-            drop_border_color: rgb(0x2563eb),
-            empty_px: px(12.0).into(),
-            empty_py: px(20.0).into(),
-            empty_font_size: px(13.0).into(),
-            empty_fg: rgb(0x626c7b),
-            default_row_height: px(DEFAULT_ROW_HEIGHT_PX),
+        if let Some(modifier) = &self.style_modifier {
+            modifier(&mut style, r)?;
         }
+        style.default_row_height = style.default_row_height.max(px(MIN_ROW_HEIGHT_PX));
+        Ok(style)
     }
-}
 
-fn fill_of(gradient: &Option<ResolvedGradient>, bg: &Resolved<Rgba>, default: Rgba) -> Fill {
-    if let Some(grad) = gradient {
-        Fill::Gradient(grad.to_solor(0.0))
-    } else {
-        Fill::Solid(resolved_color(bg, default))
-    }
-}
-
-fn length_from_resolved(resolved: &Resolved<Pixels>, default_px: f32) -> Length {
-    match resolved {
-        Resolved::Value(v) => Length::from(*v),
-        Resolved::Clear => Length::Auto,
-        Resolved::Unset => Length::from(px(default_px)),
-    }
-}
-
-fn compute_root_visual(
-    r: &ReadContext<'_>,
-    cfg: &TreeStyleConfig,
-    disabled_prop: &Property<bool>,
-    focus_visible_sig: Signal<bool>,
-) -> Result<TreeRootVisual> {
-    let disabled = r.read_prop(disabled_prop)?;
-    let focus_visible = !disabled && *r.read(focus_visible_sig)?;
-    let states = build_state_selector(disabled, false, false, focus_visible, false, false);
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        &[
-            None,
-            Some("indent_guide"),
-            Some("drop_indicator"),
-            Some("empty"),
-            Some("row"),
-        ],
-    )?;
-
-    let Ok(parts) = resolved else {
-        return Ok(TreeRootVisual::error_fallback(disabled));
-    };
-
-    let root = &parts[0];
-    let guide = &parts[1];
-    let drop_ind = &parts[2];
-    let empty = &parts[3];
-    let row = &parts[4];
-
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(focus_visible, disabled, &root.focus_ring_color);
-
-    Ok(TreeRootVisual {
-        width: length_from_resolved(&root.width, 260.0),
-        min_width: Length::from(resolved_px(&root.min_width, 160.0)),
-        height: length_from_resolved(&root.height, 280.0),
-        padding_top: resolved_px(&root.padding_top, 4.0).into(),
-        padding_right: resolved_px(&root.padding_right, 4.0).into(),
-        padding_bottom: resolved_px(&root.padding_bottom, 4.0).into(),
-        padding_left: resolved_px(&root.padding_left, 4.0).into(),
-        radius: resolved_px(&root.radius, 8.0).into(),
-        border_width: resolved_px(&root.border_width, 1.0).into(),
-        border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-        border_color: resolved_color(&root.border_color, rgb(0xe7e9ee)),
-        bg: fill_of(
-            &root.background_gradient,
-            &root.background,
-            Rgba::new(0, 0, 0, 0),
-        ),
-        opacity: resolved_opacity(&root.opacity, 1.0),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-        guide_width: resolved_px(&guide.width, 1.0).into(),
-        guide_bg: fill_of(&guide.background_gradient, &guide.background, rgb(0xe7e9ee)),
-        drop_height: resolved_px(&drop_ind.height, 2.0).into(),
-        drop_bg: fill_of(
-            &drop_ind.background_gradient,
-            &drop_ind.background,
-            rgb(0x2563eb),
-        ),
-        drop_border_color: resolved_color(&drop_ind.border_color, rgb(0x2563eb)),
-        empty_px: resolved_px(&empty.padding_left, 12.0).into(),
-        empty_py: resolved_px(&empty.padding_top, 20.0).into(),
-        empty_font_size: resolved_px(&empty.font_size, 13.0).into(),
-        empty_fg: resolved_color(&empty.foreground, rgb(0x626c7b)),
-        default_row_height: resolved_px(&row.min_height, DEFAULT_ROW_HEIGHT_PX)
-            .max(px(MIN_ROW_HEIGHT_PX)),
-    })
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TreeRowVisual {
-    min_height: AbsoluteLength,
-    padding_left: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    opacity: f32,
-    label_fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    chevron_size: Length,
-    chevron_fg: Rgba,
-    icon_size: Length,
-    icon_fg: Rgba,
-    badge_size: AbsoluteLength,
-    badge_weight: u16,
-    badge_fg: Rgba,
-    focus_ring_color: Rgba,
-    cursor: Cursor,
-}
-
-impl TreeRowVisual {
-    fn error_fallback(disabled: bool, selected: bool, highlighted: bool) -> Self {
-        let bg = if selected {
-            rgb(0xeaf3ff)
-        } else if highlighted && !disabled {
-            rgb(0xe9ecf1)
-        } else {
-            Rgba::new(0, 0, 0, 0)
-        };
-        let fg = if disabled {
-            rgb(0x929292)
-        } else if selected {
-            rgb(0x0958d9)
-        } else {
-            rgb(0x202126)
-        };
-        Self {
-            min_height: px(28.0).into(),
-            padding_left: px(8.0).into(),
-            padding_right: px(8.0).into(),
-            gap: px(6.0).into(),
-            radius: px(6.0).into(),
-            bg: Fill::Solid(bg),
-            opacity: if disabled { 0.55 } else { 1.0 },
-            label_fg: fg,
-            font_size: px(14.0).into(),
-            font_weight: if selected { 500 } else { 400 },
-            chevron_size: Length::from(px(14.0)),
-            chevron_fg: rgb(0x626c7b),
-            icon_size: Length::from(px(15.0)),
-            icon_fg: fg,
-            badge_size: px(11.5).into(),
-            badge_weight: 500,
-            badge_fg: rgb(0x626c7b),
-            focus_ring_color: rgb(0x2563eb),
-            cursor: if disabled {
-                Cursor::NotAllowed
-            } else {
-                Cursor::Pointer
-            },
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TreeCheckboxVisual {
-    width: Length,
-    height: Length,
-    radius: AbsoluteLength,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    bg: Fill,
-    fg: Rgba,
-    opacity: f32,
-}
-
-impl TreeCheckboxVisual {
-    fn error_fallback(disabled: bool, checked: Checked) -> Self {
-        let active = checked != Checked::Unchecked;
-        Self {
-            width: px(15.0).into(),
-            height: px(15.0).into(),
-            radius: px(4.0).into(),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: if active { rgb(0x2563eb) } else { rgb(0x9aa2b1) },
-            bg: Fill::Solid(if active { rgb(0x2563eb) } else { rgb(0xffffff) }),
-            fg: rgb(0xffffff),
-            opacity: if disabled { 0.55 } else { 1.0 },
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_row_visual(
-    r: &ReadContext<'_>,
-    cfg: &TreeStyleConfig,
-    row_disabled: bool,
-    tree_disabled: &Property<bool>,
-    selected: Signal<bool>,
-    highlighted: Signal<bool>,
-    focus_visible: Signal<bool>,
-) -> Result<TreeRowVisual> {
-    let disabled = row_disabled || r.read_prop(tree_disabled)?;
-    let is_selected = *r.read(selected)?;
-    let is_highlighted = !disabled && *r.read(highlighted)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let states = build_state_selector(
-        disabled,
-        is_highlighted,
-        false,
-        is_focus_visible,
-        is_selected,
-        false,
-    );
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        &[
-            Some("row"),
-            Some("chevron"),
-            Some("icon"),
-            Some("label"),
-            Some("badge"),
-        ],
-    )?;
-
-    let Ok(parts) = resolved else {
-        return Ok(TreeRowVisual::error_fallback(
+    #[allow(clippy::too_many_arguments)]
+    fn compute_row(
+        &self,
+        r: &ReadContext<'_>,
+        row_disabled: bool,
+        tree_disabled: &Property<bool>,
+        selected: Signal<bool>,
+        highlighted: Signal<bool>,
+        focus_visible: Signal<bool>,
+    ) -> Result<TreeRowStyle> {
+        let disabled = row_disabled || r.read_prop(tree_disabled)?;
+        let state = TreeRowState {
+            highlighted: !disabled && *r.read(highlighted)?,
+            selected: *r.read(selected)?,
+            focused: !disabled && *r.read(focus_visible)?,
             disabled,
-            is_selected,
-            is_highlighted,
-        ));
-    };
+        };
+        let spec = self.spec();
+        let mut style = match &self.runtime {
+            Some(rt) => r.read(rt.state_signal())?.theme.tree_row_style(spec, state),
+            None => UnstyledTheme.tree_row_style(spec, state),
+        };
+        if let Some(modifier) = &self.row_style_modifier {
+            modifier(&mut style, state, r)?;
+        }
+        Ok(style)
+    }
 
-    let row = &parts[0];
-    let chevron = &parts[1];
-    let icon = &parts[2];
-    let label = &parts[3];
-    let badge = &parts[4];
-    let row_fg = resolved_color(&row.foreground, rgb(0x202126));
-
-    Ok(TreeRowVisual {
-        min_height: resolved_px(&row.min_height, DEFAULT_ROW_HEIGHT_PX).into(),
-        padding_left: resolved_px(&row.padding_left, 8.0).into(),
-        padding_right: resolved_px(&row.padding_right, 8.0).into(),
-        gap: resolved_px(&row.gap, 6.0).into(),
-        radius: resolved_px(&row.radius, 6.0).into(),
-        bg: fill_of(
-            &row.background_gradient,
-            &row.background,
-            Rgba::new(0, 0, 0, 0),
-        ),
-        opacity: resolved_opacity(&row.opacity, 1.0),
-        label_fg: resolved_color(&label.foreground, row_fg),
-        font_size: resolved_px(&label.font_size, resolved_px(&row.font_size, 14.0).get()).into(),
-        font_weight: label.font_weight.or(row.font_weight).unwrap_or(400),
-        chevron_size: Length::from(resolved_px(&chevron.width, 14.0)),
-        chevron_fg: resolved_color(&chevron.foreground, rgb(0x626c7b)),
-        icon_size: Length::from(resolved_px(&icon.width, 15.0)),
-        icon_fg: resolved_color(&icon.foreground, row_fg),
-        badge_size: resolved_px(&badge.font_size, 11.5).into(),
-        badge_weight: badge.font_weight.unwrap_or(500),
-        badge_fg: resolved_color(&badge.foreground, rgb(0x626c7b)),
-        focus_ring_color: resolved_color(&row.focus_ring_color, rgb(0x2563eb)),
-        cursor: if disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        },
-    })
+    fn compute_checkbox(
+        &self,
+        r: &ReadContext<'_>,
+        row_disabled: bool,
+        tree_disabled: &Property<bool>,
+        hovered: Signal<bool>,
+        checked: Signal<Checked>,
+    ) -> Result<TreeCheckboxStyle> {
+        let disabled = row_disabled || r.read_prop(tree_disabled)?;
+        let state = TreeCheckboxState {
+            checked: *r.read(checked)?,
+            hovered: !disabled && *r.read(hovered)?,
+            disabled,
+        };
+        let spec = self.spec();
+        let mut style = match &self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .tree_checkbox_style(spec, state),
+            None => UnstyledTheme.tree_checkbox_style(spec, state),
+        };
+        if let Some(modifier) = &self.checkbox_style_modifier {
+            modifier(&mut style, state, r)?;
+        }
+        Ok(style)
+    }
 }
 
-fn compute_checkbox_visual(
-    r: &ReadContext<'_>,
-    cfg: &TreeStyleConfig,
-    row_disabled: bool,
-    tree_disabled: &Property<bool>,
-    hovered: Signal<bool>,
-    checked: Signal<Checked>,
-) -> Result<TreeCheckboxVisual> {
-    let disabled = row_disabled || r.read_prop(tree_disabled)?;
-    let state = *r.read(checked)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let states = build_state_selector(
-        disabled,
-        is_hovered,
-        false,
-        false,
-        state == Checked::Checked,
-        state == Checked::Mixed,
-    );
-    let resolved = cfg.resolve_parts(r, &states, &[Some("checkbox")])?;
-
-    let Ok(parts) = resolved else {
-        return Ok(TreeCheckboxVisual::error_fallback(disabled, state));
-    };
-    let cb = &parts[0];
-    Ok(TreeCheckboxVisual {
-        width: Length::from(resolved_px(&cb.width, 15.0)),
-        height: Length::from(resolved_px(&cb.height, 15.0)),
-        radius: resolved_px(&cb.radius, 4.0).into(),
-        border_width: resolved_px(&cb.border_width, 1.0).into(),
-        border_style: cb.border_style.unwrap_or(BorderStyle::Solid),
-        border_color: resolved_color(&cb.border_color, rgb(0x9aa2b1)),
-        bg: fill_of(&cb.background_gradient, &cb.background, rgb(0xffffff)),
-        fg: resolved_color(&cb.foreground, rgb(0xffffff)),
-        opacity: resolved_opacity(&cb.opacity, 1.0),
-    })
-}
-
-/// Virtualized hierarchical tree widget (`"tree_view"` recipe) supporting single/multiple selection,
+/// Virtualized hierarchical tree widget supporting single/multiple selection,
 /// branch expand/collapse, indent guides, custom row/trailing renderers, context menus,
 /// checkable propagation, inline rename, drag-and-drop, and customizable keyboard bindings.
 pub struct TreeView {
@@ -551,12 +211,14 @@ pub struct TreeView {
     render_trailing: Option<RowRenderer>,
     key_bindings: Vec<(Shortcut, TreeViewAction)>,
     icons: WidgetIcons,
-    size: Option<ControlSize>,
+    size: ControlSize,
     variant: Option<String>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_modifier: Option<TreeViewStyleModifier>,
+    row_style_modifier: Option<TreeRowStyleModifier>,
+    checkbox_style_modifier: Option<TreeCheckboxStyleModifier>,
+    decorator: Option<TreeViewDecorator>,
 }
 
 impl TreeView {
@@ -598,12 +260,14 @@ impl TreeView {
             render_trailing: None,
             key_bindings: default_tree_bindings(),
             icons: WidgetIcons::default(),
-            size: None,
+            size: ControlSize::Md,
             variant: None,
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_modifier: None,
+            row_style_modifier: None,
+            checkbox_style_modifier: None,
+            decorator: None,
         }
     }
 
@@ -851,59 +515,94 @@ impl TreeView {
         self
     }
 
-    /// Applies a preset [`ControlSize`] density layer (`Sm`, `Md`, `Lg`).
+    /// Applies a preset [`ControlSize`] density tier (`Sm`, `Md`, `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Selects a named variant from `"tree_view"` (`"default"`, `"plain"`, `"compact"`, `"comfortable"`).
+    /// Selects a named variant (`"default"`, `"plain"`, `"compact"`, `"comfortable"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Applies an instance theme scope (`"light"`, `"dark"`, style set, or overlay).
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Pins this tree view to a specific [`ThemeRuntime`] instead of resolving from context.
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Pins this tree view to a specific [`WidgetThemeRuntime`] instead of resolving from context.
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`TreeViewStyle`] after theme resolution.
+    pub fn style_with(mut self, f: impl Fn(&mut TreeViewStyle) + 'static) -> Self {
+        self.style_modifier = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates this tree view's scopes, style overrides, and variant against `"tree_view"`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "tree_view",
-            TREE_VIEW_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`TreeViewStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut TreeViewStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_modifier = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`TreeRowStyle`] per row state.
+    pub fn row_style_with(mut self, f: impl Fn(&mut TreeRowStyle, TreeRowState) + 'static) -> Self {
+        self.row_style_modifier = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`TreeRowStyle`] with reactive [`ReadContext`] access.
+    pub fn row_style_with_cx(
+        mut self,
+        f: impl Fn(&mut TreeRowStyle, TreeRowState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.row_style_modifier = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`TreeCheckboxStyle`] per checkbox state.
+    pub fn checkbox_style_with(
+        mut self,
+        f: impl Fn(&mut TreeCheckboxStyle, TreeCheckboxState) + 'static,
+    ) -> Self {
+        self.checkbox_style_modifier = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`TreeCheckboxStyle`] with reactive [`ReadContext`] access.
+    pub fn checkbox_style_with_cx(
+        mut self,
+        f: impl Fn(&mut TreeCheckboxStyle, TreeCheckboxState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.checkbox_style_modifier = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or transforms the built tree container before it is returned from [`Render`].
+    pub fn decorate<E: IntoElement + 'static>(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<E> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(move |div, cx| Ok(f(div, cx)?.into_element())));
+        self
     }
 }
 
-impl WidgetStyled for TreeView {
-    type Part = TreeViewPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for TreeView {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
@@ -1343,7 +1042,7 @@ fn append_indent_slots(
     depth: usize,
     slot_width: Pixels,
     indent_guides: bool,
-    root_visual: Signal<TreeRootVisual>,
+    root_visual: Signal<TreeViewStyle>,
 ) -> solor::Div {
     for _ in 0..depth {
         let mut slot = div()
@@ -1356,10 +1055,12 @@ fn append_indent_slots(
         if indent_guides {
             slot = slot.child(
                 div()
-                    .w(Property::from_signal(root_visual, |v| v.guide_width))
+                    .w(Property::from_signal(root_visual, |v| {
+                        Length::from(v.guide_width)
+                    }))
                     .h_full()
                     .bg(Property::from_signal(root_visual, |v| {
-                        Background::Fixed(v.guide_bg.clone())
+                        Background::Fixed(Fill::Solid(v.guide_bg))
                     })),
             );
         }
@@ -1370,18 +1071,16 @@ fn append_indent_slots(
 
 impl Render for TreeView {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
         let cfg = Rc::new(TreeStyleConfig {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_modifier: self.style_modifier,
+            row_style_modifier: self.row_style_modifier,
+            checkbox_style_modifier: self.checkbox_style_modifier,
         });
 
         let nodes_source = self.nodes;
@@ -1495,7 +1194,7 @@ impl Render for TreeView {
             .derived({
                 let cfg = Rc::clone(&cfg);
                 let disabled_prop = disabled_prop.clone();
-                move |r| compute_root_visual(r, &cfg, &disabled_prop, tree_focus_visible)
+                move |r| cfg.compute_root(r, &disabled_prop, tree_focus_visible)
             })
             .expect("tree root visual signal");
 
@@ -1683,9 +1382,8 @@ impl Render for TreeView {
                             let cfg = Rc::clone(&cfg);
                             let disabled_prop = controller.disabled_prop.clone();
                             move |r| {
-                                compute_row_visual(
+                                cfg.compute_row(
                                     r,
-                                    &cfg,
                                     row_disabled,
                                     &disabled_prop,
                                     is_selected,
@@ -1773,7 +1471,9 @@ impl Render for TreeView {
                             }))
                             .child(chevron_glyph.render(
                                 &IconContext {
-                                    size: Property::from_signal(row_visual, |v| v.chevron_size),
+                                    size: Property::from_signal(row_visual, |v| {
+                                        Length::from(v.chevron_size)
+                                    }),
                                     color: chevron_fg,
                                 },
                                 cx,
@@ -1810,11 +1510,21 @@ impl Render for TreeView {
                         .relative()
                         .w_full()
                         .h(row_height)
-                        .min_h(Property::from_signal(row_visual, |v| v.min_height))
-                        .pl(Property::from_signal(row_visual, |v| v.padding_left))
-                        .pr(Property::from_signal(row_visual, |v| v.padding_right))
-                        .gap(Property::from_signal(row_visual, |v| v.gap))
-                        .rounded(Property::from_signal(row_visual, |v| v.radius))
+                        .min_h(Property::from_signal(row_visual, |v| {
+                            Length::from(v.min_height)
+                        }))
+                        .pl(Property::from_signal(row_visual, |v| {
+                            AbsoluteLength::from(v.padding_left)
+                        }))
+                        .pr(Property::from_signal(row_visual, |v| {
+                            AbsoluteLength::from(v.padding_right)
+                        }))
+                        .gap(Property::from_signal(row_visual, |v| {
+                            AbsoluteLength::from(v.gap)
+                        }))
+                        .rounded(Property::from_signal(row_visual, |v| {
+                            AbsoluteLength::from(v.radius)
+                        }))
                         .bg(Property::from_signal(row_visual, |v| {
                             Background::Fixed(v.bg.clone())
                         }))
@@ -1857,9 +1567,8 @@ impl Render for TreeView {
                                 let cfg = Rc::clone(&cfg);
                                 let disabled_prop = controller.disabled_prop.clone();
                                 move |r| {
-                                    compute_checkbox_visual(
+                                    cfg.compute_checkbox(
                                         r,
-                                        &cfg,
                                         row_disabled,
                                         &disabled_prop,
                                         checkbox_hovered,
@@ -1886,10 +1595,14 @@ impl Render for TreeView {
                             cx,
                         );
                         let mut cb_box = div()
-                            .w(Property::from_signal(cb_visual, |v| v.width))
-                            .h(Property::from_signal(cb_visual, |v| v.height))
-                            .rounded(Property::from_signal(cb_visual, |v| v.radius))
-                            .border(Property::from_signal(cb_visual, |v| v.border_width))
+                            .w(Property::from_signal(cb_visual, |v| Length::from(v.size)))
+                            .h(Property::from_signal(cb_visual, |v| Length::from(v.size)))
+                            .rounded(Property::from_signal(cb_visual, |v| {
+                                AbsoluteLength::from(v.radius)
+                            }))
+                            .border(Property::from_signal(cb_visual, |v| {
+                                AbsoluteLength::from(v.border_width)
+                            }))
                             .border_style(Property::from_signal(cb_visual, |v| v.border_style))
                             .border_color(Property::from_signal(cb_visual, |v| v.border_color))
                             .bg(Property::from_signal(cb_visual, |v| {
@@ -1953,7 +1666,7 @@ impl Render for TreeView {
                             s
                         });
                         let settled = Rc::new(Cell::new(false));
-                        let editor = TextInput::new(edit_state)
+                        let mut editor = TextInput::new(edit_state)
                             .size(ControlSize::Sm)
                             .full_width(true)
                             .auto_focus(true)
@@ -1980,6 +1693,9 @@ impl Render for TreeView {
                                     controller.finish_rename(row_id.clone(), &text_val, false, cx)
                                 }
                             });
+                        if let Some(rt) = explicit_theme {
+                            editor = editor.theme(rt);
+                        }
                         let editor_wrap = div()
                             .flex_1()
                             .min_w(px(0.0))
@@ -2014,7 +1730,9 @@ impl Render for TreeView {
                         if let Some(icon) = &initial_row.icon {
                             let collapsed_el = icon.render(
                                 &IconContext {
-                                    size: Property::from_signal(row_visual, |v| v.icon_size),
+                                    size: Property::from_signal(row_visual, |v| {
+                                        Length::from(v.icon_size)
+                                    }),
                                     color: icon_fg,
                                 },
                                 cx,
@@ -2022,7 +1740,9 @@ impl Render for TreeView {
                             if let Some(exp_icon) = &initial_row.expanded_icon {
                                 let expanded_el = exp_icon.render(
                                     &IconContext {
-                                        size: Property::from_signal(row_visual, |v| v.icon_size),
+                                        size: Property::from_signal(row_visual, |v| {
+                                            Length::from(v.icon_size)
+                                        }),
                                         color: icon_fg,
                                     },
                                     cx,
@@ -2061,9 +1781,11 @@ impl Render for TreeView {
                         row = row.child(
                             div().flex_1().min_w(px(0.0)).child(
                                 text(Property::from_signal(row_meta, |m| m.0.clone()))
-                                    .text_size(Property::from_signal(row_visual, |v| v.font_size))
+                                    .text_size(Property::from_signal(row_visual, |v| {
+                                        AbsoluteLength::from(v.label_font_size)
+                                    }))
                                     .font_weight(Property::from_signal(row_visual, |v| {
-                                        v.font_weight
+                                        v.label_font_weight
                                     }))
                                     .text_color(Property::from_signal(row_visual, |v| v.label_fg))
                                     .truncate(),
@@ -2075,8 +1797,12 @@ impl Render for TreeView {
                                 text(Property::from_signal(row_meta, |m| {
                                     m.1.clone().unwrap_or_else(|| SharedString::from_static(""))
                                 }))
-                                .text_size(Property::from_signal(row_visual, |v| v.badge_size))
-                                .font_weight(Property::from_signal(row_visual, |v| v.badge_weight))
+                                .text_size(Property::from_signal(row_visual, |v| {
+                                    AbsoluteLength::from(v.badge_font_size)
+                                }))
+                                .font_weight(Property::from_signal(row_visual, |v| {
+                                    v.badge_font_weight
+                                }))
                                 .text_color(Property::from_signal(row_visual, |v| v.badge_fg))
                                 .flex_shrink(0.0),
                             );
@@ -2102,9 +1828,11 @@ impl Render for TreeView {
                                 .left(px(0.0))
                                 .right(px(0.0))
                                 .top(px(0.0))
-                                .h(Property::from_signal(root_visual, |v| v.drop_height))
+                                .h(Property::from_signal(root_visual, |v| {
+                                    Length::from(v.drop_height)
+                                }))
                                 .bg(Property::from_signal(root_visual, |v| {
-                                    Background::Fixed(v.drop_bg.clone())
+                                    Background::Fixed(Fill::Solid(v.drop_bg))
                                 }))
                                 .display(Property::from_signal(row_drop, |&drop| {
                                     if drop == Some(TreeDropPosition::Before) {
@@ -2120,9 +1848,11 @@ impl Render for TreeView {
                                 .left(px(0.0))
                                 .right(px(0.0))
                                 .bottom(px(0.0))
-                                .h(Property::from_signal(root_visual, |v| v.drop_height))
+                                .h(Property::from_signal(root_visual, |v| {
+                                    Length::from(v.drop_height)
+                                }))
                                 .bg(Property::from_signal(root_visual, |v| {
-                                    Background::Fixed(v.drop_bg.clone())
+                                    Background::Fixed(Fill::Solid(v.drop_bg))
                                 }))
                                 .display(Property::from_signal(row_drop, |&drop| {
                                     if drop == Some(TreeDropPosition::After) {
@@ -2271,9 +2001,7 @@ impl Render for TreeView {
                                         content_y,
                                         controller_mv.row_height_px,
                                     );
-                                    if *cx.read(controller_mv.active_drop)? != target {
-                                        cx.set(controller_mv.active_drop, target)?;
-                                    }
+                                    cx.set(controller_mv.active_drop, target)?;
                                     Ok(())
                                 });
 
@@ -2366,6 +2094,11 @@ impl Render for TreeView {
         .role(Role::Tree)
         .label(self.accessible_label);
 
+        let mut scrollbar = ThemedScrollbar::for_list(&scroll_handle).variant("thin");
+        if let Some(rt) = explicit_theme {
+            scrollbar = scrollbar.theme(rt);
+        }
+
         let mut scrollbar_slot = div()
             .h_full()
             .py(px(2.0))
@@ -2373,11 +2106,7 @@ impl Render for TreeView {
             .flex()
             .flex_row()
             .items_stretch()
-            .child(
-                ThemedScrollbar::for_list(&scroll_handle)
-                    .variant("thin")
-                    .theme(cfg.runtime),
-            );
+            .child(scrollbar);
         if let Some(overflow_sig) = has_overflow {
             scrollbar_slot = scrollbar_slot.display(Property::from_signal(overflow_sig, |&show| {
                 if show { Display::Flex } else { Display::None }
@@ -2401,8 +2130,12 @@ impl Render for TreeView {
             .w_full()
             .flex_1()
             .min_h(px(0.0))
-            .px(Property::from_signal(root_visual, |v| v.empty_px))
-            .py(Property::from_signal(root_visual, |v| v.empty_py))
+            .px(Property::from_signal(root_visual, |v| {
+                AbsoluteLength::from(v.empty_padding_x)
+            }))
+            .py(Property::from_signal(root_visual, |v| {
+                AbsoluteLength::from(v.empty_padding_y)
+            }))
             .display(Property::from_signal(has_rows, |&show| {
                 if show { Display::None } else { Display::Flex }
             }))
@@ -2411,7 +2144,9 @@ impl Render for TreeView {
             .justify_center()
             .child(
                 text(self.empty_label)
-                    .text_size(Property::from_signal(root_visual, |v| v.empty_font_size))
+                    .text_size(Property::from_signal(root_visual, |v| {
+                        AbsoluteLength::from(v.empty_font_size)
+                    }))
                     .text_color(Property::from_signal(root_visual, |v| v.empty_fg)),
             );
 
@@ -2419,26 +2154,26 @@ impl Render for TreeView {
         let shift_f10 = Key::F10.with(Modifier::Shift);
         let menu_key = Shortcut::from(Key::Named(NamedKey::ContextMenu));
 
-        div()
-            .w(Property::from_signal(root_visual, |v| v.width))
-            .min_w(Property::from_signal(root_visual, |v| v.min_width))
-            .h(Property::from_signal(root_visual, |v| v.height))
-            .pt(Property::from_signal(root_visual, |v| v.padding_top))
-            .pr(Property::from_signal(root_visual, |v| v.padding_right))
-            .pb(Property::from_signal(root_visual, |v| v.padding_bottom))
-            .pl(Property::from_signal(root_visual, |v| v.padding_left))
-            .rounded(Property::from_signal(root_visual, |v| v.radius))
-            .border(Property::from_signal(root_visual, |v| v.border_width))
-            .border_style(Property::from_signal(root_visual, |v| v.border_style))
-            .border_color(Property::from_signal(root_visual, |v| v.border_color))
-            .bg(Property::from_signal(root_visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .opacity(Property::from_signal(root_visual, |v| v.opacity))
-            .outline_style(Property::from_signal(root_visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(root_visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(root_visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(root_visual, |v| v.outline_color))
+        let mut root = div()
+            .bind_base_style(root_visual, true, |v, s| {
+                s.w(v.width)
+                    .min_w(v.min_width)
+                    .h(v.height)
+                    .pt(v.padding.top)
+                    .pr(v.padding.right)
+                    .pb(v.padding.bottom)
+                    .pl(v.padding.left)
+                    .rounded(v.radius)
+                    .border(v.border_width)
+                    .border_style(v.border_style)
+                    .border_color(v.border_color)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .opacity(v.opacity)
+                    .outline_style(v.focus_ring.style)
+                    .outline_width(v.focus_ring.width)
+                    .outline_offset(v.focus_ring.offset)
+                    .outline_color(v.focus_ring.color)
+            })
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -2630,6 +2365,12 @@ impl Render for TreeView {
                 Ok(())
             })
             .child(list_section)
-            .child(empty_section)
+            .child(empty_section);
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            decorator(root, cx).unwrap_or_else(|_| div().into_element())
+        } else {
+            root.into_element()
+        }
     }
 }

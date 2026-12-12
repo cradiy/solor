@@ -295,7 +295,7 @@ fn view(
             .rounded_full()
             .size(px(44.))
             .text_color(INK)
-            .tooltip("Play / pause")
+            .label("Play / pause")
             .child_when(paused, || svg(PLAY).size(px(19.)))
             .child_when(playing, || svg(PAUSE).size(px(19.)))
             .on_click(move |cx| {
@@ -316,7 +316,7 @@ fn view(
             .rounded_full()
             .flex_row()
             .gap(px(5.))
-            .tooltip("Click to mute or unmute · Scroll to adjust volume")
+            .label("Click to mute or unmute · Scroll to adjust volume")
             .child(svg(SPEAKER).size(px(15.)))
             .child(text(volume_label).whitespace_nowrap().text_size(px(12.)))
             .on_click(move |_| mute.set_muted(!mute.playback().muted))
@@ -335,7 +335,7 @@ fn view(
             surface(cx, rgb(0x19201d), rgb(0x35433d))
                 .size(px(36.))
                 .rounded_full()
-                .tooltip("Pause and advance one frame")
+                .label("Pause and advance one frame")
                 .child(svg(NEXT_FRAME).size(px(18.)))
                 .on_click(move |cx| {
                     if advance.playback().frame.is_some()
@@ -353,7 +353,7 @@ fn view(
             .w(px(42.))
             .h(px(36.))
             .rounded_full()
-            .tooltip("Forward one second")
+            .label("Forward one second")
             .child(
                 text("+1 s")
                     .text_size(px(13.))
@@ -387,7 +387,7 @@ fn view(
             .border_color(rgb(0x414d47))
             .child(svg(FOLDER).size(px(17.)))
             .child(text("Open").whitespace_nowrap().text_size(px(13.)))
-            .tooltip("Open a video file")
+            .label("Open a video file")
             .on_click(move |cx| {
                 let player = choose.clone();
                 cx.spawn(move |cx| async move {

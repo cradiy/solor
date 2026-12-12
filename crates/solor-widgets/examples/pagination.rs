@@ -5,25 +5,20 @@ use solor::{
     style::{Background, Property},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    Button, ControlSize, Pagination, ResolveContext, ScrollArea, ScrollAreaAxis, Switch, Table,
-    TableAlign, TableColumn, TableRow, ThemeRuntime, ThemeStore, Token, WidgetStyled,
-    default_theme, provide_theme,
+    Button, ControlSize, Pagination, ScrollArea, ScrollAreaAxis, Switch, Table, TableAlign,
+    TableColumn, TableRow, ThemePalette, WidgetThemeRuntime, provide_widget_theme,
 };
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn build_dataset(count: usize) -> Vec<TableRow> {
@@ -55,13 +50,13 @@ fn build_dataset(count: usize) -> Vec<TableRow> {
 
 fn studio_card(
     title: &'static str,
-    runtime: ThemeRuntime,
+    runtime: WidgetThemeRuntime,
     content: impl solor::IntoElement + 'static,
 ) -> impl solor::IntoElement {
     component(move |cx| {
-        let card_bg = token_color(runtime, "surface", cx);
-        let card_border = token_color(runtime, "edge", cx);
-        let title_fg = token_color(runtime, "foreground", cx);
+        let card_bg = palette_color(runtime, |p| p.surface, cx);
+        let card_border = palette_color(runtime, |p| p.border, cx);
+        let title_fg = palette_color(runtime, |p| p.foreground, cx);
 
         div()
             .w_full()
@@ -90,8 +85,7 @@ fn main() -> Result<()> {
         options,
         Ui::new(),
         component(|cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
             let dark_mode = cx.signal(false);
 
             let dataset = build_dataset(248);
@@ -134,9 +128,9 @@ fn main() -> Result<()> {
                 TableColumn::new("status", "Status").width(px(130.0)),
             ];
 
-            let root_bg = token_color(runtime, "muted_surface", cx);
-            let heading_fg = token_color(runtime, "foreground", cx);
-            let muted_fg = token_color(runtime, "foreground_secondary", cx);
+            let root_bg = palette_color(runtime, |p| p.surface_sunken, cx);
+            let heading_fg = palette_color(runtime, |p| p.foreground, cx);
+            let muted_fg = palette_color(runtime, |p| p.foreground_secondary, cx);
 
             let body = div()
                 .w_full()
@@ -182,8 +176,14 @@ fn main() -> Result<()> {
                                 )
                                 .child(Switch::new(dark_mode).on_change(move |dark, cx| {
                                     cx.set(dark_mode, dark)?;
-                                    runtime.set_mode(cx, if dark { "dark" } else { "light" })?;
-                                    Ok(())
+                                    runtime.set(
+                                        cx,
+                                        if dark {
+                                            NeutralTheme::dark()
+                                        } else {
+                                            NeutralTheme::light()
+                                        },
+                                    )
                                 })),
                         ),
                 )
@@ -308,7 +308,7 @@ fn main() -> Result<()> {
                         ),
                 ));
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w_full()

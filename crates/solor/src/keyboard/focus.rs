@@ -28,48 +28,91 @@ impl Default for FocusHandle {
 
 impl<E: Element> Node<E> {
     /// Runs when this element receives keyboard focus, including when its window regains it.
+    /// Multiple calls run in registration order.
     pub fn on_focus(mut self, handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static) -> Self {
-        self.handlers.get_or_insert_with(Default::default).focus = Some(Box::new(handler));
+        let slot = &mut self.handlers.get_or_insert_with(Default::default).focus;
+        *slot = match slot.take() {
+            Some(prev) => Some(Box::new(move |cx| {
+                prev(cx)?;
+                handler(cx)
+            })),
+            None => Some(Box::new(handler)),
+        };
         self
     }
 
     /// Runs when focus-visible status changes on this element (`true` on visible focus entry,
     /// `false` when blurred, clicked with pointer, or window loses keyboard focus).
+    /// Multiple calls run in registration order.
     pub fn on_focus_visible(
         mut self,
         handler: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
-        self.handlers
+        let slot = &mut self
+            .handlers
             .get_or_insert_with(Default::default)
-            .focus_visible = Some(Box::new(handler));
+            .focus_visible;
+        *slot = match slot.take() {
+            Some(prev) => Some(Box::new(move |visible, cx| {
+                prev(visible, cx)?;
+                handler(visible, cx)
+            })),
+            None => Some(Box::new(handler)),
+        };
         self
     }
 
     /// Runs when focus enters or leaves this element or any of its descendants.
+    /// Multiple calls run in registration order.
     pub fn on_focus_within(
         mut self,
         handler: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
-        self.handlers
+        let slot = &mut self
+            .handlers
             .get_or_insert_with(Default::default)
-            .focus_within = Some(Box::new(handler));
+            .focus_within;
+        *slot = match slot.take() {
+            Some(prev) => Some(Box::new(move |within, cx| {
+                prev(within, cx)?;
+                handler(within, cx)
+            })),
+            None => Some(Box::new(handler)),
+        };
         self
     }
 
     /// Runs when focus-visible enters or leaves this element or any of its descendants.
+    /// Multiple calls run in registration order.
     pub fn on_focus_within_visible(
         mut self,
         handler: impl Fn(bool, &mut Context<'_>) -> Result<()> + 'static,
     ) -> Self {
-        self.handlers
+        let slot = &mut self
+            .handlers
             .get_or_insert_with(Default::default)
-            .focus_within_visible = Some(Box::new(handler));
+            .focus_within_visible;
+        *slot = match slot.take() {
+            Some(prev) => Some(Box::new(move |within, cx| {
+                prev(within, cx)?;
+                handler(within, cx)
+            })),
+            None => Some(Box::new(handler)),
+        };
         self
     }
 
     /// Runs when keyboard focus leaves this element or its window.
+    /// Multiple calls run in registration order.
     pub fn on_blur(mut self, handler: impl Fn(&mut Context<'_>) -> Result<()> + 'static) -> Self {
-        self.handlers.get_or_insert_with(Default::default).blur = Some(Box::new(handler));
+        let slot = &mut self.handlers.get_or_insert_with(Default::default).blur;
+        *slot = match slot.take() {
+            Some(prev) => Some(Box::new(move |cx| {
+                prev(cx)?;
+                handler(cx)
+            })),
+            None => Some(Box::new(handler)),
+        };
         self
     }
 
@@ -79,6 +122,11 @@ impl<E: Element> Node<E> {
             .get_or_insert_with(Default::default)
             .focus_handle = Some(handle);
         self.focusable()
+    }
+
+    /// Returns the focus handle already attached to this element via [`Self::track_focus`], if any.
+    pub fn focus_handle(&self) -> Option<FocusHandle> {
+        self.handlers.as_deref().and_then(|h| h.focus_handle)
     }
 }
 

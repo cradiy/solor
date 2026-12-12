@@ -1,9 +1,8 @@
 //! Material 3 Expressive foundation tokens: typography, shape, elevation, and motion.
-use std::{collections::BTreeMap, time::Duration};
+use std::{rc::Rc, time::Duration};
 
-use solor::{Pixels, Rgba, Transition, px};
-
-use solor_widgets::{ModeValues, StyleShadow, Token, TokenDefinition};
+use solor::{Pixels, Rgba, Transition, px, style::BoxShadow};
+use solor_widgets::color_with_alpha;
 
 /// Resolved metrics of one Material 3 typography role.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,41 +274,42 @@ impl Elevation {
         }
     }
 
-    /// Symbolic key + ambient shadow pair bound to the `m3_shadow` token.
-    pub fn shadows(self) -> Vec<StyleShadow> {
-        let shadow = || Token::<Rgba>::new("m3_shadow");
+    /// Concrete key + ambient [`BoxShadow`] pair tinted with `shadow_color`.
+    pub fn box_shadows(self, shadow_color: Rgba) -> Rc<[BoxShadow]> {
+        let s30 = color_with_alpha(shadow_color, 0.30);
+        let s15 = color_with_alpha(shadow_color, 0.15);
         match self {
-            Self::Level0 => Vec::new(),
-            Self::Level1 => vec![
-                StyleShadow::new(px(0.0), px(1.0), shadow().opacity(0.30)).blur(px(2.0)),
-                StyleShadow::new(px(0.0), px(1.0), shadow().opacity(0.15))
+            Self::Level0 => Rc::from([]),
+            Self::Level1 => Rc::from([
+                BoxShadow::new(px(0.0), px(1.0), s30).blur(px(2.0)),
+                BoxShadow::new(px(0.0), px(1.0), s15)
                     .blur(px(3.0))
                     .spread(px(1.0)),
-            ],
-            Self::Level2 => vec![
-                StyleShadow::new(px(0.0), px(1.0), shadow().opacity(0.30)).blur(px(2.0)),
-                StyleShadow::new(px(0.0), px(2.0), shadow().opacity(0.15))
+            ]),
+            Self::Level2 => Rc::from([
+                BoxShadow::new(px(0.0), px(1.0), s30).blur(px(2.0)),
+                BoxShadow::new(px(0.0), px(2.0), s15)
                     .blur(px(6.0))
                     .spread(px(2.0)),
-            ],
-            Self::Level3 => vec![
-                StyleShadow::new(px(0.0), px(1.0), shadow().opacity(0.30)).blur(px(3.0)),
-                StyleShadow::new(px(0.0), px(4.0), shadow().opacity(0.15))
+            ]),
+            Self::Level3 => Rc::from([
+                BoxShadow::new(px(0.0), px(1.0), s30).blur(px(3.0)),
+                BoxShadow::new(px(0.0), px(4.0), s15)
                     .blur(px(8.0))
                     .spread(px(3.0)),
-            ],
-            Self::Level4 => vec![
-                StyleShadow::new(px(0.0), px(2.0), shadow().opacity(0.30)).blur(px(3.0)),
-                StyleShadow::new(px(0.0), px(6.0), shadow().opacity(0.15))
+            ]),
+            Self::Level4 => Rc::from([
+                BoxShadow::new(px(0.0), px(2.0), s30).blur(px(3.0)),
+                BoxShadow::new(px(0.0), px(6.0), s15)
                     .blur(px(10.0))
                     .spread(px(4.0)),
-            ],
-            Self::Level5 => vec![
-                StyleShadow::new(px(0.0), px(4.0), shadow().opacity(0.30)).blur(px(4.0)),
-                StyleShadow::new(px(0.0), px(8.0), shadow().opacity(0.15))
+            ]),
+            Self::Level5 => Rc::from([
+                BoxShadow::new(px(0.0), px(4.0), s30).blur(px(4.0)),
+                BoxShadow::new(px(0.0), px(8.0), s15)
                     .blur(px(12.0))
                     .spread(px(6.0)),
-            ],
+            ]),
         }
     }
 }
@@ -452,29 +452,4 @@ impl DurationToken {
             Self::ExtraLong4 => 1000,
         })
     }
-}
-
-/// Shape and state-layer metric tokens inserted into the Material 3 theme.
-pub(super) fn foundation_tokens() -> BTreeMap<String, TokenDefinition> {
-    let mut tokens = BTreeMap::new();
-    for shape in ShapeScale::ALL {
-        tokens.insert(
-            shape.token_name().to_owned(),
-            TokenDefinition::Length(ModeValues::constant(shape.radius())),
-        );
-    }
-    for (name, opacity) in [
-        ("m3_state_hover", 0.08_f32),
-        ("m3_state_focus", 0.10),
-        ("m3_state_pressed", 0.10),
-        ("m3_state_dragged", 0.16),
-        ("m3_state_disabled_container", 0.12),
-        ("m3_state_disabled_content", 0.38),
-    ] {
-        tokens.insert(
-            name.to_owned(),
-            TokenDefinition::Number(ModeValues::constant(opacity)),
-        );
-    }
-    tokens
 }

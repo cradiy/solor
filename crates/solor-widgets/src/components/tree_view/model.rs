@@ -13,19 +13,7 @@ use solor::{
     style::Property,
 };
 
-use crate::{icon::IconSource, style::Part};
-
-pub(super) const TREE_VIEW_PARTS: &[&str] = &[
-    "row",
-    "chevron",
-    "icon",
-    "label",
-    "badge",
-    "indent_guide",
-    "checkbox",
-    "drop_indicator",
-    "empty",
-];
+use crate::icon::IconSource;
 
 /// One node in a [`super::TreeView`] hierarchy.
 #[derive(Clone, Debug)]
@@ -300,45 +288,6 @@ pub(super) fn default_tree_bindings() -> Vec<(Shortcut, TreeViewAction)> {
         (Key::A.with(Modifier::Secondary), TreeViewAction::SelectAll),
         (Key::F2.into(), TreeViewAction::Rename),
     ]
-}
-
-/// Sub-part selectors exposed by [`super::TreeView`] through [`crate::style::WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TreeViewPart {
-    /// Interactive visible row container (`Role::TreeItem`).
-    Row,
-    /// Disclosure chevron glyph on branch rows.
-    Chevron,
-    /// Optional leading node icon.
-    Icon,
-    /// Node text label.
-    Label,
-    /// Optional trailing badge text.
-    Badge,
-    /// Vertical indentation guide line rendered per ancestor level.
-    IndentGuide,
-    /// Checkable box displayed when check mode is enabled.
-    Checkbox,
-    /// Insertion line / target highlight rendered during drag-and-drop.
-    DropIndicator,
-    /// Empty-state message displayed when no visible rows exist.
-    Empty,
-}
-
-impl Part for TreeViewPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Row => "row",
-            Self::Chevron => "chevron",
-            Self::Icon => "icon",
-            Self::Label => "label",
-            Self::Badge => "badge",
-            Self::IndentGuide => "indent_guide",
-            Self::Checkbox => "checkbox",
-            Self::DropIndicator => "drop_indicator",
-            Self::Empty => "empty",
-        }
-    }
 }
 
 #[derive(Clone)]

@@ -53,101 +53,89 @@ pub mod tooltip;
 pub mod tree_view;
 pub mod zoom_view;
 
-pub use accordion::{
-    Accordion, AccordionItem, AccordionMode, AccordionPart, ChevronPlacement, Disclosure,
-    DisclosurePart,
-};
-pub use alert::{Alert, AlertKind, AlertPart};
+pub use accordion::{Accordion, AccordionItem, AccordionMode, ChevronPlacement, Disclosure};
+pub use alert::{Alert, AlertKind};
 pub use app_bar::AppBar;
-pub use avatar::{Avatar, AvatarGroup, AvatarPart, AvatarShape, AvatarStatus};
+pub use avatar::{Avatar, AvatarGroup, AvatarShape, AvatarStatus};
 pub use badge::{
-    Badge, BadgeContent, BadgeCorner, BadgeHandle, BadgePart, Badged, IntoBadgeContent,
-    IntoBadgeCount, format_badge_content,
+    Badge, BadgeContent, BadgeCorner, BadgeHandle, Badged, IntoBadgeContent, IntoBadgeCount,
+    format_badge_content,
 };
 pub use bottom_sheet::{BottomSheet, sheet_gesture_exclusion};
 pub use breadcrumb::{
-    Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbPart, BreadcrumbSeparator,
-    IntoBreadcrumbItems,
+    Breadcrumb, BreadcrumbItem, BreadcrumbItems, BreadcrumbSeparator, IntoBreadcrumbItems,
 };
-pub use button::{Button, ButtonPart};
+pub use button::Button;
 pub use button_group::{ButtonGroup, ButtonGroupItem, SplitButton};
 pub use calendar::{
-    Calendar, CalendarDate, CalendarDayLabel, CalendarLocale, CalendarPanelView, CalendarPart,
-    CalendarSelection, CalendarSelectionMode, CalendarState, DatePicker, DatePickerPart, DateRange,
-    Weekday, YearCalendar, YearCalendarPart, YearMonth,
+    Calendar, CalendarDate, CalendarDayLabel, CalendarLocale, CalendarPanelView, CalendarSelection,
+    CalendarSelectionMode, CalendarState, DatePicker, DateRange, Weekday, YearCalendar, YearMonth,
 };
 pub use card::Card;
-pub use checkbox::{Checkbox, CheckboxPart, CheckedBinding, IntoCheckedProperty};
+pub use checkbox::{Checkbox, CheckedBinding, IntoCheckedProperty};
 pub use color_picker::{
-    AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerPart, ColorPickerState,
-    ColorPickerTrigger, Hsva, format_hex_color, format_hsl_color, format_hsv_color,
-    format_rgb_color, parse_hex_color,
+    AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerState, ColorPickerTrigger, Hsva,
+    format_hex_color, format_hsl_color, format_hsv_color, format_rgb_color, parse_hex_color,
 };
 pub use combobox::{
-    Combobox, ComboboxAction, ComboboxOption, ComboboxOptions, ComboboxPart, IntoComboboxOptions,
+    Combobox, ComboboxAction, ComboboxOption, ComboboxOptions, IntoComboboxOptions,
 };
-pub use command_palette::{
-    CommandItem, CommandPalette, CommandPaletteAction, CommandPalettePart, IntoCommandItems,
-};
-pub use dialog::{AlertDialog, Dialog, DialogPart};
-pub use divider::{Divider, DividerLabelAlign, DividerOrientation, DividerPart};
-pub use drawer::{Drawer, DrawerPart, DrawerSide};
-pub use empty_state::{EmptyState, EmptyStatePart};
+pub use command_palette::{CommandItem, CommandPalette, CommandPaletteAction, IntoCommandItems};
+pub use dialog::{AlertDialog, Dialog};
+pub use divider::{Divider, DividerLabelAlign, DividerOrientation};
+pub use drawer::{Drawer, DrawerSide};
+pub use empty_state::EmptyState;
 pub use floating_toolbar::{FloatingToolbar, ToolbarItem};
 pub use input::{
-    InputPart, InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput,
-    TextInputMode,
+    InputSlot, InputValidation, ResizeLimits, TextArea, TextAreaResize, TextInput, TextInputMode,
 };
-pub use interaction::{FeedbackLayer, FeedbackSpec, RippleTrigger};
+pub use interaction::{FeedbackLayer, FeedbackSpec, LazyFeedback, RippleTrigger};
 pub use list_item::ListItem;
-pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuPart, MenuTrigger};
+pub use menu::{ContextMenu, DropdownMenu, MenuAction, MenuItem, MenuTrigger};
 pub use navigation_bar::{NavigationBar, NavigationBarItem};
 pub use navigation_rail::{NavigationRail, NavigationRailItem};
-pub use number_input::{NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle};
-pub use pagination::{Pagination, PaginationBinding, PaginationPart, PaginationSummary};
-pub use popover::{Popover, PopoverPart, PopoverTrigger};
-pub use progress::{IntoProgressValue, Progress, ProgressPart, ProgressShape, ProgressValue};
-pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioPart, RadioSelection};
+pub use number_input::{NumberInput, NumberInputAction, NumberStepperStyle};
+pub use pagination::{Pagination, PaginationBinding, PaginationSummary};
+pub use popover::{Popover, PopoverTrigger};
+pub use progress::{IntoProgressValue, Progress, ProgressShape, ProgressValue};
+pub use radio::{IntoRadioSelection, RadioGroup, RadioOption, RadioSelection};
 pub use reorderable_list::{
-    ReorderEvent, ReorderHandle, ReorderRowContext, ReorderState, ReorderableList,
-    ReorderableListPart, apply_reorder,
+    ReorderEvent, ReorderHandle, ReorderRowContext, ReorderState, ReorderableList, apply_reorder,
 };
 pub use scroll_area::{
-    ScrollArea, ScrollAreaAxis, ScrollAreaPart, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
+    ScrollArea, ScrollAreaAxis, ScrollbarMode, ScrollbarVisibility, ThemedScrollbar,
 };
 pub use search_bar::SearchBar;
-pub use segmented::{Segment, Segmented, SegmentedPart};
-pub use select::{Select, SelectAction, SelectOption, SelectPart};
+pub use segmented::{Segment, Segmented};
+pub use select::{Select, SelectAction, SelectOption};
 pub use shared::{
     IntoSelectionValue, IntoValueBinding, SelectionValue, ShortcutHint, ValueBinding, key_context,
 };
-pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonPart, SkeletonShape};
-pub use slider::{InvalidSliderRange, Slider, SliderPart, SliderRange};
-pub use split_pane::{SplitAxis, SplitPane, SplitPanePart, SplitSizing};
-pub use switch::{Switch, SwitchContent, SwitchPart};
+pub use skeleton::{Skeleton, SkeletonAnimation, SkeletonShape};
+pub use slider::{InvalidSliderRange, Slider, SliderRange};
+pub use split_pane::{SplitAxis, SplitPane, SplitSizing};
+pub use switch::{Switch, SwitchContent};
 pub use tab_strip::{
     TabDetachOutcome, TabDetachRequest, TabExternalHover, TabItem, TabStrip, TabStripClosePolicy,
-    TabStripHandle, TabStripPart, TabStripRenderState,
+    TabStripHandle, TabStripRenderState,
 };
 pub use table::{
     IntoTableColumns, IntoTableRows, Table, TableAction, TableAlign, TableCellContext,
     TableCellRenderState, TableColumn, TableColumns, TableContextMenuEvent, TableHeaderContext,
-    TablePart, TableRow, TableRows, TableSelectionMode, TableSort, TableSortDirection,
+    TableRow, TableRows, TableSelectionMode, TableSort, TableSortDirection,
 };
-pub use tabs::{Tab, Tabs, TabsPart};
-pub use tag::{Tag, TagPart};
+pub use tabs::{Tab, Tabs};
+pub use tag::Tag;
 pub use tags_input::{
     IntoTagSuggestions, TagSuggestion, TagSuggestions, TagsInput, TagsInputError, TagsInputOptions,
-    TagsInputPart, TagsInputState,
+    TagsInputState,
 };
-pub use title_bar::{
-    TitleAlignment, TitleBar, TitleBarPart, TitleBarPlatform, TitleBarWindowControls,
-};
-pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPart, ToastPlacement};
-pub use tooltip::{Tooltip, TooltipHandle, TooltipPart, TooltipSide};
+pub use title_bar::{TitleAlignment, TitleBar, TitleBarPlatform, TitleBarWindowControls};
+pub use toast::{Toast, ToastHandle, ToastHost, ToastId, ToastKind, ToastPlacement};
+pub use tooltip::{Tooltip, TooltipHandle, TooltipSide};
 pub use tree_view::{
     IntoTreeNodes, TreeCheckMode, TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode,
     TreeNodes, TreeRowContext, TreeRowRenderState, TreeSelectionMode, TreeView, TreeViewAction,
-    TreeViewPart, apply_tree_drop,
+    apply_tree_drop,
 };
-pub use zoom_view::{ZoomSnapshot, ZoomState, ZoomView, ZoomViewPart};
+pub use zoom_view::{ZoomSnapshot, ZoomState, ZoomView};

@@ -1140,11 +1140,21 @@ impl<E: Element> Node<E> {
 
     /// Handles semantic actions dispatched to this element.
     /// Return `Ok(true)` if the action was handled or `Ok(false)` to fall back to defaults.
+    /// Multiple calls run in registration order until one returns `Ok(true)`.
     pub fn on_semantic_action(
         mut self,
         handler: impl Fn(&SemanticAction, &mut Context<'_>) -> Result<bool> + 'static,
     ) -> Self {
-        self.semantics_mut().on_action = Some(Box::new(handler));
+        let slot = &mut self.semantics_mut().on_action;
+        *slot = match slot.take() {
+            Some(prev) => Some(Box::new(move |action, cx| {
+                if prev(action, cx)? {
+                    return Ok(true);
+                }
+                handler(action, cx)
+            })),
+            None => Some(Box::new(handler)),
+        };
         self
     }
 

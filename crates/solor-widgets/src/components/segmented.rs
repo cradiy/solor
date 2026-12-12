@@ -1,33 +1,37 @@
 //! Equal-width, sliding-indicator [`Segmented`] selection widget.
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable, RovingFocus, RovingItem, RovingOrientation};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, Pixels, Pressable,
-    ReadContext, Render, Rgba, RovingFocus, RovingItem, RovingOrientation, SharedString, Signal,
+    Context, Div, Fill, FocusHandle, IntoElement, Length, ReadContext, Render, SharedString,
     Styled, Transition, TransitionProperty, div,
     layout::{Origin, Size},
-    percent, px, rgb,
+    px,
     semantics::{Checked, Orientation, Role},
-    style::{Background, BorderStyle, BoxShadow, Corners, Cursor, Property},
+    style::{Background, BorderStyle, Corners, Property, StyleRefinement},
     text,
 };
 
-use super::shared::{
-    IntoSelectionValue, PatchValidationCache, SelectionValue, ValueTransition,
-    build_resolve_context, build_state_selector, focus_ring_from, read_dynamic_style,
-    resolve_with_layers, resolved_color, resolved_opacity, resolved_px, resolved_shadows,
-    validate_component_style,
+use super::{
+    interaction::LazyFeedback,
+    shared::{IntoSelectionValue, SelectionValue, ValueTransition},
 };
 use crate::{
-    icon::{IconContext, IconSource},
-    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, WidgetThemeRuntime,
+        resolve_widget_theme,
     },
+    icon::{IconContext, IconSource},
+    style::ControlSize,
 };
 
 type ChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
+type SegmentedStyleFn = Rc<dyn Fn(&mut SegmentedStyle)>;
+type SegmentItemStyleFn = Rc<dyn Fn(&mut SegmentItemStyle, SegmentState)>;
+type SegmentItemStyleCxFn =
+    Rc<dyn Fn(&mut SegmentItemStyle, SegmentState, &ReadContext<'_>) -> Result<()>>;
+type SegmentedDecoratorFn = Box<dyn FnOnce(Div, &mut Context<'_>) -> Div>;
 
 /// Choice entry inside a [`Segmented`] control.
 #[derive(Clone, Debug)]
@@ -76,383 +80,6 @@ impl Segment {
     }
 }
 
-/// Sub-part selectors exposed by [`Segmented`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SegmentedPart {
-    /// Equal-width selectable option slot.
-    Item,
-    /// Sliding active pill indicator behind the selected item.
-    Indicator,
-    /// Optional icon inside a segment item.
-    Icon,
-}
-
-impl Part for SegmentedPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Item => "item",
-            Self::Indicator => "indicator",
-            Self::Icon => "icon",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct SegmentedStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    full_width: bool,
-    transition_duration: Duration,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SegmentedRootVisual {
-    width: Length,
-    height: Length,
-    padding_x: AbsoluteLength,
-    padding_y: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    divider_width: f32,
-    opacity: f32,
-    indicator_bg: Fill,
-    indicator_radius: f32,
-    indicator_shadows: Rc<[BoxShadow]>,
-    animations_enabled: bool,
-}
-
-impl SegmentedRootVisual {
-    fn error_fallback(full_width: bool) -> Self {
-        Self {
-            width: if full_width {
-                percent(100.0)
-            } else {
-                Length::from(px(300.0))
-            },
-            height: Length::from(px(38.0)),
-            padding_x: px(4.0).into(),
-            padding_y: px(4.0).into(),
-            radius: px(999.0).into(),
-            bg: Fill::Solid(rgb(0xe9ecf1)),
-            border_width: px(0.0).into(),
-            border_style: BorderStyle::None,
-            border_color: Rgba::new(0, 0, 0, 0),
-            divider_width: 0.0,
-            opacity: 1.0,
-            indicator_bg: Fill::Solid(rgb(0xffffff)),
-            indicator_radius: 999.0,
-            indicator_shadows: Rc::from([]),
-            animations_enabled: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SegmentItemVisual {
-    padding_x: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius_tl: AbsoluteLength,
-    radius_tr: AbsoluteLength,
-    radius_br: AbsoluteLength,
-    radius_bl: AbsoluteLength,
-    bg: Rgba,
-    fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    icon_size: Length,
-    icon_fg: Rgba,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    cursor: Cursor,
-    touch_min_target: Pixels,
-}
-
-impl SegmentItemVisual {
-    fn error_fallback() -> Self {
-        Self {
-            padding_x: px(10.0).into(),
-            gap: px(6.0).into(),
-            radius_tl: px(999.0).into(),
-            radius_tr: px(999.0).into(),
-            radius_br: px(999.0).into(),
-            radius_bl: px(999.0).into(),
-            bg: Rgba::new(0, 0, 0, 0),
-            fg: rgb(0xb91c1c),
-            font_size: px(14.0).into(),
-            font_weight: 500,
-            icon_size: px(15.0).into(),
-            icon_fg: rgb(0xb91c1c),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            cursor: Cursor::Default,
-            touch_min_target: px(44.0),
-        }
-    }
-}
-
-fn compute_segmented_root(
-    r: &ReadContext<'_>,
-    cfg: &SegmentedStyleConfig,
-    group_disabled: bool,
-) -> Result<SegmentedRootVisual> {
-    let state = r.read(cfg.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
-
-    let build = || -> std::result::Result<SegmentedRootVisual, StyleError> {
-        let recipe = state.styles.recipe("segmented")?;
-        let part_names = ["item", "indicator", "icon"];
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !part_names.contains(&part.as_str()))
-        {
-            return Err(StyleError::new(
-                "segmented.parts",
-                "unsupported segmented part",
-            ));
-        }
-
-        let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        cfg.validation_cache.validate(
-            state.revision,
-            &cfg.instance_patch,
-            &context,
-            &part_names,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, &part_names)?;
-        }
-
-        let states = build_state_selector(group_disabled, false, false, false, false, false);
-        let variant = cfg.variant.as_deref();
-        let size_layer = recipe.size(cfg.size);
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let indicator = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("indicator"),
-        )?;
-
-        let fill_of = |gradient: &Option<crate::style::ResolvedGradient>, bg, default| {
-            if let Some(grad) = gradient {
-                Fill::Gradient(grad.to_solor(0.0))
-            } else {
-                Fill::Solid(resolved_color(bg, default))
-            }
-        };
-
-        let width = if cfg.full_width {
-            percent(100.0)
-        } else {
-            match root.width {
-                Resolved::Value(v) => Length::from(v),
-                _ => Length::from(px(300.0)),
-            }
-        };
-
-        let border_px = resolved_px(&root.border_width, 0.0);
-        let border_color = resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0));
-        let border_style = if border_px.get() > 0.0 && border_color.alpha > 0 {
-            root.border_style.unwrap_or(BorderStyle::Solid)
-        } else {
-            BorderStyle::None
-        };
-
-        Ok(SegmentedRootVisual {
-            width,
-            height: match root.height {
-                Resolved::Value(v) => Length::from(v),
-                _ => Length::from(px(38.0)),
-            },
-            padding_x: resolved_px(&root.padding_left, 4.0).into(),
-            padding_y: resolved_px(&root.padding_top, 4.0).into(),
-            radius: resolved_px(&root.radius, 999.0).into(),
-            bg: fill_of(
-                &root.background_gradient,
-                &root.background,
-                Rgba::new(233, 236, 241, 255),
-            ),
-            border_width: border_px.into(),
-            border_style,
-            border_color,
-            divider_width: if border_style != BorderStyle::None {
-                border_px.get()
-            } else {
-                0.0
-            },
-            opacity: resolved_opacity(&root.opacity, 1.0),
-            indicator_bg: fill_of(
-                &indicator.background_gradient,
-                &indicator.background,
-                Rgba::new(255, 255, 255, 255),
-            ),
-            indicator_radius: resolved_px(&indicator.radius, 999.0).get().max(0.0),
-            indicator_shadows: resolved_shadows(&indicator.shadows),
-            animations_enabled: !state.reduced_motion
-                && !cfg.transition_duration.is_zero()
-                && !group_disabled,
-        })
-    };
-
-    Ok(build().unwrap_or_else(|err| {
-        log::warn!("Segmented style error: {err}");
-        SegmentedRootVisual::error_fallback(cfg.full_width)
-    }))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_segment_item(
-    r: &ReadContext<'_>,
-    cfg: &SegmentedStyleConfig,
-    index: usize,
-    count: usize,
-    disabled_sig: Signal<bool>,
-    selected_sig: Signal<bool>,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-) -> Result<SegmentItemVisual> {
-    let state = r.read(cfg.runtime.state_signal())?;
-    let disabled = *r.read(disabled_sig)?;
-    let selected = *r.read(selected_sig)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_pressed = !disabled && *r.read(pressed)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let dynamic_style = read_dynamic_style(r, cfg.dynamic_patch)?;
-
-    let build = || -> std::result::Result<SegmentItemVisual, StyleError> {
-        let recipe = state.styles.recipe("segmented")?;
-        let context = build_resolve_context(state, &cfg.ancestor_scopes, &cfg.instance_scopes)?;
-        let states = build_state_selector(
-            disabled,
-            is_hovered,
-            is_pressed,
-            is_focus_visible,
-            selected,
-            false,
-        );
-
-        let variant = cfg.variant.as_deref();
-        let size_layer = recipe.size(cfg.size);
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let item = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("item"),
-        )?;
-        let icon = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            &cfg.instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("icon"),
-        )?;
-
-        let root_fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
-        let fg = resolved_color(&item.foreground, root_fg);
-        let root_font_size = resolved_px(&root.font_size, 14.0);
-        let root_font_weight = root.font_weight.unwrap_or(500);
-        let icon_extent = match icon.width {
-            Resolved::Value(v) => v,
-            _ => px(15.0),
-        };
-        let (outline_style, outline_width, outline_offset, outline_color) =
-            focus_ring_from(is_focus_visible, disabled, &item);
-
-        let border_px = resolved_px(&root.border_width, 0.0);
-        let border_color = resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0));
-        let has_dividers = border_px.get() > 0.0
-            && border_color.alpha > 0
-            && root.border_style.unwrap_or(BorderStyle::Solid) != BorderStyle::None
-            && count > 1;
-        let item_radius: AbsoluteLength = resolved_px(&item.radius, 999.0).into();
-        let zero_radius: AbsoluteLength = px(0.0).into();
-        let (left_r, right_r) = if has_dividers {
-            (
-                if index == 0 { item_radius } else { zero_radius },
-                if index + 1 == count {
-                    item_radius
-                } else {
-                    zero_radius
-                },
-            )
-        } else {
-            (item_radius, item_radius)
-        };
-
-        Ok(SegmentItemVisual {
-            padding_x: resolved_px(&item.padding_left, 10.0).into(),
-            gap: resolved_px(&item.gap, 6.0).into(),
-            radius_tl: left_r,
-            radius_tr: right_r,
-            radius_br: right_r,
-            radius_bl: left_r,
-            bg: resolved_color(&item.background, Rgba::new(0, 0, 0, 0)),
-            fg,
-            font_size: resolved_px(&item.font_size, root_font_size.get()).into(),
-            font_weight: item.font_weight.unwrap_or(root_font_weight),
-            icon_size: Length::from(icon_extent),
-            icon_fg: resolved_color(&icon.foreground, fg),
-            outline_style,
-            outline_width,
-            outline_offset,
-            outline_color,
-            cursor: if disabled {
-                Cursor::NotAllowed
-            } else {
-                Cursor::Pointer
-            },
-            touch_min_target: state.touch_min_target,
-        })
-    };
-
-    Ok(build().unwrap_or_else(|_| SegmentItemVisual::error_fallback()))
-}
-
 /// Equal-width horizontal segmented control with single-Tab roving focus and animated pill indicator.
 pub struct Segmented {
     segments: Vec<Segment>,
@@ -462,13 +89,15 @@ pub struct Segmented {
     on_change: Option<ChangeCallback>,
     full_width: bool,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     focus_handles: Vec<Option<FocusHandle>>,
     transition_duration: Duration,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<SegmentedStyleFn>,
+    item_override: Option<SegmentItemStyleFn>,
+    item_cx_override: Option<SegmentItemStyleCxFn>,
+    decorator: Option<SegmentedDecoratorFn>,
 }
 
 impl Segmented {
@@ -487,13 +116,15 @@ impl Segmented {
             on_change: None,
             full_width: false,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             focus_handles,
             transition_duration: Duration::from_millis(160),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            item_override: None,
+            item_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -524,7 +155,7 @@ impl Segmented {
         self
     }
 
-    /// Selects a named recipe variant.
+    /// Selects a named variant.
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -532,7 +163,7 @@ impl Segmented {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -550,66 +181,60 @@ impl Segmented {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the track and indicator [`SegmentedStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut SegmentedStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this segmented control's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "segmented",
-            &["item", "indicator", "icon"],
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes each segment's [`SegmentItemStyle`] based on live [`SegmentState`].
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut SegmentItemStyle, SegmentState) + 'static,
+    ) -> Self {
+        self.item_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each segment's [`SegmentItemStyle`] with reactive [`ReadContext`] access.
+    pub fn item_style_with_cx(
+        mut self,
+        f: impl Fn(&mut SegmentItemStyle, SegmentState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.item_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the segmented container [`Div`].
+    pub fn decorate(mut self, f: impl FnOnce(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Segmented {
-    type Part = SegmentedPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Segmented {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Segmented {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
-        let cfg = Rc::new(SegmentedStyleConfig {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-            full_width: self.full_width,
-            transition_duration: self.transition_duration,
-        });
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
+        let variant: Option<Rc<str>> = self.variant.map(Rc::from);
+        let size = self.size;
+        let full_width = self.full_width;
+        let transition_duration = self.transition_duration;
+        let style_override = self.style_override;
+        let item_override = self.item_override;
+        let item_cx_override = self.item_cx_override;
 
         let selected_prop = self.selected;
         let selected_writer = selected_prop.clone();
@@ -645,31 +270,63 @@ impl Render for Segmented {
 
         let root_visual = cx
             .derived({
-                let cfg = Rc::clone(&cfg);
-                move |r| compute_segmented_root(r, &cfg, *r.read(group_disabled_sig)?)
+                let variant = variant.clone();
+                move |r| {
+                    let dis = *r.read(group_disabled_sig)?;
+                    let spec = SegmentedSpec {
+                        variant: variant.as_deref(),
+                        size,
+                        full_width,
+                    };
+                    let mut resolved = match theme_runtime {
+                        Some(rt) => r.read(rt.state_signal())?.theme.segmented_style(spec, dis),
+                        None => SegmentedStyle::unstyled(spec, dis),
+                    };
+                    if let Some(f) = &style_override {
+                        f(&mut resolved);
+                    }
+                    Ok(resolved)
+                }
             })
             .expect("segmented root visual signal");
+
+        let animations_enabled = cx
+            .derived(move |r| {
+                let dis = *r.read(group_disabled_sig)?;
+                let reduced = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.reduced_motion,
+                    None => false,
+                };
+                Ok(!reduced && !transition_duration.is_zero() && !dis)
+            })
+            .expect("segmented animations enabled");
 
         let initial_index = cx.read(selected_index).ok().and_then(|v| *v).unwrap_or(0) as f32;
         let anim_index = cx.signal(initial_index);
         let anim_needs_tick = cx
             .derived(move |r| {
-                let rv = r.read(root_visual)?;
+                if !r.read(root_visual)?.sliding_indicator {
+                    return Ok(false);
+                }
                 let Some(target) = *r.read(selected_index)? else {
                     return Ok(false);
                 };
-                Ok(rv.animations_enabled && (*r.read(anim_index)? - target as f32).abs() > 1e-3)
+                Ok(*r.read(animations_enabled)?
+                    && (*r.read(anim_index)? - target as f32).abs() > 1e-3)
             })
             .expect("segmented anim tick signal");
 
-        let initial_reduced_motion = cx
-            .read(runtime.state_signal())
-            .map(|s| s.reduced_motion)
-            .unwrap_or(false);
+        let (initial_reduced_motion, initial_touch) = theme_runtime
+            .and_then(|rt| {
+                cx.read(rt.state_signal())
+                    .ok()
+                    .map(|s| (s.reduced_motion, s.touch_min_target))
+            })
+            .unwrap_or((false, px(44.0)));
         let timing_duration = if initial_reduced_motion {
             Duration::ZERO
         } else {
-            self.transition_duration
+            transition_duration
         };
         let timing = Transition::new(timing_duration).ease_out();
 
@@ -734,24 +391,27 @@ impl Render for Segmented {
         let count = self.segments.len();
 
         let mut container = div()
+            .overflow_hidden()
             .flex()
             .flex_row()
             .flex_shrink(0.0)
             .items_stretch()
-            .w(Property::from_signal(root_visual, |v| v.width))
-            .h(Property::from_signal(root_visual, |v| v.height))
-            .pl(Property::from_signal(root_visual, |v| v.padding_x))
-            .pr(Property::from_signal(root_visual, |v| v.padding_x))
-            .pt(Property::from_signal(root_visual, |v| v.padding_y))
-            .pb(Property::from_signal(root_visual, |v| v.padding_y))
-            .rounded(Property::from_signal(root_visual, |v| v.radius))
-            .bg(Property::from_signal(root_visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .border(Property::from_signal(root_visual, |v| v.border_width))
-            .border_style(Property::from_signal(root_visual, |v| v.border_style))
-            .border_color(Property::from_signal(root_visual, |v| v.border_color))
-            .opacity(Property::from_signal(root_visual, |v| v.opacity))
+            .bind_base_style(root_visual, true, |v, s| {
+                s.w(v.width)
+                    .h(v.height)
+                    .px(v.padding_x)
+                    .py(v.padding_y)
+                    .rounded(v.radius)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .border(v.border_width)
+                    .border_style(if v.border_width.get() > 0.0 {
+                        v.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(v.border_color)
+                    .opacity(v.opacity)
+            })
             .transition([TransitionProperty::Opacity], timing)
             .role(Role::Group)
             .orientation(Orientation::Horizontal)
@@ -771,14 +431,18 @@ impl Render for Segmented {
                     return Ok(());
                 }
                 let rv = paint_cx.read(root_visual)?.clone();
+                let anim_on = *paint_cx.read(animations_enabled)?;
                 let w = paint_cx.size.width.get();
                 let h = paint_cx.size.height.get();
                 if w <= 0.0 || h <= 0.0 {
                     return Ok(());
                 }
                 let slot_w = w / (count as f32);
-                if let Some(target_idx) = *paint_cx.read(selected_index)? {
-                    let pos = if rv.animations_enabled {
+                let div_w = rv.divider_width.get().max(0.0);
+                if rv.sliding_indicator
+                    && let Some(target_idx) = *paint_cx.read(selected_index)?
+                {
+                    let pos = if anim_on {
                         *paint_cx.read(anim_index)?
                     } else {
                         target_idx as f32
@@ -791,8 +455,8 @@ impl Render for Segmented {
                         width: px(slot_w),
                         height: px(h),
                     };
-                    let outer_r = rv.indicator_radius.min(h * 0.5);
-                    let ind_radii = if rv.divider_width > 0.0 && count > 1 {
+                    let outer_r = rv.indicator_radius.get().max(0.0).min(h * 0.5);
+                    let ind_radii = if div_w > 0.0 && count > 1 {
                         let left_r = outer_r * (1.0 - pos.clamp(0.0, 1.0));
                         let right_r = outer_r * (1.0 - ((count - 1) as f32 - pos).clamp(0.0, 1.0));
                         Corners {
@@ -812,16 +476,16 @@ impl Render for Segmented {
                         paint_cx.paint_shadow(ind_origin, ind_size, ind_radii, *shadow)?;
                     }
                 }
-                if rv.divider_width > 0.0 && rv.border_color.alpha > 0 {
+                if rv.sliding_indicator && div_w > 0.0 && rv.border_color.alpha > 0 {
                     for split in 1..count {
-                        let x = (slot_w * split as f32 - rv.divider_width * 0.5).round();
+                        let x = (slot_w * split as f32 - div_w * 0.5).round();
                         paint_cx.fill_rounded_rect(
                             Origin {
                                 x: px(x),
                                 y: px(0.0),
                             },
                             Size {
-                                width: px(rv.divider_width),
+                                width: px(div_w),
                                 height: px(h),
                             },
                             Corners::all(px(0.0)),
@@ -864,27 +528,54 @@ impl Render for Segmented {
 
             let visual = cx
                 .derived({
-                    let cfg = Rc::clone(&cfg);
+                    let variant = variant.clone();
+                    let item_override = item_override.clone();
+                    let item_cx_override = item_cx_override.clone();
+                    let is_first = index == 0;
+                    let is_last = index + 1 == count;
                     move |r| {
-                        compute_segment_item(
-                            r,
-                            &cfg,
-                            index,
-                            count,
-                            item_disabled_sig,
-                            is_selected,
-                            hovered,
-                            pressed,
-                            focus_visible,
-                        )
+                        let disabled = *r.read(item_disabled_sig)?;
+                        let st = SegmentState {
+                            selected: *r.read(is_selected)?,
+                            hovered: !disabled && *r.read(hovered)?,
+                            pressed: !disabled && *r.read(pressed)?,
+                            focused: !disabled && *r.read(focus_visible)?,
+                            disabled,
+                            is_first,
+                            is_last,
+                        };
+                        let spec = SegmentedSpec {
+                            variant: variant.as_deref(),
+                            size,
+                            full_width,
+                        };
+                        let (mut resolved, reduced) = match theme_runtime {
+                            Some(rt) => {
+                                let state = r.read(rt.state_signal())?;
+                                (
+                                    state.theme.segment_item_style(spec, st),
+                                    state.reduced_motion,
+                                )
+                            }
+                            None => (SegmentItemStyle::unstyled(spec, st), false),
+                        };
+                        if reduced {
+                            resolved.feedback.animations_enabled = false;
+                        }
+                        if disabled {
+                            resolved.feedback.state_opacity = 0.0;
+                            resolved.feedback.ripple = None;
+                        }
+                        if let Some(f) = &item_override {
+                            f(&mut resolved, st);
+                        }
+                        if let Some(f) = &item_cx_override {
+                            f(&mut resolved, st, r)?;
+                        }
+                        Ok(resolved)
                     }
                 })
                 .expect("segmented item visual signal");
-
-            let initial_touch = cx
-                .read(visual)
-                .map(|v| v.touch_min_target)
-                .unwrap_or_else(|_| px(44.0));
 
             let press_behavior = Pressable::new({
                 let on_change = on_change.clone();
@@ -912,28 +603,46 @@ impl Render for Segmented {
                 roving_item = roving_item.handle(*handle);
             }
 
+            let feedback = LazyFeedback::new(cx);
+            let feedback_down = feedback.clone();
+
             let mut item = div()
+                .relative()
+                .overflow_hidden()
                 .flex()
                 .flex_row()
                 .flex_1()
                 .min_w(px(0.0))
                 .items_center()
                 .justify_center()
-                .pl(Property::from_signal(visual, |v| v.padding_x))
-                .pr(Property::from_signal(visual, |v| v.padding_x))
-                .gap(Property::from_signal(visual, |v| v.gap))
-                .rounded_tl(Property::from_signal(visual, |v| v.radius_tl))
-                .rounded_tr(Property::from_signal(visual, |v| v.radius_tr))
-                .rounded_br(Property::from_signal(visual, |v| v.radius_br))
-                .rounded_bl(Property::from_signal(visual, |v| v.radius_bl))
-                .bg(Property::from_signal(visual, |v| {
-                    Background::Fixed(Fill::Solid(v.bg))
-                }))
-                .outline_style(Property::from_signal(visual, |v| v.outline_style))
-                .outline_width(Property::from_signal(visual, |v| v.outline_width))
-                .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-                .outline_color(Property::from_signal(visual, |v| v.outline_color))
-                .cursor(Property::from_signal(visual, |v| v.cursor))
+                .bind_base_style(visual, true, |v, s| {
+                    s.px(v.padding_x)
+                        .gap(v.gap)
+                        .rounded_tl(v.radius.top_left)
+                        .rounded_tr(v.radius.top_right)
+                        .rounded_br(v.radius.bottom_right)
+                        .rounded_bl(v.radius.bottom_left)
+                        .bg(Background::Fixed(Fill::Solid(v.bg)))
+                        .outline_style(v.focus_ring.style)
+                        .outline_width(v.focus_ring.width)
+                        .outline_offset(v.focus_ring.offset)
+                        .outline_color(v.focus_ring.color)
+                        .cursor(v.cursor)
+                })
+                .bind_base_style(root_visual, true, move |rv, s| {
+                    let show_div = !rv.sliding_indicator
+                        && index > 0
+                        && rv.divider_width.get() > 0.0
+                        && rv.border_color.alpha > 0;
+                    s.border_l(if show_div { rv.divider_width } else { px(0.0) })
+                        .border_left_style(if show_div {
+                            BorderStyle::Solid
+                        } else {
+                            BorderStyle::None
+                        })
+                        .border_left_color(rv.border_color)
+                })
+                .transition([TransitionProperty::BackgroundColor], timing)
                 .role(Role::Radio)
                 .checked(Property::from_signal(is_selected, |s| Checked::from(*s)))
                 .selected(Property::from_signal(is_selected, |s| *s))
@@ -946,14 +655,29 @@ impl Render for Segmented {
                 .roving_item(&roving, roving_item)
                 .on_hover(move |entered, cx| cx.set(hovered, entered))
                 .on_focus_visible(move |visible, cx| cx.set(focus_visible, visible))
-                .on_blur(move |cx| cx.set(focus_visible, false));
+                .on_blur(move |cx| cx.set(focus_visible, false))
+                .on_pointer_down(move |event, cx| {
+                    if event.is_primary_action() {
+                        let spec = cx.read(visual)?.feedback;
+                        feedback_down.begin(spec, Some(event.local_position()), cx)?;
+                    }
+                    Ok(())
+                });
+
+            item = feedback.attach(
+                item,
+                visual,
+                |v| v.feedback,
+                move |cx| Ok(*cx.read(pressed)?),
+                cx,
+            );
 
             if let Some(icon) = segment.icon {
                 let icon_fg = cx
-                    .derived(move |r| Ok(r.read(visual)?.icon_fg))
+                    .derived(move |r| Ok(r.read(visual)?.icon_color))
                     .expect("segmented icon_fg");
                 let icon_cx = IconContext {
-                    size: Property::from_signal(visual, |v| v.icon_size),
+                    size: Property::from_signal(visual, |v| Length::from(v.icon_size)),
                     color: icon_fg,
                 };
                 item = item.child(icon.render(&icon_cx, cx));
@@ -963,15 +687,22 @@ impl Render for Segmented {
                 item = item.child(
                     text(segment.label)
                         .whitespace_nowrap()
-                        .text_color(Property::from_signal(visual, |v| v.fg))
-                        .text_size(Property::from_signal(visual, |v| v.font_size))
-                        .font_weight(Property::from_signal(visual, |v| v.font_weight)),
+                        .bind_base_style(visual, true, |v, s| {
+                            s.text_color(v.fg)
+                                .text_size(v.font_size)
+                                .font_weight(v.font_weight)
+                        })
+                        .transition([TransitionProperty::TextColor], timing),
                 );
             }
 
             container = container.child(item);
         }
 
+        if let Some(decorator) = self.decorator {
+            container = decorator(container, cx);
+        }
+        container.style().refine(&self.user_style);
         container
     }
 }

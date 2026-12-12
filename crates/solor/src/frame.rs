@@ -87,7 +87,6 @@ pub struct ViewFrame {
     pointer: PointerFrame,
     next_frame: bool,
     fixed_edges: Option<Rc<FixedEdges>>,
-    has_overlay: bool,
     text_selection: Option<crate::text::TextSelectionBounds>,
 }
 
@@ -119,12 +118,7 @@ impl ViewFrame {
         if let (Some(a), Some(b)) = (&self.fixed_edges, &other.fixed_edges)
             && Rc::ptr_eq(a, b)
         {
-            let suffix = if self.has_overlay || other.has_overlay {
-                0
-            } else {
-                a.suffix
-            };
-            (a.prefix, suffix)
+            (a.prefix, a.suffix)
         } else {
             (0, 0)
         }
@@ -494,7 +488,9 @@ impl Ui {
             .transitions
             .dimensions
             .advance(now, |(id, dimension), value| {
-                Ok(instance.scene.set_dimension(id, dimension, value)?)
+                Ok(instance
+                    .scene
+                    .set_dimension(id, dimension, value.clamp_non_negative())?)
             })?;
         instance.transitions.gaps.advance(now, |id, value| {
             instance.scene.set_flex_gap(id, value.max(crate::px(0.0)))
@@ -787,16 +783,6 @@ impl Ui {
             }
         }
         groups.advance(usize::MAX, instance, &mut draws);
-        let content_len = draws.len();
-        if let Err(error) =
-            instance
-                .pointer
-                .tooltips
-                .paint(&pointer, instance, &self.engine, &mut draws)
-        {
-            draws.truncate(content_len);
-            log::warn!("painting tooltip: {error:#}");
-        }
         cache.previous_peak.set(Some(groups.peak.max(draws.len())));
         instance.repaints.borrow_mut().dirty.clear();
         Ok(ViewFrame {
@@ -809,7 +795,6 @@ impl Ui {
                 None
             },
             text_selection: caret.map(|c| c.bounds),
-            has_overlay: draws.len() != content_len,
             draws,
             pointer,
             next_frame,

@@ -3,43 +3,18 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, IntoElement, Length, Pixels, ReadContext, Render, Rgba,
-    SharedString, Signal, Styled, div, px, rgb,
+    Context, Div, Fill, IntoElement, Length, Pixels, ReadContext, Render, Rgba, SharedString,
+    Signal, Styled, div, px,
     semantics::{Orientation, Role},
-    style::{Background, BorderStyle, Property},
+    style::{Background, BorderStyle, Property, StyleRefinement},
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, read_dynamic_style, resolve_with_layers,
-    resolved_color, resolved_opacity, resolved_px, validate_component_style,
-};
-use crate::{
-    style::{Part, StateSelector, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
-};
+use crate::appearance::{DividerSpec, DividerStyle, WidgetThemeRuntime, resolve_widget_theme};
 
-const DIVIDER_PARTS: &[&str] = &["line", "label"];
-
-/// Sub-part selectors exposed by [`Divider`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DividerPart {
-    /// Hairline stroke spanning the divider axis.
-    Line,
-    /// Optional text label embedded inside a horizontal divider.
-    Label,
-}
-
-impl Part for DividerPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Line => "line",
-            Self::Label => "label",
-        }
-    }
-}
+type DividerStyleFn = Rc<dyn Fn(&mut DividerStyle)>;
+type DividerStyleCxFn = Rc<dyn Fn(&mut DividerStyle, &ReadContext<'_>) -> Result<()>>;
+type DividerDecoratorFn = Box<dyn FnOnce(Div, Signal<DividerStyle>, &mut Context<'_>) -> Div>;
 
 /// Primary layout axis of a [`Divider`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -63,216 +38,52 @@ pub enum DividerLabelAlign {
     End,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct DividerVisual {
-    gap: Pixels,
-    opacity: f32,
-    line_thickness: Pixels,
-    line_color: Rgba,
-    line_style: BorderStyle,
-    label_color: Rgba,
-    label_size: Pixels,
-    label_weight: u16,
-    padding_top: Pixels,
-    padding_right: Pixels,
-    padding_bottom: Pixels,
-    padding_left: Pixels,
-    length: Option<Length>,
-}
-
-impl DividerVisual {
-    fn error_fallback() -> Self {
-        Self {
-            gap: px(12.0),
-            opacity: 1.0,
-            line_thickness: px(1.0),
-            line_color: rgb(0xb91c1c),
-            line_style: BorderStyle::Solid,
-            label_color: rgb(0xb91c1c),
-            label_size: px(12.0),
-            label_weight: 500,
-            padding_top: px(0.0),
-            padding_right: px(0.0),
-            padding_bottom: px(0.0),
-            padding_left: px(0.0),
-            length: None,
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_divider_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    ancestor_scopes: &[ThemeScope],
-    instance_scopes: &[ThemeScope],
-    variant: Option<&str>,
-    instance_patch: &StylePatch,
-    validation_cache: &PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    orientation: DividerOrientation,
-    thickness_override: Option<Pixels>,
-    style_override: Option<BorderStyle>,
-    length_override: Option<Length>,
-) -> Result<DividerVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
-
-    let build_visual = || -> std::result::Result<DividerVisual, StyleError> {
-        let recipe = state.styles.recipe("divider")?;
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !DIVIDER_PARTS.contains(&part.as_str()))
-        {
-            return Err(StyleError::new("divider.parts", "unsupported divider part"));
-        }
-
-        let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        validation_cache.validate(state.revision, instance_patch, &context, DIVIDER_PARTS)?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, DIVIDER_PARTS)?;
-        }
-
-        let states = StateSelector::default();
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            None,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let line = resolve_with_layers(
-            recipe,
-            variant,
-            None,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("line"),
-        )?;
-        let label = resolve_with_layers(
-            recipe,
-            variant,
-            None,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("label"),
-        )?;
-
-        let recipe_thickness = match orientation {
-            DividerOrientation::Horizontal => resolved_px(&line.height, 1.0),
-            DividerOrientation::Vertical => resolved_px(&line.width, 1.0),
-        }
-        .max(px(1.0));
-        let line_thickness = thickness_override
-            .map(|px_val| px_val.max(px(1.0)))
-            .unwrap_or(recipe_thickness);
-
-        let fallback_line_color = rgb(0xe7e9ee);
-        let line_color = resolved_color(&line.border_color, fallback_line_color);
-        let line_style = style_override
-            .or(line.border_style)
-            .unwrap_or(BorderStyle::Solid);
-
-        let root_length = match orientation {
-            DividerOrientation::Horizontal => match root.width {
-                crate::style::Resolved::Value(w) => Some(Length::from(w)),
-                _ => None,
-            },
-            DividerOrientation::Vertical => match root.height {
-                crate::style::Resolved::Value(h) => Some(Length::from(h)),
-                _ => None,
-            },
-        };
-
-        Ok(DividerVisual {
-            gap: resolved_px(&root.gap, 12.0),
-            opacity: resolved_opacity(&root.opacity, 1.0),
-            line_thickness,
-            line_color,
-            line_style,
-            label_color: resolved_color(&label.foreground, rgb(0x626c7b)),
-            label_size: resolved_px(&label.font_size, 12.0),
-            label_weight: label.font_weight.unwrap_or(500),
-            padding_top: resolved_px(&root.padding_top, 0.0),
-            padding_right: resolved_px(&root.padding_right, 0.0),
-            padding_bottom: resolved_px(&root.padding_bottom, 0.0),
-            padding_left: resolved_px(&root.padding_left, 0.0),
-            length: length_override.or(root_length),
-        })
-    };
-
-    Ok(build_visual().unwrap_or_else(|_| DividerVisual::error_fallback()))
-}
-
 fn line_segment(
     orientation: DividerOrientation,
-    visual: Signal<DividerVisual>,
+    visual: Signal<DividerStyle>,
     fixed_len: Option<Pixels>,
-) -> solor::Div {
+) -> Div {
     let mut segment = div();
     match orientation {
         DividerOrientation::Horizontal => {
             segment = segment
                 .when_some(fixed_len, |d, w| d.w(w).flex_shrink(0.0))
                 .when(fixed_len.is_none(), |d| d.flex_1().min_w(px(0.0)))
-                .h(Property::from_signal(visual, |v| {
-                    Length::from(v.line_thickness)
-                }))
-                .bg(Property::from_signal(visual, |v| {
-                    if v.line_style == BorderStyle::Solid {
-                        Background::Fixed(Fill::Solid(v.line_color))
-                    } else {
-                        Background::Fixed(Fill::Solid(Rgba::new(0, 0, 0, 0)))
-                    }
-                }))
-                .border_t(Property::from_signal(visual, |v| {
-                    if v.line_style == BorderStyle::Solid {
-                        AbsoluteLength::from(px(0.0))
-                    } else {
-                        AbsoluteLength::from(v.line_thickness)
-                    }
-                }))
-                .border_top_color(Property::from_signal(visual, |v| v.line_color))
-                .border_style(Property::from_signal(visual, |v| v.line_style));
+                .bind_base_style(visual, true, |v, s| {
+                    let is_solid = v.line_style == BorderStyle::Solid;
+                    s.h(Length::from(v.line_thickness))
+                        .bg(Background::Fixed(Fill::Solid(if is_solid {
+                            v.line_color
+                        } else {
+                            Rgba::new(0, 0, 0, 0)
+                        })))
+                        .border_t(if is_solid { px(0.0) } else { v.line_thickness })
+                        .border_top_color(v.line_color)
+                        .border_style(v.line_style)
+                });
         }
         DividerOrientation::Vertical => {
             segment = segment
                 .flex_1()
                 .min_h(px(0.0))
-                .w(Property::from_signal(visual, |v| {
-                    Length::from(v.line_thickness)
-                }))
-                .bg(Property::from_signal(visual, |v| {
-                    if v.line_style == BorderStyle::Solid {
-                        Background::Fixed(Fill::Solid(v.line_color))
-                    } else {
-                        Background::Fixed(Fill::Solid(Rgba::new(0, 0, 0, 0)))
-                    }
-                }))
-                .border_l(Property::from_signal(visual, |v| {
-                    if v.line_style == BorderStyle::Solid {
-                        AbsoluteLength::from(px(0.0))
-                    } else {
-                        AbsoluteLength::from(v.line_thickness)
-                    }
-                }))
-                .border_left_color(Property::from_signal(visual, |v| v.line_color))
-                .border_style(Property::from_signal(visual, |v| v.line_style));
+                .bind_base_style(visual, true, |v, s| {
+                    let is_solid = v.line_style == BorderStyle::Solid;
+                    s.w(Length::from(v.line_thickness))
+                        .bg(Background::Fixed(Fill::Solid(if is_solid {
+                            v.line_color
+                        } else {
+                            Rgba::new(0, 0, 0, 0)
+                        })))
+                        .border_l(if is_solid { px(0.0) } else { v.line_thickness })
+                        .border_left_color(v.line_color)
+                        .border_style(v.line_style)
+                });
         }
     }
     segment
 }
 
 /// Horizontal or vertical hairline separator with optional centered or aligned label text.
-#[derive(Clone)]
 pub struct Divider {
     orientation: DividerOrientation,
     label: Option<Property<SharedString>>,
@@ -281,10 +92,11 @@ pub struct Divider {
     stroke_style: Option<BorderStyle>,
     length: Option<Length>,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<DividerStyleFn>,
+    style_cx_override: Option<DividerStyleCxFn>,
+    decorator: Option<DividerDecoratorFn>,
 }
 
 impl Default for Divider {
@@ -294,7 +106,7 @@ impl Default for Divider {
 }
 
 impl Divider {
-    /// Creates a horizontal hairline divider (`"divider"` recipe).
+    /// Creates a horizontal hairline divider.
     pub fn new() -> Self {
         Self {
             orientation: DividerOrientation::Horizontal,
@@ -304,10 +116,11 @@ impl Divider {
             stroke_style: None,
             length: None,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -371,105 +184,108 @@ impl Divider {
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"subtle"`, `"strong"`, `"dashed"`, `"dotted"`).
+    /// Selects a named variant (`"default"`, `"subtle"`, `"strong"`, `"dashed"`, `"dotted"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`DividerStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut DividerStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this divider's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "divider",
-            DIVIDER_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`DividerStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut DividerStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the divider's root [`Div`].
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, Signal<DividerStyle>, &mut Context<'_>) -> Div + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Divider {
-    type Part = DividerPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Divider {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Divider {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let orientation = self.orientation;
         let variant = self.variant;
-        let instance_scopes = self.scopes;
-        let instance_patch = self.style;
-        let dynamic_patch = self.dynamic_style;
         let thickness_override = self.thickness;
         let style_override = self.stroke_style;
         let length_override = self.length;
-        let validation_cache = PatchValidationCache::default();
+        let custom_style = self.style_override;
+        let custom_style_cx = self.style_cx_override;
 
         let visual = cx
             .derived(move |r| {
-                compute_divider_visual(
-                    r,
-                    runtime,
-                    &ancestor_scopes,
-                    &instance_scopes,
-                    variant.as_deref(),
-                    &instance_patch,
-                    &validation_cache,
-                    dynamic_patch,
+                let spec = DividerSpec {
+                    variant: variant.as_deref(),
                     orientation,
-                    thickness_override,
-                    style_override,
-                    length_override,
-                )
+                };
+                let mut resolved = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.divider_style(spec),
+                    None => DividerStyle::unstyled(spec),
+                };
+                if let Some(t) = thickness_override {
+                    resolved.line_thickness = t.max(px(1.0));
+                }
+                if let Some(st) = style_override {
+                    resolved.line_style = st;
+                }
+                if let Some(len) = length_override {
+                    resolved.length = Some(len);
+                }
+                if let Some(f) = &custom_style {
+                    f(&mut resolved);
+                }
+                if let Some(f) = &custom_style_cx {
+                    f(&mut resolved, r)?;
+                }
+                resolved.line_thickness = resolved.line_thickness.max(px(1.0));
+                Ok(resolved)
             })
             .expect("divider derived visual signal");
 
         let mut root = div()
             .flex()
             .items_center()
-            .pt(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_top)
-            }))
-            .pr(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_right)
-            }))
-            .pb(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_bottom)
-            }))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
+            .bind_base_style(visual, true, move |v, s| {
+                let s = s
+                    .pt(v.padding.top)
+                    .pr(v.padding.right)
+                    .pb(v.padding.bottom)
+                    .pl(v.padding.left)
+                    .opacity(v.opacity);
+                match orientation {
+                    DividerOrientation::Horizontal => {
+                        s.w(v.length.unwrap_or(solor::percent(100.0))).gap(v.gap)
+                    }
+                    DividerOrientation::Vertical => s.h(v.length.unwrap_or(Length::Auto)),
+                }
+            })
             .role(Role::Group)
             .orientation(match orientation {
                 DividerOrientation::Horizontal => Orientation::Horizontal,
@@ -478,15 +294,7 @@ impl Render for Divider {
 
         match orientation {
             DividerOrientation::Horizontal => {
-                root = root
-                    .flex_row()
-                    .flex_shrink(0.0)
-                    .w(Property::from_signal(visual, |v| {
-                        v.length.unwrap_or(solor::percent(100.0))
-                    }))
-                    .gap(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.gap)
-                    }));
+                root = root.flex_row().flex_shrink(0.0);
 
                 if let Some(label_prop) = self.label {
                     let (left_fixed, right_fixed) = match self.label_align {
@@ -494,19 +302,19 @@ impl Render for Divider {
                         DividerLabelAlign::Center => (None, None),
                         DividerLabelAlign::End => (None, Some(px(20.0))),
                     };
+                    let mut label_el = text(label_prop.clone())
+                        .flex_shrink(0.0)
+                        .whitespace_nowrap()
+                        .bind_base_style(visual, true, |v, s| {
+                            s.text_size(v.label_size)
+                                .font_weight(v.label_weight)
+                                .text_color(v.label_color)
+                        });
+                    label_el.style().refine_text(&self.user_style);
                     root = root
-                        .label(label_prop.clone())
+                        .label(label_prop)
                         .child(line_segment(orientation, visual, left_fixed))
-                        .child(
-                            text(label_prop)
-                                .flex_shrink(0.0)
-                                .whitespace_nowrap()
-                                .text_size(Property::from_signal(visual, |v| {
-                                    AbsoluteLength::from(v.label_size)
-                                }))
-                                .font_weight(Property::from_signal(visual, |v| v.label_weight))
-                                .text_color(Property::from_signal(visual, |v| v.label_color)),
-                        )
+                        .child(label_el)
                         .child(line_segment(orientation, visual, right_fixed));
                 } else {
                     root = root.child(line_segment(orientation, visual, None));
@@ -519,13 +327,14 @@ impl Render for Divider {
                     .flex_shrink(0.0)
                     .min_h(px(16.0))
                     .when(!explicit_length, |d| d.self_stretch())
-                    .h(Property::from_signal(visual, |v| {
-                        v.length.unwrap_or(Length::Auto)
-                    }))
                     .child(line_segment(orientation, visual, None));
             }
         }
 
+        if let Some(decorator) = self.decorator {
+            root = decorator(root, visual, cx);
+        }
+        root.style().refine(&self.user_style);
         root
     }
 }

@@ -1,79 +1,37 @@
 //! Anchored floating content popover ([`Popover`]) for filters, forms, and inspector cards.
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Context, Fill, FocusHandle,
-    IntoElement, Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels,
-    Pressable, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal, Styled, Transition,
-    TransitionProperty, component, div,
+    AnchorHandle, AnchorOptions, AnyElement, Context, Div, Fill, FocusHandle, IntoElement, Length,
+    Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels, ReadContext, Render, Rgba,
+    ScrollHandle, SharedString, Signal, Styled, Transition, TransitionProperty, component, div,
     keyboard::{Key, NamedKey},
-    px, rgb,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Property},
+    style::{Background, BorderStyle, Cursor, Property, StyleRefinement},
     text,
 };
 
 use super::{
     Button, ThemedScrollbar,
-    shared::{
-        EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
-        focus_ring, key_context, placement_entrance_transform, read_dynamic_style,
-        resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
-        validate_component_style,
-    },
+    shared::{EntranceMotion, key_context, placement_entrance_transform},
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        FocusRingStyle, PopoverSpec, PopoverStyle, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type TriggerFactory = Box<dyn FnOnce(PopoverTrigger) -> AnyElement>;
 type ContentFactory = Rc<dyn Fn(PopoverTrigger) -> AnyElement>;
-type ResolvedPopoverParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
-
-const POPOVER_PARTS: &[&str] = &[
-    "popup",
-    "header",
-    "title",
-    "description",
-    "body",
-    "close_button",
-];
-
-/// Sub-part selectors exposed by [`Popover`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PopoverPart {
-    /// Anchored floating popover container box.
-    Popup,
-    /// Optional header container holding [`Self::Title`] and [`Self::Description`].
-    Header,
-    /// Popover heading text.
-    Title,
-    /// Secondary descriptive text beneath [`Self::Title`].
-    Description,
-    /// Body content wrapper inside the popover.
-    Body,
-    /// Optional top-right close button.
-    CloseButton,
-}
-
-impl Part for PopoverPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Popup => "popup",
-            Self::Header => "header",
-            Self::Title => "title",
-            Self::Description => "description",
-            Self::Body => "body",
-            Self::CloseButton => "close_button",
-        }
-    }
-}
+type PopoverStyleFn = Rc<dyn Fn(&mut PopoverStyle)>;
+type PopoverStyleCxFn = Rc<dyn Fn(&mut PopoverStyle, &ReadContext<'_>) -> Result<()>>;
+type PopoverDecoratorFn = Rc<dyn Fn(Div, &mut Context<'_>) -> Div>;
 
 /// Handle passed to [`Popover`] trigger and content builders to inspect or update open state.
 #[derive(Clone)]
@@ -105,252 +63,20 @@ impl PopoverTrigger {
     }
 }
 
-#[derive(Clone)]
-struct PopoverStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    transition_duration: Duration,
-}
-
-impl PopoverStyleContext {
-    fn resolve(
-        &self,
-        r: &ReadContext<'_>,
-        states: &crate::style::StateSelector,
-        parts: &[&str],
-    ) -> Result<ResolvedPopoverParts> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<_, StyleError> {
-            let recipe = state.styles.recipe("popover")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|p| !POPOVER_PARTS.contains(&p.as_str()))
-            {
-                return Err(StyleError::new("popover.parts", "unsupported popover part"));
-            }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                POPOVER_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, POPOVER_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let variant = self.variant.as_deref();
-            let mut resolved = Vec::with_capacity(parts.len());
-            for part_name in parts {
-                resolved.push(resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    states,
-                    Some(*part_name),
-                )?);
-            }
-            Ok((
-                resolved,
-                !state.reduced_motion && !self.transition_duration.is_zero(),
-            ))
-        };
-
-        Ok(build())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct PopoverVisual {
-    min_width: Length,
-    padding_top: AbsoluteLength,
-    padding_bottom: AbsoluteLength,
-    padding_left: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    border_width: AbsoluteLength,
-    border_style: BorderStyle,
-    border_color: Rgba,
-    bg: Fill,
-    shadows: Rc<[BoxShadow]>,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    header_gap: AbsoluteLength,
-    title_font_size: AbsoluteLength,
-    title_font_weight: u16,
-    title_fg: Rgba,
-    desc_font_size: AbsoluteLength,
-    desc_font_weight: u16,
-    desc_fg: Rgba,
-    body_gap: AbsoluteLength,
-    body_fg: Rgba,
+    style: PopoverStyle,
+    focus_ring: FocusRingStyle,
     animations_enabled: bool,
-}
-
-impl PopoverVisual {
-    fn fallback() -> Self {
-        Self {
-            min_width: px(240.0).into(),
-            padding_top: px(14.0).into(),
-            padding_bottom: px(14.0).into(),
-            padding_left: px(14.0).into(),
-            padding_right: px(14.0).into(),
-            gap: px(10.0).into(),
-            radius: px(10.0).into(),
-            border_width: px(1.0).into(),
-            border_style: BorderStyle::Solid,
-            border_color: Rgba::new(226, 232, 240, 255),
-            bg: Fill::from(rgb(0xffffff)),
-            shadows: Rc::from([]),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            header_gap: px(2.0).into(),
-            title_font_size: px(14.5).into(),
-            title_font_weight: 600,
-            title_fg: rgb(0x0f172a),
-            desc_font_size: px(12.5).into(),
-            desc_font_weight: 400,
-            desc_fg: rgb(0x64748b),
-            body_gap: px(8.0).into(),
-            body_fg: rgb(0x0f172a),
-            animations_enabled: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct PopoverCloseVisual {
-    width: Length,
-    height: Length,
-    radius: AbsoluteLength,
+    size: Pixels,
+    radius: Pixels,
     bg: Fill,
     fg: Rgba,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-impl PopoverCloseVisual {
-    fn fallback() -> Self {
-        Self {
-            width: px(24.0).into(),
-            height: px(24.0).into(),
-            radius: px(6.0).into(),
-            bg: Fill::from(Rgba::new(0, 0, 0, 0)),
-            fg: rgb(0x64748b),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-        }
-    }
-}
-
-fn compute_popover_visual(
-    r: &ReadContext<'_>,
-    style_cx: &PopoverStyleContext,
-    focus_visible: Signal<bool>,
-) -> anyhow::Result<PopoverVisual> {
-    let is_focus_visible = *r.read(focus_visible)?;
-    let states = build_state_selector(false, false, false, is_focus_visible, false, false);
-    let parts = ["popup", "header", "title", "description", "body"];
-    let (resolved, animations_enabled) = match style_cx.resolve(r, &states, &parts)? {
-        Ok((resolved, anim)) => (resolved, anim),
-        Err(_) => return Ok(PopoverVisual::fallback()),
-    };
-    let [popup, header, title, description, body] =
-        resolved.try_into().expect("resolved five popover parts");
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(is_focus_visible, false, &popup.focus_ring_color);
-
-    Ok(PopoverVisual {
-        min_width: Length::from(resolved_px(&popup.min_width, 240.0)),
-        padding_top: resolved_px(&popup.padding_top, 14.0).into(),
-        padding_bottom: resolved_px(&popup.padding_bottom, 14.0).into(),
-        padding_left: resolved_px(&popup.padding_left, 14.0).into(),
-        padding_right: resolved_px(&popup.padding_right, 14.0).into(),
-        gap: resolved_px(&popup.gap, 10.0).into(),
-        radius: resolved_px(&popup.radius, 10.0).into(),
-        border_width: resolved_px(&popup.border_width, 1.0).into(),
-        border_style: popup.border_style.unwrap_or(BorderStyle::Solid),
-        border_color: resolved_color(&popup.border_color, Rgba::new(226, 232, 240, 255)),
-        bg: Fill::from(resolved_color(&popup.background, rgb(0xffffff))),
-        shadows: resolved_shadows(&popup.shadows),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-        header_gap: resolved_px(&header.gap, 2.0).into(),
-        title_font_size: resolved_px(&title.font_size, 14.5).into(),
-        title_font_weight: title.font_weight.unwrap_or(600),
-        title_fg: resolved_color(&title.foreground, rgb(0x0f172a)),
-        desc_font_size: resolved_px(&description.font_size, 12.5).into(),
-        desc_font_weight: description.font_weight.unwrap_or(400),
-        desc_fg: resolved_color(&description.foreground, rgb(0x64748b)),
-        body_gap: resolved_px(&body.gap, 8.0).into(),
-        body_fg: resolved_color(&body.foreground, rgb(0x0f172a)),
-        animations_enabled,
-    })
-}
-
-fn compute_popover_close_visual(
-    r: &ReadContext<'_>,
-    style_cx: &PopoverStyleContext,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-) -> anyhow::Result<PopoverCloseVisual> {
-    let is_hovered = *r.read(hovered)?;
-    let is_pressed = *r.read(pressed)?;
-    let is_focus_visible = *r.read(focus_visible)?;
-    let states = build_state_selector(
-        false,
-        is_hovered,
-        is_pressed,
-        is_focus_visible,
-        false,
-        false,
-    );
-    let resolved = match style_cx.resolve(r, &states, &["close_button"])? {
-        Ok((resolved, _)) => resolved,
-        Err(_) => return Ok(PopoverCloseVisual::fallback()),
-    };
-    let [close_btn] = resolved.try_into().expect("resolved close_button part");
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(is_focus_visible, false, &close_btn.focus_ring_color);
-
-    Ok(PopoverCloseVisual {
-        width: Length::from(resolved_px(&close_btn.width, 24.0)),
-        height: Length::from(resolved_px(&close_btn.height, 24.0)),
-        radius: resolved_px(&close_btn.radius, 6.0).into(),
-        bg: Fill::from(resolved_color(&close_btn.background, Rgba::new(0, 0, 0, 0))),
-        fg: resolved_color(&close_btn.foreground, rgb(0x64748b)),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-    })
+    focus_ring: FocusRingStyle,
 }
 
 enum PopoverTriggerKind {
@@ -385,10 +111,11 @@ pub struct Popover {
     icons: WidgetIcons,
     accessible_label: Option<Property<SharedString>>,
     focus_handle: Option<FocusHandle>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<PopoverStyleFn>,
+    style_cx_override: Option<PopoverStyleCxFn>,
+    decorator: Option<PopoverDecoratorFn>,
     transition_duration: Duration,
 }
 
@@ -446,10 +173,11 @@ impl Popover {
             icons: WidgetIcons::default(),
             accessible_label: None,
             focus_handle: None,
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
             transition_duration: Duration::from_millis(120),
         }
     }
@@ -563,27 +291,37 @@ impl Popover {
         self
     }
 
-    /// Selects a named `"popover"` recipe variant (`"default"` or `"compact"`).
+    /// Selects a named variant (`"default"` or `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`PopoverStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut PopoverStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`PopoverStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut PopoverStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the floating popover panel [`Div`].
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
         self
     }
 
@@ -610,49 +348,24 @@ impl Popover {
         self.focus_handle = Some(handle);
         self
     }
-
-    /// Validates this popover's scopes, instance style patch, and optional variant against `"popover"`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "popover",
-            POPOVER_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
-    }
 }
 
-impl WidgetStyled for Popover {
-    type Part = PopoverPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Popover {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Popover {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
-        let style_cx = Rc::new(PopoverStyleContext {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes.clone(),
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-            transition_duration: self.transition_duration,
-        });
+        let variant: Option<Rc<str>> = self.variant.map(Rc::from);
+        let size = self.size.unwrap_or(ControlSize::Md);
+        let style_override = self.style_override;
+        let style_cx_override = self.style_cx_override;
+        let decorator = self.decorator;
+        let user_style = Rc::new(self.user_style);
 
         let internal_open = cx.signal(false);
         let effective_open = self.open.unwrap_or(internal_open);
@@ -694,12 +407,15 @@ impl Render for Popover {
             .unwrap_or(default_label);
 
         let popup_overlay = Overlay::new(Property::from_signal(effective_open, |&v| v), {
-            let style_cx = Rc::clone(&style_cx);
             let resolved_icons = Rc::clone(&resolved_icons);
             let set_open = Rc::clone(&set_open);
             let trigger_handle = trigger_handle.clone();
             move || {
-                let style_cx = Rc::clone(&style_cx);
+                let variant = variant.clone();
+                let style_override = style_override.clone();
+                let style_cx_override = style_cx_override.clone();
+                let decorator = decorator.clone();
+                let user_style = Rc::clone(&user_style);
                 let resolved_icons = Rc::clone(&resolved_icons);
                 let set_open = Rc::clone(&set_open);
                 let trigger_handle = trigger_handle.clone();
@@ -711,9 +427,35 @@ impl Render for Popover {
                 component(move |cx| {
                     let focus_visible = cx.signal(false);
                     let visual = cx
-                        .derived({
-                            let style_cx = Rc::clone(&style_cx);
-                            move |r| compute_popover_visual(r, &style_cx, focus_visible)
+                        .derived(move |r| {
+                            let is_focus = *r.read(focus_visible)?;
+                            let spec = PopoverSpec {
+                                variant: variant.as_deref(),
+                                size,
+                            };
+                            let (mut resolved, reduced) = match theme_runtime {
+                                Some(rt) => {
+                                    let st = r.read(rt.state_signal())?;
+                                    (st.theme.popover_style(spec), st.reduced_motion)
+                                }
+                                None => (PopoverStyle::unstyled(spec), false),
+                            };
+                            if let Some(f) = &style_override {
+                                f(&mut resolved);
+                            }
+                            if let Some(f) = &style_cx_override {
+                                f(&mut resolved, r)?;
+                            }
+                            let focus_ring = if is_focus {
+                                resolved.focus_ring
+                            } else {
+                                FocusRingStyle::NONE
+                            };
+                            Ok(PopoverVisual {
+                                style: resolved,
+                                focus_ring,
+                                animations_enabled: !reduced && !transition_duration.is_zero(),
+                            })
                         })
                         .expect("popover visual");
 
@@ -727,23 +469,28 @@ impl Render for Popover {
 
                     let scroll_handle = ScrollHandle::new();
 
-                    let panel = div()
-                        .min_w(Property::from_signal(visual, |v| v.min_width))
+                    let mut panel = div()
                         .max_w(max_width)
                         .max_h(max_height)
                         .relative()
-                        .rounded(Property::from_signal(visual, |v| v.radius))
-                        .border(Property::from_signal(visual, |v| v.border_width))
-                        .border_style(Property::from_signal(visual, |v| v.border_style))
-                        .border_color(Property::from_signal(visual, |v| v.border_color))
-                        .bg(Property::from_signal(visual, |v| {
-                            Background::Fixed(v.bg.clone())
-                        }))
-                        .shadow(Property::from_signal(visual, |v| v.shadows.clone()))
-                        .outline_style(Property::from_signal(visual, |v| v.outline_style))
-                        .outline_width(Property::from_signal(visual, |v| v.outline_width))
-                        .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-                        .outline_color(Property::from_signal(visual, |v| v.outline_color))
+                        .bind_base_style(visual, true, |v, s| {
+                            let st = &v.style;
+                            s.min_w(st.min_width)
+                                .rounded(st.radius)
+                                .border(st.border_width)
+                                .border_style(if st.border_width.get() > 0.0 {
+                                    st.border_style
+                                } else {
+                                    BorderStyle::None
+                                })
+                                .border_color(st.border_color)
+                                .bg(Background::Fixed(st.bg.clone()))
+                                .shadow(Rc::clone(&st.shadows))
+                                .outline_style(v.focus_ring.style)
+                                .outline_width(v.focus_ring.width)
+                                .outline_offset(v.focus_ring.offset)
+                                .outline_color(v.focus_ring.color)
+                        })
                         .opacity(Property::from_signal(entrance.progress(), |&p| p))
                         .transform(Property::from_signal(entrance.progress(), move |&p| {
                             placement_entrance_transform(placement, p, 6.0)
@@ -771,11 +518,14 @@ impl Render for Popover {
                         .min_h(px(0.0))
                         .overflow_y_scroll()
                         .track_scroll(&scroll_handle)
-                        .pt(Property::from_signal(visual, |v| v.padding_top))
-                        .pb(Property::from_signal(visual, |v| v.padding_bottom))
-                        .pl(Property::from_signal(visual, |v| v.padding_left))
-                        .pr(Property::from_signal(visual, |v| v.padding_right))
-                        .gap(Property::from_signal(visual, |v| v.gap));
+                        .bind_base_style(visual, true, |v, s| {
+                            let st = &v.style;
+                            s.pt(st.padding.top)
+                                .pb(st.padding.bottom)
+                                .pl(st.padding.left)
+                                .pr(st.padding.right)
+                                .gap(st.gap)
+                        });
 
                     let has_header = title.is_some() || description.is_some() || show_close_button;
                     if has_header {
@@ -784,26 +534,30 @@ impl Render for Popover {
                             .flex_col()
                             .flex_1()
                             .min_w(px(0.0))
-                            .gap(Property::from_signal(visual, |v| v.header_gap));
+                            .bind_base_style(visual, true, |v, s| s.gap(v.style.header_gap));
                         if let Some(title_prop) = title {
-                            text_col = text_col.child(
-                                text(title_prop)
-                                    .text_size(Property::from_signal(visual, |v| v.title_font_size))
-                                    .font_weight(Property::from_signal(visual, |v| {
-                                        v.title_font_weight
-                                    }))
-                                    .text_color(Property::from_signal(visual, |v| v.title_fg)),
-                            );
+                            text_col = text_col.child(text(title_prop).bind_base_style(
+                                visual,
+                                true,
+                                |v, s| {
+                                    let st = &v.style;
+                                    s.text_size(st.title_size)
+                                        .font_weight(st.title_weight)
+                                        .text_color(st.title_color)
+                                },
+                            ));
                         }
                         if let Some(desc_prop) = description {
-                            text_col = text_col.child(
-                                text(desc_prop)
-                                    .text_size(Property::from_signal(visual, |v| v.desc_font_size))
-                                    .font_weight(Property::from_signal(visual, |v| {
-                                        v.desc_font_weight
-                                    }))
-                                    .text_color(Property::from_signal(visual, |v| v.desc_fg)),
-                            );
+                            text_col = text_col.child(text(desc_prop).bind_base_style(
+                                visual,
+                                true,
+                                |v, s| {
+                                    let st = &v.style;
+                                    s.text_size(st.description_size)
+                                        .font_weight(st.description_weight)
+                                        .text_color(st.description_color)
+                                },
+                            ));
                         }
 
                         let mut header_row = div()
@@ -819,17 +573,32 @@ impl Render for Popover {
                             let close_pressed = cx.signal(false);
                             let close_focus_visible = cx.signal(false);
                             let close_visual = cx
-                                .derived({
-                                    let style_cx = Rc::clone(&style_cx);
-                                    move |r| {
-                                        compute_popover_close_visual(
-                                            r,
-                                            &style_cx,
-                                            close_hovered,
-                                            close_pressed,
-                                            close_focus_visible,
-                                        )
-                                    }
+                                .derived(move |r| {
+                                    let st = &r.read(visual)?.style;
+                                    let hov = *r.read(close_hovered)?;
+                                    let prs = *r.read(close_pressed)?;
+                                    let foc = *r.read(close_focus_visible)?;
+                                    Ok(PopoverCloseVisual {
+                                        size: st.close_size,
+                                        radius: st.close_radius,
+                                        bg: Fill::Solid(if prs {
+                                            st.close_press_bg
+                                        } else if hov {
+                                            st.close_hover_bg
+                                        } else {
+                                            st.close_bg
+                                        }),
+                                        fg: if hov || prs {
+                                            st.close_hover_fg
+                                        } else {
+                                            st.close_fg
+                                        },
+                                        focus_ring: if foc {
+                                            st.close_focus_ring
+                                        } else {
+                                            FocusRingStyle::NONE
+                                        },
+                                    })
                                 })
                                 .expect("popover close visual");
                             let icon_fg = cx
@@ -850,24 +619,16 @@ impl Render for Popover {
 
                             header_row = header_row.child(
                                 div()
-                                    .w(Property::from_signal(close_visual, |v| v.width))
-                                    .h(Property::from_signal(close_visual, |v| v.height))
-                                    .rounded(Property::from_signal(close_visual, |v| v.radius))
-                                    .bg(Property::from_signal(close_visual, |v| {
-                                        Background::Fixed(v.bg.clone())
-                                    }))
-                                    .outline_style(Property::from_signal(close_visual, |v| {
-                                        v.outline_style
-                                    }))
-                                    .outline_width(Property::from_signal(close_visual, |v| {
-                                        v.outline_width
-                                    }))
-                                    .outline_offset(Property::from_signal(close_visual, |v| {
-                                        v.outline_offset
-                                    }))
-                                    .outline_color(Property::from_signal(close_visual, |v| {
-                                        v.outline_color
-                                    }))
+                                    .bind_base_style(close_visual, true, |v, s| {
+                                        s.w(v.size)
+                                            .h(v.size)
+                                            .rounded(v.radius)
+                                            .bg(Background::Fixed(v.bg.clone()))
+                                            .outline_style(v.focus_ring.style)
+                                            .outline_width(v.focus_ring.width)
+                                            .outline_offset(v.focus_ring.offset)
+                                            .outline_color(v.focus_ring.color)
+                                    })
                                     .cursor(Cursor::Pointer)
                                     .flex()
                                     .items_center()
@@ -897,17 +658,22 @@ impl Render for Popover {
                             .flex()
                             .flex_col()
                             .items_stretch()
-                            .gap(Property::from_signal(visual, |v| v.body_gap))
-                            .text_color(Property::from_signal(visual, |v| v.body_fg))
+                            .bind_base_style(visual, true, |v, s| s.gap(v.style.body_gap))
+                            .text_color(Property::from_signal(visual, |v| v.style.body_color))
                             .child(content_factory(trigger_handle)),
                     );
 
-                    panel.child(viewport).child(
+                    panel = panel.child(viewport).child(
                         ThemedScrollbar::vertical(&scroll_handle)
                             .variant("thin")
-                            .theme(style_cx.runtime)
                             .overlay_vertical(px(4.0), px(4.0), px(2.0)),
-                    )
+                    );
+
+                    if let Some(decorator) = decorator {
+                        panel = decorator(panel, cx);
+                    }
+                    panel.style().refine(&user_style);
+                    panel
                 })
             }
         })
@@ -940,7 +706,6 @@ impl Render for Popover {
                     .disabled(disabled_prop.clone())
                     .selected(Property::from_signal(effective_open, |&open| open))
                     .expanded(Property::from_signal(effective_open, |&open| open))
-                    .theme(runtime)
                     .transition_duration(self.transition_duration)
                     .on_key_down({
                         let disabled_prop = disabled_prop.clone();
@@ -981,9 +746,6 @@ impl Render for Popover {
                 }
                 if let Some(icon) = icon {
                     button = button.icon(icon);
-                }
-                for scope in &self.scopes {
-                    button = button.scope(scope.clone());
                 }
                 button.into_element()
             }

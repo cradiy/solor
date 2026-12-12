@@ -74,9 +74,7 @@ mod shader;
 pub use shader::{EffectShader, ShaderFill};
 mod frame;
 pub use frame::ViewFrame;
-pub mod interaction;
 pub mod keyboard;
-pub use interaction::{Adjustable, Pressable, RovingFocus, RovingItem, RovingOrientation};
 pub mod layout;
 mod length;
 pub mod node_store;
@@ -89,10 +87,6 @@ pub mod platform;
 pub mod pointer;
 pub mod raster;
 mod scroll_position;
-mod scrollbar;
-pub use scrollbar::{
-    Scrollbar, ScrollbarPaintState, ScrollbarThumbStyle, horizontal_scrollbar, scrollbar,
-};
 pub mod semantics;
 pub use semantics::{
     Checked, LiveRegion, Orientation, Role, SemanticAction, SemanticActionKind, SemanticContext,
@@ -148,9 +142,7 @@ use length::UnitResolver;
 pub use length::{AbsoluteLength, Length, percent, rem};
 pub use pixels::{Pixels, px};
 pub use platform::{ResizeEdge, WindowControl};
-pub use pointer::{
-    ScrollHandle, ScrollMetrics, Tooltip, TooltipAlignment, TooltipPlacement, TooltipStyle,
-};
+pub use pointer::{ScrollHandle, ScrollMetrics};
 pub use scroll_position::{ListScrollPosition, ScrollAxis, ScrollPosition};
 pub use shared_string::SharedString;
 pub use style::{Style, StyleRefinement, Styled};
@@ -507,6 +499,13 @@ impl PaintState {
     fn invalidate(&mut self, node: NodeId) {
         self.forget_commands(node);
         self.dirty.insert(node);
+    }
+
+    fn shrink_if_sparse(&mut self) {
+        state::maybe_shrink_set(&mut self.dirty);
+        state::maybe_shrink_map(&mut self.commands);
+        #[cfg(any(feature = "gif", feature = "webp"))]
+        state::maybe_shrink_map(&mut self.image_deadlines);
     }
 }
 
@@ -1642,6 +1641,7 @@ impl Instance {
             let node = self.nodes.remove(&key).expect("mounted node");
             self.retire_node(node, cx)?;
         }
+        self.shrink_if_sparse();
         if self.focused.is_none() && !restore_candidates.is_empty() {
             self.restore_focus_if_needed(&restore_candidates, cx.state, cx.engine, cx.tasks);
             if self.focused.is_none() {
@@ -1649,6 +1649,19 @@ impl Instance {
             }
         }
         Ok(())
+    }
+
+    fn shrink_if_sparse(&mut self) {
+        state::maybe_shrink_map(&mut self.bodies);
+        state::maybe_shrink_map(&mut self.focus_targets);
+        state::maybe_shrink_map(&mut self.anchor_targets);
+        state::maybe_shrink_map(&mut self.semantic_targets);
+        state::maybe_shrink_map(&mut self.frame_handlers);
+        state::maybe_shrink_map(&mut self.list_handles);
+        state::maybe_shrink_map(&mut self.tracked_scroll);
+        state::maybe_shrink_map(&mut self.pointer.scroll_offsets);
+        state::maybe_shrink_map(&mut self.observers.borrow_mut());
+        self.repaints.borrow_mut().shrink_if_sparse();
     }
 
     fn retire_node(&mut self, node: NodeId, cx: &mut Attachment<'_>) -> Result<()> {
@@ -1871,7 +1884,6 @@ pub struct Ui {
     assets: assets::Resources,
     keymap: HashMap<keyboard::Shortcut, Vec<keyboard::BoundAction>>,
     binding_sequence: u64,
-    tooltip_style: TooltipStyle,
     state: tasks::UiState,
     engine: TextSystem,
     instances: HashMap<ViewId, Instance>,

@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    NodeId, SharedString, Styled, Ui, ViewId, component, div,
+    IntoElement, NodeId, SharedString, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, NamedKey},
     layout::Size,
     pointer::{
@@ -16,10 +16,11 @@ use solor::{
     semantics::{Role, SemanticNodeId},
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    BuiltinIcon, Button, CommandItem, CommandPalette, CommandPaletteAction, CommandPalettePart,
-    ResolveContext, ThemeRuntime, ThemeStore, WidgetStyled, default_styles, default_theme,
-    key_context, provide_theme,
+    BuiltinIcon, Button, CommandItem, CommandItemState, CommandPalette, CommandPaletteAction,
+    CommandPaletteSpec, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, key_context,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -100,30 +101,32 @@ fn sample_commands() -> Vec<CommandItem> {
 }
 
 #[test]
-fn command_palette_recipe_validates_default_and_variants() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    let ctx = ResolveContext::new(&theme, "light", "neutral")?;
+fn command_palette_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
     let mut ui = Ui::new();
     let open = ui.context().signal(false);
 
     for variant in ["default", "compact", "wide"] {
-        let palette = CommandPalette::new(open, sample_commands())
-            .variant(variant)
-            .part(CommandPalettePart::Surface, |s| s.w(px(600.0)))
-            .part(CommandPalettePart::Item, |s| s.px(px(12.0)))
-            .part(CommandPalettePart::Shortcut, |s| s.px(px(8.0)));
-        palette.validate(&ctx, &styles)?;
-    }
+        let spec = CommandPaletteSpec {
+            variant: Some(variant),
+        };
+        let style = UnstyledTheme.command_palette_style(spec);
+        assert!(style.surface_width.get() > 0.0);
+        let item = UnstyledTheme.command_item_style(
+            spec,
+            CommandItemState {
+                active: true,
+                disabled: false,
+            },
+        );
+        assert!(item.min_height.get() > 0.0);
 
-    assert!(
-        CommandPalette::inline(sample_commands())
-            .variant("nonexistent")
-            .validate(&ctx, &styles)
-            .is_err()
-    );
+        let _palette = CommandPalette::new(open, sample_commands())
+            .variant(variant)
+            .w(px(600.0))
+            .style_with(|s| s.surface_width = px(600.0))
+            .item_style_with(|s, _| s.padding_x = px(12.0))
+            .decorate(|d, _| Ok(d.into_element()));
+    }
     Ok(())
 }
 
@@ -141,11 +144,10 @@ fn modal_palette_opens_autofocuses_filters_navigates_and_invokes() -> Result<()>
     ui.bind_keys([KeyBinding::new(Key::F6, BackgroundCmd)]);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let invoked_cb = Rc::clone(&invoked_log);
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(900.0))
@@ -242,11 +244,10 @@ fn command_palette_supports_custom_ctrl_jk_key_bindings_and_escape_dismiss() -> 
     let invoked_cb = Rc::clone(&invoked);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let invoked_cb = Rc::clone(&invoked_cb);
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(900.0)).h(px(700.0)).child(
                 CommandPalette::new(open, sample_commands())
@@ -318,11 +319,10 @@ fn command_palette_respects_ime_preedit_loading_and_external_filter() -> Result<
     let invoked_cb = Rc::clone(&invoked);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let invoked_cb = Rc::clone(&invoked_cb);
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(900.0)).h(px(700.0)).child(
                 CommandPalette::new(open, items)
@@ -390,11 +390,10 @@ fn inline_palette_renders_without_modal_overlay_and_invokes_via_pointer() -> Res
     ]);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let invoked_cb = Rc::clone(&invoked_cb);
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(700.0))

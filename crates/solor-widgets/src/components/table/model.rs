@@ -13,51 +13,6 @@ use solor::{
     px,
 };
 
-use crate::style::Part;
-
-pub(super) const TABLE_PARTS: &[&str] = &[
-    "header",
-    "header_cell",
-    "resize_handle",
-    "row",
-    "cell",
-    "checkbox",
-    "empty",
-];
-
-/// Sub-part selectors exposed by [`super::Table`] through [`crate::style::WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TablePart {
-    /// Sticky column header bar container.
-    Header,
-    /// Individual column header button/label container (`Role::ColumnHeader`).
-    HeaderCell,
-    /// Vertical drag-resize grip on the trailing edge of resizable column headers.
-    ResizeHandle,
-    /// Virtualized data row container (`Role::Row`).
-    Row,
-    /// Individual cell container inside a row (`Role::Cell`).
-    Cell,
-    /// Leading row or select-all header checkbox indicator.
-    Checkbox,
-    /// Centered placeholder rendered when no rows exist.
-    Empty,
-}
-
-impl Part for TablePart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Header => "header",
-            Self::HeaderCell => "header_cell",
-            Self::ResizeHandle => "resize_handle",
-            Self::Row => "row",
-            Self::Cell => "cell",
-            Self::Checkbox => "checkbox",
-            Self::Empty => "empty",
-        }
-    }
-}
-
 /// Horizontal cell alignment inside a [`TableColumn`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TableAlign {

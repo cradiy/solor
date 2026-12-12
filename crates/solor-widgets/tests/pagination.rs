@@ -7,9 +7,9 @@ use solor::{
     px,
     semantics::{Role, SemanticNodeId},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    ControlSize, Pagination, PaginationPart, ResolveContext, ThemeRuntime, ThemeStore,
-    WidgetStyled, default_styles, default_theme, provide_theme,
+    ControlSize, Pagination, PaginationItemKind, WidgetThemeRuntime, provide_widget_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -75,32 +75,22 @@ fn key_down(key: Key) -> KeyEvent {
 }
 
 #[test]
-fn pagination_recipe_validates_parts_variants_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "outlined", "ghost", "pill"] {
-            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
-                Pagination::new(12)
-                    .variant(variant)
-                    .size(size)
-                    .part(PaginationPart::Item, |s| s.px(px(6.0)))
-                    .part(PaginationPart::ActiveItem, |s| s.font_weight(700))
-                    .part(PaginationPart::NavButton, |s| s.opacity(0.95))
-                    .part(PaginationPart::Ellipsis, |s| s.min_w(px(24.0)))
-                    .part(PaginationPart::Summary, |s| s.text_size(px(12.0)))
-                    .validate(&ctx, &styles)?;
-            }
+fn pagination_variants_and_style_hooks_build_cleanly() -> Result<()> {
+    for variant in ["default", "outlined", "ghost", "pill"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let _pager = Pagination::new(12)
+                .variant(variant)
+                .size(size)
+                .style_with(|s| {
+                    s.summary_font_size = px(12.0);
+                })
+                .item_style_with(|s, kind, _| match kind {
+                    PaginationItemKind::Page => s.padding_x = px(6.0),
+                    PaginationItemKind::ActivePage => s.font_weight = 700,
+                    PaginationItemKind::NavButton => s.opacity = 0.95,
+                    PaginationItemKind::Ellipsis => s.min_width = px(24.0),
+                });
         }
-        assert!(
-            Pagination::new(10)
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }
@@ -112,10 +102,9 @@ fn pagination_clicks_pages_nav_edges_and_ellipsis_jump() -> Result<()> {
     let changes = ui.context().signal(Vec::<usize>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(760.0)).h(px(120.0)).p(px(16.0)).child(
                 Pagination::new(20)
@@ -209,10 +198,9 @@ fn pagination_from_items_summary_and_page_size_selector_clamping() -> Result<()>
     let size_events = ui.context().signal(Vec::<(usize, usize)>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(900.0)).h(px(360.0)).p(px(16.0)).child(
                 Pagination::from_items(total_items)
@@ -256,9 +244,8 @@ fn pagination_from_items_summary_and_page_size_selector_clamping() -> Result<()>
     // Verify custom total_formatter builder compiles and emits custom text.
     let mut fmt_ui = Ui::new();
     let fmt_view = fmt_ui.mount(component(|cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(640.0)).h(px(100.0)).child(
                 Pagination::from_items(42)
@@ -289,9 +276,8 @@ fn pagination_simple_quick_jumper_hide_single_page_and_disabled() -> Result<()> 
     let simple_page = simple_ui.context().signal(1usize);
     let simple_disabled = simple_ui.context().signal(false);
     let simple_view = simple_ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(480.0)).h(px(120.0)).p(px(16.0)).child(
                 Pagination::new(8)
@@ -321,9 +307,8 @@ fn pagination_simple_quick_jumper_hide_single_page_and_disabled() -> Result<()> 
     let mut jump_ui = Ui::new();
     let jump_page = jump_ui.context().signal(1usize);
     let jump_view = jump_ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(760.0))
@@ -364,9 +349,8 @@ fn pagination_simple_quick_jumper_hide_single_page_and_disabled() -> Result<()> 
     let mut hide_ui = Ui::new();
     let items_sig = hide_ui.context().signal(8usize);
     let hide_view = hide_ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        provide_theme(
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        provide_widget_theme(
             runtime,
             div().w(px(640.0)).h(px(120.0)).p(px(16.0)).child(
                 Pagination::from_items(items_sig)

@@ -1,15 +1,16 @@
 //! Interactive Button Studio demonstrating variants, parts, scopes, fills, borders, and sizes.
 use anyhow::Result;
 use solor::{
-    IntoElement, Rgba, SharedString, Styled, SvgAsset, component, div, px, rgb,
-    style::{Background, Property},
+    Fill, IntoElement, Length, Rgba, SharedString, Styled, SvgAsset, color_stop, component, div,
+    linear_gradient, px, rgb,
+    style::{Background, BorderStyle, Corners, Property},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BorderMotion, Button, ButtonPart, ControlSize, ModeValues, ResolveContext, StyleGradient,
-    StylePatch, StyleSet, Theme, ThemeRuntime, ThemeScope, ThemeStore, Token, TokenDefinition,
-    WidgetStyled, default_theme, provide_scope, provide_theme,
+    Button, ButtonState, ButtonStyle, ControlSize, ThemePalette, WidgetThemeRuntime,
+    color_with_alpha, provide_widget_theme,
 };
 
 const SPARKLE_SVG: &[u8] = br#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z"/></svg>"#;
@@ -61,48 +62,59 @@ impl Default for StudioConfig {
     }
 }
 
-fn studio_theme() -> Theme {
-    let mut theme = default_theme();
-    let neutral = theme
-        .style_sets
-        .get_mut("neutral")
-        .expect("default theme includes neutral");
-
-    for (name, light, dark) in [
-        ("azure_start", 0x1677ff, 0x3b82f6),
-        ("azure_end", 0x06b6d4, 0x22d3ee),
-        ("jade_start", 0x059669, 0x10b981),
-        ("jade_end", 0x14b8a6, 0x2dd4bf),
-        ("violet_start", 0x7c3aed, 0x8b5cf6),
-        ("violet_end", 0xec4899, 0xf472b6),
-    ] {
-        neutral.tokens.insert(
-            name.into(),
-            TokenDefinition::Color(ModeValues::constant(rgb(light)).mode("dark", rgb(dark))),
-        );
-    }
-
-    let compact = StyleSet::new()
-        .extends("neutral")
-        .length("control_height", ModeValues::constant(px(30.0)))
-        .length("spacing_inline", ModeValues::constant(px(12.0)))
-        .length("radius_control", ModeValues::constant(px(6.0)));
-    theme.style_sets.insert("compact".into(), compact);
-    theme
-}
-
-fn palette_tokens(palette: PaletteChoice) -> (&'static str, &'static str) {
-    match palette {
-        PaletteChoice::Azure => ("azure_start", "azure_end"),
-        PaletteChoice::Jade => ("jade_start", "jade_end"),
-        PaletteChoice::Violet => ("violet_start", "violet_end"),
+fn studio_theme(dark: bool, brand_preset: bool) -> NeutralTheme {
+    let base = if dark {
+        NeutralTheme::dark()
+    } else {
+        NeutralTheme::light()
+    };
+    if brand_preset {
+        base.with_palette(|p| {
+            p.primary = rgb(0x7c3aed);
+            p.primary_hover = rgb(0x8b5cf6);
+            p.primary_pressed = rgb(0x6d28d9);
+            p.primary_subtle = if dark { rgb(0x2e1065) } else { rgb(0xf3e8ff) };
+            p.primary_foreground = if dark { rgb(0xd8b4fe) } else { rgb(0x6d28d9) };
+            p.primary_edge = if dark { rgb(0x5b21b6) } else { rgb(0xc4b5fd) };
+        })
+    } else {
+        base
     }
 }
 
-fn build_studio_patch(config: StudioConfig, primary: bool) -> StylePatch {
-    let (start_name, end_name) = palette_tokens(config.palette);
-    let start = Token::<Rgba>::new(start_name);
-    let end = Token::<Rgba>::new(end_name);
+fn scoped_teal_theme(dark: bool) -> NeutralTheme {
+    let base = if dark {
+        NeutralTheme::dark()
+    } else {
+        NeutralTheme::light()
+    };
+    base.with_palette(|p| {
+        p.primary = rgb(0x0d9488);
+        p.primary_hover = rgb(0x14b8a6);
+        p.primary_pressed = rgb(0x0f766e);
+    })
+}
+
+fn palette_colors(palette: PaletteChoice, dark: bool) -> (Rgba, Rgba) {
+    match (palette, dark) {
+        (PaletteChoice::Azure, false) => (rgb(0x1677ff), rgb(0x06b6d4)),
+        (PaletteChoice::Azure, true) => (rgb(0x3b82f6), rgb(0x22d3ee)),
+        (PaletteChoice::Jade, false) => (rgb(0x059669), rgb(0x14b8a6)),
+        (PaletteChoice::Jade, true) => (rgb(0x10b981), rgb(0x2dd4bf)),
+        (PaletteChoice::Violet, false) => (rgb(0x7c3aed), rgb(0xec4899)),
+        (PaletteChoice::Violet, true) => (rgb(0x8b5cf6), rgb(0xf472b6)),
+    }
+}
+
+fn apply_studio_style(
+    style: &mut ButtonStyle,
+    state: ButtonState,
+    config: StudioConfig,
+    dark: bool,
+    primary: bool,
+) {
+    let (start, end) = palette_colors(config.palette, dark);
+    let on_primary = rgb(0xffffff);
     let radius = if config.pill {
         px(999.0)
     } else {
@@ -118,113 +130,82 @@ fn build_studio_patch(config: StudioConfig, primary: bool) -> StylePatch {
         ControlSize::Lg => (px(44.0), px(24.0), px(15.5)),
     };
 
-    let mut patch = StylePatch::default()
-        .h(height)
-        .px(pad_x)
-        .text_size(text_size)
-        .rounded(radius);
+    style.height = Length::from(height);
+    style.padding.left = pad_x;
+    style.padding.right = pad_x;
+    style.label_size = text_size;
+    style.radius = Corners::all(radius);
 
     match config.fill {
         FillChoice::Theme if primary => {
-            patch = patch
-                .bg(start.clone())
-                .text_color(Token::<Rgba>::new("on_primary"))
-                .border_color(Rgba::new(0, 0, 0, 0))
-                .hover(move |s| s.bg(Token::<Rgba>::new(start_name).opacity(0.88)));
+            style.bg = Fill::Solid(if state.hovered {
+                color_with_alpha(start, 0.88)
+            } else {
+                start
+            });
+            style.label_color = on_primary;
+            style.icon_color = on_primary;
+            style.border_fill = Fill::Solid(Rgba::new(0, 0, 0, 0));
         }
-        FillChoice::Theme => {
-            patch = patch
-                .bg(Token::<Rgba>::new("surface"))
-                .text_color(Token::<Rgba>::new("foreground"));
-        }
+        FillChoice::Theme => {}
         FillChoice::Solid => {
-            patch = patch
-                .bg(start.clone())
-                .border_color(Rgba::new(0, 0, 0, 0))
-                .text_color(Token::<Rgba>::new("on_primary"));
+            style.bg = Fill::Solid(start);
+            style.border_fill = Fill::Solid(Rgba::new(0, 0, 0, 0));
+            style.label_color = on_primary;
+            style.icon_color = on_primary;
         }
         FillChoice::Gradient => {
-            let grad = StyleGradient::linear(
-                125.0,
-                [(0.0, start.clone().into()), (1.0, end.clone().into())],
-            );
-            patch = patch
-                .bg_gradient(grad)
-                .border_color(Rgba::new(0, 0, 0, 0))
-                .text_color(Token::<Rgba>::new("on_primary"));
+            if let Ok(grad) = linear_gradient(125.0, [color_stop(start, 0.0), color_stop(end, 1.0)])
+            {
+                style.bg = Fill::Gradient(grad);
+            }
+            style.border_fill = Fill::Solid(Rgba::new(0, 0, 0, 0));
+            style.label_color = on_primary;
+            style.icon_color = on_primary;
         }
     }
 
     match config.border {
         BorderChoice::Theme => {}
         BorderChoice::Solid => {
-            patch = patch
-                .border(px(1.5))
-                .border_solid()
-                .border_color(start.clone());
+            style.border_width = px(1.5);
+            style.border_style = BorderStyle::Solid;
+            style.border_fill = Fill::Solid(start);
         }
         BorderChoice::Dashed => {
-            patch = patch
-                .border(px(1.5))
-                .border_dashed()
-                .border_color(start.clone());
+            style.border_width = px(1.5);
+            style.border_style = BorderStyle::Dashed;
+            style.border_fill = Fill::Solid(start);
         }
         BorderChoice::Dotted => {
-            patch = patch
-                .border(px(1.5))
-                .border_dotted()
-                .border_color(start.clone());
+            style.border_width = px(1.5);
+            style.border_style = BorderStyle::Dotted;
+            style.border_fill = Fill::Solid(start);
         }
-        BorderChoice::Gradient => {
-            let border_grad = StyleGradient::angular(
-                0.0,
+        BorderChoice::Gradient | BorderChoice::Flow => {
+            style.border_width = px(2.0);
+            style.border_style = BorderStyle::Solid;
+            if let Ok(grad) = linear_gradient(
+                45.0,
                 [
-                    (0.0, start.clone().into()),
-                    (0.5, end.clone().into()),
-                    (1.0, start.clone().into()),
+                    color_stop(start, 0.0),
+                    color_stop(end, 0.5),
+                    color_stop(start, 1.0),
                 ],
-            );
-            patch = patch
-                .border(px(2.0))
-                .border_solid()
-                .border_gradient(border_grad);
-        }
-        BorderChoice::Flow => {
-            let highlight = Token::<Rgba>::new("on_primary");
-            let flow_grad = StyleGradient::angular(
-                0.0,
-                [
-                    (0.0, start.clone().opacity(0.15)),
-                    (0.65, start.clone().opacity(0.25)),
-                    (0.85, highlight.into()),
-                    (0.95, end.opacity(0.9)),
-                    (1.0, start.opacity(0.15)),
-                ],
-            );
-            patch = patch
-                .border(px(2.0))
-                .border_solid()
-                .border_gradient(flow_grad)
-                .border_motion(BorderMotion::Flow {
-                    seconds_per_cycle: 1.8,
-                });
+            ) {
+                style.border_fill = Fill::Gradient(grad);
+            }
         }
     }
-
-    patch
 }
 
-fn token_color_signal(
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
-    runtime: ThemeRuntime,
-    token: &'static str,
 ) -> solor::Signal<Rgba> {
-    cx.derived(move |r| {
-        let s = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(s.store.theme(), s.store.mode(), &s.style_set)?;
-        Ok(ctx.resolve(&Token::<Rgba>::new(token).into())?)
-    })
-    .expect("derived theme token color")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("derived theme palette color")
 }
 
 fn section_row(
@@ -260,28 +241,21 @@ fn main() -> Result<()> {
     let trash = SvgAsset::from_bytes(TRASH_SVG)?;
 
     let root = component(move |cx| {
-        let store = ThemeStore::new(studio_theme(), "light").expect("valid studio theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("valid studio runtime");
+        let runtime = WidgetThemeRuntime::new(cx, studio_theme(false, false));
+        let scoped_runtime = WidgetThemeRuntime::new(cx, scoped_teal_theme(false));
 
         let config = cx.signal(StudioConfig::default());
         let disabled = cx.signal(false);
         let dark_mode = cx.signal(false);
-        let compact_set = cx.signal(false);
+        let brand_preset = cx.signal(false);
         let activations = cx.signal(0_usize);
 
-        let primary_patch = cx
-            .derived(move |r| Ok(build_studio_patch(*r.read(config)?, true)))
-            .expect("primary studio patch");
-        let secondary_patch = cx
-            .derived(move |r| Ok(build_studio_patch(*r.read(config)?, false)))
-            .expect("secondary studio patch");
-
-        let canvas_bg = token_color_signal(cx, runtime, "canvas");
-        let card_bg = token_color_signal(cx, runtime, "surface_sunken");
-        let surface_bg = token_color_signal(cx, runtime, "surface");
-        let border_col = token_color_signal(cx, runtime, "edge_subtle");
-        let fg_col = token_color_signal(cx, runtime, "foreground");
-        let muted_col = token_color_signal(cx, runtime, "foreground_muted");
+        let canvas_bg = palette_color(runtime, |p| p.canvas, cx);
+        let card_bg = palette_color(runtime, |p| p.surface_sunken, cx);
+        let surface_bg = palette_color(runtime, |p| p.surface, cx);
+        let border_col = palette_color(runtime, |p| p.divider, cx);
+        let fg_col = palette_color(runtime, |p| p.foreground, cx);
+        let muted_col = palette_color(runtime, |p| p.foreground_muted, cx);
 
         let activation_label = Property::from_signal(activations, |count| {
             SharedString::from(format!("Activations: {count}"))
@@ -315,18 +289,21 @@ fn main() -> Result<()> {
                         .size(ControlSize::Sm)
                         .selected(dark_mode)
                         .on_press(move |cx| {
-                            runtime.toggle_mode(cx)?;
-                            let next = runtime.mode(cx)? == "dark";
+                            let next = !*cx.read(dark_mode)?;
+                            let brand = *cx.read(brand_preset)?;
+                            runtime.set(cx, studio_theme(next, brand))?;
+                            scoped_runtime.set(cx, scoped_teal_theme(next))?;
                             cx.set(dark_mode, next)
                         })
                         .into_element(),
-                    Button::new("Compact Set")
+                    Button::new("Violet Preset")
                         .size(ControlSize::Sm)
-                        .selected(compact_set)
+                        .selected(brand_preset)
                         .on_press(move |cx| {
-                            let next = !*cx.read(compact_set)?;
-                            runtime.set_style_set(cx, if next { "compact" } else { "neutral" })?;
-                            cx.set(compact_set, next)
+                            let next = !*cx.read(brand_preset)?;
+                            let dark = *cx.read(dark_mode)?;
+                            runtime.set(cx, studio_theme(dark, next))?;
+                            cx.set(brand_preset, next)
                         })
                         .into_element(),
                     Button::new("Disabled")
@@ -459,14 +436,20 @@ fn main() -> Result<()> {
                     .variant("primary")
                     .icon(sparkle.clone())
                     .disabled(disabled)
-                    .dynamic_style(primary_patch)
+                    .style_with_cx(move |s, st, r| {
+                        apply_studio_style(s, st, *r.read(config)?, *r.read(dark_mode)?, true);
+                        Ok(())
+                    })
                     .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
             )
             .child(
                 Button::new("Secondary Action")
                     .icon(arrow.clone())
                     .disabled(disabled)
-                    .dynamic_style(secondary_patch)
+                    .style_with_cx(move |s, st, r| {
+                        apply_studio_style(s, st, *r.read(config)?, *r.read(dark_mode)?, false);
+                        Ok(())
+                    })
                     .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
             );
 
@@ -557,23 +540,20 @@ fn main() -> Result<()> {
                             .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
                     )
                     .child(
-                        Button::new("Part Styling")
+                        Button::new("Custom Style")
                             .variant("primary")
                             .icon(sparkle)
                             .rounded(px(999.0))
-                            .part(ButtonPart::Label, |s| {
-                                s.font_weight(700).text_size(px(15.0))
-                            })
-                            .part(ButtonPart::Icon, |s| {
-                                s.w(px(18.0)).text_color(rgb(0xfef08a))
+                            .style_with(|s, _| {
+                                s.label_weight = 700;
+                                s.label_size = px(15.0);
+                                s.icon_size = px(18.0);
+                                s.icon_color = rgb(0xfef08a);
                             })
                             .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
                     )
-                    .child(provide_scope(
-                        ThemeScope::new()
-                            .color("primary", rgb(0x0d9488))
-                            .color("primary_hover", rgb(0x14b8a6))
-                            .color("primary_pressed", rgb(0x0f766e)),
+                    .child(provide_widget_theme(
+                        scoped_runtime,
                         Button::new("Scoped Primary")
                             .variant("primary")
                             .on_press(move |cx| cx.update_in_place(activations, |n| *n += 1)),
@@ -614,7 +594,7 @@ fn main() -> Result<()> {
                                     .font_weight(600),
                             )
                             .child(
-                                text("Neutral Plain defaults with composable StylePatch, Parts, Scopes, and Theme Sets.")
+                                text("Neutral theme defaults with typed styles, palette presets, and nested theme providers.")
                                     .text_size(px(13.0))
                                     .text_color(Property::from_signal(muted_col, |&c| c)),
                             ),
@@ -651,7 +631,7 @@ fn main() -> Result<()> {
             .text_color(Property::from_signal(fg_col, |&c| c))
             .child(content);
 
-        provide_theme(runtime, page)
+        provide_widget_theme(runtime, page)
     });
 
     run_window(

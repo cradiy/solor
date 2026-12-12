@@ -14,79 +14,32 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, IntoElement, Length, Pixels, ReadContext, Render,
-    ResizeEdge, Rgba, Signal, TextContent, component, div,
+    AbsoluteLength, AnyElement, Context, Div, Fill, IntoElement, Length, Pixels, ReadContext,
+    Render, ResizeEdge, Rgba, Signal, StyleRefinement, TextContent, component, div,
     platform::{TitleBarControls, WindowHandle, WindowState},
-    px, rgb,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, Property, Styled},
+    style::{Background, Property, Styled},
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, StyleLayers, build_resolve_context, build_state_selector,
-    read_dynamic_style, resolved_color, resolved_px, validate_component_style,
-};
 use crate::{
     BuiltinIcon, WidgetIcons,
+    appearance::{
+        TitleBarButtonStyle, TitleBarSpec, TitleBarStyle, UnstyledTheme, WidgetTheme,
+        WidgetThemeRuntime, resolve_widget_theme,
+    },
     icon::IconContext,
     provide_icons, resolve_icons,
-    style::{ControlSize, Part, PartName, StylePatch, StyleValue, Token, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    style::ControlSize,
 };
-
-const TITLE_BAR_PARTS: &[&str] = &[
-    "leading",
-    "center",
-    "title",
-    "trailing",
-    "controls",
-    "control_button",
-    "close_button",
-];
 
 const DEFAULT_TRAFFIC_LIGHT_INSET_PX: f32 = 72.0;
 const TOP_RESIZE_STRIP_HEIGHT_PX: f32 = 4.0;
 const TOP_CORNER_RESIZE_WIDTH_PX: f32 = 12.0;
 
-fn part(name: &str) -> PartName {
-    PartName(name.into())
-}
-
-/// Sub-part selectors exposed by [`TitleBar`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TitleBarPart {
-    /// Leading slot container placed after any macOS traffic-light inset.
-    Leading,
-    /// Flexible center slot container hosting custom content or the title text.
-    Center,
-    /// Default title text leaf rendered when no custom `center` element is set.
-    Title,
-    /// Trailing slot container placed before desktop window control buttons.
-    Trailing,
-    /// Container wrapping minimize, maximize/restore, and close buttons.
-    Controls,
-    /// Minimize and maximize/restore caption buttons.
-    ControlButton,
-    /// Close caption button.
-    CloseButton,
-}
-
-impl Part for TitleBarPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Leading => "leading",
-            Self::Center => "center",
-            Self::Title => "title",
-            Self::Trailing => "trailing",
-            Self::Controls => "controls",
-            Self::ControlButton => "control_button",
-            Self::CloseButton => "close_button",
-        }
-    }
-}
+type TitleBarStyleHook = Rc<dyn Fn(&mut TitleBarStyle, &ReadContext<'_>) -> Result<()>>;
+type TitleBarDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 /// Platform convention targeted by [`TitleBar`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -158,51 +111,6 @@ impl TitleAlignment {
     }
 }
 
-#[derive(Clone)]
-struct TitleBarStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    platform_layer: Option<StylePatch>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    platform: TitleBarPlatform,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct CaptionButtonVisual {
-    width: Length,
-    height: Length,
-    radius: AbsoluteLength,
-    bg_rest: Fill,
-    fg_rest: Rgba,
-    bg_hover: Fill,
-    fg_hover: Rgba,
-    bg_pressed: Fill,
-    fg_pressed: Rgba,
-}
-
-impl CaptionButtonVisual {
-    fn paint_state(&self, hovered: bool, pressed: bool, active: bool) -> CaptionButtonPaint {
-        let (bg, fg) = if pressed {
-            (self.bg_pressed.clone(), self.fg_pressed)
-        } else if hovered {
-            (self.bg_hover.clone(), self.fg_hover)
-        } else {
-            (self.bg_rest.clone(), self.fg_rest)
-        };
-        let opacity = if active || hovered || pressed {
-            1.0
-        } else {
-            0.65
-        };
-        CaptionButtonPaint { bg, fg, opacity }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct CaptionButtonPaint {
     bg: Fill,
@@ -210,255 +118,25 @@ struct CaptionButtonPaint {
     opacity: f32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct TitleBarVisual {
-    height: AbsoluteLength,
-    bg: Fill,
-    border_width: AbsoluteLength,
-    border_color: Rgba,
-    border_style: BorderStyle,
-    padding_left: AbsoluteLength,
-    padding_right: AbsoluteLength,
-    padding_right_custom: bool,
-    gap: AbsoluteLength,
-    leading_px: AbsoluteLength,
-    leading_gap: AbsoluteLength,
-    center_px: AbsoluteLength,
-    center_gap: AbsoluteLength,
-    title_fg: Rgba,
-    title_muted_fg: Rgba,
-    title_size: AbsoluteLength,
-    title_weight: u16,
-    trailing_px: AbsoluteLength,
-    trailing_gap: AbsoluteLength,
-    controls_px: AbsoluteLength,
-    controls_gap: AbsoluteLength,
-    control_button: CaptionButtonVisual,
-    close_button: CaptionButtonVisual,
-}
-
-impl TitleBarVisual {
-    fn fallback(platform: TitleBarPlatform) -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let fg = rgb(0x202126);
-        let is_win = platform == TitleBarPlatform::Windows;
-        let btn_w = Length::from(px(if is_win { 46.0 } else { 28.0 }));
-        let btn_h = Length::from(px(if is_win { 39.0 } else { 28.0 }));
-        let btn_r: AbsoluteLength = px(if is_win { 0.0 } else { 6.0 }).into();
-        Self {
-            height: px(40.0).into(),
-            bg: Fill::from(rgb(0xffffff)),
-            border_width: px(1.0).into(),
-            border_color: rgb(0xe7e9ee),
-            border_style: BorderStyle::Solid,
-            padding_left: px(8.0).into(),
-            padding_right: px(if is_win { 0.0 } else { 8.0 }).into(),
-            padding_right_custom: false,
-            gap: px(8.0).into(),
-            leading_px: px(2.0).into(),
-            leading_gap: px(6.0).into(),
-            center_px: px(4.0).into(),
-            center_gap: px(6.0).into(),
-            title_fg: fg,
-            title_muted_fg: rgb(0x626c7b),
-            title_size: px(13.0).into(),
-            title_weight: 600,
-            trailing_px: px(2.0).into(),
-            trailing_gap: px(6.0).into(),
-            controls_px: px(if is_win { 0.0 } else { 4.0 }).into(),
-            controls_gap: px(if is_win { 0.0 } else { 4.0 }).into(),
-            control_button: CaptionButtonVisual {
-                width: btn_w,
-                height: btn_h,
-                radius: btn_r,
-                bg_rest: Fill::from(transparent),
-                fg_rest: fg,
-                bg_hover: Fill::from(rgb(0xe9ecf1)),
-                fg_hover: fg,
-                bg_pressed: Fill::from(rgb(0xdce1e8)),
-                fg_pressed: fg,
-            },
-            close_button: CaptionButtonVisual {
-                width: btn_w,
-                height: btn_h,
-                radius: btn_r,
-                bg_rest: Fill::from(transparent),
-                fg_rest: fg,
-                bg_hover: Fill::from(rgb(0xb91c1c)),
-                fg_hover: rgb(0xffffff),
-                bg_pressed: Fill::from(rgb(0x7f1d1d)),
-                fg_pressed: rgb(0xffffff),
-            },
-        }
-    }
-}
-
-fn title_bar_platform_patch(platform: TitleBarPlatform) -> Option<StylePatch> {
-    if platform != TitleBarPlatform::Windows {
-        return None;
-    }
-    Some(
-        StylePatch::default()
-            .part(part("controls"), |s| s.gap(px(0.0)).px(px(0.0)))
-            .part(part("control_button"), w_full_win_button)
-            .part(part("close_button"), w_full_win_button),
-    )
-}
-
-fn w_full_win_button(patch: StylePatch) -> StylePatch {
-    patch.w(px(46.0)).rounded(px(0.0))
-}
-
-fn has_part_height_override(patch: Option<&StylePatch>, part_key: &str) -> bool {
-    patch.is_some_and(|p| {
-        p.parts
-            .get(part_key)
-            .is_some_and(|sub| !sub.properties.height.is_unset())
-    })
-}
-
-fn compute_title_bar_visual(
-    r: &ReadContext<'_>,
-    style_cx: &TitleBarStyleContext,
-) -> anyhow::Result<TitleBarVisual> {
-    let state = r.read(style_cx.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
-
-    let build = || -> Result<TitleBarVisual, StyleError> {
-        let recipe = state.styles.recipe("title_bar")?;
-        if recipe
-            .parts
-            .iter()
-            .any(|p| !TITLE_BAR_PARTS.contains(&p.as_str()))
-        {
-            return Err(StyleError::new(
-                "title_bar.parts",
-                "unsupported title_bar part",
-            ));
-        }
-        let context =
-            build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx.validation_cache.validate(
-            state.revision,
-            &style_cx.instance_patch,
-            &context,
-            TITLE_BAR_PARTS,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, TITLE_BAR_PARTS)?;
-        }
-
-        let size_layer = recipe.size(style_cx.size);
-        let mut layers = match &style_cx.platform_layer {
-            Some(plat) => StyleLayers::from_parts(size_layer, plat, Some(&style_cx.instance_patch)),
-            None => StyleLayers::from_parts(size_layer, &style_cx.instance_patch, None),
-        };
-        if let Some(dynamic) = dynamic_style {
-            layers.push(dynamic);
-        }
-
-        let variant = style_cx.variant.as_deref();
-        let rest_state = build_state_selector(false, false, false, false, false, false);
-        let hover_state = build_state_selector(false, true, false, false, false, false);
-        let press_state = build_state_selector(false, true, true, false, false, false);
-
-        let resolve_part = |part_name: Option<&str>, selector: &crate::style::StateSelector| {
-            layers.resolve(recipe, variant, &context, selector, part_name)
-        };
-
-        let root = resolve_part(None, &rest_state)?;
-        let leading = resolve_part(Some("leading"), &rest_state)?;
-        let center = resolve_part(Some("center"), &rest_state)?;
-        let title = resolve_part(Some("title"), &rest_state)?;
-        let trailing = resolve_part(Some("trailing"), &rest_state)?;
-        let controls = resolve_part(Some("controls"), &rest_state)?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let fallback_fg = resolved_color(&root.foreground, rgb(0x202126));
-        let muted_fallback =
-            match context.resolve(&StyleValue::from(Token::new("foreground_muted"))) {
-                Ok(c) => c,
-                Err(_) => Rgba::new(
-                    fallback_fg.red,
-                    fallback_fg.green,
-                    fallback_fg.blue,
-                    ((fallback_fg.alpha as f32) * 0.6).round() as u8,
-                ),
-            };
-
-        let root_height_px = resolved_px(&root.height, 40.0);
-        let border_width_px = resolved_px(&root.border_width, 1.0);
-        let inner_height_px = (root_height_px - border_width_px).max(px(0.0));
-
-        let is_win = style_cx.platform == TitleBarPlatform::Windows;
-        let resolve_button = |part_key: &str, default_hover: Rgba, default_hover_fg: Rgba| {
-            let b_rest = resolve_part(Some(part_key), &rest_state)?;
-            let b_hover = resolve_part(Some(part_key), &hover_state)?;
-            let b_press = resolve_part(Some(part_key), &press_state)?;
-
-            let height = if is_win
-                && !has_part_height_override(Some(&style_cx.instance_patch), part_key)
-                && !has_part_height_override(dynamic_style, part_key)
-            {
-                Length::from(inner_height_px)
-            } else {
-                Length::from(resolved_px(&b_rest.height, 28.0))
-            };
-
-            Ok::<_, StyleError>(CaptionButtonVisual {
-                width: Length::from(resolved_px(&b_rest.width, if is_win { 46.0 } else { 28.0 })),
-                height,
-                radius: resolved_px(&b_rest.radius, if is_win { 0.0 } else { 6.0 }).into(),
-                bg_rest: Fill::from(resolved_color(&b_rest.background, transparent)),
-                fg_rest: resolved_color(&b_rest.foreground, fallback_fg),
-                bg_hover: Fill::from(resolved_color(&b_hover.background, default_hover)),
-                fg_hover: resolved_color(&b_hover.foreground, default_hover_fg),
-                bg_pressed: Fill::from(resolved_color(&b_press.background, default_hover)),
-                fg_pressed: resolved_color(&b_press.foreground, default_hover_fg),
-            })
-        };
-
-        let control_button = resolve_button("control_button", rgb(0xe9ecf1), fallback_fg)?;
-        let close_button = resolve_button("close_button", rgb(0xb91c1c), rgb(0xffffff))?;
-
-        let border_style = root.border_style.unwrap_or(if border_width_px > px(0.0) {
-            BorderStyle::Solid
-        } else {
-            BorderStyle::None
-        });
-        let padding_right_custom = !style_cx.instance_patch.properties.padding_right.is_unset()
-            || dynamic_style
-                .as_ref()
-                .is_some_and(|d| !d.properties.padding_right.is_unset());
-
-        Ok(TitleBarVisual {
-            height: root_height_px.into(),
-            bg: Fill::from(resolved_color(&root.background, rgb(0xffffff))),
-            border_width: border_width_px.into(),
-            border_color: resolved_color(&root.border_color, rgb(0xe7e9ee)),
-            border_style,
-            padding_left: resolved_px(&root.padding_left, 8.0).into(),
-            padding_right: resolved_px(&root.padding_right, 8.0).into(),
-            padding_right_custom,
-            gap: resolved_px(&root.gap, 8.0).into(),
-            leading_px: resolved_px(&leading.padding_left, 2.0).into(),
-            leading_gap: resolved_px(&leading.gap, 6.0).into(),
-            center_px: resolved_px(&center.padding_left, 4.0).into(),
-            center_gap: resolved_px(&center.gap, 6.0).into(),
-            title_fg: resolved_color(&title.foreground, fallback_fg),
-            title_muted_fg: muted_fallback,
-            title_size: resolved_px(&title.font_size, 13.0).into(),
-            title_weight: title.font_weight.unwrap_or(600),
-            trailing_px: resolved_px(&trailing.padding_left, 2.0).into(),
-            trailing_gap: resolved_px(&trailing.gap, 6.0).into(),
-            controls_px: resolved_px(&controls.padding_left, 4.0).into(),
-            controls_gap: resolved_px(&controls.gap, 4.0).into(),
-            control_button,
-            close_button,
-        })
+fn caption_button_paint(
+    btn: &TitleBarButtonStyle,
+    hovered: bool,
+    pressed: bool,
+    active: bool,
+) -> CaptionButtonPaint {
+    let (bg, fg) = if pressed {
+        (btn.bg_pressed.clone(), btn.fg_pressed)
+    } else if hovered {
+        (btn.bg_hover.clone(), btn.fg_hover)
+    } else {
+        (btn.bg_rest.clone(), btn.fg_rest)
     };
-
-    Ok(build().unwrap_or_else(|_| TitleBarVisual::fallback(style_cx.platform)))
+    let opacity = if active || hovered || pressed {
+        1.0
+    } else {
+        0.65
+    };
+    CaptionButtonPaint { bg, fg, opacity }
 }
 
 struct WindowObserverState {
@@ -573,9 +251,10 @@ enum CaptionAction {
 
 fn build_caption_button(
     action: CaptionAction,
-    visual: Signal<TitleBarVisual>,
+    visual: Signal<TitleBarStyle>,
     state_signal: Signal<WindowState>,
     icons: WidgetIcons,
+    explicit_theme: Option<WidgetThemeRuntime>,
 ) -> impl IntoElement {
     component(move |cx| {
         let hovered = cx.signal(false);
@@ -593,7 +272,7 @@ fn build_caption_button(
                 } else {
                     &vis.control_button
                 };
-                Ok(btn.paint_state(is_hover, is_press, st.active))
+                Ok(caption_button_paint(btn, is_hover, is_press, st.active))
             })
             .expect("caption button paint");
 
@@ -612,32 +291,32 @@ fn build_caption_button(
             color: icon_color,
         };
 
-        let mut btn = div()
+        let btn = div()
             .flex()
             .flex_row()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .w(Property::from_signal(visual, move |v| {
-                if is_close {
+                Length::from(if is_close {
                     v.close_button.width
                 } else {
                     v.control_button.width
-                }
+                })
             }))
             .h(Property::from_signal(visual, move |v| {
-                if is_close {
+                Length::from(if is_close {
                     v.close_button.height
                 } else {
                     v.control_button.height
-                }
+                })
             }))
             .rounded(Property::from_signal(visual, move |v| {
-                if is_close {
+                AbsoluteLength::from(if is_close {
                     v.close_button.radius
                 } else {
                     v.control_button.radius
-                }
+                })
             }))
             .bg(Property::from_signal(paint, |p| {
                 Background::from(p.bg.clone())
@@ -662,26 +341,27 @@ fn build_caption_button(
             .on_pointer_cancel(move |_, cx| cx.set(pressed, false))
             .child(icon_source.render(&icon_cx, cx));
 
-        btn = match action {
-            CaptionAction::Minimize => btn
-                .window_minimize_button()
-                .label("Minimize window")
-                .tooltip("Minimize"),
-            CaptionAction::Maximize => btn
-                .window_maximize_button()
-                .label("Maximize window")
-                .tooltip("Maximize"),
-            CaptionAction::Restore => btn
-                .window_maximize_button()
-                .label("Restore window")
-                .tooltip("Restore"),
-            CaptionAction::Close => btn
-                .window_close_button()
-                .label("Close window")
-                .tooltip("Close"),
+        let (btn, tip) = match action {
+            CaptionAction::Minimize => (
+                btn.window_minimize_button().label("Minimize window"),
+                "Minimize",
+            ),
+            CaptionAction::Maximize => (
+                btn.window_maximize_button().label("Maximize window"),
+                "Maximize",
+            ),
+            CaptionAction::Restore => (
+                btn.window_maximize_button().label("Restore window"),
+                "Restore",
+            ),
+            CaptionAction::Close => (btn.window_close_button().label("Close window"), "Close"),
         };
 
-        btn
+        let mut tooltip = crate::Tooltip::new(tip, btn);
+        if let Some(rt) = explicit_theme {
+            tooltip = tooltip.theme(rt);
+        }
+        tooltip
     })
 }
 
@@ -707,12 +387,12 @@ pub struct TitleBar {
     top_resize_edge: bool,
     native_controls_inset: Option<Pixels>,
     icons: WidgetIcons,
-    theme: Option<ThemeRuntime>,
-    scopes: Vec<ThemeScope>,
+    theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    user_style: StyleRefinement,
+    style_hook: Option<TitleBarStyleHook>,
+    decorator: Option<TitleBarDecorator>,
 }
 
 impl Default for TitleBar {
@@ -741,11 +421,11 @@ impl TitleBar {
             native_controls_inset: None,
             icons: WidgetIcons::default(),
             theme: None,
-            scopes: Vec::new(),
             variant: None,
-            size: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            size: ControlSize::Md,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -839,19 +519,13 @@ impl TitleBar {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading it from ancestor `provide_theme`.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Selects a named recipe variant (`"default"`, `"transparent"`, `"compact"`).
+    /// Selects a named variant (`"default"`, `"transparent"`, `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
@@ -859,39 +533,41 @@ impl TitleBar {
 
     /// Applies a semantic control size (`Sm`, `Md`, `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`TitleBarStyle`].
+    pub fn style_with(mut self, f: impl Fn(&mut TitleBarStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates style patches against the resolved theme and `"title_bar"` recipe.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "title_bar",
-            TITLE_BAR_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`TitleBarStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut TitleBarStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for TitleBar {
-    type Part = TitleBarPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for TitleBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
@@ -910,29 +586,9 @@ impl Render for TitleBar {
             }
             _ => self.platform.resolve(),
         };
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let icons = resolve_icons(cx, &self.icons);
-
-        let style_cx = Rc::new(TitleBarStyleContext {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            platform_layer: title_bar_platform_patch(resolved_platform),
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-            platform: resolved_platform,
-        });
-
-        let visual = cx
-            .derived({
-                let style_cx = Rc::clone(&style_cx);
-                move |r| compute_title_bar_visual(r, &style_cx)
-            })
-            .expect("title_bar visual");
 
         let (csd_signal, state_signal) = bind_window_signals(cx, self.window.as_ref());
 
@@ -965,6 +621,35 @@ impl Render for TitleBar {
             })
             .expect("title_bar caption controls");
 
+        let variant = self.variant;
+        let size = self.size;
+        let style_hook = self.style_hook;
+        let visual = cx
+            .derived(move |r| {
+                let spec = TitleBarSpec {
+                    variant: variant.as_deref(),
+                    size,
+                    platform: resolved_platform,
+                };
+                let mut style = match runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.title_bar_style(spec),
+                    None => UnstyledTheme.title_bar_style(spec),
+                };
+                let default_pr = style.padding_right;
+                if let Some(hook) = &style_hook {
+                    hook(&mut style, r)?;
+                }
+                let pr_customized = style.padding_right != default_pr;
+                if resolved_platform == TitleBarPlatform::Windows
+                    && *r.read(show_caption_controls)?
+                    && !pr_customized
+                {
+                    style.padding_right = px(0.0);
+                }
+                Ok(style)
+            })
+            .expect("title_bar visual");
+
         let top_resize_enabled = self.top_resize_edge;
         let show_top_resize = cx
             .derived(move |r| {
@@ -984,21 +669,6 @@ impl Render for TitleBar {
             .derived(move |r| Ok(!r.read(state_signal)?.maximized))
             .expect("title_bar not maximized");
 
-        let root_pr = cx
-            .derived(move |r| {
-                let vis = r.read(visual)?;
-                let caption_visible = *r.read(show_caption_controls)?;
-                if resolved_platform == TitleBarPlatform::Windows
-                    && caption_visible
-                    && !vis.padding_right_custom
-                {
-                    Ok(AbsoluteLength::from(px(0.0)))
-                } else {
-                    Ok(vis.padding_right)
-                }
-            })
-            .expect("title_bar padding_right");
-
         let mut root = div()
             .relative()
             .w_full()
@@ -1006,16 +676,16 @@ impl Render for TitleBar {
             .flex_row()
             .items_stretch()
             .overflow_hidden()
-            .h(Property::from_signal(visual, |v| Length::from(v.height)))
-            .bg(Property::from_signal(visual, |v| {
-                Background::from(v.bg.clone())
-            }))
-            .border_b(Property::from_signal(visual, |v| v.border_width))
-            .border_bottom_style(Property::from_signal(visual, |v| v.border_style))
-            .border_bottom_color(Property::from_signal(visual, |v| v.border_color))
-            .pl(Property::from_signal(visual, |v| v.padding_left))
-            .pr(Property::from_signal(root_pr, |p| *p))
-            .gap(Property::from_signal(visual, |v| v.gap));
+            .bind_base_style(visual, true, |v, s| {
+                s.h(v.height)
+                    .bg(Background::Fixed(v.bg.clone()))
+                    .border_b(v.border_width)
+                    .border_bottom_style(v.border_style)
+                    .border_bottom_color(v.border_color)
+                    .pl(v.padding_left)
+                    .pr(v.padding_right)
+                    .gap(v.gap)
+            });
 
         if self.drag_region {
             root = root.window_drag_region();
@@ -1072,8 +742,12 @@ impl Render for TitleBar {
                     .flex_row()
                     .items_center()
                     .flex_shrink(0.0)
-                    .px(Property::from_signal(visual, |v| v.leading_px))
-                    .gap(Property::from_signal(visual, |v| v.leading_gap))
+                    .px(Property::from_signal(visual, |v| {
+                        AbsoluteLength::from(v.leading_padding_x)
+                    }))
+                    .gap(Property::from_signal(visual, |v| {
+                        AbsoluteLength::from(v.leading_gap)
+                    }))
                     .child(leading),
             );
         }
@@ -1086,8 +760,12 @@ impl Render for TitleBar {
             .flex()
             .flex_row()
             .items_center()
-            .px(Property::from_signal(visual, |v| v.center_px))
-            .gap(Property::from_signal(visual, |v| v.center_gap));
+            .px(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.center_padding_x)
+            }))
+            .gap(Property::from_signal(visual, |v| {
+                AbsoluteLength::from(v.center_gap)
+            }));
 
         if !has_custom_center && self.title_alignment.is_centered(resolved_platform) {
             center_box = center_box.justify_center();
@@ -1109,14 +787,15 @@ impl Render for TitleBar {
                     })
                 })
                 .expect("title_bar title color");
-            let initial_weight = cx.read(visual).map(|v| v.title_weight).unwrap_or(600);
             center_box = center_box.child(
                 text(title)
                     .min_w(px(0.0))
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(Property::from_signal(visual, |v| v.title_size))
-                    .font_weight(initial_weight)
+                    .text_size(Property::from_signal(visual, |v| {
+                        AbsoluteLength::from(v.title_font_size)
+                    }))
+                    .font_weight(Property::from_signal(visual, |v| v.title_font_weight))
                     .text_color(Property::from_signal(title_fg, |c| *c)),
             );
         }
@@ -1130,8 +809,12 @@ impl Render for TitleBar {
                     .flex_row()
                     .items_center()
                     .flex_shrink(0.0)
-                    .px(Property::from_signal(visual, |v| v.trailing_px))
-                    .gap(Property::from_signal(visual, |v| v.trailing_gap))
+                    .px(Property::from_signal(visual, |v| {
+                        AbsoluteLength::from(v.trailing_padding_x)
+                    }))
+                    .gap(Property::from_signal(visual, |v| {
+                        AbsoluteLength::from(v.trailing_gap)
+                    }))
                     .child(trailing),
             );
         }
@@ -1148,8 +831,12 @@ impl Render for TitleBar {
                 .items_center()
                 .flex_shrink(0.0)
                 .h_full()
-                .px(Property::from_signal(visual, |v| v.controls_px))
-                .gap(Property::from_signal(visual, |v| v.controls_gap));
+                .px(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.controls_padding_x)
+                }))
+                .gap(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.controls_gap)
+                }));
 
             if minimizable {
                 controls = controls.child(build_caption_button(
@@ -1157,6 +844,7 @@ impl Render for TitleBar {
                     visual,
                     state_signal,
                     controls_icons.clone(),
+                    explicit_theme,
                 ));
             }
             if maximizable {
@@ -1169,6 +857,7 @@ impl Render for TitleBar {
                             visual,
                             state_signal,
                             max_icons.clone(),
+                            explicit_theme,
                         )
                     })
                     .child_when(is_maximized, move || {
@@ -1177,6 +866,7 @@ impl Render for TitleBar {
                             visual,
                             state_signal,
                             restore_icons.clone(),
+                            explicit_theme,
                         )
                     });
             }
@@ -1186,11 +876,19 @@ impl Render for TitleBar {
                     visual,
                     state_signal,
                     controls_icons.clone(),
+                    explicit_theme,
                 ));
             }
             controls
         });
 
-        provide_icons(icons, root)
+        root.style().refine(&self.user_style);
+        let root_el = if let Some(decorator) = self.decorator {
+            decorator(root, cx).unwrap_or_else(|_| div().w(px(0.0)).into_element())
+        } else {
+            root.into_element()
+        };
+
+        provide_icons(icons, root_el)
     }
 }

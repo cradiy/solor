@@ -6,5 +6,5 @@ mod paste;
 mod resize;
 
 pub use adornment::InputSlot;
-pub use field::{InputPart, InputValidation, TextArea, TextInput, TextInputMode};
+pub use field::{InputValidation, TextArea, TextInput, TextInputMode};
 pub use resize::{ResizeLimits, TextAreaResize};

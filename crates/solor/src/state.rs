@@ -6,13 +6,40 @@ pub use derived::ReadContext;
 pub use signal_vec::SignalVec;
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::marker::PhantomData;
 
 use slotmap::{SlotMap, new_key_type};
 
 use crate::tree::{NodeId, Tree, TreeError};
+
+const SHRINK_MIN_CAPACITY: usize = 64;
+
+pub(crate) fn maybe_shrink_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+    let cap = map.capacity();
+    if cap > SHRINK_MIN_CAPACITY && map.len().saturating_mul(4) < cap {
+        map.shrink_to(map.len().saturating_mul(2).max(SHRINK_MIN_CAPACITY));
+    }
+}
+
+pub(crate) fn maybe_shrink_set<T: Eq + std::hash::Hash>(set: &mut HashSet<T>) {
+    let cap = set.capacity();
+    if cap > SHRINK_MIN_CAPACITY && set.len().saturating_mul(4) < cap {
+        set.shrink_to(set.len().saturating_mul(2).max(SHRINK_MIN_CAPACITY));
+    }
+}
+
+pub(crate) fn maybe_shrink_vec<T>(vec: &mut Vec<T>) {
+    maybe_shrink_vec_for(vec, vec.len());
+}
+
+pub(crate) fn maybe_shrink_vec_for<T>(vec: &mut Vec<T>, active_len: usize) {
+    let cap = vec.capacity();
+    if cap > SHRINK_MIN_CAPACITY && active_len.saturating_mul(4) < cap {
+        vec.shrink_to(active_len.saturating_mul(2).max(SHRINK_MIN_CAPACITY));
+    }
+}
 
 new_key_type! {
     struct SignalKey;
@@ -178,6 +205,7 @@ impl<N> Bindings<N> {
         if let Some(&moved) = signal_bindings.get(binding.signal_index) {
             self.entries[moved].signal_index = binding.signal_index;
         }
+        maybe_shrink_vec(signal_bindings);
 
         let node_bindings = self
             .by_node
@@ -250,12 +278,22 @@ impl<N> Runtime<N> {
             derived,
             ..
         } = self;
-        tree.remove_subtree_with(node, |node| {
+        let removed = tree.remove_subtree_with(node, |node| {
             derived.remove_by_owner(node, signals);
             while let Some(&key) = bindings.by_node.get(&node).and_then(|keys| keys.last()) {
                 bindings.remove(key, signals, derived);
             }
-        })
+        })?;
+        self.shrink_if_sparse();
+        Ok(removed)
+    }
+
+    fn shrink_if_sparse(&mut self) {
+        maybe_shrink_map(&mut self.bindings.by_node);
+        let active_pending = self.bindings.entries.len().max(self.bindings.pending.len());
+        maybe_shrink_vec_for(&mut self.bindings.pending, active_pending);
+        maybe_shrink_map(&mut self.vector_disposers);
+        self.derived.shrink_if_sparse();
     }
 
     /// Stores an initial value and returns its typed handle.
@@ -487,6 +525,7 @@ impl<N> Runtime<N> {
         if let Some(dispose) = self.vector_disposers.remove(&id.key) {
             dispose(entry.value, self);
         }
+        self.shrink_if_sparse();
         Ok(())
     }
 

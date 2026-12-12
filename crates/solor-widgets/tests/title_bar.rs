@@ -11,9 +11,8 @@ use solor::{
     semantics::{Role, SemanticNode},
 };
 use solor_widgets::{
-    Button, ControlSize, IconContext, IconSource, ResolveContext, TitleAlignment, TitleBar,
-    TitleBarPart, TitleBarPlatform, TitleBarWindowControls, Token, WidgetIcons, WidgetStyled,
-    default_styles, default_theme, provide_icons,
+    Button, ControlSize, IconContext, IconSource, TitleAlignment, TitleBar, TitleBarPlatform,
+    TitleBarWindowControls, WidgetIcons, provide_icons,
 };
 
 type BoolListener = Box<dyn FnMut(bool)>;
@@ -186,43 +185,19 @@ fn click_at(ui: &mut Ui, view: ViewId, x: f32, y: f32) -> Result<Option<WindowCo
 }
 
 #[test]
-fn title_bar_recipe_validates_parts_variants_sizes_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "transparent", "compact"] {
-            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
-                let bar = TitleBar::new()
-                    .variant(variant)
-                    .size(size)
-                    .part(TitleBarPart::Leading, |s| s.gap(px(4.0)))
-                    .part(TitleBarPart::Center, |s| s.gap(px(4.0)))
-                    .part(TitleBarPart::Title, |s| s.text_size(px(14.0)))
-                    .part(TitleBarPart::Trailing, |s| s.gap(px(4.0)))
-                    .part(TitleBarPart::Controls, |s| s.gap(px(4.0)))
-                    .part(TitleBarPart::ControlButton, |s| s.w(px(28.0)))
-                    .part(TitleBarPart::CloseButton, |s| s.w(px(28.0)));
-                bar.validate(&ctx, &styles)?;
-            }
+fn title_bar_variants_and_style_hooks_build_cleanly() -> Result<()> {
+    for variant in ["default", "transparent", "compact"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let _bar = TitleBar::new().variant(variant).size(size).style_with(|s| {
+                s.leading_gap = px(4.0);
+                s.center_gap = px(4.0);
+                s.title_font_size = px(14.0);
+                s.trailing_gap = px(4.0);
+                s.controls_gap = px(4.0);
+                s.control_button.width = px(28.0);
+                s.close_button.width = px(28.0);
+            });
         }
-
-        assert!(
-            TitleBar::new()
-                .variant("unknown_variant")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-        assert!(
-            TitleBar::new()
-                .part(TitleBarPart::Title, |s| {
-                    s.text_color(Token::new("missing_token"))
-                })
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
 
     Ok(())

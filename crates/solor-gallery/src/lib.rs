@@ -13,7 +13,7 @@ mod transitions;
 use anyhow::Result;
 use solor::{
     AbsoluteLength, Context, Div, Fill, Gradient, IntoElement, Render, ResizeEdge, Rgba, Signal,
-    Styled, TooltipStyle, Ui, checkerboard,
+    Styled, Ui, checkerboard,
     clipboard::Clipboard,
     color_stop, component, diagonal_stripes, div,
     keyboard::{Key, KeyBinding},
@@ -24,9 +24,10 @@ use solor::{
     style::Property,
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Divider, ScrollArea, ScrollbarMode, ScrollbarVisibility, Select, SelectOption, ThemeRuntime,
-    provide_theme,
+    Divider, ScrollArea, ScrollbarMode, ScrollbarVisibility, Select, SelectOption,
+    WidgetThemeRuntime, provide_widget_theme,
 };
 use std::{cell::RefCell, rc::Rc, task::Waker};
 
@@ -54,7 +55,7 @@ fn label(value: &'static str, size: f32, leading: f32) -> impl IntoElement + Sty
 }
 
 fn theme_color(cx: &mut Context<'_>, token: &'static str, fallback: Rgba) -> Signal<Rgba> {
-    if let Some(&theme) = cx.use_context::<ThemeRuntime>() {
+    if let Some(&theme) = cx.use_context::<WidgetThemeRuntime>() {
         design::themed_color(cx, theme, token)
     } else {
         cx.signal(fallback)
@@ -62,21 +63,13 @@ fn theme_color(cx: &mut Context<'_>, token: &'static str, fallback: Rgba) -> Sig
 }
 
 fn mode_color(cx: &mut Context<'_>, light: Rgba, dark_token: &'static str) -> Signal<Rgba> {
-    if let Some(&theme) = cx.use_context::<ThemeRuntime>() {
+    if let Some(&theme) = cx.use_context::<WidgetThemeRuntime>() {
         let state = theme.state_signal();
         cx.derived(move |r| {
             let state = r.read(state)?;
-            if state.store.mode() == "dark" {
-                let context = solor_widgets::ResolveContext::new(
-                    state.store.theme(),
-                    state.store.mode(),
-                    &state.style_set,
-                )?;
-                Ok(context
-                    .resolve(&solor_widgets::StyleValue::from(
-                        solor_widgets::Token::<Rgba>::new(dark_token),
-                    ))
-                    .unwrap_or(light))
+            if state.theme.mode().is_dark() {
+                let palette = state.theme.palette();
+                Ok(design::palette_color(&palette, dark_token))
             } else {
                 Ok(light)
             }
@@ -116,7 +109,7 @@ struct Selection<const N: usize> {
 
 impl<const N: usize> Selection<N> {
     fn new(cx: &mut Context<'_>, initial: usize, accent: bool) -> Self {
-        let theme = cx.use_context::<ThemeRuntime>().copied();
+        let theme = cx.use_context::<WidgetThemeRuntime>().copied();
         let fallback = if accent {
             [(rgb(0xf0eff7), MUTED), (rgb(0xded9fe), rgb(0x332a6a))]
         } else {
@@ -129,42 +122,17 @@ impl<const N: usize> Selection<N> {
                 let colors = cx
                     .derived(move |r| {
                         let is_selected = *r.read(selected)?;
-                        let state = r.read(state)?;
-                        let context = solor_widgets::ResolveContext::new(
-                            state.store.theme(),
-                            state.store.mode(),
-                            &state.style_set,
-                        )?;
-                        let resolve =
-                            |name: &'static str, fb: Rgba| {
-                                context
-                                    .resolve(&solor_widgets::StyleValue::from(
-                                        solor_widgets::Token::<Rgba>::new(name),
-                                    ))
-                                    .unwrap_or(fb)
-                            };
+                        let palette = r.read(state)?.theme.palette();
                         let pair = if accent {
                             if is_selected {
-                                (
-                                    resolve("primary_subtle", fallback[1].0),
-                                    resolve("primary_foreground", fallback[1].1),
-                                )
+                                (palette.primary_subtle, palette.on_selection)
                             } else {
-                                (
-                                    Rgba::new(0, 0, 0, 0),
-                                    resolve("foreground_secondary", fallback[0].1),
-                                )
+                                (Rgba::new(0, 0, 0, 0), palette.foreground_secondary)
                             }
                         } else if is_selected {
-                            (
-                                resolve("surface_inverse", fallback[1].0),
-                                resolve("foreground_inverse", fallback[1].1),
-                            )
+                            (palette.foreground, palette.canvas)
                         } else {
-                            (
-                                resolve("muted_surface", fallback[0].0),
-                                resolve("foreground", fallback[0].1),
-                            )
+                            (palette.surface_sunken, palette.foreground)
                         };
                         Ok(pair)
                     })
@@ -223,10 +191,7 @@ impl<const N: usize> Selection<N> {
 
     fn select(self, index: usize, cx: &mut Context<'_>) -> Result<()> {
         for (i, choice) in self.choices.into_iter().enumerate() {
-            let selected = i == index;
-            if *cx.read(choice.selected)? != selected {
-                cx.set(choice.selected, selected)?;
-            }
+            cx.set(choice.selected, i == index)?;
         }
         Ok(())
     }
@@ -307,7 +272,7 @@ fn activation_button(
         .on_action(move |_: &ActivateChoice, cx| activate(cx))
 }
 
-fn brand() -> Div {
+fn brand() -> impl IntoElement {
     let mark = div()
         .size(px(26.0))
         .rounded(px(8.0))
@@ -318,21 +283,23 @@ fn brand() -> Div {
         .children(
             [8.0, 14.0, 8.0].map(|width| div().w(px(width)).h(px(2.5)).rounded(px(2.0)).bg(INK)),
         );
-    activation_button(
-        div()
-            .flex_row()
-            .gap(px(9.0))
-            .items_center()
-            .tooltip("Open the Solor repository")
-            .child(mark)
-            .child(label("Solor Gallery", 17.0, 24.0)),
-        Some(LILAC),
-        |cx| {
-            cx.spawn(|_| async {
-                solor_platform::open_url("https://github.com/cradiy/solor").await
-            });
-            Ok(())
-        },
+    solor_widgets::Tooltip::new(
+        "Open the Solor repository",
+        activation_button(
+            div()
+                .flex_row()
+                .gap(px(9.0))
+                .items_center()
+                .child(mark)
+                .child(label("Solor Gallery", 17.0, 24.0)),
+            Some(LILAC),
+            |cx| {
+                cx.spawn(|_| async {
+                    solor_platform::open_url("https://github.com/cradiy/solor").await
+                });
+                Ok(())
+            },
+        ),
     )
 }
 
@@ -363,11 +330,6 @@ impl Gallery {
         lists::bind_keys(&mut ui);
         markets::bind_keys(&mut ui);
         tone_sheet::bind_keys(&mut ui);
-        ui.set_tooltip_style(TooltipStyle {
-            background: INK.into(),
-            text_color: PAPER,
-            ..TooltipStyle::default()
-        })?;
         let ramp = linear_gradient(
             110.0,
             specimens::STOPS.map(|(at, color, _)| color_stop(color, at)),
@@ -537,7 +499,7 @@ fn uses_compact_shell(window: Option<&WindowHandle>) -> bool {
 
 fn page_navigation(
     cx: &mut Context<'_>,
-    theme: ThemeRuntime,
+    theme: WidgetThemeRuntime,
     window: Option<WindowHandle>,
 ) -> (Selection<{ PAGES.len() }>, Div) {
     let route = window.as_ref().and_then(|window| {
@@ -671,8 +633,8 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                 Ok(())
             });
         }
-        let theme = ThemeRuntime::default_in(cx);
-        let design = design::DesignControls::new(cx, theme, window.clone());
+        let widget_theme = WidgetThemeRuntime::new(cx, NeutralTheme::light());
+        let design = design::DesignControls::new(cx, widget_theme, window.clone());
         if let Some(handle) = &window {
             design.bind_window(cx, handle);
         }
@@ -685,12 +647,12 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
         #[cfg(feature = "media")]
         let player = player.clone();
 
-        provide_theme(
-            theme,
+        provide_widget_theme(
+            widget_theme,
             solor_widgets::provide_window_insets(
                 window_insets,
                 component(move |cx| {
-                    let (pages, page_buttons) = page_navigation(cx, theme, window.clone());
+                    let (pages, page_buttons) = page_navigation(cx, widget_theme, window.clone());
                     let draft = cx.signal(solor::text::TextInputState::new(notes::FIRST_NOTE));
                     let note_clipboard = clipboard.clone();
                     let spacing = cx.signal(solor::SharedString::from("Natural"));
@@ -702,10 +664,10 @@ fn build_root(gallery: Gallery, window: Option<WindowHandle>) -> impl Render {
                     let preview = Selection::new(cx, 0, false);
                     let alignment = Selection::new(cx, 1, false);
 
-                    let surface_bg = design::themed_color(cx, theme, "surface");
-                    let canvas_bg = design::themed_color(cx, theme, "canvas");
-                    let fg = design::themed_color(cx, theme, "foreground");
-                    let edge = design::themed_color(cx, theme, "edge");
+                    let surface_bg = design::themed_color(cx, widget_theme, "surface");
+                    let canvas_bg = design::themed_color(cx, widget_theme, "canvas");
+                    let fg = design::themed_color(cx, widget_theme, "foreground");
+                    let edge = design::themed_color(cx, widget_theme, "edge");
 
                     let root = div().items_stretch().bg(canvas_bg).text_color(fg);
                     let controls = window.as_ref().map_or(

@@ -3,13 +3,13 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, FocusHandle, IntoElement, Length, ListScrollHandle, Overlay,
-    OverlayPosition, ParentElement, Pixels, ReadContext, Render, Rgba, ScrollAlignment,
-    SharedString, Signal, Styled, component, div,
+    AbsoluteLength, AnyElement, Context, Div, Fill, FocusHandle, IntoElement, Length,
+    ListScrollHandle, Overlay, OverlayPosition, ParentElement, Pixels, ReadContext, Render, Rgba,
+    ScrollAlignment, SharedString, Signal, StyleRefinement, Styled, component, div,
     keyboard::{Key, NamedKey, Shortcut},
-    percent, px, rgb,
+    percent, px,
     semantics::{Role, SemanticActionKind},
-    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property, Transform},
+    style::{Background, BorderStyle, Display, Property, Transform},
     text,
     text::TextInputState,
     variable_list,
@@ -21,39 +21,25 @@ use super::{
         FilteredPicker, PickerCandidate, PickerRow, PickerRowKey, filter_and_group,
         step_picker_enabled,
     },
-    shared::{
-        EntranceMotion, PatchValidationCache, ShortcutHint, build_resolve_context,
-        build_state_selector, key_context, read_dynamic_style, resolve_with_layers, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
-    },
+    shared::{EntranceMotion, ShortcutHint, key_context},
 };
 use crate::{
-    icon::{IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, Part, Resolved, ResolvedGradient, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        CommandItemState, CommandItemStyle, CommandPaletteSpec, CommandPaletteStyle,
+        FocusRingStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
     },
+    icon::{IconContext, IconSource, WidgetIcons, resolve_icons},
+    style::FieldChrome,
 };
 
 type InvokeCallback = Rc<dyn Fn(CommandItem, &mut Context<'_>) -> Result<()>>;
 type QueryChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type DismissCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
-type ResolvedPaletteParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
-
-const COMMAND_PALETTE_PARTS: &[&str] = &[
-    "backdrop",
-    "surface",
-    "search",
-    "separator",
-    "group",
-    "item",
-    "description",
-    "shortcut",
-    "icon",
-    "empty",
-    "footer",
-];
+type CommandPaletteStyleHook = Rc<dyn Fn(&mut CommandPaletteStyle, &ReadContext<'_>) -> Result<()>>;
+type CommandItemStyleHook =
+    Rc<dyn Fn(&mut CommandItemStyle, CommandItemState, &ReadContext<'_>) -> Result<()>>;
+type CommandPaletteDecorator = Rc<dyn Fn(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 const DEFAULT_ROW_ESTIMATE_PX: f32 = 40.0;
 const DESCRIPTION_EXTRA_HEIGHT_PX: f32 = 16.0;
@@ -254,426 +240,76 @@ fn default_palette_bindings() -> Vec<(Shortcut, CommandPaletteAction)> {
     ]
 }
 
-/// Sub-part selectors exposed by [`CommandPalette`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CommandPalettePart {
-    /// Full-viewport scrim rendered behind modal palettes.
-    Backdrop,
-    /// Floating or inline palette surface container.
-    Surface,
-    /// Search input bar at the top of the palette.
-    Search,
-    /// Divider line separating the search input from results.
-    Separator,
-    /// Section group header row inside the results list.
-    Group,
-    /// Selectable command item row.
-    Item,
-    /// Secondary description text inside a command row.
-    Description,
-    /// Trailing shortcut keycap pill inside a command row.
-    Shortcut,
-    /// Optional leading icon inside a command row.
-    Icon,
-    /// Empty or loading placeholder box shown when no results are displayed.
-    Empty,
-    /// Bottom keyboard hint bar inside the palette.
-    Footer,
-}
-
-impl Part for CommandPalettePart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Backdrop => "backdrop",
-            Self::Surface => "surface",
-            Self::Search => "search",
-            Self::Separator => "separator",
-            Self::Group => "group",
-            Self::Item => "item",
-            Self::Description => "description",
-            Self::Shortcut => "shortcut",
-            Self::Icon => "icon",
-            Self::Empty => "empty",
-            Self::Footer => "footer",
-        }
-    }
-}
-
 #[derive(Clone)]
-struct PaletteStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct PaletteStyleResolver {
+    runtime: Option<WidgetThemeRuntime>,
+    explicit_theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
     transition_duration: Duration,
-}
-
-impl PaletteStyleConfig {
-    fn resolve_parts(
-        &self,
-        r: &ReadContext<'_>,
-        states: &crate::style::StateSelector,
-        parts: &[Option<&str>],
-    ) -> Result<ResolvedPaletteParts> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<_, StyleError> {
-            let recipe = state.styles.recipe("command_palette")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !COMMAND_PALETTE_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "command_palette.parts",
-                    "unsupported command_palette part",
-                ));
-            }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                COMMAND_PALETTE_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, COMMAND_PALETTE_PARTS)?;
-            }
-
-            let variant = self.variant.as_deref();
-            let mut resolved = Vec::with_capacity(parts.len());
-            for part in parts {
-                resolved.push(resolve_with_layers(
-                    recipe,
-                    variant,
-                    None,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    states,
-                    *part,
-                )?);
-            }
-            Ok((
-                resolved,
-                !state.reduced_motion && !self.transition_duration.is_zero(),
-            ))
-        };
-
-        Ok(build())
-    }
+    style_hook: Option<CommandPaletteStyleHook>,
+    item_style_hook: Option<CommandItemStyleHook>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct PaletteVisual {
-    backdrop_bg: Fill,
-    surface_width: Length,
-    surface_min_width: Length,
-    surface_radius: AbsoluteLength,
-    surface_border_width: AbsoluteLength,
-    surface_border_style: BorderStyle,
-    surface_border_color: Rgba,
-    surface_bg: Fill,
-    surface_shadows: Rc<[BoxShadow]>,
-    search_height: Pixels,
-    search_padding_x: Pixels,
-    search_font_size: Pixels,
-    search_fg: Rgba,
-    separator_height: Pixels,
-    separator_bg: Fill,
-    group_min_height: Pixels,
-    group_padding_top: AbsoluteLength,
-    group_padding_bottom: AbsoluteLength,
-    group_padding_left: AbsoluteLength,
-    group_padding_right: AbsoluteLength,
-    group_font_size: AbsoluteLength,
-    group_font_weight: u16,
-    group_fg: Rgba,
-    empty_min_height: Length,
-    empty_px: AbsoluteLength,
-    empty_py: AbsoluteLength,
-    empty_font_size: AbsoluteLength,
-    empty_fg: Rgba,
-    footer_px: AbsoluteLength,
-    footer_py: AbsoluteLength,
-    footer_gap: AbsoluteLength,
-    footer_bg: Fill,
-    footer_font_size: AbsoluteLength,
-    footer_fg: Rgba,
-    item_min_height: Pixels,
+    style: CommandPaletteStyle,
     animations_enabled: bool,
 }
 
-impl PaletteVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            backdrop_bg: Fill::Solid(Rgba::new(0, 0, 0, 110)),
-            surface_width: px(560.0).into(),
-            surface_min_width: px(320.0).into(),
-            surface_radius: px(12.0).into(),
-            surface_border_width: px(1.0).into(),
-            surface_border_style: BorderStyle::Solid,
-            surface_border_color: err,
-            surface_bg: Fill::Solid(rgb(0xffffff)),
-            surface_shadows: Rc::from([]),
-            search_height: px(46.0),
-            search_padding_x: px(14.0),
-            search_font_size: px(14.5),
-            search_fg: rgb(0x202126),
-            separator_height: px(1.0),
-            separator_bg: Fill::Solid(rgb(0xe7e9ee)),
-            group_min_height: px(26.0),
-            group_padding_top: px(8.0).into(),
-            group_padding_bottom: px(4.0).into(),
-            group_padding_left: px(14.0).into(),
-            group_padding_right: px(14.0).into(),
-            group_font_size: px(11.5).into(),
-            group_font_weight: 600,
-            group_fg: rgb(0x626c7b),
-            empty_min_height: px(88.0).into(),
-            empty_px: px(16.0).into(),
-            empty_py: px(24.0).into(),
-            empty_font_size: px(14.0).into(),
-            empty_fg: err,
-            footer_px: px(14.0).into(),
-            footer_py: px(8.0).into(),
-            footer_gap: px(12.0).into(),
-            footer_bg: Fill::Solid(rgb(0xf8f9fb)),
-            footer_font_size: px(11.5).into(),
-            footer_fg: rgb(0x626c7b),
-            item_min_height: px(36.0),
-            animations_enabled: false,
+impl PaletteStyleResolver {
+    fn spec(&self) -> CommandPaletteSpec<'_> {
+        CommandPaletteSpec {
+            variant: self.variant.as_deref(),
         }
     }
-}
 
-fn fill_of(gradient: &Option<ResolvedGradient>, bg: &Resolved<Rgba>, default: Rgba) -> Fill {
-    if let Some(grad) = gradient {
-        Fill::Gradient(grad.to_solor(0.0))
-    } else {
-        Fill::Solid(resolved_color(bg, default))
-    }
-}
-
-fn compute_palette_visual(r: &ReadContext<'_>, cfg: &PaletteStyleConfig) -> Result<PaletteVisual> {
-    let normal = build_state_selector(false, false, false, false, false, false);
-    let resolved = cfg.resolve_parts(
-        r,
-        &normal,
-        &[
-            Some("backdrop"),
-            Some("surface"),
-            Some("search"),
-            Some("separator"),
-            Some("group"),
-            Some("item"),
-            Some("empty"),
-            Some("footer"),
-        ],
-    )?;
-
-    let Ok((parts, animations_enabled)) = resolved else {
-        return Ok(PaletteVisual::error_fallback());
-    };
-
-    let backdrop = &parts[0];
-    let surface = &parts[1];
-    let search = &parts[2];
-    let separator = &parts[3];
-    let group = &parts[4];
-    let item = &parts[5];
-    let empty = &parts[6];
-    let footer = &parts[7];
-
-    Ok(PaletteVisual {
-        backdrop_bg: fill_of(
-            &backdrop.background_gradient,
-            &backdrop.background,
-            Rgba::new(16, 24, 40, 102),
-        ),
-        surface_width: Length::from(resolved_px(&surface.width, 560.0)),
-        surface_min_width: Length::from(resolved_px(&surface.min_width, 320.0)),
-        surface_radius: resolved_px(&surface.radius, 12.0).into(),
-        surface_border_width: resolved_px(&surface.border_width, 1.0).into(),
-        surface_border_style: surface.border_style.unwrap_or(BorderStyle::Solid),
-        surface_border_color: resolved_color(&surface.border_color, rgb(0xe7e9ee)),
-        surface_bg: fill_of(
-            &surface.background_gradient,
-            &surface.background,
-            rgb(0xffffff),
-        ),
-        surface_shadows: resolved_shadows(&surface.shadows),
-        search_height: resolved_px(&search.height, 46.0),
-        search_padding_x: resolved_px(&search.padding_left, 14.0),
-        search_font_size: resolved_px(&search.font_size, 14.5),
-        search_fg: resolved_color(&search.foreground, rgb(0x202126)),
-        separator_height: resolved_px(&separator.height, 1.0),
-        separator_bg: fill_of(
-            &separator.background_gradient,
-            &separator.background,
-            rgb(0xe7e9ee),
-        ),
-        group_min_height: resolved_px(&group.min_height, 26.0),
-        group_padding_top: resolved_px(&group.padding_top, 8.0).into(),
-        group_padding_bottom: resolved_px(&group.padding_bottom, 4.0).into(),
-        group_padding_left: resolved_px(&group.padding_left, 14.0).into(),
-        group_padding_right: resolved_px(&group.padding_right, 14.0).into(),
-        group_font_size: resolved_px(&group.font_size, 11.5).into(),
-        group_font_weight: group.font_weight.unwrap_or(600),
-        group_fg: resolved_color(&group.foreground, rgb(0x626c7b)),
-        empty_min_height: Length::from(resolved_px(&empty.min_height, 88.0)),
-        empty_px: resolved_px(&empty.padding_left, 16.0).into(),
-        empty_py: resolved_px(&empty.padding_top, 24.0).into(),
-        empty_font_size: resolved_px(&empty.font_size, 14.0).into(),
-        empty_fg: resolved_color(&empty.foreground, rgb(0x626c7b)),
-        footer_px: resolved_px(&footer.padding_left, 14.0).into(),
-        footer_py: resolved_px(&footer.padding_top, 8.0).into(),
-        footer_gap: resolved_px(&footer.gap, 12.0).into(),
-        footer_bg: fill_of(
-            &footer.background_gradient,
-            &footer.background,
-            rgb(0xf8f9fb),
-        ),
-        footer_font_size: resolved_px(&footer.font_size, 11.5).into(),
-        footer_fg: resolved_color(&footer.foreground, rgb(0x626c7b)),
-        item_min_height: resolved_px(&item.min_height, 36.0),
-        animations_enabled,
-    })
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ItemRowVisual {
-    min_height: Pixels,
-    padding_x: AbsoluteLength,
-    padding_y: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    opacity: f32,
-    cursor: Cursor,
-    desc_fg: Rgba,
-    desc_font_size: AbsoluteLength,
-    icon_size: Length,
-    icon_fg: Rgba,
-    shortcut_px: AbsoluteLength,
-    shortcut_py: AbsoluteLength,
-    shortcut_radius: AbsoluteLength,
-    shortcut_border_width: AbsoluteLength,
-    shortcut_border_color: Rgba,
-    shortcut_bg: Fill,
-    shortcut_font_size: AbsoluteLength,
-    shortcut_font_weight: u16,
-    shortcut_fg: Rgba,
-}
-
-impl ItemRowVisual {
-    fn error_fallback() -> Self {
-        Self {
-            min_height: px(36.0),
-            padding_x: px(10.0).into(),
-            padding_y: px(7.0).into(),
-            gap: px(10.0).into(),
-            radius: px(8.0).into(),
-            bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            fg: rgb(0x202126),
-            font_size: px(14.0).into(),
-            font_weight: 500,
-            opacity: 1.0,
-            cursor: Cursor::Pointer,
-            desc_fg: rgb(0x626c7b),
-            desc_font_size: px(12.0).into(),
-            icon_size: Length::from(px(16.0)),
-            icon_fg: rgb(0x626c7b),
-            shortcut_px: px(6.0).into(),
-            shortcut_py: px(2.0).into(),
-            shortcut_radius: px(5.0).into(),
-            shortcut_border_width: px(1.0).into(),
-            shortcut_border_color: rgb(0xd9d9d9),
-            shortcut_bg: Fill::Solid(rgb(0xffffff)),
-            shortcut_font_size: px(11.5).into(),
-            shortcut_font_weight: 500,
-            shortcut_fg: rgb(0x626c7b),
+    fn resolve_palette(&self, r: &ReadContext<'_>) -> Result<PaletteVisual> {
+        let spec = self.spec();
+        let (mut style, animations_enabled) = match self.runtime {
+            Some(rt) => {
+                let theme_state = r.read(rt.state_signal())?;
+                (
+                    theme_state.theme.command_palette_style(spec),
+                    !theme_state.reduced_motion && !self.transition_duration.is_zero(),
+                )
+            }
+            None => (
+                UnstyledTheme.command_palette_style(spec),
+                !self.transition_duration.is_zero(),
+            ),
+        };
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, r)?;
         }
+        Ok(PaletteVisual {
+            style,
+            animations_enabled,
+        })
     }
-}
 
-fn compute_item_visual(
-    r: &ReadContext<'_>,
-    cfg: &PaletteStyleConfig,
-    disabled: bool,
-    active: Signal<bool>,
-) -> Result<ItemRowVisual> {
-    let is_active = !disabled && *r.read(active)?;
-    let states = build_state_selector(disabled, is_active, false, false, is_active, false);
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        &[
-            Some("item"),
-            Some("description"),
-            Some("icon"),
-            Some("shortcut"),
-        ],
-    )?;
-
-    let Ok((parts, _)) = resolved else {
-        return Ok(ItemRowVisual::error_fallback());
-    };
-
-    let item = &parts[0];
-    let desc = &parts[1];
-    let icon = &parts[2];
-    let shortcut = &parts[3];
-
-    let fg = resolved_color(&item.foreground, rgb(0x202126));
-    Ok(ItemRowVisual {
-        min_height: resolved_px(&item.min_height, 36.0),
-        padding_x: resolved_px(&item.padding_left, 10.0).into(),
-        padding_y: resolved_px(&item.padding_top, 7.0).into(),
-        gap: resolved_px(&item.gap, 10.0).into(),
-        radius: resolved_px(&item.radius, 8.0).into(),
-        bg: fill_of(
-            &item.background_gradient,
-            &item.background,
-            Rgba::new(0, 0, 0, 0),
-        ),
-        fg,
-        font_size: resolved_px(&item.font_size, 14.0).into(),
-        font_weight: item.font_weight.unwrap_or(500),
-        opacity: resolved_opacity(&item.opacity, 1.0),
-        cursor: if disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        },
-        desc_fg: resolved_color(&desc.foreground, rgb(0x626c7b)),
-        desc_font_size: resolved_px(&desc.font_size, 12.0).into(),
-        icon_size: Length::from(resolved_px(&icon.width, 16.0)),
-        icon_fg: resolved_color(&icon.foreground, fg),
-        shortcut_px: resolved_px(&shortcut.padding_left, 6.0).into(),
-        shortcut_py: resolved_px(&shortcut.padding_top, 2.0).into(),
-        shortcut_radius: resolved_px(&shortcut.radius, 5.0).into(),
-        shortcut_border_width: resolved_px(&shortcut.border_width, 1.0).into(),
-        shortcut_border_color: resolved_color(&shortcut.border_color, rgb(0xd9d9d9)),
-        shortcut_bg: fill_of(
-            &shortcut.background_gradient,
-            &shortcut.background,
-            rgb(0xffffff),
-        ),
-        shortcut_font_size: resolved_px(&shortcut.font_size, 11.5).into(),
-        shortcut_font_weight: shortcut.font_weight.unwrap_or(500),
-        shortcut_fg: resolved_color(&shortcut.foreground, rgb(0x626c7b)),
-    })
+    fn resolve_item(
+        &self,
+        r: &ReadContext<'_>,
+        disabled: bool,
+        active: Signal<bool>,
+    ) -> Result<CommandItemStyle> {
+        let state = CommandItemState {
+            active: !disabled && *r.read(active)?,
+            disabled,
+        };
+        let spec = self.spec();
+        let mut style = match self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .command_item_style(spec, state),
+            None => UnstyledTheme.command_item_style(spec, state),
+        };
+        if let Some(hook) = &self.item_style_hook {
+            hook(&mut style, state, r)?;
+        }
+        Ok(style)
+    }
 }
 
 /// Filterable, grouped command launcher rendered either inside a modal overlay ([`Self::new`])
@@ -702,10 +338,11 @@ pub struct CommandPalette {
     key_bindings: Vec<(Shortcut, CommandPaletteAction)>,
     icons: WidgetIcons,
     variant: Option<String>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<CommandPaletteStyleHook>,
+    item_style_hook: Option<CommandItemStyleHook>,
+    decorator: Option<CommandPaletteDecorator>,
     transition_duration: Duration,
 }
 
@@ -745,10 +382,11 @@ impl CommandPalette {
             key_bindings: default_palette_bindings(),
             icons: WidgetIcons::default(),
             variant: None,
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            item_style_hook: None,
+            decorator: None,
             transition_duration: Duration::from_millis(140),
         }
     }
@@ -891,27 +529,63 @@ impl CommandPalette {
         self
     }
 
-    /// Selects a named variant from `"command_palette"` (`"default"`, `"compact"`, `"wide"`).
+    /// Selects a named variant (`"default"`, `"compact"`, `"wide"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
     }
 
-    /// Applies an instance theme scope (`"light"`, `"dark"`, style set, or overlay).
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Pins this palette to a specific [`ThemeRuntime`] instead of resolving from context.
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Pins this palette to a specific [`WidgetThemeRuntime`] instead of inheriting from context.
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`CommandPaletteStyle`] dialog surface and chrome.
+    pub fn style_with(mut self, f: impl Fn(&mut CommandPaletteStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`CommandPaletteStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut CommandPaletteStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each resolved [`CommandItemStyle`] command row.
+    pub fn item_style_with(
+        mut self,
+        f: impl Fn(&mut CommandItemStyle, CommandItemState) + 'static,
+    ) -> Self {
+        self.item_style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes each resolved [`CommandItemStyle`] command row with reactive [`ReadContext`] access.
+    pub fn item_style_with_cx(
+        mut self,
+        f: impl Fn(&mut CommandItemStyle, CommandItemState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.item_style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built palette surface [`Div`] before mounting it.
+    pub fn decorate(
+        mut self,
+        f: impl Fn(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Rc::new(f));
         self
     }
 
@@ -920,30 +594,11 @@ impl CommandPalette {
         self.transition_duration = duration;
         self
     }
-
-    /// Validates this palette's scopes, style overrides, and variant against `"command_palette"`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "command_palette",
-            COMMAND_PALETTE_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
-    }
 }
 
-impl WidgetStyled for CommandPalette {
-    type Part = CommandPalettePart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for CommandPalette {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
@@ -974,7 +629,9 @@ impl PartialEq for FilteredSnapshot {
 
 #[derive(Clone)]
 struct PaletteSurfaceSpec {
-    cfg: Rc<PaletteStyleConfig>,
+    resolver: Rc<PaletteStyleResolver>,
+    user_style: StyleRefinement,
+    decorator: Option<CommandPaletteDecorator>,
     resolved_icons: Rc<WidgetIcons>,
     items_source: CommandItemsSource,
     input_state: Signal<TextInputState>,
@@ -1033,8 +690,8 @@ fn build_palette_surface(
 
     let palette_visual = cx
         .derived({
-            let cfg = Rc::clone(&spec.cfg);
-            move |r| compute_palette_visual(r, &cfg)
+            let resolver = Rc::clone(&spec.resolver);
+            move |r| resolver.resolve_palette(r)
         })
         .expect("command palette visual");
 
@@ -1110,8 +767,8 @@ fn build_palette_surface(
             }
             let VersionedItems { ref items, .. } = *r.read(items_snapshot)?;
             let pv = r.read(palette_visual)?;
-            let item_h = pv.item_min_height.get();
-            let group_h = pv.group_min_height.get();
+            let item_h = pv.style.item_min_height.get();
+            let group_h = pv.style.group_min_height.get();
             let mut total = LIST_VERTICAL_PADDING_PX;
             for row in &snap.filtered.rows {
                 match row {
@@ -1191,11 +848,10 @@ fn build_palette_surface(
         })
     };
 
-    let initial_pv = cx.read(palette_visual).expect("palette visual").clone();
     let transparent = Rgba::new(0, 0, 0, 0);
     let is_modal = spec.open.is_some();
     let on_query_change = spec.on_query_change.clone();
-    let search_input = TextInput::new(input_state)
+    let mut search_input = TextInput::new(input_state)
         .full_width(true)
         .search_icon()
         .clearable(true)
@@ -1204,17 +860,23 @@ fn build_palette_surface(
         .placeholder(spec.placeholder.clone())
         .accessible_label(spec.placeholder.clone())
         .icons((*spec.resolved_icons).clone())
-        .theme(spec.cfg.runtime)
-        .bg(transparent)
-        .border(px(0.0))
-        .border_color(transparent)
-        .clear_shadow()
-        .h(initial_pv.search_height)
-        .px(initial_pv.search_padding_x)
-        .text_size(initial_pv.search_font_size)
-        .text_color(initial_pv.search_fg)
-        .hover(move |s| s.bg(transparent).border_color(transparent))
-        .focus_visible(move |s| s.border_color(transparent).focus_ring_color(transparent))
+        .style_with_cx(move |s, _, r| {
+            let pv = &r.read(palette_visual)?.style;
+            s.bg = Fill::Solid(transparent);
+            s.border_width = px(0.0);
+            s.border_fill = Fill::Solid(transparent);
+            s.shadows = Rc::from([]);
+            s.focus_ring = FocusRingStyle::NONE;
+            s.chrome = FieldChrome::Outlined;
+            s.indicator_height = px(0.0);
+            s.indicator_color = transparent;
+            s.height = Length::from(pv.search_height);
+            s.padding.left = pv.search_padding_x;
+            s.padding.right = pv.search_padding_x;
+            s.font_size = pv.search_font_size;
+            s.text_color = pv.search_fg;
+            Ok(())
+        })
         .on_change({
             let list_scroll = list_scroll.clone();
             move |value, cx| {
@@ -1226,29 +888,32 @@ fn build_palette_surface(
                 Ok(())
             }
         });
+    if let Some(rt) = spec.resolver.explicit_theme {
+        search_input = search_input.theme(rt);
+    }
 
-    let cfg = Rc::clone(&spec.cfg);
+    let resolver = Rc::clone(&spec.resolver);
     let invoke_for_row = Rc::clone(&invoke_index);
     let list_view = variable_list(row_keys, px(DEFAULT_ROW_ESTIMATE_PX), move |key| {
-        let cfg = Rc::clone(&cfg);
+        let resolver = Rc::clone(&resolver);
         let invoke_for_row = Rc::clone(&invoke_for_row);
         component(move |cx| match &key {
             PickerRowKey::Group { name, .. } => div()
                 .w_full()
                 .min_h(Property::from_signal(palette_visual, |v| {
-                    Length::from(v.group_min_height)
+                    Length::from(v.style.group_min_height)
                 }))
                 .pt(Property::from_signal(palette_visual, |v| {
-                    v.group_padding_top
+                    AbsoluteLength::from(v.style.group_padding.top)
                 }))
                 .pb(Property::from_signal(palette_visual, |v| {
-                    v.group_padding_bottom
+                    AbsoluteLength::from(v.style.group_padding.bottom)
                 }))
                 .pl(Property::from_signal(palette_visual, |v| {
-                    v.group_padding_left
+                    AbsoluteLength::from(v.style.group_padding.left)
                 }))
                 .pr(Property::from_signal(palette_visual, |v| {
-                    v.group_padding_right
+                    AbsoluteLength::from(v.style.group_padding.right)
                 }))
                 .flex()
                 .flex_row()
@@ -1257,11 +922,13 @@ fn build_palette_surface(
                 .label(name.clone())
                 .child(
                     text(name.clone())
-                        .text_size(Property::from_signal(palette_visual, |v| v.group_font_size))
-                        .font_weight(Property::from_signal(palette_visual, |v| {
-                            v.group_font_weight
+                        .text_size(Property::from_signal(palette_visual, |v| {
+                            AbsoluteLength::from(v.style.group_font_size)
                         }))
-                        .text_color(Property::from_signal(palette_visual, |v| v.group_fg))
+                        .font_weight(Property::from_signal(palette_visual, |v| {
+                            v.style.group_font_weight
+                        }))
+                        .text_color(Property::from_signal(palette_visual, |v| v.style.group_fg))
                         .truncate(),
                 ),
             PickerRowKey::Item { index, .. } => {
@@ -1282,8 +949,8 @@ fn build_palette_surface(
                     .expect("command item active signal");
                 let row_visual = cx
                     .derived({
-                        let cfg = Rc::clone(&cfg);
-                        move |r| compute_item_visual(r, &cfg, item_disabled, is_active)
+                        let resolver = Rc::clone(&resolver);
+                        move |r| resolver.resolve_item(r, item_disabled, is_active)
                     })
                     .expect("command item visual");
 
@@ -1296,10 +963,18 @@ fn build_palette_surface(
                     .min_h(Property::from_signal(row_visual, |v| {
                         Length::from(v.min_height)
                     }))
-                    .px(Property::from_signal(row_visual, |v| v.padding_x))
-                    .py(Property::from_signal(row_visual, |v| v.padding_y))
-                    .gap(Property::from_signal(row_visual, |v| v.gap))
-                    .rounded(Property::from_signal(row_visual, |v| v.radius))
+                    .px(Property::from_signal(row_visual, |v| {
+                        AbsoluteLength::from(v.padding_x)
+                    }))
+                    .py(Property::from_signal(row_visual, |v| {
+                        AbsoluteLength::from(v.padding_y)
+                    }))
+                    .gap(Property::from_signal(row_visual, |v| {
+                        AbsoluteLength::from(v.gap)
+                    }))
+                    .rounded(Property::from_signal(row_visual, |v| {
+                        AbsoluteLength::from(v.radius)
+                    }))
                     .bg(Property::from_signal(row_visual, |v| {
                         Background::Fixed(v.bg.clone())
                     }))
@@ -1316,7 +991,7 @@ fn build_palette_surface(
                 if let Some(icon) = &item.icon {
                     let icon_el = icon.render(
                         &IconContext {
-                            size: Property::from_signal(row_visual, |v| v.icon_size),
+                            size: Property::from_signal(row_visual, |v| Length::from(v.icon_size)),
                             color: icon_fg,
                         },
                         cx,
@@ -1340,7 +1015,9 @@ fn build_palette_surface(
                     .gap(px(2.0))
                     .child(
                         text(item.label.clone())
-                            .text_size(Property::from_signal(row_visual, |v| v.font_size))
+                            .text_size(Property::from_signal(row_visual, |v| {
+                                AbsoluteLength::from(v.font_size)
+                            }))
                             .font_weight(Property::from_signal(row_visual, |v| v.font_weight))
                             .text_color(Property::from_signal(row_visual, |v| v.fg))
                             .truncate(),
@@ -1348,8 +1025,10 @@ fn build_palette_surface(
                 if let Some(desc) = &item.description {
                     text_col = text_col.child(
                         text(desc.clone())
-                            .text_size(Property::from_signal(row_visual, |v| v.desc_font_size))
-                            .text_color(Property::from_signal(row_visual, |v| v.desc_fg))
+                            .text_size(Property::from_signal(row_visual, |v| {
+                                AbsoluteLength::from(v.description_font_size)
+                            }))
+                            .text_color(Property::from_signal(row_visual, |v| v.description_fg))
                             .truncate(),
                     );
                 }
@@ -1359,11 +1038,17 @@ fn build_palette_surface(
                     row = row.child(
                         div()
                             .flex_shrink(0.0)
-                            .px(Property::from_signal(row_visual, |v| v.shortcut_px))
-                            .py(Property::from_signal(row_visual, |v| v.shortcut_py))
-                            .rounded(Property::from_signal(row_visual, |v| v.shortcut_radius))
+                            .px(Property::from_signal(row_visual, |v| {
+                                AbsoluteLength::from(v.shortcut_padding_x)
+                            }))
+                            .py(Property::from_signal(row_visual, |v| {
+                                AbsoluteLength::from(v.shortcut_padding_y)
+                            }))
+                            .rounded(Property::from_signal(row_visual, |v| {
+                                AbsoluteLength::from(v.shortcut_radius)
+                            }))
                             .border(Property::from_signal(row_visual, |v| {
-                                v.shortcut_border_width
+                                AbsoluteLength::from(v.shortcut_border_width)
                             }))
                             .border_solid()
                             .border_color(Property::from_signal(row_visual, |v| {
@@ -1374,8 +1059,9 @@ fn build_palette_surface(
                             }))
                             .child(
                                 text(shortcut.to_property())
+                                    .whitespace_nowrap()
                                     .text_size(Property::from_signal(row_visual, |v| {
-                                        v.shortcut_font_size
+                                        AbsoluteLength::from(v.shortcut_font_size)
                                     }))
                                     .font_weight(Property::from_signal(row_visual, |v| {
                                         v.shortcut_font_weight
@@ -1417,6 +1103,13 @@ fn build_palette_surface(
     .role(Role::ListBox)
     .label("Commands");
 
+    let mut scrollbar = ThemedScrollbar::for_list(&list_scroll)
+        .variant("thin")
+        .overlay_vertical(px(4.0), px(4.0), px(2.0));
+    if let Some(rt) = spec.resolver.explicit_theme {
+        scrollbar = scrollbar.theme(rt);
+    }
+
     let list_section = div()
         .relative()
         .w_full()
@@ -1428,12 +1121,7 @@ fn build_palette_surface(
         .flex_col()
         .items_stretch()
         .child(list_view)
-        .child(
-            ThemedScrollbar::for_list(&list_scroll)
-                .variant("thin")
-                .theme(spec.cfg.runtime)
-                .overlay_vertical(px(4.0), px(4.0), px(2.0)),
-        );
+        .child(scrollbar);
 
     let status_text = {
         let loading_prop = spec.loading_prop.clone();
@@ -1452,10 +1140,14 @@ fn build_palette_surface(
     let empty_section = div()
         .w_full()
         .min_h(Property::from_signal(palette_visual, |v| {
-            v.empty_min_height
+            Length::from(v.style.empty_min_height)
         }))
-        .px(Property::from_signal(palette_visual, |v| v.empty_px))
-        .py(Property::from_signal(palette_visual, |v| v.empty_py))
+        .px(Property::from_signal(palette_visual, |v| {
+            AbsoluteLength::from(v.style.empty_padding_x)
+        }))
+        .py(Property::from_signal(palette_visual, |v| {
+            AbsoluteLength::from(v.style.empty_padding_y)
+        }))
         .display(Property::from_signal(has_rows, |&show| {
             if show { Display::None } else { Display::Flex }
         }))
@@ -1464,32 +1156,29 @@ fn build_palette_surface(
         .justify_center()
         .child(
             text(Property::from_signal(status_text, |s| s.clone()))
-                .text_size(Property::from_signal(palette_visual, |v| v.empty_font_size))
-                .text_color(Property::from_signal(palette_visual, |v| v.empty_fg)),
+                .text_size(Property::from_signal(palette_visual, |v| {
+                    AbsoluteLength::from(v.style.empty_font_size)
+                }))
+                .text_color(Property::from_signal(palette_visual, |v| v.style.empty_fg)),
         );
 
     let mut surface = div()
-        .w(Property::from_signal(palette_visual, |v| v.surface_width))
-        .min_w(Property::from_signal(palette_visual, |v| {
-            v.surface_min_width
-        }))
+        .bind_base_style(palette_visual, true, |v, s| {
+            let st = &v.style;
+            s.w(st.surface_width)
+                .min_w(st.surface_min_width)
+                .rounded(st.surface_radius)
+                .border(st.surface_border_width)
+                .border_style(if st.surface_border_width.get() > 0.0 {
+                    st.surface_border_style
+                } else {
+                    BorderStyle::None
+                })
+                .border_color(st.surface_border_color)
+                .bg(Background::Fixed(st.surface_bg.clone()))
+                .shadow(Rc::clone(&st.surface_shadows))
+        })
         .max_w(percent(100.0))
-        .rounded(Property::from_signal(palette_visual, |v| v.surface_radius))
-        .border(Property::from_signal(palette_visual, |v| {
-            v.surface_border_width
-        }))
-        .border_style(Property::from_signal(palette_visual, |v| {
-            v.surface_border_style
-        }))
-        .border_color(Property::from_signal(palette_visual, |v| {
-            v.surface_border_color
-        }))
-        .bg(Property::from_signal(palette_visual, |v| {
-            Background::Fixed(v.surface_bg.clone())
-        }))
-        .shadow(Property::from_signal(palette_visual, |v| {
-            v.surface_shadows.clone()
-        }))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -1502,10 +1191,10 @@ fn build_palette_surface(
             div()
                 .w_full()
                 .h(Property::from_signal(palette_visual, |v| {
-                    AbsoluteLength::from(v.separator_height)
+                    AbsoluteLength::from(v.style.separator_height)
                 }))
                 .bg(Property::from_signal(palette_visual, |v| {
-                    Background::Fixed(v.separator_bg.clone())
+                    Background::Fixed(v.style.separator_bg.clone())
                 })),
         )
         .child(list_section)
@@ -1521,20 +1210,26 @@ fn build_palette_surface(
                 div()
                     .w_full()
                     .h(Property::from_signal(palette_visual, |v| {
-                        AbsoluteLength::from(v.separator_height)
+                        AbsoluteLength::from(v.style.separator_height)
                     }))
                     .bg(Property::from_signal(palette_visual, |v| {
-                        Background::Fixed(v.separator_bg.clone())
+                        Background::Fixed(v.style.separator_bg.clone())
                     })),
             )
             .child(
                 div()
                     .w_full()
-                    .px(Property::from_signal(palette_visual, |v| v.footer_px))
-                    .py(Property::from_signal(palette_visual, |v| v.footer_py))
-                    .gap(Property::from_signal(palette_visual, |v| v.footer_gap))
+                    .px(Property::from_signal(palette_visual, |v| {
+                        AbsoluteLength::from(v.style.footer_padding_x)
+                    }))
+                    .py(Property::from_signal(palette_visual, |v| {
+                        AbsoluteLength::from(v.style.footer_padding_y)
+                    }))
+                    .gap(Property::from_signal(palette_visual, |v| {
+                        AbsoluteLength::from(v.style.footer_gap)
+                    }))
                     .bg(Property::from_signal(palette_visual, |v| {
-                        Background::Fixed(v.footer_bg.clone())
+                        Background::Fixed(v.style.footer_bg.clone())
                     }))
                     .flex()
                     .flex_row()
@@ -1543,9 +1238,11 @@ fn build_palette_surface(
                     .child(
                         text("Up/Down Navigate   Enter Run")
                             .text_size(Property::from_signal(palette_visual, |v| {
-                                v.footer_font_size
+                                AbsoluteLength::from(v.style.footer_font_size)
                             }))
-                            .text_color(Property::from_signal(palette_visual, |v| v.footer_fg)),
+                            .text_color(Property::from_signal(palette_visual, |v| {
+                                v.style.footer_fg
+                            })),
                     )
                     .child(
                         text(if is_modal {
@@ -1554,12 +1251,14 @@ fn build_palette_surface(
                             "Type to filter"
                         })
                         .text_size(Property::from_signal(palette_visual, |v| {
-                            v.footer_font_size
+                            AbsoluteLength::from(v.style.footer_font_size)
                         }))
-                        .text_color(Property::from_signal(palette_visual, |v| v.footer_fg)),
+                        .text_color(Property::from_signal(palette_visual, |v| v.style.footer_fg)),
                     ),
             );
     }
+
+    surface.style().refine(&spec.user_style);
 
     let key_bindings = Rc::clone(&spec.key_bindings);
     let close_on_escape = spec.close_on_escape;
@@ -1632,18 +1331,16 @@ fn build_palette_surface(
 
 impl Render for CommandPalette {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
-        let cfg = Rc::new(PaletteStyleConfig {
+        let resolver = Rc::new(PaletteStyleResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
+            explicit_theme,
             variant: self.variant,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
             transition_duration: self.transition_duration,
+            style_hook: self.style_hook,
+            item_style_hook: self.item_style_hook,
         });
 
         let input_state = self
@@ -1652,7 +1349,9 @@ impl Render for CommandPalette {
         let search_focus = self.focus_handle.unwrap_or_default();
 
         let spec = Rc::new(PaletteSurfaceSpec {
-            cfg: Rc::clone(&cfg),
+            resolver: Rc::clone(&resolver),
+            user_style: self.user_style,
+            decorator: self.decorator,
             resolved_icons,
             items_source: self.items,
             input_state,
@@ -1676,7 +1375,14 @@ impl Render for CommandPalette {
         });
 
         let Some(open_sig) = self.open else {
-            return component(move |cx| build_palette_surface(&spec, false, cx)).into_element();
+            return component(move |cx| {
+                let surface = build_palette_surface(&spec, false, cx);
+                if let Some(decorator) = &spec.decorator {
+                    return decorator(surface, cx).unwrap_or_else(|_| div().into_element());
+                }
+                surface.into_element()
+            })
+            .into_element();
         };
 
         let clear_query_on_open = self.clear_query_on_open;
@@ -1701,17 +1407,17 @@ impl Render for CommandPalette {
 
         let overlay = Overlay::new(Property::from_signal(open_sig, |&open| open), {
             let spec = Rc::clone(&spec);
-            let cfg = Rc::clone(&cfg);
+            let resolver = Rc::clone(&resolver);
             let dismiss_overlay = Rc::clone(&dismiss_overlay);
             move || {
                 let spec = Rc::clone(&spec);
-                let cfg = Rc::clone(&cfg);
+                let resolver = Rc::clone(&resolver);
                 let dismiss_overlay = Rc::clone(&dismiss_overlay);
                 component(move |cx| {
                     let pv_sig = cx
                         .derived({
-                            let cfg = Rc::clone(&cfg);
-                            move |r| compute_palette_visual(r, &cfg)
+                            let resolver = Rc::clone(&resolver);
+                            move |r| resolver.resolve_palette(r)
                         })
                         .expect("palette overlay visual");
                     let initial = cx.read(pv_sig).expect("palette overlay visual");
@@ -1725,7 +1431,7 @@ impl Render for CommandPalette {
                     let backdrop_fill = cx
                         .derived(move |r| {
                             let p = *r.read(progress)?;
-                            let fill = &r.read(pv_sig)?.backdrop_bg;
+                            let fill = &r.read(pv_sig)?.style.backdrop_bg;
                             Ok(match fill {
                                 Fill::Solid(c) => {
                                     let alpha =
@@ -1737,7 +1443,7 @@ impl Render for CommandPalette {
                         })
                         .expect("command palette backdrop fill");
 
-                    let surface = build_palette_surface(&spec, clear_query_on_open, cx)
+                    let surface_div = build_palette_surface(&spec, clear_query_on_open, cx)
                         .opacity(Property::from_signal(progress, |&p| p))
                         .transform(Property::from_signal(progress, |&p| {
                             if p >= 1.0 - 1e-4 {
@@ -1753,6 +1459,11 @@ impl Render for CommandPalette {
                             let entrance = entrance.clone();
                             move |now, cx| entrance.step(now, cx)
                         });
+                    let surface_el = if let Some(decorator) = &spec.decorator {
+                        decorator(surface_div, cx).unwrap_or_else(|_| div().into_element())
+                    } else {
+                        surface_div.into_element()
+                    };
 
                     div()
                         .w_full()
@@ -1776,7 +1487,7 @@ impl Render for CommandPalette {
                                 Ok(())
                             }
                         })
-                        .child(surface)
+                        .child(surface_el)
                 })
             }
         })

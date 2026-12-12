@@ -15,9 +15,8 @@ use solor::{
     semantics::{Role, SemanticAction, SemanticNodeId},
 };
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, ResolveContext, Select, SelectAction, SelectOption,
-    SelectPart, ThemeRuntime, ThemeStore, Token, WidgetIcons, WidgetStyled, default_styles,
-    default_theme, key_context, provide_icons, provide_theme,
+    BuiltinIcon, Button, ControlSize, Select, SelectAction, SelectOption, WidgetIcons, key_context,
+    provide_icons,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -105,65 +104,29 @@ fn view_rect(ui: &Ui, view: ViewId, target: NodeId) -> Result<SurfaceRect> {
 }
 
 #[test]
-fn select_recipe_validates_parts_variants_sizes_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    let ctx = ResolveContext::new(&theme, "light", "neutral")?;
-
-    let select = Select::new(Some("a"), vec![SelectOption::new("a", "Alpha")])
-        .part(SelectPart::Value, |s| s.font_weight(600))
-        .part(SelectPart::Placeholder, |s| s.text_size(px(13.0)))
-        .part(SelectPart::Chevron, |s| s.w(px(16.0)).h(px(16.0)))
-        .part(SelectPart::Popup, |s| s.p(px(6.0)))
-        .part(SelectPart::Option, |s| s.min_h(px(36.0)))
-        .part(SelectPart::OptionDescription, |s| s.text_size(px(11.0)))
-        .part(SelectPart::Check, |s| s.w(px(14.0)))
-        .part(SelectPart::Icon, |s| s.w(px(16.0)))
-        .part(SelectPart::Empty, |s| s.py(px(16.0)));
-
-    for variant in ["outline", "filled", "subtle", "invalid"] {
-        select.clone_for_variant(variant).validate(&ctx, &styles)?;
-    }
-
-    assert!(
-        Select::new(None::<SharedString>, vec![])
-            .variant("nonexistent")
-            .validate(&ctx, &styles)
-            .is_err()
-    );
-
-    assert!(
-        Select::new(None::<SharedString>, vec![])
-            .bg(Token::<solor::Rgba>::new("missing_token"))
-            .validate(&ctx, &styles)
-            .is_err()
-    );
-
+fn select_sizes_and_custom_style_callbacks() -> Result<()> {
     let mut ui = Ui::new();
-    let view = ui.mount(component(|cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
-        runtime.set_mode(cx, "dark").expect("dark mode");
-
-        provide_theme(
-            runtime,
-            div()
-                .w(px(400.0))
-                .h(px(240.0))
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(
-                    Select::new(Some("a"), vec![SelectOption::new("a", "Sm")])
-                        .size(ControlSize::Sm),
-                )
-                .child(
-                    Select::new(Some("a"), vec![SelectOption::new("a", "Lg")])
-                        .size(ControlSize::Lg),
-                ),
-        )
+    let view = ui.mount(component(|_cx| {
+        div()
+            .w(px(400.0))
+            .h(px(240.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                Select::new(Some("a"), vec![SelectOption::new("a", "Sm")])
+                    .size(ControlSize::Sm)
+                    .style_with(|s, _| {
+                        s.font_weight = 600;
+                    })
+                    .popup_style_with(|s| {
+                        s.padding = solor::Edges::all(px(6.0));
+                    })
+                    .option_style_with(|s, _| {
+                        s.min_height = px(36.0);
+                    }),
+            )
+            .child(Select::new(Some("a"), vec![SelectOption::new("a", "Lg")]).size(ControlSize::Lg))
     }))?;
 
     accept(&mut ui, view, 400.0, 240.0)?;
@@ -174,19 +137,6 @@ fn select_recipe_validates_parts_variants_sizes_and_modes() -> Result<()> {
     assert!(lg_rect.size.height > sm_rect.size.height);
 
     Ok(())
-}
-
-trait VariantClone {
-    fn clone_for_variant(&self, variant: &str) -> Select;
-}
-
-impl VariantClone for Select {
-    fn clone_for_variant(&self, variant: &str) -> Select {
-        Select::new(Some("a"), vec![SelectOption::new("a", "Alpha")])
-            .variant(variant)
-            .part(SelectPart::Value, |s| s.font_weight(600))
-            .part(SelectPart::Popup, |s| s.p(px(6.0)))
-    }
 }
 
 #[test]

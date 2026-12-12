@@ -17,10 +17,11 @@ use solor::{
     semantics::{Role, SemanticAction, SemanticNodeId},
     style::Property,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerPart, ColorPickerState,
-    ColorPickerTrigger, ControlSize, Hsva, Popover, ResolveContext, ThemeRuntime, ThemeStore,
-    WidgetStyled, default_styles, default_theme, format_hex_color, provide_theme,
+    AlphaSlider, ColorPicker, ColorPickerEvent, ColorPickerSpec, ColorPickerState,
+    ColorPickerTrigger, ColorPickerTriggerState, ControlSize, Hsva, Popover, UnstyledTheme,
+    WidgetTheme, WidgetThemeRuntime, format_hex_color, provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -119,48 +120,39 @@ fn border_widths(ui: &mut Ui, view: ViewId, node: NodeId) -> Result<Vec<solor::P
 }
 
 #[test]
-fn color_picker_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
+fn color_picker_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
     let mut ui = Ui::new();
     let state = ColorPickerState::new(&mut ui.context(), rgb(0x3b82f6));
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
+    for variant in ["default", "plain"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let spec = ColorPickerSpec {
+                variant: Some(variant),
+                size,
+            };
+            let style = UnstyledTheme.color_picker_style(spec, false);
+            assert!(style.area_height.get() >= 48.0);
+            let trig =
+                UnstyledTheme.color_picker_trigger_style(spec, ColorPickerTriggerState::default());
+            assert!(trig.height.get() >= 28.0);
 
-        for variant in ["default", "plain"] {
-            let mut picker = ColorPicker::new(state).variant(variant);
-            let mut alpha = AlphaSlider::new(state).variant(variant);
-            let mut trigger = ColorPickerTrigger::from_state(state).variant(variant);
-
-            for part in [
-                ColorPickerPart::Area,
-                ColorPickerPart::HueTrack,
-                ColorPickerPart::Marker,
-                ColorPickerPart::AlphaTrack,
-                ColorPickerPart::Trigger,
-                ColorPickerPart::Swatch,
-            ] {
-                picker = picker.part(part, |s| s.opacity(0.95));
-                alpha = alpha.part(part, |s| s.opacity(0.95));
-                trigger = trigger.part(part, |s| s.opacity(0.95));
-            }
-
-            picker.validate(&ctx, &styles)?;
-            alpha.validate(&ctx, &styles)?;
-            trigger.validate(&ctx, &styles)?;
+            let _picker = ColorPicker::new(state)
+                .variant(variant)
+                .size(size)
+                .w(px(260.0))
+                .style_with(|s| s.opacity = 0.95)
+                .decorate(|d, _| Ok(d.into_element()));
+            let _alpha = AlphaSlider::new(state)
+                .variant(variant)
+                .size(size)
+                .style_with(|s| s.opacity = 0.95)
+                .decorate(|d, _| Ok(d.into_element()));
+            let _trigger = ColorPickerTrigger::from_state(state)
+                .variant(variant)
+                .size(size)
+                .style_with(|s, _| s.opacity = 0.95)
+                .decorate(|d, _| Ok(d.into_element()));
         }
-
-        let unknown_variant = ColorPicker::new(state).variant("nonexistent_variant");
-        assert!(unknown_variant.validate(&ctx, &styles).is_err());
-
-        let unknown_alpha = AlphaSlider::new(state).variant("nonexistent_variant");
-        assert!(unknown_alpha.validate(&ctx, &styles).is_err());
-
-        let unknown_trigger = ColorPickerTrigger::from_state(state).variant("nonexistent_variant");
-        assert!(unknown_trigger.validate(&ctx, &styles).is_err());
     }
 
     Ok(())
@@ -169,8 +161,7 @@ fn color_picker_recipe_validates_variants_parts_and_modes() -> Result<()> {
 #[test]
 fn color_picker_sv_drag_and_keyboard_emit_preview_and_commit() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ColorPickerState::from_hsva(&mut ui.context(), Hsva::new(0.0, 1.0, 1.0, 1.0));
     let events: Rc<RefCell<Vec<ColorPickerEvent>>> = Rc::new(RefCell::new(Vec::new()));
     let previews = Rc::new(RefCell::new(0usize));
@@ -181,7 +172,7 @@ fn color_picker_sv_drag_and_keyboard_emit_preview_and_commit() -> Result<()> {
         let previews = Rc::clone(&previews);
         let commits = Rc::clone(&commits);
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().p(px(16.0)).child(
                     ColorPicker::new(state)
@@ -294,13 +285,12 @@ fn color_picker_sv_drag_and_keyboard_emit_preview_and_commit() -> Result<()> {
 #[test]
 fn color_picker_hue_vertical_horizontal_and_gray_preservation() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let v_state = ColorPickerState::from_hsva(&mut ui.context(), Hsva::new(0.0, 1.0, 1.0, 1.0));
     let h_state = ColorPickerState::from_hsva(&mut ui.context(), Hsva::new(0.0, 1.0, 1.0, 1.0));
 
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().flex().flex_col().gap(px(12.0)).p(px(16.0)).children([
                 ColorPicker::new(v_state)
@@ -388,8 +378,7 @@ fn color_picker_hue_vertical_horizontal_and_gray_preservation() -> Result<()> {
 #[test]
 fn alpha_slider_drag_keyboard_and_disabled() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let active_state =
         ColorPickerState::from_hsva(&mut ui.context(), Hsva::new(0.5, 1.0, 1.0, 1.0));
     let disabled_state =
@@ -399,7 +388,7 @@ fn alpha_slider_drag_keyboard_and_disabled() -> Result<()> {
     let view = ui.mount(component({
         let events = Rc::clone(&events);
         move |_| {
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div().flex().flex_col().gap(px(12.0)).p(px(16.0)).children([
                     div()
@@ -490,12 +479,11 @@ fn alpha_slider_drag_keyboard_and_disabled() -> Result<()> {
 #[test]
 fn color_picker_trigger_popover_sizes_and_labels() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ColorPickerState::new(&mut ui.context(), Rgba::new(0x3b, 0x82, 0xf6, 0xff));
 
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().flex().flex_col().gap(px(12.0)).p(px(16.0)).children([
                 ColorPickerTrigger::from_state(state)
@@ -560,12 +548,11 @@ fn color_picker_trigger_popover_sizes_and_labels() -> Result<()> {
 #[test]
 fn shared_state_supports_multiple_concurrent_pickers_and_popover() -> Result<()> {
     let mut ui = Ui::new();
-    let store = ThemeStore::new(default_theme(), "light")?;
-    let runtime = ThemeRuntime::new(&mut ui.context(), store, "neutral")?;
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), NeutralTheme::light());
     let state = ColorPickerState::new(&mut ui.context(), rgb(0x10b981));
 
     let view = ui.mount(component(move |_| {
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().flex().flex_col().gap(px(12.0)).p(px(16.0)).children([
                 ColorPicker::new(state)

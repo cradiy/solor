@@ -13,7 +13,7 @@ Inspect the application's existing Solor dependencies before choosing features o
 | Run, diagnose or package a Cargo target | [Solor CLI commands](references/platforms.md#run-and-package-a-cargo-target) |
 | Open windows or use platform capabilities | [Platform integration](references/platforms.md) |
 | Build a reusable control, add keyboard or text input, or draw custom content | [Components and interaction](references/components.md) |
-| Use ready-made themed widgets, design packs, Material 3, or mobile overlays | [Widgets and design systems](references/widgets.md) |
+| Use ready-made widgets, peer themes (`solor-neutral`, `solor-material3`), or mobile overlays | [Widgets and themes](references/widgets.md) |
 | Bind state, subscribe to changes, or publish results from background work | [Signal ownership and updates](references/state.md) |
 | Edit, reorder or page a virtual list | [List identity and paging](references/lists.md) |
 | Open, edit or export files, load images, or play media | [Application recipes](references/recipes.md) |
@@ -52,6 +52,6 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-A component factory runs once per attachment. In this example, the click changes the mounted component's signal. `child_when` attaches or removes the details at the next flush. Use `.when(...)` for a condition already known when building a declaration. Keep state that must outlive a conditional child in its parent. Pass signal handles to live consumers such as a bound label, style property or paint closure.
+A component factory runs once per attachment. In this example, the click changes the mounted component's signal. `child_when` attaches or removes the details at the next flush. Use `.when(...)` for a condition already known when building a declaration. Keep state that must outlive a conditional child in its parent. Pass signal handles to live consumers such as a bound label, style property or paint closure. Call `cx.set(signal, next)?` directly without a manual `if *cx.read(signal)? != next` guard — `set` already checks `PartialEq` and skips queuing subscribers when the value is unchanged (only pre-check with `cx.read` when gating side effects, calling `update_in_place`, or avoiding an expensive value construction).
 
 To verify a control, mount it and dispatch the relevant input before calling `ui.flush()`. Check the affected state or children. Layout and frame recording verify geometry and drawing. Verify system input, presentation and platform services on the target host. [Composition tests](https://github.com/cradiy/solor/blob/main/crates/solor/tests/composition.rs)

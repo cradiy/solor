@@ -17,10 +17,12 @@ use solor::{
     semantics::{Checked, Role, SemanticAction, SemanticNodeId},
     style::Cursor,
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    ControlSize, ResolveContext, Table, TableAction, TableAlign, TableColumn,
-    TableContextMenuEvent, TablePart, TableRow, TableSelectionMode, TableSort, TableSortDirection,
-    Tag, ThemeRuntime, ThemeStore, WidgetStyled, default_styles, default_theme, provide_theme,
+    ControlSize, Table, TableAction, TableAlign, TableCheckboxState, TableColumn,
+    TableContextMenuEvent, TableHeaderState, TableRow, TableRowState, TableSelectionMode,
+    TableSort, TableSortDirection, TableSpec, Tag, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
+    provide_widget_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32, modifiers: Modifiers) -> PointerSample {
@@ -96,32 +98,33 @@ fn sample_columns() -> Vec<TableColumn> {
 }
 
 #[test]
-fn table_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+fn table_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
+    for variant in ["default", "plain", "compact", "comfortable"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let spec = TableSpec {
+                variant: Some(variant),
+                size,
+            };
+            let style = UnstyledTheme.table_style(spec, false, false);
+            assert!(style.header_height.get() >= 20.0);
+            assert!(style.row_height.get() >= 20.0);
+            let hc = UnstyledTheme.table_header_cell_style(spec, TableHeaderState::default());
+            assert!(hc.font_size.get() > 0.0);
+            let row = UnstyledTheme.table_row_style(spec, TableRowState::default());
+            assert_eq!(row.opacity, 1.0);
+            let cb = UnstyledTheme.table_checkbox_style(spec, TableCheckboxState::default());
+            assert!(cb.size.get() > 0.0);
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "plain", "compact", "comfortable"] {
-            let table = Table::new(sample_columns(), [TableRow::new("r1", ["API", "OK", "12"])])
+            let _table = Table::new(sample_columns(), [TableRow::new("r1", ["API", "OK", "12"])])
                 .variant(variant)
-                .size(ControlSize::Sm)
-                .part(TablePart::Header, |s| s.h(px(32.0)))
-                .part(TablePart::HeaderCell, |s| s.px(px(10.0)))
-                .part(TablePart::ResizeHandle, |s| s.w(px(6.0)))
-                .part(TablePart::Row, |s| s.h(px(28.0)))
-                .part(TablePart::Cell, |s| s.px(px(10.0)))
-                .part(TablePart::Checkbox, |s| s.w(px(15.0)).h(px(15.0)))
-                .part(TablePart::Empty, |s| s.py(px(20.0)));
-            table.validate(&ctx, &styles)?;
+                .size(size)
+                .w(px(600.0))
+                .style_with(|s| s.header_height = px(32.0))
+                .header_cell_style_with(|s, _| s.padding_x = px(10.0))
+                .row_style_with(|s, _| s.opacity = 0.95)
+                .checkbox_style_with(|s, _| s.size = px(15.0))
+                .decorate(|d, _| Ok(d));
         }
-        assert!(
-            Table::new(sample_columns(), Vec::<TableRow>::new())
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }
@@ -139,10 +142,9 @@ fn table_virtualizes_large_dataset_and_exposes_table_semantics() -> Result<()> {
 
     let mut ui = Ui::new();
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(600.0)).h(px(260.0)).child(
                 Table::new(sample_columns(), rows.clone())
@@ -196,8 +198,7 @@ fn table_sorting_cycles_and_supports_manual_sorting() -> Result<()> {
     let manual_sorts = ui.context().signal(Vec::<Option<TableSort>>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
         let rows = vec![
             TableRow::new("r1", ["Beta", "Ready", "10"]),
@@ -205,7 +206,7 @@ fn table_sorting_cycles_and_supports_manual_sorting() -> Result<()> {
             TableRow::new("r3", ["Gamma", "Paused", "30"]),
         ];
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(600.0))
@@ -321,10 +322,9 @@ fn table_column_resize_drag_clamps_width_keeps_col_resize_cursor_and_does_not_so
     let sorted = ui.context().signal(0u32);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(640.0)).h(px(240.0)).child(
                 Table::new(
@@ -407,8 +407,7 @@ fn table_selection_keyboard_navigation_activation_and_context_menu() -> Result<(
     let menu_events = ui.context().signal(Vec::<TableContextMenuEvent>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
         let rows = vec![
             TableRow::new("r1", ["One", "OK", "1"]),
@@ -417,7 +416,7 @@ fn table_selection_keyboard_navigation_activation_and_context_menu() -> Result<(
             TableRow::new("r4", ["Four", "OK", "4"]),
         ];
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(560.0)).h(px(260.0)).child(
                 Table::new(sample_columns(), rows)
@@ -573,8 +572,7 @@ fn table_checkable_mode_and_tristate_header_select_all() -> Result<()> {
     let selected = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
         let rows = vec![
             TableRow::new("a", ["Alpha", "OK", "1"]),
@@ -582,7 +580,7 @@ fn table_checkable_mode_and_tristate_header_select_all() -> Result<()> {
             TableRow::new("c", ["Gamma", "OK", "3"]),
         ];
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(560.0)).h(px(240.0)).child(
                 Table::new(sample_columns(), rows)
@@ -649,10 +647,9 @@ fn table_custom_renderers_reactive_rows_empty_state_and_disabled() -> Result<()>
     let selected = ui.context().signal(Vec::<SharedString>::new());
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(560.0)).h(px(260.0)).child(
                 Table::new(sample_columns(), rows_sig)

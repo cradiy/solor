@@ -8,24 +8,20 @@ use solor::{
     style::{Background, BorderStyle, Property},
     text,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, current_platform};
 use solor_widgets::{
-    Button, ControlSize, ResolveContext, SplitAxis, SplitPane, SplitSizing, ThemeRuntime,
-    ThemeStore, TitleBar, Token, WidgetStyled, default_theme, provide_theme,
+    Button, ControlSize, SplitAxis, SplitPane, SplitSizing, ThemePalette, TitleBar,
+    WidgetThemeRuntime, provide_widget_theme,
 };
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("derived token color")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("derived palette color")
 }
 
 fn main() -> Result<()> {
@@ -39,8 +35,7 @@ fn main() -> Result<()> {
         app.open_window_with(options, Ui::new(), |win_handle| {
             let handle_ui = win_handle;
             component(move |cx| {
-                let store = ThemeStore::new(default_theme(), "light").expect("default theme");
-                let runtime = ThemeRuntime::new(cx, store, "neutral").expect("theme runtime");
+                let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
                 let dark_mode = cx.signal(false);
 
                 let sidebar_px = cx.signal(px(230.0));
@@ -48,12 +43,12 @@ fn main() -> Result<()> {
                 let terminal_px = cx.signal(px(180.0));
                 let inspector_ratio = cx.signal(0.72_f32);
 
-                let canvas_bg = token_color(runtime, "canvas", cx);
-                let surface_bg = token_color(runtime, "surface", cx);
-                let raised_bg = token_color(runtime, "surface_raised", cx);
-                let fg_col = token_color(runtime, "foreground", cx);
-                let muted_col = token_color(runtime, "foreground_muted", cx);
-                let border_col = token_color(runtime, "edge_subtle", cx);
+                let canvas_bg = palette_color(runtime, |p| p.canvas, cx);
+                let surface_bg = palette_color(runtime, |p| p.surface, cx);
+                let raised_bg = palette_color(runtime, |p| p.surface_raised, cx);
+                let fg_col = palette_color(runtime, |p| p.foreground, cx);
+                let muted_col = palette_color(runtime, |p| p.foreground_muted, cx);
+                let border_col = palette_color(runtime, |p| p.divider, cx);
 
                 let toggle_sidebar_btn =
                     Button::new(Property::from_signal(sidebar_collapsed, |&collapsed| {
@@ -85,8 +80,14 @@ fn main() -> Result<()> {
                         *d = !*d;
                         *d
                     })?;
-                    runtime.set_mode(cx, if next { "dark" } else { "light" })?;
-                    Ok(())
+                    runtime.set(
+                        cx,
+                        if next {
+                            NeutralTheme::dark()
+                        } else {
+                            NeutralTheme::light()
+                        },
+                    )
                 });
 
                 let title_bar = TitleBar::new()
@@ -233,7 +234,7 @@ fn main() -> Result<()> {
                     .max_first(px(420.0))
                     .min_second(px(320.0));
 
-                provide_theme(
+                provide_widget_theme(
                     runtime,
                     div()
                         .w_full()

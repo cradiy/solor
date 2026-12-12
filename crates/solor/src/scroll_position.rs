@@ -19,18 +19,21 @@ pub enum ScrollAxis {
 }
 
 impl ScrollAxis {
-    pub(crate) fn select<T>(self, horizontal: T, vertical: T) -> T {
+    /// Selects `horizontal` for [`Self::Horizontal`] and `vertical` for [`Self::Vertical`].
+    pub fn select<T>(self, horizontal: T, vertical: T) -> T {
         match self {
             Self::Horizontal => horizontal,
             Self::Vertical => vertical,
         }
     }
 
-    pub(crate) fn extent(self, size: Size) -> Pixels {
+    /// Returns the component of `size` along this axis.
+    pub fn extent(self, size: Size) -> Pixels {
         self.select(size.width, size.height)
     }
 
-    pub(crate) fn coordinate(self, point: Origin) -> Pixels {
+    /// Returns the component of `point` along this axis.
+    pub fn coordinate(self, point: Origin) -> Pixels {
         self.select(point.x, point.y)
     }
 }

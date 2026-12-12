@@ -6,11 +6,11 @@ use solor::{
     text,
     text::TextInputState,
 };
+use solor_neutral::NeutralTheme;
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, IconSource, InputPart, ResolveContext, StylePatch, TextArea,
-    TextAreaResize, TextInput, ThemeRuntime, ThemeScope, ThemeStore, Token, WidgetStyled,
-    default_theme, provide_theme,
+    BuiltinIcon, Button, ControlSize, FocusRingStyle, IconSource, TextArea, TextAreaResize,
+    TextInput, ThemePalette, WidgetThemeRuntime, provide_widget_theme,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,18 +32,13 @@ impl Default for StudioState {
     }
 }
 
-fn token_color(
-    runtime: ThemeRuntime,
-    token: &'static str,
+fn palette_color(
+    runtime: WidgetThemeRuntime,
+    pick: fn(&ThemePalette) -> Rgba,
     cx: &mut solor::Context<'_>,
 ) -> solor::Signal<Rgba> {
-    let val = Token::<Rgba>::new(token).into();
-    cx.derived(move |r| {
-        let state = r.read(runtime.state_signal())?;
-        let ctx = ResolveContext::new(state.store.theme(), state.store.mode(), &state.style_set)?;
-        Ok(ctx.resolve(&val)?)
-    })
-    .expect("token color signal")
+    cx.derived(move |r| Ok(pick(&r.read(runtime.state_signal())?.theme.palette())))
+        .expect("palette color signal")
 }
 
 fn card(
@@ -100,16 +95,15 @@ fn labeled_field(
 
 fn main() -> Result<()> {
     let root = component(|cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         let studio = cx.signal(StudioState::default());
 
-        let canvas_bg = token_color(runtime, "canvas", cx);
-        let surface_bg = token_color(runtime, "surface", cx);
-        let border_col = token_color(runtime, "edge", cx);
-        let fg_col = token_color(runtime, "foreground", cx);
-        let muted_col = token_color(runtime, "foreground_muted", cx);
-        let error_col = token_color(runtime, "error_foreground", cx);
+        let canvas_bg = palette_color(runtime, |p| p.canvas, cx);
+        let surface_bg = palette_color(runtime, |p| p.surface, cx);
+        let border_col = palette_color(runtime, |p| p.border, cx);
+        let fg_col = palette_color(runtime, |p| p.foreground, cx);
+        let muted_col = palette_color(runtime, |p| p.foreground_muted, cx);
+        let error_col = palette_color(runtime, |p| p.error, cx);
 
         let name_state = cx.signal(TextInputState::new("Ada Lovelace"));
         let search_state = cx.signal(TextInputState::new(""));
@@ -153,16 +147,6 @@ fn main() -> Result<()> {
             })
             .expect("email hint");
 
-        let size_dynamic = cx
-            .derived(move |r| {
-                Ok(match r.read(studio)?.size {
-                    ControlSize::Sm => StylePatch::default().text_size(px(13.0)),
-                    ControlSize::Md => StylePatch::default(),
-                    ControlSize::Lg => StylePatch::default().text_size(px(16.0)),
-                })
-            })
-            .expect("size dynamic");
-
         let header = div()
             .w_full()
             .flex()
@@ -201,7 +185,14 @@ fn main() -> Result<()> {
                             .on_press(move |cx| {
                                 let next = !cx.read(studio)?.dark;
                                 cx.update_in_place(studio, |s| s.dark = next)?;
-                                Ok(runtime.set_mode(cx, if next { "dark" } else { "light" })?)
+                                runtime.set(
+                                    cx,
+                                    if next {
+                                        NeutralTheme::dark()
+                                    } else {
+                                        NeutralTheme::light()
+                                    },
+                                )
                             }),
                     )
                     .child(
@@ -277,7 +268,14 @@ fn main() -> Result<()> {
                         .placeholder("Enter full name...")
                         .disabled(is_disabled.clone())
                         .read_only(is_read_only.clone())
-                        .dynamic_style(size_dynamic)
+                        .style_with_cx(move |s, _, r| {
+                            match r.read(studio)?.size {
+                                ControlSize::Sm => s.font_size = px(13.0),
+                                ControlSize::Md => {}
+                                ControlSize::Lg => s.font_size = px(16.0),
+                            }
+                            Ok(())
+                        })
                         .on_submit(move |val, cx| {
                             cx.set(
                                 last_event,
@@ -394,18 +392,21 @@ fn main() -> Result<()> {
                         }),
                 ))
                 .child(labeled_field(
-                    "Parts & ThemeScope Override (Amber Focus + 3px Caret)",
+                    "Custom Style Override (Amber Focus + 3px Caret)",
                     muted_col,
                     TextInput::new(themed_state)
                         .full_width(true)
-                        .scope(
-                            ThemeScope::new()
-                                .color("primary", rgb(0xd97706))
-                                .color("focus", rgba(0xd9770644)),
-                        )
-                        .part(InputPart::Caret, |s| s.text_color(rgb(0xd97706)).w(px(3.0)))
-                        .part(InputPart::Selection, |s| s.bg(rgba(0xf59e0b44)))
-                        .part(InputPart::Placeholder, |s| s.text_color(rgb(0xb45309)))
+                        .style_with(|s, st| {
+                            if st.focused || st.focus_visible {
+                                s.focus_ring =
+                                    FocusRingStyle::solid(rgba(0xd9770644), px(2.0), px(1.0));
+                                s.border_fill = solor::Fill::Solid(rgb(0xd97706));
+                            }
+                            s.caret_color = rgb(0xd97706);
+                            s.caret_width = px(3.0);
+                            s.selection_bg = rgba(0xf59e0b44);
+                            s.placeholder_color = rgb(0xb45309);
+                        })
                         .placeholder("Type here...")
                         .disabled(is_disabled.clone())
                         .read_only(is_read_only.clone()),
@@ -470,7 +471,7 @@ fn main() -> Result<()> {
                                     height: px(260.0),
                                 },
                             )
-                            .part(InputPart::ResizeHandle, |s| s.text_color(rgb(0x2563eb)))
+                            .style_with(|s, _| s.resize_fg = rgb(0x2563eb))
                             .disabled(is_disabled.clone())
                             .read_only(is_read_only.clone()),
                     )
@@ -517,7 +518,7 @@ fn main() -> Result<()> {
             .text_color(Property::from_signal(fg_col, |&c| c))
             .child(content);
 
-        provide_theme(runtime, page)
+        provide_widget_theme(runtime, page)
     });
 
     run_window(

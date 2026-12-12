@@ -327,10 +327,7 @@ impl CalendarState {
     /// Updates keyboard focus to `date` and switches `displayed_month` if it crossed month bounds.
     pub fn set_focused_date(&self, cx: &mut Context<'_>, date: CalendarDate) -> Result<()> {
         cx.set(self.focused_date, date)?;
-        let ym = YearMonth::from_date(date);
-        if *cx.read(self.displayed_month)? != ym {
-            cx.set(self.displayed_month, ym)?;
-        }
+        cx.set(self.displayed_month, YearMonth::from_date(date))?;
         Ok(())
     }
 

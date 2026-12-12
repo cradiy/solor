@@ -82,10 +82,11 @@ impl TransitionProperty {
         Self::BorderLeftColor,
     ];
 
-    pub(crate) const COLORS: [Self; 6] = {
+    pub(crate) const COLORS: [Self; 7] = {
         let [top, right, bottom, left] = Self::BORDER_EDGES;
         [
             Self::BackgroundColor,
+            Self::TextColor,
             Self::OutlineColor,
             top,
             right,

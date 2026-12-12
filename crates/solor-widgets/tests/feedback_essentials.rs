@@ -6,11 +6,11 @@ use solor::{
     px,
     semantics::{Role, SemanticNodeId},
 };
+use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Alert, AlertKind, AlertPart, Avatar, AvatarGroup, AvatarPart, AvatarShape, AvatarStatus,
-    BuiltinIcon, Button, ControlSize, EmptyState, EmptyStatePart, ResolveContext, Skeleton,
-    SkeletonAnimation, SkeletonPart, SkeletonShape, ThemeRuntime, ThemeStore, WidgetStyled,
-    default_styles, default_theme, provide_theme,
+    Alert, AlertKind, Avatar, AvatarGroup, AvatarShape, AvatarStatus, BuiltinIcon, Button,
+    ControlSize, EmptyState, Skeleton, SkeletonAnimation, SkeletonShape, WidgetThemeRuntime,
+    provide_widget_theme,
 };
 
 fn accept(ui: &mut Ui, view: ViewId, width: f32, height: f32) -> Result<()> {
@@ -76,82 +76,49 @@ fn node_size(ui: &Ui, view: ViewId, node: NodeId) -> Size {
 }
 
 #[test]
-fn feedback_essentials_recipes_validate_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-
-        for variant in ["neutral", "info", "success", "warning", "error", "solid"] {
-            Alert::new("Notice")
-                .description("Details")
-                .variant(variant)
-                .size(ControlSize::Md)
-                .part(AlertPart::Icon, |s| s.opacity(0.9))
-                .part(AlertPart::Title, |s| s.font_weight(600))
-                .part(AlertPart::Description, |s| s.opacity(0.95))
-                .part(AlertPart::Actions, |s| s.gap(px(8.0)))
-                .part(AlertPart::CloseButton, |s| s.opacity(0.85))
-                .validate(&ctx, &styles)?;
-        }
-        assert!(
-            Alert::new("Bad")
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-
-        for variant in ["default", "card", "dashed"] {
-            EmptyState::new("Nothing here")
-                .variant(variant)
-                .size(ControlSize::Md)
-                .part(EmptyStatePart::Icon, |s| s.opacity(0.95))
-                .part(EmptyStatePart::Title, |s| s.font_weight(600))
-                .part(EmptyStatePart::Description, |s| s.opacity(0.9))
-                .part(EmptyStatePart::Actions, |s| s.gap(px(10.0)))
-                .validate(&ctx, &styles)?;
-        }
-        assert!(
-            EmptyState::new("Bad")
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-
-        for variant in ["default", "subtle"] {
-            Skeleton::text(3)
-                .variant(variant)
-                .size(ControlSize::Sm)
-                .part(SkeletonPart::Block, |s| s.opacity(0.9))
-                .part(SkeletonPart::Line, |s| s.h(px(12.0)))
-                .validate(&ctx, &styles)?;
-        }
-        assert!(
-            Skeleton::new()
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
-
-        for variant in ["default", "subtle", "primary", "accent", "bordered"] {
-            Avatar::from_name("Ada Lovelace")
-                .variant(variant)
-                .size(ControlSize::Lg)
-                .part(AvatarPart::Fallback, |s| s.font_weight(700))
-                .part(AvatarPart::Image, |s| s.opacity(1.0))
-                .part(AvatarPart::Status, |s| s.w(px(10.0)))
-                .part(AvatarPart::Overflow, |s| s.font_weight(600))
-                .validate(&ctx, &styles)?;
-        }
-        assert!(
-            Avatar::new()
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
+fn feedback_essentials_variants_and_style_hooks_build_cleanly() -> Result<()> {
+    for variant in ["neutral", "info", "success", "warning", "error", "solid"] {
+        let _alert = Alert::new("Notice")
+            .description("Details")
+            .variant(variant)
+            .size(ControlSize::Md)
+            .style_with(|s| {
+                s.title_weight = 600;
+                s.actions_gap = px(8.0);
+            });
     }
+
+    for variant in ["default", "card", "dashed"] {
+        let _empty = EmptyState::new("Nothing here")
+            .variant(variant)
+            .size(ControlSize::Md)
+            .style_with(|s| {
+                s.title_font_weight = 600;
+                s.actions_gap = px(10.0);
+            });
+    }
+
+    for variant in ["default", "subtle"] {
+        let _skel = Skeleton::text(3)
+            .variant(variant)
+            .size(ControlSize::Sm)
+            .style_with(|s| {
+                s.opacity = 0.9;
+                s.line_height = px(12.0);
+            });
+    }
+
+    for variant in ["default", "subtle", "primary", "accent", "bordered"] {
+        let _avatar = Avatar::from_name("Ada Lovelace")
+            .variant(variant)
+            .size(ControlSize::Lg)
+            .style_with(|s| {
+                s.fallback_font_weight = 700;
+                s.status_size = px(10.0);
+                s.overflow_font_weight = 600;
+            });
+    }
+
     Ok(())
 }
 
@@ -164,10 +131,9 @@ fn alert_semantics_action_uncontrolled_dismiss_and_controlled_open() -> Result<(
 
     let view =
         ui.mount(component(move |cx| {
-            let store = ThemeStore::new(default_theme(), "light").expect("theme");
-            let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+            let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-            provide_theme(
+            provide_widget_theme(
                 runtime,
                 div()
                     .w(px(640.0))
@@ -234,10 +200,9 @@ fn empty_state_renders_copy_actions_and_variants() -> Result<()> {
     let cleared = ui.context().signal(false);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div().w(px(640.0)).h(px(360.0)).p(px(16.0)).child(
                 EmptyState::new("No deployments match filter")
@@ -272,13 +237,12 @@ fn skeleton_geometry_loading_swap_and_reduced_motion() -> Result<()> {
     let loading = ui.context().signal(true);
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
         runtime
             .set_reduced_motion(cx, true)
             .expect("reduced motion");
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(520.0))
@@ -331,10 +295,9 @@ fn avatar_initials_status_and_group_overflow() -> Result<()> {
     let mut ui = Ui::new();
 
     let view = ui.mount(component(move |cx| {
-        let store = ThemeStore::new(default_theme(), "light").expect("theme");
-        let runtime = ThemeRuntime::new(cx, store, "neutral").expect("runtime");
+        let runtime = WidgetThemeRuntime::new(cx, NeutralTheme::light());
 
-        provide_theme(
+        provide_widget_theme(
             runtime,
             div()
                 .w(px(560.0))

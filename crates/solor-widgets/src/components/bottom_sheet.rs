@@ -21,17 +21,19 @@ use std::{
     time::Duration,
 };
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
     AbsoluteLength, AnyElement, Context, Div, Fill, Instant, IntoElement, Length, Overlay,
-    OverlayPosition, ParentElement, Pressable, ReadContext, Render, Rgba, ScrollHandle,
-    SharedString, Signal, Styled, component, div, element,
+    OverlayPosition, ParentElement, ReadContext, Render, Rgba, ScrollHandle, SharedString, Signal,
+    Styled, component, div, element,
     platform::WindowInsets,
     pointer::PointerKind,
-    px, rgb,
+    px,
     semantics::Role,
     style::{
-        Background, BorderStyle, BoxShadow, Cursor, Display, PointerEvents, Property, Transform,
+        Background, BorderStyle, Cursor, Display, PointerEvents, Property, StyleRefinement,
+        Transform,
     },
     text,
 };
@@ -40,21 +42,21 @@ use self::{
     gesture::{DEFAULT_ANIMATION_DURATION, SheetController},
     sheet_frame::{SheetFrame, SheetMetrics, SheetPose},
 };
-use super::{
-    ThemedScrollbar,
-    shared::{build_resolve_context, resolve_with_layers, resolved_color, resolved_px},
-};
+use super::ThemedScrollbar;
 use crate::{
-    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{Resolved, State, StateSelector, StylePatch},
-    theme::{
-        ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack, resolve_window_insets,
+    appearance::{
+        BottomSheetSpec, BottomSheetStyle, WidgetThemeRuntime, resolve_widget_theme,
+        resolve_window_insets,
     },
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
 };
 
 type CloseCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type SlotBuilder = Rc<dyn Fn(&mut Context<'_>) -> AnyElement>;
+type SheetStyleFn = Rc<dyn Fn(&mut BottomSheetStyle)>;
+type SheetStyleCxFn = Rc<dyn Fn(&mut BottomSheetStyle, &ReadContext<'_>) -> Result<()>>;
+type SheetDecoratorFn = Rc<dyn Fn(Div, &mut Context<'_>) -> Div>;
 
 const SHEET_HANDLE_HIT_HEIGHT: f32 = 36.0;
 
@@ -66,130 +68,11 @@ pub fn sheet_gesture_exclusion(child: impl IntoElement) -> Div {
 
 #[derive(Clone, Debug, PartialEq)]
 struct BottomSheetVisual {
-    padding: f32,
-    gap: f32,
-    top_radius: f32,
-    bg: Rgba,
-    fg: Rgba,
-    border_width: f32,
-    border_color: Rgba,
-    shadows: Rc<[BoxShadow]>,
-    backdrop_bg: Rgba,
-    handle_w: f32,
-    handle_h: f32,
-    handle_radius: f32,
-    handle_bg: Rgba,
-    title_fg: Rgba,
-    title_size: f32,
-    title_weight: u16,
-    desc_fg: Rgba,
-    desc_size: f32,
-    desc_weight: u16,
-    close_fg: Rgba,
-    close_hover_fg: Rgba,
-    close_hover_bg: Rgba,
-    close_radius: f32,
+    style: BottomSheetStyle,
     animations_enabled: bool,
 }
 
-fn compute_bottom_sheet_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    scopes: &[ThemeScope],
-) -> Result<BottomSheetVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let fallback = BottomSheetVisual {
-        padding: 20.0,
-        gap: 12.0,
-        top_radius: 16.0,
-        bg: rgb(0xffffff),
-        fg: rgb(0x202126),
-        border_width: 1.0,
-        border_color: rgb(0xdadce0),
-        shadows: Rc::from([]),
-        backdrop_bg: Rgba::new(0, 0, 0, 96),
-        handle_w: 36.0,
-        handle_h: 4.0,
-        handle_radius: 999.0,
-        handle_bg: Rgba::new(120, 120, 130, 120),
-        title_fg: rgb(0x202126),
-        title_size: 18.0,
-        title_weight: 600,
-        desc_fg: rgb(0x5f6368),
-        desc_size: 13.0,
-        desc_weight: 400,
-        close_fg: rgb(0x5f6368),
-        close_hover_fg: rgb(0x202126),
-        close_hover_bg: Rgba::new(0, 0, 0, 18),
-        close_radius: 8.0,
-        animations_enabled: !state.reduced_motion,
-    };
-    let (Ok(recipe), Ok(ctx)) = (
-        state.styles.recipe("bottom_sheet"),
-        build_resolve_context(state, scopes, &[]),
-    ) else {
-        return Ok(fallback);
-    };
-    let sel = StateSelector::default();
-    let mut hover_sel = StateSelector::default();
-    hover_sel.0.insert(State::Hovered);
-    let resolve = |part: Option<&str>, s: &StateSelector| {
-        resolve_with_layers(
-            recipe,
-            None,
-            None,
-            &StylePatch::default(),
-            None,
-            &ctx,
-            s,
-            part,
-        )
-    };
-    let (Ok(root), Ok(backdrop), Ok(handle), Ok(title), Ok(desc), Ok(close_rest), Ok(close_hov)) = (
-        resolve(None, &sel),
-        resolve(Some("backdrop"), &sel),
-        resolve(Some("handle"), &sel),
-        resolve(Some("title"), &sel),
-        resolve(Some("description"), &sel),
-        resolve(Some("close_button"), &sel),
-        resolve(Some("close_button"), &hover_sel),
-    ) else {
-        return Ok(fallback);
-    };
-    let shadows = match &root.shadows {
-        Resolved::Value(s) => Rc::clone(s),
-        Resolved::Clear | Resolved::Unset => Rc::from([]),
-    };
-    let close_fg = resolved_color(&close_rest.foreground, rgb(0x5f6368));
-    Ok(BottomSheetVisual {
-        padding: resolved_px(&root.padding_top, 20.0).get(),
-        gap: resolved_px(&root.gap, 12.0).get(),
-        top_radius: resolved_px(&root.radius, 16.0).get(),
-        bg: resolved_color(&root.background, rgb(0xffffff)),
-        fg: resolved_color(&root.foreground, rgb(0x202126)),
-        border_width: resolved_px(&root.border_width, 0.0).get(),
-        border_color: resolved_color(&root.border_color, Rgba::new(0, 0, 0, 0)),
-        shadows,
-        backdrop_bg: resolved_color(&backdrop.background, Rgba::new(0, 0, 0, 96)),
-        handle_w: resolved_px(&handle.width, 36.0).get(),
-        handle_h: resolved_px(&handle.height, 4.0).get(),
-        handle_radius: resolved_px(&handle.radius, 999.0).get(),
-        handle_bg: resolved_color(&handle.background, Rgba::new(120, 120, 130, 120)),
-        title_fg: resolved_color(&title.foreground, rgb(0x202126)),
-        title_size: resolved_px(&title.font_size, 18.0).get(),
-        title_weight: title.font_weight.unwrap_or(600),
-        desc_fg: resolved_color(&desc.foreground, rgb(0x5f6368)),
-        desc_size: resolved_px(&desc.font_size, 13.0).get(),
-        desc_weight: desc.font_weight.unwrap_or(400),
-        close_fg,
-        close_hover_fg: resolved_color(&close_hov.foreground, rgb(0x202126)),
-        close_hover_bg: resolved_color(&close_hov.background, Rgba::new(0, 0, 0, 18)),
-        close_radius: resolved_px(&close_rest.radius, 8.0).get(),
-        animations_enabled: !state.reduced_motion,
-    })
-}
-
-/// Modal bottom sheet adapting to the active design pack (`"bottom_sheet"` recipe).
+/// Modal bottom sheet styled through [`crate::WidgetTheme`].
 pub struct BottomSheet {
     open: Signal<bool>,
     title: Option<Property<SharedString>>,
@@ -203,14 +86,19 @@ pub struct BottomSheet {
     expandable: bool,
     initial_expanded: bool,
     animation_duration: Duration,
-    max_width: f32,
+    max_width: Option<f32>,
+    variant: Option<String>,
     body: Option<SlotBuilder>,
     footer: Option<SlotBuilder>,
     on_close: Option<CloseCallback>,
     on_open_change: Option<OpenChangeCallback>,
     icons: WidgetIcons,
     insets: Option<Signal<WindowInsets>>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<SheetStyleFn>,
+    style_cx_override: Option<SheetStyleCxFn>,
+    decorator: Option<SheetDecoratorFn>,
 }
 
 impl BottomSheet {
@@ -229,7 +117,8 @@ impl BottomSheet {
             expandable: false,
             initial_expanded: false,
             animation_duration: DEFAULT_ANIMATION_DURATION,
-            max_width: 640.0,
+            max_width: None,
+            variant: None,
             body: None,
             footer: None,
             on_close: None,
@@ -237,6 +126,10 @@ impl BottomSheet {
             icons: WidgetIcons::default(),
             insets: None,
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
@@ -324,9 +217,15 @@ impl BottomSheet {
         self
     }
 
-    /// Sets the maximum width of the sheet surface in logical pixels (defaults to `640.0`).
+    /// Sets the maximum width of the sheet surface in logical pixels (defaults to theme `max_width`, `640.0`).
     pub fn max_width(mut self, width: f32) -> Self {
-        self.max_width = width.max(240.0);
+        self.max_width = Some(width.max(240.0));
+        self
+    }
+
+    /// Selects a named variant.
+    pub fn variant(mut self, variant: impl Into<String>) -> Self {
+        self.variant = Some(variant.into());
         self
     }
 
@@ -363,10 +262,37 @@ impl BottomSheet {
         self
     }
 
-    /// Binds this bottom sheet to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Binds this bottom sheet to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
+    }
+
+    /// Customizes the resolved [`BottomSheetStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut BottomSheetStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes the resolved [`BottomSheetStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut BottomSheetStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the sheet surface [`Div`].
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
+        self
+    }
+}
+
+impl Styled for BottomSheet {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
@@ -402,13 +328,38 @@ fn sync_controller(
 
 impl Render for BottomSheet {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let insets_sig = resolve_window_insets(cx, self.insets);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
+        let variant: Option<Rc<str>> = self.variant.map(Rc::from);
+        let style_override = self.style_override;
+        let style_cx_override = self.style_cx_override;
+        let decorator = self.decorator;
+        let user_style = Rc::new(self.user_style);
         let open_sig = self.open;
         let visual = cx
-            .derived(move |r| compute_bottom_sheet_visual(r, runtime, &ancestor_scopes))
+            .derived(move |r| {
+                let spec = BottomSheetSpec {
+                    variant: variant.as_deref(),
+                };
+                let (mut resolved, reduced) = match theme_runtime {
+                    Some(rt) => {
+                        let st = r.read(rt.state_signal())?;
+                        (st.theme.bottom_sheet_style(spec), st.reduced_motion)
+                    }
+                    None => (BottomSheetStyle::unstyled(spec), false),
+                };
+                if let Some(f) = &style_override {
+                    f(&mut resolved);
+                }
+                if let Some(f) = &style_cx_override {
+                    f(&mut resolved, r)?;
+                }
+                Ok(BottomSheetVisual {
+                    style: resolved,
+                    animations_enabled: !reduced,
+                })
+            })
             .expect("bottom sheet visual");
 
         let on_close = self.on_close;
@@ -465,6 +416,8 @@ impl Render for BottomSheet {
             move || {
                 let resolved_icons = Rc::clone(&resolved_icons);
                 let notify_closed = Rc::clone(&notify_closed);
+                let decorator = decorator.clone();
+                let user_style = Rc::clone(&user_style);
                 let title = title.clone();
                 let description = description.clone();
                 let body = body.clone();
@@ -473,6 +426,8 @@ impl Render for BottomSheet {
 
                 component(move |cx| {
                     let initial_vis = cx.read(visual).expect("bottom sheet visual").clone();
+                    let effective_max_width =
+                        max_width.unwrap_or(initial_vis.style.max_width.get());
                     let _ = cx.set(exit_settled, false);
 
                     let metrics = Rc::new(Cell::new(SheetMetrics::default()));
@@ -548,7 +503,7 @@ impl Render for BottomSheet {
 
                     let backdrop_color = cx
                         .derived(move |r| {
-                            let base = r.read(visual)?.backdrop_bg;
+                            let base = r.read(visual)?.style.backdrop_bg;
                             let factor = *r.read(signals.backdrop_alpha)?;
                             Ok(Rgba::new(
                                 base.red,
@@ -608,43 +563,30 @@ impl Render for BottomSheet {
                         .w_full()
                         .overflow_hidden()
                         .pointer_events(PointerEvents::Auto)
-                        .pt(Property::from_signal(visual, move |v| {
-                            AbsoluteLength::from(px(if show_handle { 0.0 } else { v.padding }))
-                        }))
-                        .px(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(px(v.padding))
-                        }))
-                        .pb(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(px(v.padding))
-                        }))
-                        .gap(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(px(v.gap))
-                        }))
-                        .rounded_tl(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(px(v.top_radius))
-                        }))
-                        .rounded_tr(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(px(v.top_radius))
-                        }))
-                        .rounded_bl(px(0.0))
-                        .rounded_br(px(0.0))
-                        .bg(Property::from_signal(visual, |v| {
-                            Background::Fixed(Fill::Solid(v.bg))
-                        }))
-                        .text_color(Property::from_signal(visual, |v| v.fg))
-                        .border_t(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(px(v.border_width))
-                        }))
-                        .border_l(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(px(v.border_width))
-                        }))
-                        .border_r(Property::from_signal(visual, |v| {
-                            AbsoluteLength::from(px(v.border_width))
-                        }))
-                        .border_b(px(0.0))
-                        .border_style(BorderStyle::Solid)
-                        .border_color(Property::from_signal(visual, |v| v.border_color))
-                        .shadow(Property::from_signal(visual, |v| Rc::clone(&v.shadows)))
+                        .bind_base_style(visual, true, move |v, s| {
+                            let st = &v.style;
+                            s.pt(if show_handle { px(0.0) } else { st.padding })
+                                .px(st.padding)
+                                .pb(st.padding)
+                                .gap(st.gap)
+                                .rounded_tl(st.top_radius)
+                                .rounded_tr(st.top_radius)
+                                .rounded_bl(px(0.0))
+                                .rounded_br(px(0.0))
+                                .bg(Background::Fixed(Fill::Solid(st.bg)))
+                                .border_t(st.border_width)
+                                .border_l(st.border_width)
+                                .border_r(st.border_width)
+                                .border_b(px(0.0))
+                                .border_style(if st.border_width.get() > 0.0 {
+                                    BorderStyle::Solid
+                                } else {
+                                    BorderStyle::None
+                                })
+                                .border_color(st.border_color)
+                                .shadow(Rc::clone(&st.shadows))
+                        })
+                        .text_color(Property::from_signal(visual, |v| v.style.fg))
                         .role(Role::Dialog)
                         .label(surface_label)
                         .focusable()
@@ -922,18 +864,13 @@ impl Render for BottomSheet {
                         top_section = top_section.child(
                             handle_box.child(
                                 div()
-                                    .w(Property::from_signal(visual, |v| {
-                                        Length::from(px(v.handle_w))
-                                    }))
-                                    .h(Property::from_signal(visual, |v| {
-                                        Length::from(px(v.handle_h))
-                                    }))
-                                    .rounded(Property::from_signal(visual, |v| {
-                                        AbsoluteLength::from(px(v.handle_radius))
-                                    }))
-                                    .bg(Property::from_signal(visual, |v| {
-                                        Background::Fixed(Fill::Solid(v.handle_bg))
-                                    }))
+                                    .bind_base_style(visual, true, |v, s| {
+                                        let st = &v.style;
+                                        s.w(st.handle_width)
+                                            .h(st.handle_height)
+                                            .rounded(st.handle_radius)
+                                            .bg(Background::Fixed(Fill::Solid(st.handle_bg)))
+                                    })
                                     .opacity(Property::from_signal(handle_hovered, |&h| {
                                         if h { 1.0 } else { 0.85 }
                                     })),
@@ -945,24 +882,25 @@ impl Render for BottomSheet {
                         let mut text_col =
                             div().flex().flex_col().flex_1().min_w(px(0.0)).gap(px(4.0));
                         if let Some(title) = title {
-                            text_col = text_col.child(
-                                text(title)
-                                    .text_color(Property::from_signal(visual, |v| v.title_fg))
-                                    .text_size(Property::from_signal(visual, |v| {
-                                        AbsoluteLength::from(px(v.title_size))
-                                    }))
-                                    .font_weight(Property::from_signal(visual, |v| v.title_weight)),
-                            );
+                            text_col = text_col.child(text(title).bind_base_style(
+                                visual,
+                                true,
+                                |v, s| {
+                                    let st = &v.style;
+                                    s.text_color(st.title_fg)
+                                        .text_size(st.title_size)
+                                        .font_weight(st.title_weight)
+                                },
+                            ));
                         }
                         if let Some(desc) = description {
-                            text_col = text_col.child(
-                                text(desc)
-                                    .text_color(Property::from_signal(visual, |v| v.desc_fg))
-                                    .text_size(Property::from_signal(visual, |v| {
-                                        AbsoluteLength::from(px(v.desc_size))
-                                    }))
-                                    .font_weight(Property::from_signal(visual, |v| v.desc_weight)),
-                            );
+                            text_col =
+                                text_col.child(text(desc).bind_base_style(visual, true, |v, s| {
+                                    let st = &v.style;
+                                    s.text_color(st.description_fg)
+                                        .text_size(st.description_size)
+                                        .font_weight(st.description_weight)
+                                }));
                         }
 
                         let mut header_row = div()
@@ -978,19 +916,19 @@ impl Render for BottomSheet {
                             let close_hovered = cx.signal(false);
                             let close_fg = cx
                                 .derived(move |r| {
-                                    let v = r.read(visual)?;
+                                    let st = &r.read(visual)?.style;
                                     Ok(if *r.read(close_hovered)? {
-                                        v.close_hover_fg
+                                        st.close_hover_fg
                                     } else {
-                                        v.close_fg
+                                        st.close_fg
                                     })
                                 })
                                 .expect("sheet close fg");
                             let close_bg = cx
                                 .derived(move |r| {
-                                    let v = r.read(visual)?;
+                                    let st = &r.read(visual)?.style;
                                     Ok(if *r.read(close_hovered)? {
-                                        v.close_hover_bg
+                                        st.close_hover_bg
                                     } else {
                                         Rgba::new(0, 0, 0, 0)
                                     })
@@ -1013,9 +951,9 @@ impl Render for BottomSheet {
                                     .flex_shrink(0.0)
                                     .w(px(32.0))
                                     .h(px(32.0))
-                                    .rounded(Property::from_signal(visual, |v| {
-                                        AbsoluteLength::from(px(v.close_radius))
-                                    }))
+                                    .bind_base_style(visual, false, |v, s| {
+                                        s.rounded(v.style.close_radius)
+                                    })
                                     .bg(Property::from_signal(close_bg, |&c| {
                                         Background::Fixed(Fill::Solid(c))
                                     }))
@@ -1069,7 +1007,6 @@ impl Render for BottomSheet {
                                 .child(
                                     ThemedScrollbar::vertical(&body_scroll)
                                         .variant("thin")
-                                        .theme(runtime)
                                         .overlay_vertical(px(4.0), px(4.0), px(2.0)),
                                 ),
                         );
@@ -1093,11 +1030,16 @@ impl Render for BottomSheet {
                     // edge-to-edge behind system gesture bars while content clears them.
                     panel = panel.child(div().flex_shrink(0.0).h(safe_bottom_height));
 
+                    if let Some(decorator) = decorator {
+                        panel = decorator(panel, cx);
+                    }
+                    panel.style().refine(&user_style);
+
                     let framed_sheet = element(SheetFrame {
                         pose_signal: signals.pose,
                         pose: Rc::clone(&pose_cell),
                         metrics: Rc::clone(&metrics),
-                        max_width,
+                        max_width: effective_max_width,
                         expandable,
                     })
                     .w_full()

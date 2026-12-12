@@ -9,26 +9,27 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, Context, Fill, IntoElement, Length, ReadContext, Render, Rgba, SharedString,
-    Signal, Styled, div,
+    Context, Div, IntoElement, ReadContext, Render, SharedString, Signal, Styled, div,
     layout::{Origin, Size},
-    px, rgb,
+    px,
     semantics::Role,
-    style::{Corners, Property},
+    style::{Corners, Property, StyleRefinement},
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, build_resolve_context, build_state_selector, circle_points,
-    read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-    validate_component_style,
-};
+use super::shared::circle_points;
 use crate::{
-    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        ProgressSpec, ProgressState, ProgressStyle, WidgetThemeRuntime, resolve_widget_theme,
     },
+    style::ControlSize,
 };
+
+type ProgressStyleFn = Rc<dyn Fn(&mut ProgressStyle, ProgressState)>;
+type ProgressStyleCxFn =
+    Rc<dyn Fn(&mut ProgressStyle, ProgressState, &ReadContext<'_>) -> Result<()>>;
+type ProgressDecoratorFn =
+    Box<dyn FnOnce(Div, Signal<ProgressState>, Signal<ProgressStyle>, &mut Context<'_>) -> Div>;
 
 /// Visual geometry presented by [`Progress`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -42,27 +43,6 @@ pub enum ProgressShape {
     Wavy,
     /// Circular wavy progress indicator with a flowing radial sine wave (flattens when paused).
     WavyRing,
-}
-
-/// Sub-part selectors exposed by [`Progress`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ProgressPart {
-    /// Background track bar or ring stroke.
-    Track,
-    /// Active filled indicator segment or arc.
-    Fill,
-    /// Optional numeric percentage label text.
-    Label,
-}
-
-impl Part for ProgressPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Track => "track",
-            Self::Fill => "fill",
-            Self::Label => "label",
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -185,209 +165,6 @@ impl IntoProgressValue for Property<f64> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct ProgressVisual {
-    graphic_width: Length,
-    graphic_height: Length,
-    gap: AbsoluteLength,
-    opacity: f32,
-    thickness: f32,
-    track_radius: f32,
-    track_fill: Fill,
-    track_color: Rgba,
-    fill_fill: Fill,
-    fill_color: Rgba,
-    label_fg: Rgba,
-    label_font_size: AbsoluteLength,
-    label_font_weight: u16,
-    animate_indeterminate: bool,
-}
-
-impl ProgressVisual {
-    fn error_fallback(shape: ProgressShape) -> Self {
-        let err = rgb(0xb91c1c);
-        let is_ring = matches!(shape, ProgressShape::Ring | ProgressShape::WavyRing);
-        Self {
-            graphic_width: Length::from(px(if is_ring { 52.0 } else { 240.0 })),
-            graphic_height: Length::from(px(if is_ring { 52.0 } else { 12.0 })),
-            gap: px(10.0).into(),
-            opacity: 1.0,
-            thickness: 6.0,
-            track_radius: 999.0,
-            track_fill: Fill::Solid(rgb(0xe5e7eb)),
-            track_color: rgb(0xe5e7eb),
-            fill_fill: Fill::Solid(err),
-            fill_color: err,
-            label_fg: err,
-            label_font_size: px(12.5).into(),
-            label_font_weight: 500,
-            animate_indeterminate: false,
-        }
-    }
-}
-
-fn progress_recipe_name(shape: ProgressShape) -> &'static str {
-    match shape {
-        ProgressShape::Bar | ProgressShape::Wavy => "progress",
-        ProgressShape::Ring | ProgressShape::WavyRing => "progress_ring",
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_progress_visual(
-    r: &ReadContext<'_>,
-    runtime: ThemeRuntime,
-    ancestor_scopes: &[ThemeScope],
-    instance_scopes: &[ThemeScope],
-    variant: Option<&str>,
-    size: Option<ControlSize>,
-    instance_patch: &StylePatch,
-    validation_cache: &PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    indeterminate_sig: Signal<bool>,
-    shape: ProgressShape,
-    animated: bool,
-) -> Result<ProgressVisual> {
-    let state = r.read(runtime.state_signal())?;
-    let indeterminate = *r.read(indeterminate_sig)?;
-    let dynamic_style = read_dynamic_style(r, dynamic_patch)?;
-
-    let build_visual = || -> std::result::Result<ProgressVisual, StyleError> {
-        let recipe = state.styles.recipe(progress_recipe_name(shape))?;
-        let part_names = ["track", "fill", "label"];
-        if recipe
-            .parts
-            .iter()
-            .any(|part| !part_names.contains(&part.as_str()))
-        {
-            return Err(StyleError::new(
-                "progress.parts",
-                "unsupported progress part",
-            ));
-        }
-
-        let context = build_resolve_context(state, ancestor_scopes, instance_scopes)?;
-        validation_cache.validate(state.revision, instance_patch, &context, &part_names)?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, &part_names)?;
-        }
-
-        let states = build_state_selector(false, false, false, false, false, indeterminate);
-        let size_layer = recipe.size(size);
-
-        let root = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            None,
-        )?;
-        let track = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("track"),
-        )?;
-        let fill = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("fill"),
-        )?;
-        let label = resolve_with_layers(
-            recipe,
-            variant,
-            size_layer,
-            instance_patch,
-            dynamic_style,
-            &context,
-            &states,
-            Some("label"),
-        )?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let fill_pair = |gradient: &Option<crate::style::ResolvedGradient>,
-                         bg: &Resolved<Rgba>,
-                         default: Rgba| {
-            let color = resolved_color(bg, default);
-            let fill = if let Some(grad) = gradient {
-                Fill::Gradient(grad.to_solor(0.0))
-            } else {
-                Fill::Solid(color)
-            };
-            (fill, color)
-        };
-
-        let (track_fill, track_color) =
-            fill_pair(&track.background_gradient, &track.background, transparent);
-        let (fill_fill, fill_color) = fill_pair(
-            &fill.background_gradient,
-            &fill.background,
-            Rgba::new(22, 119, 255, 255),
-        );
-
-        let is_ring = matches!(shape, ProgressShape::Ring | ProgressShape::WavyRing);
-        let default_w = if is_ring { 52.0 } else { 240.0 };
-        let thickness = resolved_px(&track.height, if is_ring { 5.0 } else { 6.0 })
-            .get()
-            .max(2.0);
-        let default_h = match shape {
-            ProgressShape::Ring | ProgressShape::WavyRing => 52.0,
-            ProgressShape::Wavy => (thickness + 10.0).max(16.0),
-            ProgressShape::Bar => thickness.max(12.0),
-        };
-
-        let graphic_w = match root.width {
-            Resolved::Value(v) => v,
-            _ => px(default_w),
-        };
-        let graphic_h = match root.height {
-            Resolved::Value(v) => v,
-            _ => px(default_h),
-        };
-
-        let root_fg = resolved_color(&root.foreground, Rgba::new(32, 33, 38, 255));
-        let root_font_size = resolved_px(&root.font_size, 12.5);
-        let root_font_weight = root.font_weight.unwrap_or(500);
-
-        Ok(ProgressVisual {
-            graphic_width: Length::from(graphic_w),
-            graphic_height: Length::from(graphic_h),
-            gap: resolved_px(&root.gap, 10.0).into(),
-            opacity: resolved_opacity(&root.opacity, 1.0),
-            thickness,
-            track_radius: resolved_px(&track.radius, thickness * 0.5).get().max(0.0),
-            track_fill,
-            track_color,
-            fill_fill,
-            fill_color,
-            label_fg: resolved_color(&label.foreground, root_fg),
-            label_font_size: resolved_px(&label.font_size, root_font_size.get()).into(),
-            label_font_weight: label.font_weight.unwrap_or(root_font_weight),
-            animate_indeterminate: animated && !state.reduced_motion,
-        })
-    };
-
-    Ok(match build_visual() {
-        Ok(visual) => visual,
-        Err(error) => {
-            log::warn!("Progress style error: {error}");
-            ProgressVisual::error_fallback(shape)
-        }
-    })
-}
-
 /// Non-interactive determinate or indeterminate progress bar/ring indicator.
 pub struct Progress {
     value: ProgressValue,
@@ -396,11 +173,12 @@ pub struct Progress {
     animated: Property<bool>,
     accessible_label: Option<Property<SharedString>>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_override: Option<ProgressStyleFn>,
+    style_cx_override: Option<ProgressStyleCxFn>,
+    decorator: Option<ProgressDecoratorFn>,
 }
 
 impl Progress {
@@ -413,15 +191,17 @@ impl Progress {
             animated: true.into(),
             accessible_label: None,
             variant: None,
-            size: None,
-            scopes: Vec::new(),
+            size: ControlSize::Md,
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
         }
     }
 
-    /// Chooses linear [`ProgressShape::Bar`] or circular [`ProgressShape::Ring`] rendering.
+    /// Chooses linear [`ProgressShape::Bar`], [`ProgressShape::Wavy`], circular
+    /// [`ProgressShape::Ring`], or [`ProgressShape::WavyRing`] rendering.
     pub fn shape(mut self, shape: ProgressShape) -> Self {
         self.shape = shape;
         self
@@ -435,8 +215,8 @@ impl Progress {
 
     /// Controls whether indeterminate or wavy progress animates continuously (`true` by default).
     ///
-    /// For [`ProgressShape::Wavy`], setting this to `false` flattens the wave into a straight
-    /// track and stops requesting animation frames.
+    /// For [`ProgressShape::Wavy`] and [`ProgressShape::WavyRing`], setting this to `false`
+    /// flattens the wave into a straight track and stops requesting animation frames.
     pub fn animated(mut self, animated: impl Into<Property<bool>>) -> Self {
         self.animated = animated.into();
         self
@@ -453,7 +233,7 @@ impl Progress {
         self.accessible_label(label)
     }
 
-    /// Selects a named recipe variant (such as `"success"`, `"warning"`, or `"error"`).
+    /// Selects a named variant (such as `"success"`, `"warning"`, or `"error"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -461,58 +241,52 @@ impl Progress {
 
     /// Selects a preset control size (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ProgressStyle`] based on live [`ProgressState`].
+    pub fn style_with(mut self, f: impl Fn(&mut ProgressStyle, ProgressState) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this progress indicator's scopes, instance style patch, and optional variant.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            progress_recipe_name(self.shape),
-            &["track", "fill", "label"],
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`ProgressStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ProgressStyle, ProgressState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the progress indicator's root [`Div`].
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, Signal<ProgressState>, Signal<ProgressStyle>, &mut Context<'_>) -> Div
+        + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Progress {
-    type Part = ProgressPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Progress {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Progress {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let has_numeric = self.value.always_has_numeric();
         let value = self.value;
         let normalized = cx
@@ -521,6 +295,13 @@ impl Render for Progress {
         let is_indeterminate = cx
             .derived(move |r| Ok(r.read(normalized)?.is_none()))
             .expect("progress indeterminate signal");
+        let state_sig = cx
+            .derived(move |r| {
+                Ok(ProgressState {
+                    indeterminate: *r.read(is_indeterminate)?,
+                })
+            })
+            .expect("progress state signal");
         let show_value = self.show_value;
         let show_pct = cx
             .derived(move |r| Ok(show_value && r.read(normalized)?.is_some()))
@@ -539,30 +320,41 @@ impl Render for Progress {
         let animated = self.animated;
         let variant = self.variant;
         let size = self.size;
-        let instance_scopes = self.scopes;
-        let instance_patch = self.style;
-        let dynamic_patch = self.dynamic_style;
-        let validation_cache = PatchValidationCache::default();
+        let custom_style = self.style_override;
+        let custom_style_cx = self.style_cx_override;
 
         let visual = cx
             .derived(move |r| {
-                let is_animated = r.read_prop(&animated)?;
-                compute_progress_visual(
-                    r,
-                    runtime,
-                    &ancestor_scopes,
-                    &instance_scopes,
-                    variant.as_deref(),
+                let st = *r.read(state_sig)?;
+                let spec = ProgressSpec {
+                    variant: variant.as_deref(),
                     size,
-                    &instance_patch,
-                    &validation_cache,
-                    dynamic_patch,
-                    is_indeterminate,
                     shape,
-                    is_animated,
-                )
+                };
+                let mut resolved = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.theme.progress_style(spec, st),
+                    None => ProgressStyle::unstyled(spec, st),
+                };
+                if let Some(f) = &custom_style {
+                    f(&mut resolved, st);
+                }
+                if let Some(f) = &custom_style_cx {
+                    f(&mut resolved, st, r)?;
+                }
+                Ok(resolved)
             })
             .expect("progress derived visual signal");
+
+        let animate_indeterminate = cx
+            .derived(move |r| {
+                let is_animated = r.read_prop(&animated)?;
+                let reduced = match theme_runtime {
+                    Some(rt) => r.read(rt.state_signal())?.reduced_motion,
+                    None => false,
+                };
+                Ok(is_animated && !reduced)
+            })
+            .expect("progress animate indeterminate signal");
 
         let phase = cx.signal(0.25_f32);
         let phase_active = cx
@@ -570,7 +362,7 @@ impl Render for Progress {
                 let indeterminate = *r.read(is_indeterminate)?;
                 let wavy_moving = matches!(shape, ProgressShape::Wavy | ProgressShape::WavyRing)
                     && r.read(normalized)?.is_some_and(|v| v > 0.0 && v < 1.0);
-                Ok((indeterminate || wavy_moving) && r.read(visual)?.animate_indeterminate)
+                Ok((indeterminate || wavy_moving) && *r.read(animate_indeterminate)?)
             })
             .expect("progress phase_active signal");
         let anim_start = Rc::new(Cell::new(None::<Duration>));
@@ -580,12 +372,14 @@ impl Render for Progress {
             .items_center()
             .justify_center()
             .flex_shrink(0.0)
-            .w(Property::from_signal(visual, |v| v.graphic_width))
-            .h(Property::from_signal(visual, |v| v.graphic_height))
+            .bind_base_style(visual, true, |v, s| {
+                s.w(v.graphic_width).h(v.graphic_height)
+            })
             .paint(move |paint_cx| {
                 let v = paint_cx.read(visual)?.clone();
                 let current_val = *paint_cx.read(normalized)?;
-                let cur_phase = if v.animate_indeterminate {
+                let anim_on = *paint_cx.read(animate_indeterminate)?;
+                let cur_phase = if anim_on {
                     *paint_cx.read(phase)?
                 } else {
                     0.25
@@ -595,15 +389,17 @@ impl Render for Progress {
                 if w <= 0.0 || h <= 0.0 {
                     return Ok(());
                 }
+                let raw_thickness = v.thickness.get().max(2.0);
+                let raw_track_radius = v.track_radius.get().max(0.0);
 
                 match shape {
                     ProgressShape::Bar => {
-                        let thickness = v.thickness.min(h).min(w);
+                        let thickness = raw_thickness.min(h).min(w);
                         if thickness <= 0.0 {
                             return Ok(());
                         }
                         let y = (h - thickness) * 0.5;
-                        let radius = v.track_radius.min(thickness * 0.5);
+                        let radius = raw_track_radius.min(thickness * 0.5);
                         paint_cx.fill_rounded_rect(
                             Origin {
                                 x: px(0.0),
@@ -643,7 +439,7 @@ impl Render for Progress {
                         }
                     }
                     ProgressShape::Wavy => {
-                        let stroke = v.thickness.min(h * 0.45).max(2.0);
+                        let stroke = raw_thickness.min(h * 0.45).max(2.0);
                         let cap_r = stroke * 0.5;
                         let center_y = h * 0.5;
                         let amp = ((h - stroke) * 0.42).clamp(2.0, 4.0);
@@ -661,9 +457,8 @@ impl Render for Progress {
                         let active_start = (w * start_frac + cap_r).min(w - cap_r);
                         let active_end = (w * end_frac - cap_r).max(0.0);
 
-                        // Active segment: flowing sine wave when active, flattened straight bar when paused or complete.
-                        let wave_flowing = v.animate_indeterminate
-                            && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
+                        let wave_flowing =
+                            anim_on && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
                         if active_end > active_start + 1.0 {
                             if wave_flowing {
                                 let span = active_end - active_start;
@@ -672,7 +467,6 @@ impl Render for Progress {
                                     .map(|i| {
                                         let t = i as f32 / steps as f32;
                                         let x = active_start + span * t;
-                                        // Smoothly damp wave amplitude at the end so it meets the gap cleanly.
                                         let edge = ((active_end - x) / 6.0).clamp(0.0, 1.0);
                                         let y = center_y
                                             + amp
@@ -708,7 +502,6 @@ impl Render for Progress {
                             }
                         }
 
-                        // Straight inactive track after the gap.
                         let inactive_start = if end_frac > 0.0 {
                             (w * end_frac + gap).clamp(0.0, w)
                         } else {
@@ -717,7 +510,7 @@ impl Render for Progress {
                         let inactive_w = (w - inactive_start).max(0.0);
                         if inactive_w > 0.0 {
                             let y = center_y - stroke * 0.5;
-                            let r = v.track_radius.min(cap_r).min(inactive_w * 0.5);
+                            let r = raw_track_radius.min(cap_r).min(inactive_w * 0.5);
                             paint_cx.fill_rounded_rect(
                                 Origin {
                                     x: px(inactive_start),
@@ -730,7 +523,6 @@ impl Render for Progress {
                                 Corners::all(px(r)),
                                 v.track_fill.clone(),
                             )?;
-                            // End-stop dot on the inactive track.
                             if current_val.is_some() && inactive_w >= stroke * 2.5 {
                                 paint_cx.fill_circle(
                                     Origin {
@@ -743,12 +535,11 @@ impl Render for Progress {
                             }
                         }
 
-                        // Leading inactive segment for indeterminate wavy progress.
                         if current_val.is_none() && start_frac > 0.0 {
                             let lead_w = (w * start_frac - gap).max(0.0);
                             if lead_w > 0.0 {
                                 let y = center_y - stroke * 0.5;
-                                let r = v.track_radius.min(cap_r).min(lead_w * 0.5);
+                                let r = raw_track_radius.min(cap_r).min(lead_w * 0.5);
                                 paint_cx.fill_rounded_rect(
                                     Origin {
                                         x: px(0.0),
@@ -766,9 +557,9 @@ impl Render for Progress {
                     }
                     ProgressShape::Ring | ProgressShape::WavyRing => {
                         let diameter = w.min(h);
-                        let stroke = v.thickness.min(diameter * 0.4).max(1.5);
+                        let stroke = raw_thickness.min(diameter * 0.4).max(1.5);
                         let is_wavy_ring = shape == ProgressShape::WavyRing
-                            && v.animate_indeterminate
+                            && anim_on
                             && current_val.is_none_or(|val| val > 0.0 && val < 1.0);
                         let wave_amp = if is_wavy_ring {
                             (diameter * 0.055).clamp(1.6, 2.8)
@@ -847,11 +638,19 @@ impl Render for Progress {
                 cx.set(phase, (elapsed / 1.4).rem_euclid(1.0))
             });
 
+        let label_user_style = self.user_style.clone();
         let pct_label = move || {
-            text(Property::from_signal(pct_text, Clone::clone))
-                .text_color(Property::from_signal(visual, |v| v.label_fg))
-                .text_size(Property::from_signal(visual, |v| v.label_font_size))
-                .font_weight(Property::from_signal(visual, |v| v.label_font_weight))
+            let mut lbl = text(Property::from_signal(pct_text, Clone::clone)).bind_base_style(
+                visual,
+                true,
+                |v, s| {
+                    s.text_color(v.label_color)
+                        .text_size(v.label_size)
+                        .font_weight(v.label_weight)
+                },
+            );
+            lbl.style().refine_text(&label_user_style);
+            lbl
         };
 
         let mut root = match shape {
@@ -860,8 +659,7 @@ impl Render for Progress {
                 .flex_row()
                 .items_center()
                 .flex_shrink(0.0)
-                .gap(Property::from_signal(visual, |v| v.gap))
-                .opacity(Property::from_signal(visual, |v| v.opacity))
+                .bind_base_style(visual, true, |v, s| s.gap(v.gap).opacity(v.opacity))
                 .child(graphic)
                 .child_when(show_pct, pct_label),
             ProgressShape::Ring | ProgressShape::WavyRing => div()
@@ -869,7 +667,7 @@ impl Render for Progress {
                 .items_center()
                 .justify_center()
                 .flex_shrink(0.0)
-                .opacity(Property::from_signal(visual, |v| v.opacity))
+                .bind_base_style(visual, false, |v, s| s.opacity(v.opacity))
                 .child(graphic.child_when(show_pct, pct_label)),
         }
         .role(Role::ProgressBar)
@@ -886,6 +684,10 @@ impl Render for Progress {
             root = root.label(a11y_label);
         }
 
+        if let Some(decorator) = self.decorator {
+            root = decorator(root, state_sig, visual, cx);
+        }
+        root.style().refine(&self.user_style);
         root
     }
 }

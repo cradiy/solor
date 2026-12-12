@@ -6,56 +6,40 @@ use std::{
     time::Duration,
 };
 
+use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, Instant, IntoElement, Length, Overlay,
-    OverlayPosition, ParentElement, Pixels, Pressable, ReadContext, Render, Rgba, ScrollHandle,
-    SharedString, Signal, Styled, Transition, TransitionProperty, component, div, percent,
+    AbsoluteLength, AnyElement, Context, Div, Fill, Instant, IntoElement, Length, Overlay,
+    OverlayPosition, ParentElement, Pixels, ReadContext, Render, Rgba, ScrollHandle, SharedString,
+    Signal, Styled, Transition, TransitionProperty, component, div, percent,
     platform::WindowInsets,
     pointer::{TouchPanEvent, TouchPanPhase, TouchPanResponse},
-    provide_context, px, rgb,
+    provide_context, px,
     semantics::Role,
     style::{
-        Background, BorderStyle, BoxShadow, Cursor, Display, PointerEvents, Property, Transform,
+        Background, BorderStyle, Cursor, Display, PointerEvents, Property, StyleRefinement,
+        Transform,
     },
     text,
 };
 
-use super::{
-    ThemedScrollbar,
-    dialog::DialogDefaultActionRegistry,
-    shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring, key_context,
-        read_dynamic_style, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
-        validate_component_style,
-    },
-};
+use super::{ThemedScrollbar, dialog::DialogDefaultActionRegistry, shared::key_context};
 use crate::{
-    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ComputedStyle, ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        DrawerSpec, DrawerStyle, FocusRingStyle, WidgetThemeRuntime, resolve_widget_theme,
         resolve_window_insets,
     },
+    icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 type SlotFactory = Rc<dyn Fn() -> AnyElement>;
 type ActionCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
 type ResizeCallback = Rc<dyn Fn(Pixels, &mut Context<'_>) -> Result<()>>;
-type ResolvedDrawerParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
-
-const DRAWER_PARTS: &[&str] = &[
-    "backdrop",
-    "surface",
-    "header",
-    "title",
-    "description",
-    "body",
-    "footer",
-    "close_button",
-    "resize_handle",
-];
+type DrawerStyleFn = Rc<dyn Fn(&mut DrawerStyle)>;
+type DrawerStyleCxFn = Rc<dyn Fn(&mut DrawerStyle, &ReadContext<'_>) -> Result<()>>;
+type DrawerDecoratorFn = Rc<dyn Fn(Div, &mut Context<'_>) -> Div>;
 
 const DEFAULT_BODY_CLIP_INSET: f32 = 6.0;
 
@@ -107,368 +91,26 @@ impl DrawerSide {
     }
 }
 
-/// Sub-part selectors exposed by [`Drawer`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DrawerPart {
-    /// Full-viewport scrim behind modal drawers (transparent pass-through when non-modal).
-    Backdrop,
-    /// Edge-docked drawer sheet panel.
-    Surface,
-    /// Header section grouping [`Self::Title`] and [`Self::Description`].
-    Header,
-    /// Drawer heading text.
-    Title,
-    /// Secondary subtitle / description text below the title.
-    Description,
-    /// Scrollable body content container.
-    Body,
-    /// Footer action strip aligned to the trailing edge.
-    Footer,
-    /// Optional top-right dismiss icon button.
-    CloseButton,
-    /// Optional drag grip along the inward-facing edge when [`Drawer::resizable`] is enabled.
-    ResizeHandle,
-}
-
-impl Part for DrawerPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Backdrop => "backdrop",
-            Self::Surface => "surface",
-            Self::Header => "header",
-            Self::Title => "title",
-            Self::Description => "description",
-            Self::Body => "body",
-            Self::Footer => "footer",
-            Self::CloseButton => "close_button",
-            Self::ResizeHandle => "resize_handle",
-        }
-    }
-}
-
-#[derive(Clone)]
-struct DrawerStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
-    variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
-    transition_duration: Duration,
-    side: DrawerSide,
-}
-
-impl DrawerStyleContext {
-    fn resolve(
-        &self,
-        r: &ReadContext<'_>,
-        states: &crate::style::StateSelector,
-        parts: &[&str],
-    ) -> Result<ResolvedDrawerParts> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<_, StyleError> {
-            let recipe = state.styles.recipe("drawer")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|p| !DRAWER_PARTS.contains(&p.as_str()))
-            {
-                return Err(StyleError::new("drawer.parts", "unsupported drawer part"));
-            }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                DRAWER_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, DRAWER_PARTS)?;
-            }
-
-            let size_layer = recipe.size(self.size);
-            let variant = self.variant.as_deref();
-            let mut resolved = Vec::with_capacity(parts.len());
-            for part_name in parts {
-                resolved.push(resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    states,
-                    Some(*part_name),
-                )?);
-            }
-            Ok((
-                resolved,
-                !state.reduced_motion && !self.transition_duration.is_zero(),
-            ))
-        };
-
-        Ok(build())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct DrawerVisual {
-    backdrop_bg: Rgba,
-    backdrop_padding: AbsoluteLength,
-    default_extent: Pixels,
-    surface_padding_top: Pixels,
-    surface_padding_bottom: Pixels,
-    surface_padding_left: Pixels,
-    surface_padding_right: Pixels,
-    surface_gap: Pixels,
-    surface_radius: AbsoluteLength,
-    surface_border_width: AbsoluteLength,
-    surface_border_style: BorderStyle,
-    surface_border_color: Rgba,
-    surface_bg: Fill,
-    surface_shadows: Rc<[BoxShadow]>,
-    surface_outline_style: BorderStyle,
-    surface_outline_width: AbsoluteLength,
-    surface_outline_offset: AbsoluteLength,
-    surface_outline_color: Rgba,
-    header_gap: AbsoluteLength,
-    title_font_size: AbsoluteLength,
-    title_font_weight: u16,
-    title_fg: Rgba,
-    desc_font_size: AbsoluteLength,
-    desc_font_weight: u16,
-    desc_fg: Rgba,
-    body_padding_top: Pixels,
-    body_padding_bottom: Pixels,
-    body_padding_left: Pixels,
-    body_padding_right: Pixels,
-    body_gap: AbsoluteLength,
-    body_fg: Rgba,
-    footer_gap: AbsoluteLength,
+    style: DrawerStyle,
+    focus_ring: FocusRingStyle,
     animations_enabled: bool,
-}
-
-impl DrawerVisual {
-    fn fallback(side: DrawerSide) -> Self {
-        let default_extent = if side.is_horizontal() {
-            px(420.0)
-        } else {
-            px(320.0)
-        };
-        Self {
-            backdrop_bg: Rgba::new(15, 23, 42, 115),
-            backdrop_padding: px(0.0).into(),
-            default_extent,
-            surface_padding_top: px(20.0),
-            surface_padding_bottom: px(20.0),
-            surface_padding_left: px(20.0),
-            surface_padding_right: px(20.0),
-            surface_gap: px(16.0),
-            surface_radius: px(0.0).into(),
-            surface_border_width: px(1.0).into(),
-            surface_border_style: BorderStyle::Solid,
-            surface_border_color: Rgba::new(226, 232, 240, 255),
-            surface_bg: Fill::from(rgb(0xffffff)),
-            surface_shadows: Rc::from([]),
-            surface_outline_style: BorderStyle::None,
-            surface_outline_width: px(0.0).into(),
-            surface_outline_offset: px(0.0).into(),
-            surface_outline_color: Rgba::new(0, 0, 0, 0),
-            header_gap: px(4.0).into(),
-            title_font_size: px(17.0).into(),
-            title_font_weight: 600,
-            title_fg: rgb(0x0f172a),
-            desc_font_size: px(13.5).into(),
-            desc_font_weight: 400,
-            desc_fg: rgb(0x64748b),
-            body_padding_top: px(DEFAULT_BODY_CLIP_INSET),
-            body_padding_bottom: px(DEFAULT_BODY_CLIP_INSET),
-            body_padding_left: px(0.0),
-            body_padding_right: px(0.0),
-            body_gap: px(12.0).into(),
-            body_fg: rgb(0x0f172a),
-            footer_gap: px(8.0).into(),
-            animations_enabled: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct CloseButtonVisual {
-    width: Length,
-    height: Length,
-    radius: AbsoluteLength,
+    size: Pixels,
+    radius: Pixels,
     bg: Fill,
     fg: Rgba,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-}
-
-impl CloseButtonVisual {
-    fn fallback() -> Self {
-        Self {
-            width: px(28.0).into(),
-            height: px(28.0).into(),
-            radius: px(6.0).into(),
-            bg: Fill::from(Rgba::new(0, 0, 0, 0)),
-            fg: rgb(0x64748b),
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-        }
-    }
+    focus_ring: FocusRingStyle,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct ResizeHandleVisual {
     thickness: Pixels,
     bg: Rgba,
-}
-
-impl ResizeHandleVisual {
-    fn fallback() -> Self {
-        Self {
-            thickness: px(4.0),
-            bg: Rgba::new(0, 0, 0, 0),
-        }
-    }
-}
-
-fn compute_drawer_visual(
-    r: &ReadContext<'_>,
-    style_cx: &DrawerStyleContext,
-    focus_visible: Signal<bool>,
-) -> anyhow::Result<DrawerVisual> {
-    let is_focus_visible = *r.read(focus_visible)?;
-    let states = build_state_selector(false, false, false, is_focus_visible, false, false);
-    let parts = [
-        "backdrop",
-        "surface",
-        "header",
-        "title",
-        "description",
-        "body",
-        "footer",
-    ];
-    let (resolved, animations_enabled) = match style_cx.resolve(r, &states, &parts)? {
-        Ok((resolved, anim)) => (resolved, anim),
-        Err(_) => return Ok(DrawerVisual::fallback(style_cx.side)),
-    };
-    let [backdrop, surface, header, title, description, body, footer] =
-        resolved.try_into().expect("resolved seven drawer parts");
-
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(is_focus_visible, false, &surface.focus_ring_color);
-
-    let default_extent = if style_cx.side.is_horizontal() {
-        resolved_px(&surface.width, 420.0)
-    } else {
-        resolved_px(&surface.height, 320.0)
-    };
-
-    Ok(DrawerVisual {
-        backdrop_bg: resolved_color(&backdrop.background, Rgba::new(15, 23, 42, 115)),
-        backdrop_padding: resolved_px(&backdrop.padding_top, 0.0).into(),
-        default_extent,
-        surface_padding_top: resolved_px(&surface.padding_top, 20.0),
-        surface_padding_bottom: resolved_px(&surface.padding_bottom, 20.0),
-        surface_padding_left: resolved_px(&surface.padding_left, 20.0),
-        surface_padding_right: resolved_px(&surface.padding_right, 20.0),
-        surface_gap: resolved_px(&surface.gap, 16.0),
-        surface_radius: resolved_px(&surface.radius, 0.0).into(),
-        surface_border_width: resolved_px(&surface.border_width, 1.0).into(),
-        surface_border_style: surface.border_style.unwrap_or(BorderStyle::Solid),
-        surface_border_color: resolved_color(&surface.border_color, Rgba::new(226, 232, 240, 255)),
-        surface_bg: Fill::from(resolved_color(&surface.background, rgb(0xffffff))),
-        surface_shadows: resolved_shadows(&surface.shadows),
-        surface_outline_style: outline_style,
-        surface_outline_width: outline_width,
-        surface_outline_offset: outline_offset,
-        surface_outline_color: outline_color,
-        header_gap: resolved_px(&header.gap, 4.0).into(),
-        title_font_size: resolved_px(&title.font_size, 17.0).into(),
-        title_font_weight: title.font_weight.unwrap_or(600),
-        title_fg: resolved_color(&title.foreground, rgb(0x0f172a)),
-        desc_font_size: resolved_px(&description.font_size, 13.5).into(),
-        desc_font_weight: description.font_weight.unwrap_or(400),
-        desc_fg: resolved_color(&description.foreground, rgb(0x64748b)),
-        body_padding_top: resolved_px(&body.padding_top, DEFAULT_BODY_CLIP_INSET),
-        body_padding_bottom: resolved_px(&body.padding_bottom, DEFAULT_BODY_CLIP_INSET),
-        body_padding_left: resolved_px(&body.padding_left, 0.0),
-        body_padding_right: resolved_px(&body.padding_right, 0.0),
-        body_gap: resolved_px(&body.gap, 12.0).into(),
-        body_fg: resolved_color(&body.foreground, rgb(0x0f172a)),
-        footer_gap: resolved_px(&footer.gap, 8.0).into(),
-        animations_enabled,
-    })
-}
-
-fn compute_close_button_visual(
-    r: &ReadContext<'_>,
-    style_cx: &DrawerStyleContext,
-    hovered: Signal<bool>,
-    pressed: Signal<bool>,
-    focus_visible: Signal<bool>,
-) -> anyhow::Result<CloseButtonVisual> {
-    let is_hovered = *r.read(hovered)?;
-    let is_pressed = *r.read(pressed)?;
-    let is_focus_visible = *r.read(focus_visible)?;
-    let states = build_state_selector(
-        false,
-        is_hovered,
-        is_pressed,
-        is_focus_visible,
-        false,
-        false,
-    );
-    let resolved = match style_cx.resolve(r, &states, &["close_button"])? {
-        Ok((resolved, _)) => resolved,
-        Err(_) => return Ok(CloseButtonVisual::fallback()),
-    };
-    let [close_btn] = resolved.try_into().expect("resolved close_button part");
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(is_focus_visible, false, &close_btn.focus_ring_color);
-
-    Ok(CloseButtonVisual {
-        width: Length::from(resolved_px(&close_btn.width, 28.0)),
-        height: Length::from(resolved_px(&close_btn.height, 28.0)),
-        radius: resolved_px(&close_btn.radius, 6.0).into(),
-        bg: Fill::from(resolved_color(&close_btn.background, Rgba::new(0, 0, 0, 0))),
-        fg: resolved_color(&close_btn.foreground, rgb(0x64748b)),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-    })
-}
-
-fn compute_resize_handle_visual(
-    r: &ReadContext<'_>,
-    style_cx: &DrawerStyleContext,
-    hovered: Signal<bool>,
-    dragging: Signal<bool>,
-) -> anyhow::Result<ResizeHandleVisual> {
-    let is_hovered = *r.read(hovered)?;
-    let is_dragging = *r.read(dragging)?;
-    let states = build_state_selector(false, is_hovered, is_dragging, false, false, false);
-    let resolved = match style_cx.resolve(r, &states, &["resize_handle"])? {
-        Ok((resolved, _)) => resolved,
-        Err(_) => return Ok(ResizeHandleVisual::fallback()),
-    };
-    let [handle] = resolved.try_into().expect("resolved resize_handle part");
-    Ok(ResizeHandleVisual {
-        thickness: resolved_px(&handle.width, 4.0).max(px(1.0)),
-        bg: resolved_color(&handle.background, Rgba::new(0, 0, 0, 0)),
-    })
 }
 
 #[derive(Clone, Copy)]
@@ -731,39 +373,34 @@ fn apply_surface_borders(
     side: DrawerSide,
     visual: Signal<DrawerVisual>,
 ) -> solor::Div {
-    let border_side = move |v: &DrawerVisual, target: DrawerSide| -> AbsoluteLength {
-        let is_floating = match v.surface_radius {
-            AbsoluteLength::Pixels(p) => p.get() > 0.0,
-            AbsoluteLength::Rem(rem) => rem > 0.0,
+    surface.bind_base_style(visual, true, move |v, s| {
+        let st = &v.style;
+        let is_floating = st.surface_radius.get() > 0.0;
+        let bw = |target: DrawerSide| {
+            if is_floating || side == target {
+                st.surface_border_width
+            } else {
+                px(0.0)
+            }
         };
-        if is_floating || side == target {
-            v.surface_border_width
+        let bs = if st.surface_border_width.get() > 0.0 {
+            st.surface_border_style
         } else {
-            px(0.0).into()
-        }
-    };
-
-    surface
-        .border_l(Property::from_signal(visual, move |v| {
-            border_side(v, DrawerSide::Right)
-        }))
-        .border_r(Property::from_signal(visual, move |v| {
-            border_side(v, DrawerSide::Left)
-        }))
-        .border_t(Property::from_signal(visual, move |v| {
-            border_side(v, DrawerSide::Bottom)
-        }))
-        .border_b(Property::from_signal(visual, move |v| {
-            border_side(v, DrawerSide::Top)
-        }))
-        .border_left_style(Property::from_signal(visual, |v| v.surface_border_style))
-        .border_right_style(Property::from_signal(visual, |v| v.surface_border_style))
-        .border_top_style(Property::from_signal(visual, |v| v.surface_border_style))
-        .border_bottom_style(Property::from_signal(visual, |v| v.surface_border_style))
-        .border_left_color(Property::from_signal(visual, |v| v.surface_border_color))
-        .border_right_color(Property::from_signal(visual, |v| v.surface_border_color))
-        .border_top_color(Property::from_signal(visual, |v| v.surface_border_color))
-        .border_bottom_color(Property::from_signal(visual, |v| v.surface_border_color))
+            BorderStyle::None
+        };
+        s.border_l(bw(DrawerSide::Right))
+            .border_r(bw(DrawerSide::Left))
+            .border_t(bw(DrawerSide::Bottom))
+            .border_b(bw(DrawerSide::Top))
+            .border_left_style(bs)
+            .border_right_style(bs)
+            .border_top_style(bs)
+            .border_bottom_style(bs)
+            .border_left_color(st.surface_border_color)
+            .border_right_color(st.surface_border_color)
+            .border_top_color(st.surface_border_color)
+            .border_bottom_color(st.surface_border_color)
+    })
 }
 
 struct ResizeHandleSpec {
@@ -777,7 +414,7 @@ struct ResizeHandleSpec {
 }
 
 fn build_resize_handle(
-    style_cx: &Rc<DrawerStyleContext>,
+    drawer_visual: Signal<DrawerVisual>,
     spec: ResizeHandleSpec,
     cx: &mut Context<'_>,
 ) -> solor::Div {
@@ -786,9 +423,20 @@ fn build_resize_handle(
     let drag_session: Rc<Cell<Option<DragSession>>> = Rc::new(Cell::new(None));
 
     let handle_visual = cx
-        .derived({
-            let style_cx = Rc::clone(style_cx);
-            move |r| compute_resize_handle_visual(r, &style_cx, hovered, dragging)
+        .derived(move |r| {
+            let st = &r.read(drawer_visual)?.style;
+            let hov = *r.read(hovered)?;
+            let drg = *r.read(dragging)?;
+            Ok(ResizeHandleVisual {
+                thickness: st.resize_handle_thickness.max(px(1.0)),
+                bg: if drg {
+                    st.resize_handle_active_bg
+                } else if hov {
+                    st.resize_handle_hover_bg
+                } else {
+                    st.resize_handle_bg
+                },
+            })
         })
         .expect("drawer resize handle visual");
 
@@ -796,21 +444,14 @@ fn build_resize_handle(
     let is_horiz = side.is_horizontal();
 
     let inner_bar = if is_horiz {
-        div()
-            .w(Property::from_signal(handle_visual, |v| {
-                Length::from(v.thickness)
-            }))
-            .h_full()
+        div().h_full().bind_base_style(handle_visual, true, |v, s| {
+            s.w(v.thickness).bg(Background::from(v.bg))
+        })
     } else {
-        div()
-            .h(Property::from_signal(handle_visual, |v| {
-                Length::from(v.thickness)
-            }))
-            .w_full()
-    }
-    .bg(Property::from_signal(handle_visual, |v| {
-        Background::from(v.bg)
-    }));
+        div().w_full().bind_base_style(handle_visual, true, |v, s| {
+            s.h(v.thickness).bg(Background::from(v.bg))
+        })
+    };
 
     let mut hit_strip = div().absolute().flex().items_center().justify_center();
     hit_strip = match side {
@@ -950,11 +591,12 @@ pub struct Drawer {
     size: Option<ControlSize>,
     variant: Option<String>,
     icons: WidgetIcons,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
     insets: Option<Signal<WindowInsets>>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    user_style: StyleRefinement,
+    style_override: Option<DrawerStyleFn>,
+    style_cx_override: Option<DrawerStyleCxFn>,
+    decorator: Option<DrawerDecoratorFn>,
     transition_duration: Duration,
 }
 
@@ -989,11 +631,12 @@ impl Drawer {
             size: None,
             variant: None,
             icons: WidgetIcons::default(),
-            scopes: Vec::new(),
             theme: None,
             insets: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_override: None,
+            style_cx_override: None,
+            decorator: None,
             transition_duration: Duration::from_millis(160),
         }
     }
@@ -1173,14 +816,9 @@ impl Drawer {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of reading the nearest ancestor
+    /// [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
@@ -1192,55 +830,44 @@ impl Drawer {
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`DrawerStyle`] in pure Rust.
+    pub fn style_with(mut self, f: impl Fn(&mut DrawerStyle) + 'static) -> Self {
+        self.style_override = Some(Rc::new(f));
         self
     }
 
-    /// Validates this drawer's scopes, instance style patch, and optional variant against `"drawer"`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "drawer",
-            DRAWER_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`DrawerStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut DrawerStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_cx_override = Some(Rc::new(f));
+        self
+    }
+
+    /// Applies a structural or custom-paint decorator to the drawer surface [`Div`].
+    pub fn decorate(mut self, f: impl Fn(Div, &mut Context<'_>) -> Div + 'static) -> Self {
+        self.decorator = Some(Rc::new(f));
+        self
     }
 }
 
-impl WidgetStyled for Drawer {
-    type Part = DrawerPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Drawer {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for Drawer {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let theme_runtime = resolve_widget_theme(cx, self.theme);
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
-        let style_cx = Rc::new(DrawerStyleContext {
-            runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
-            variant: self.variant,
-            size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
-            transition_duration: self.transition_duration,
-            side: self.side,
-        });
+        let variant: Option<Rc<str>> = self.variant.map(Rc::from);
+        let size = self.size.unwrap_or(ControlSize::Md);
+        let style_override = self.style_override;
+        let style_cx_override = self.style_cx_override;
+        let decorator = self.decorator;
+        let user_style = Rc::new(self.user_style);
 
         let open = self.open;
         let on_close = self.on_close;
@@ -1295,13 +922,16 @@ impl Render for Drawer {
             Rc::new(RefCell::new(None));
 
         let mut drawer_overlay = Overlay::new(Property::from_signal(open, |&v| v), {
-            let style_cx = Rc::clone(&style_cx);
             let resolved_icons = Rc::clone(&resolved_icons);
             let close_drawer = Rc::clone(&close_drawer);
             let registry_holder = Rc::clone(&registry_holder);
             let on_resize = on_resize.clone();
             move || {
-                let style_cx = Rc::clone(&style_cx);
+                let variant = variant.clone();
+                let style_override = style_override.clone();
+                let style_cx_override = style_cx_override.clone();
+                let decorator = decorator.clone();
+                let user_style = Rc::clone(&user_style);
                 let resolved_icons = Rc::clone(&resolved_icons);
                 let close_drawer = Rc::clone(&close_drawer);
                 let registry_holder = Rc::clone(&registry_holder);
@@ -1317,9 +947,36 @@ impl Render for Drawer {
                     *registry_holder.borrow_mut() = Some(footer_registry.clone());
                     let surface_focus_visible = cx.signal(false);
                     let drawer_visual = cx
-                        .derived({
-                            let style_cx = Rc::clone(&style_cx);
-                            move |r| compute_drawer_visual(r, &style_cx, surface_focus_visible)
+                        .derived(move |r| {
+                            let is_focus = *r.read(surface_focus_visible)?;
+                            let spec = DrawerSpec {
+                                variant: variant.as_deref(),
+                                size,
+                                side,
+                            };
+                            let (mut resolved, reduced) = match theme_runtime {
+                                Some(rt) => {
+                                    let st = r.read(rt.state_signal())?;
+                                    (st.theme.drawer_style(spec), st.reduced_motion)
+                                }
+                                None => (DrawerStyle::unstyled(spec), false),
+                            };
+                            if let Some(f) = &style_override {
+                                f(&mut resolved);
+                            }
+                            if let Some(f) = &style_cx_override {
+                                f(&mut resolved, r)?;
+                            }
+                            let focus_ring = if is_focus {
+                                resolved.focus_ring
+                            } else {
+                                FocusRingStyle::NONE
+                            };
+                            Ok(DrawerVisual {
+                                style: resolved,
+                                focus_ring,
+                                animations_enabled: !reduced && !transition_duration.is_zero(),
+                            })
                         })
                         .expect("drawer visual");
 
@@ -1350,26 +1007,23 @@ impl Render for Drawer {
 
                     let paddings = cx
                         .derived(move |r| {
-                            let v = r.read(drawer_visual)?;
-                            let bp = match v.backdrop_padding {
-                                AbsoluteLength::Pixels(p) => p.get(),
-                                AbsoluteLength::Rem(rem) => rem * 16.0,
-                            };
+                            let st = &r.read(drawer_visual)?.style;
+                            let bp = st.backdrop_padding.get();
                             let wi = *r.read(insets_sig)?;
                             let di = compute_drawer_insets(side, bp, wi);
                             let base_top = if has_body && !has_header {
-                                (v.surface_padding_top.get()
-                                    - v.body_padding_top.get().min(DEFAULT_BODY_CLIP_INSET))
+                                (st.surface_padding.top.get()
+                                    - st.body_padding.top.get().min(DEFAULT_BODY_CLIP_INSET))
                                 .max(0.0)
                             } else {
-                                v.surface_padding_top.get()
+                                st.surface_padding.top.get()
                             };
                             let base_bottom = if has_body && !has_footer {
-                                (v.surface_padding_bottom.get()
-                                    - v.body_padding_bottom.get().min(DEFAULT_BODY_CLIP_INSET))
+                                (st.surface_padding.bottom.get()
+                                    - st.body_padding.bottom.get().min(DEFAULT_BODY_CLIP_INSET))
                                 .max(0.0)
                             } else {
-                                v.surface_padding_bottom.get()
+                                st.surface_padding.bottom.get()
                             };
                             Ok(DrawerLayoutPaddings {
                                 backdrop_top: AbsoluteLength::from(px(bp + di.backdrop_top)),
@@ -1380,19 +1034,24 @@ impl Render for Drawer {
                                 surface_bottom: AbsoluteLength::from(px(
                                     base_bottom + di.surface_bottom
                                 )),
-                                section_left: AbsoluteLength::from(px(v
-                                    .surface_padding_left
+                                section_left: AbsoluteLength::from(px(st
+                                    .surface_padding
+                                    .left
                                     .get()
                                     + di.surface_left)),
-                                section_right: AbsoluteLength::from(px(v
-                                    .surface_padding_right
+                                section_right: AbsoluteLength::from(px(st
+                                    .surface_padding
+                                    .right
                                     .get()
                                     + di.surface_right)),
-                                body_left: AbsoluteLength::from(px(v.surface_padding_left.get()
-                                    + v.body_padding_left.get()
+                                body_left: AbsoluteLength::from(px(st.surface_padding.left.get()
+                                    + st.body_padding.left.get()
                                     + di.surface_left)),
-                                body_right: AbsoluteLength::from(px(v.surface_padding_right.get()
-                                    + v.body_padding_right.get()
+                                body_right: AbsoluteLength::from(px(st
+                                    .surface_padding
+                                    .right
+                                    .get()
+                                    + st.body_padding.right.get()
                                     + di.surface_right)),
                                 extent_bonus: px(di.extent_bonus),
                             })
@@ -1405,7 +1064,7 @@ impl Render for Drawer {
                                 Some(sig) => *r.read(sig)?,
                                 None => match *r.read(internal_extent)? {
                                     Some(px) => px,
-                                    None => r.read(drawer_visual)?.default_extent,
+                                    None => r.read(drawer_visual)?.style.default_extent,
                                 },
                             };
                             Ok(clamp_extent(raw, min_extent, max_extent))
@@ -1425,32 +1084,17 @@ impl Render for Drawer {
                         .pointer_events(PointerEvents::Auto)
                         .pt(Property::from_signal(paddings, |p| p.surface_top))
                         .pb(Property::from_signal(paddings, |p| p.surface_bottom))
-                        .gap(Property::from_signal(drawer_visual, move |v| {
-                            if has_body {
-                                AbsoluteLength::from(px(0.0))
-                            } else {
-                                AbsoluteLength::from(v.surface_gap)
-                            }
-                        }))
-                        .rounded(Property::from_signal(drawer_visual, |v| v.surface_radius))
-                        .bg(Property::from_signal(drawer_visual, |v| {
-                            Background::Fixed(v.surface_bg.clone())
-                        }))
-                        .shadow(Property::from_signal(drawer_visual, |v| {
-                            v.surface_shadows.clone()
-                        }))
-                        .outline_style(Property::from_signal(drawer_visual, |v| {
-                            v.surface_outline_style
-                        }))
-                        .outline_width(Property::from_signal(drawer_visual, |v| {
-                            v.surface_outline_width
-                        }))
-                        .outline_offset(Property::from_signal(drawer_visual, |v| {
-                            v.surface_outline_offset
-                        }))
-                        .outline_color(Property::from_signal(drawer_visual, |v| {
-                            v.surface_outline_color
-                        }))
+                        .bind_base_style(drawer_visual, true, move |v, s| {
+                            let st = &v.style;
+                            s.gap(if has_body { px(0.0) } else { st.surface_gap })
+                                .rounded(st.surface_radius)
+                                .bg(Background::Fixed(st.surface_bg.clone()))
+                                .shadow(Rc::clone(&st.surface_shadows))
+                                .outline_style(v.focus_ring.style)
+                                .outline_width(v.focus_ring.width)
+                                .outline_offset(v.focus_ring.offset)
+                                .outline_color(v.focus_ring.color)
+                        })
                         .transform(Property::from_signal(slide_progress, move |&p| {
                             side.slide_transform(p)
                         }))
@@ -1675,34 +1319,30 @@ impl Render for Drawer {
                             .flex_col()
                             .flex_1()
                             .min_w(px(0.0))
-                            .gap(Property::from_signal(drawer_visual, |v| v.header_gap));
+                            .bind_base_style(drawer_visual, true, |v, s| s.gap(v.style.header_gap));
                         if let Some(title_prop) = title {
-                            text_col = text_col.child(
-                                text(title_prop)
-                                    .text_size(Property::from_signal(drawer_visual, |v| {
-                                        v.title_font_size
-                                    }))
-                                    .font_weight(Property::from_signal(drawer_visual, |v| {
-                                        v.title_font_weight
-                                    }))
-                                    .text_color(Property::from_signal(drawer_visual, |v| {
-                                        v.title_fg
-                                    })),
-                            );
+                            text_col = text_col.child(text(title_prop).bind_base_style(
+                                drawer_visual,
+                                true,
+                                |v, s| {
+                                    let st = &v.style;
+                                    s.text_size(st.title_size)
+                                        .font_weight(st.title_weight)
+                                        .text_color(st.title_color)
+                                },
+                            ));
                         }
                         if let Some(desc_prop) = description {
-                            text_col = text_col.child(
-                                text(desc_prop)
-                                    .text_size(Property::from_signal(drawer_visual, |v| {
-                                        v.desc_font_size
-                                    }))
-                                    .font_weight(Property::from_signal(drawer_visual, |v| {
-                                        v.desc_font_weight
-                                    }))
-                                    .text_color(Property::from_signal(drawer_visual, |v| {
-                                        v.desc_fg
-                                    })),
-                            );
+                            text_col = text_col.child(text(desc_prop).bind_base_style(
+                                drawer_visual,
+                                true,
+                                |v, s| {
+                                    let st = &v.style;
+                                    s.text_size(st.description_size)
+                                        .font_weight(st.description_weight)
+                                        .text_color(st.description_color)
+                                },
+                            ));
                         }
 
                         let mut header_row = div()
@@ -1716,12 +1356,13 @@ impl Render for Drawer {
                             .child(text_col);
 
                         if has_body {
-                            header_row = header_row.pb(Property::from_signal(drawer_visual, |v| {
-                                let gap = (v.surface_gap.get()
-                                    - v.body_padding_top.get().min(DEFAULT_BODY_CLIP_INSET))
+                            header_row = header_row.bind_base_style(drawer_visual, true, |v, s| {
+                                let st = &v.style;
+                                let gap = (st.surface_gap.get()
+                                    - st.body_padding.top.get().min(DEFAULT_BODY_CLIP_INSET))
                                 .max(0.0);
-                                AbsoluteLength::from(px(gap))
-                            }));
+                                s.pb(px(gap))
+                            });
                         }
 
                         if show_close_button {
@@ -1729,17 +1370,32 @@ impl Render for Drawer {
                             let close_pressed = cx.signal(false);
                             let close_focus_visible = cx.signal(false);
                             let close_visual = cx
-                                .derived({
-                                    let style_cx = Rc::clone(&style_cx);
-                                    move |r| {
-                                        compute_close_button_visual(
-                                            r,
-                                            &style_cx,
-                                            close_hovered,
-                                            close_pressed,
-                                            close_focus_visible,
-                                        )
-                                    }
+                                .derived(move |r| {
+                                    let st = &r.read(drawer_visual)?.style;
+                                    let hov = *r.read(close_hovered)?;
+                                    let prs = *r.read(close_pressed)?;
+                                    let foc = *r.read(close_focus_visible)?;
+                                    Ok(CloseButtonVisual {
+                                        size: st.close_size,
+                                        radius: st.close_radius,
+                                        bg: Fill::Solid(if prs {
+                                            st.close_press_bg
+                                        } else if hov {
+                                            st.close_hover_bg
+                                        } else {
+                                            st.close_bg
+                                        }),
+                                        fg: if hov || prs {
+                                            st.close_hover_fg
+                                        } else {
+                                            st.close_fg
+                                        },
+                                        focus_ring: if foc {
+                                            st.close_focus_ring
+                                        } else {
+                                            FocusRingStyle::NONE
+                                        },
+                                    })
                                 })
                                 .expect("close button visual");
                             let icon_fg = cx
@@ -1759,24 +1415,16 @@ impl Render for Drawer {
                             .pressed_signal(close_pressed);
 
                             let close_btn = div()
-                                .w(Property::from_signal(close_visual, |v| v.width))
-                                .h(Property::from_signal(close_visual, |v| v.height))
-                                .rounded(Property::from_signal(close_visual, |v| v.radius))
-                                .bg(Property::from_signal(close_visual, |v| {
-                                    Background::Fixed(v.bg.clone())
-                                }))
-                                .outline_style(Property::from_signal(close_visual, |v| {
-                                    v.outline_style
-                                }))
-                                .outline_width(Property::from_signal(close_visual, |v| {
-                                    v.outline_width
-                                }))
-                                .outline_offset(Property::from_signal(close_visual, |v| {
-                                    v.outline_offset
-                                }))
-                                .outline_color(Property::from_signal(close_visual, |v| {
-                                    v.outline_color
-                                }))
+                                .bind_base_style(close_visual, true, |v, s| {
+                                    s.w(v.size)
+                                        .h(v.size)
+                                        .rounded(v.radius)
+                                        .bg(Background::Fixed(v.bg.clone()))
+                                        .outline_style(v.focus_ring.style)
+                                        .outline_width(v.focus_ring.width)
+                                        .outline_offset(v.focus_ring.offset)
+                                        .outline_color(v.focus_ring.color)
+                                })
                                 .cursor(Cursor::Pointer)
                                 .flex()
                                 .items_center()
@@ -1809,16 +1457,17 @@ impl Render for Drawer {
                             .min_h(px(0.0))
                             .overflow_y_scroll()
                             .track_scroll(&body_scroll)
-                            .pt(Property::from_signal(drawer_visual, |v| {
-                                AbsoluteLength::from(v.body_padding_top)
-                            }))
-                            .pb(Property::from_signal(drawer_visual, |v| {
-                                AbsoluteLength::from(v.body_padding_bottom)
+                            .bind_base_style(drawer_visual, true, |v, s| {
+                                let st = &v.style;
+                                s.pt(st.body_padding.top)
+                                    .pb(st.body_padding.bottom)
+                                    .gap(st.body_gap)
+                            })
+                            .text_color(Property::from_signal(drawer_visual, |v| {
+                                v.style.body_color
                             }))
                             .pl(Property::from_signal(paddings, |p| p.body_left))
                             .pr(Property::from_signal(paddings, |p| p.body_right))
-                            .gap(Property::from_signal(drawer_visual, |v| v.body_gap))
-                            .text_color(Property::from_signal(drawer_visual, |v| v.body_fg))
                             .child(body_factory());
 
                         let body_container = div()
@@ -1832,7 +1481,6 @@ impl Render for Drawer {
                             .child(
                                 ThemedScrollbar::vertical(&body_scroll)
                                     .variant("thin")
-                                    .theme(style_cx.runtime)
                                     .overlay_vertical(px(4.0), px(4.0), px(2.0)),
                             );
 
@@ -1840,29 +1488,31 @@ impl Render for Drawer {
                     }
 
                     if let Some(footer_factory) = footer {
-                        let mut footer_row = div()
+                        let footer_row = div()
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(Property::from_signal(drawer_visual, |v| v.footer_gap))
+                            .bind_base_style(drawer_visual, true, move |v, s| {
+                                let st = &v.style;
+                                let pt = if has_body {
+                                    (st.surface_gap.get()
+                                        - st.body_padding.bottom.get().min(DEFAULT_BODY_CLIP_INSET))
+                                    .max(0.0)
+                                } else {
+                                    0.0
+                                };
+                                s.gap(st.footer_gap).pt(px(pt))
+                            })
                             .pl(Property::from_signal(paddings, |p| p.section_left))
                             .pr(Property::from_signal(paddings, |p| p.section_right))
                             .flex_shrink(0.0)
                             .child(provide_context(footer_registry, footer_factory()));
-                        if has_body {
-                            footer_row = footer_row.pt(Property::from_signal(drawer_visual, |v| {
-                                let gap = (v.surface_gap.get()
-                                    - v.body_padding_bottom.get().min(DEFAULT_BODY_CLIP_INSET))
-                                .max(0.0);
-                                AbsoluteLength::from(px(gap))
-                            }));
-                        }
                         surface = surface.child(footer_row);
                     }
 
                     if resizable {
                         surface = surface.child(build_resize_handle(
-                            &style_cx,
+                            drawer_visual,
                             ResizeHandleSpec {
                                 side,
                                 extent_sig: effective_extent,
@@ -1876,12 +1526,17 @@ impl Render for Drawer {
                         ));
                     }
 
+                    if let Some(decorator) = decorator {
+                        surface = decorator(surface, cx);
+                    }
+                    surface.style().refine(&user_style);
+
                     let backdrop_bg = cx
                         .derived(move |r| {
                             if !is_modal {
                                 return Ok(Rgba::new(0, 0, 0, 0));
                             }
-                            let base = r.read(drawer_visual)?.backdrop_bg;
+                            let base = r.read(drawer_visual)?.style.backdrop_bg;
                             let opacity = r.read(backdrop_opacity)?.clamp(0.0, 1.0);
                             if opacity >= 0.999 {
                                 return Ok(base);

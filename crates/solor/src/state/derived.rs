@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use anyhow::Result;
 use slotmap::{SlotMap, new_key_type};
 
-use super::{Signal, SignalEntry, SignalId, SignalKey, StateError};
+use super::{
+    Signal, SignalEntry, SignalId, SignalKey, StateError, maybe_shrink_map, maybe_shrink_vec,
+};
 use crate::style::Property;
 use crate::tree::NodeId;
 
@@ -240,7 +242,12 @@ impl DerivedStore {
     ) {
         let empty = if let Some(list) = self.by_source.get_mut(&dep) {
             list.retain(|&candidate| candidate != dkey);
-            list.is_empty()
+            if list.is_empty() {
+                true
+            } else {
+                maybe_shrink_vec(list);
+                false
+            }
         } else {
             false
         };
@@ -277,6 +284,13 @@ impl DerivedStore {
         for dep in entry.deps {
             self.detach_dep(dkey, dep, signals);
         }
+    }
+
+    pub(super) fn shrink_if_sparse(&mut self) {
+        maybe_shrink_map(&mut self.by_output);
+        maybe_shrink_map(&mut self.by_source);
+        maybe_shrink_map(&mut self.by_owner);
+        maybe_shrink_vec(&mut self.dirty);
     }
 }
 
