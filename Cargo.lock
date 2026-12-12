@@ -3618,7 +3618,10 @@ name = "solor-media-backend"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "block2",
  "bytes",
+ "dispatch2",
+ "futures-channel",
  "futures-util",
  "gstreamer",
  "gstreamer-allocators",
@@ -3627,6 +3630,10 @@ dependencies = [
  "h264-reader",
  "js-sys",
  "log",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
  "rodio",
  "roxmltree 0.21.2",
  "solor-android",

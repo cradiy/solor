@@ -1,16 +1,16 @@
 use super::timeline;
 use anyhow::Result;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use clap::{Arg, ArgAction, Command, value_parser};
 use solor::{
     Context, Div, Fill, IntoElement, Rgba, SharedString, Styled, Ui, component, div, px, rgb, svg,
     text,
 };
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use solor_media::Url;
 use solor_media::{MediaSource, PlaybackState, SeekMode, VideoPlayer, video_container};
 use solor_media_backend::SystemVideoBackend;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use solor_platform::current_platform;
 #[cfg(any(
     target_os = "android",
@@ -18,7 +18,7 @@ use solor_platform::current_platform;
 ))]
 use solor_platform::run_window;
 use solor_platform::{FilePickerOptions, WindowOptions, pick_file};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::PathBuf;
 
 pub(super) const ACCENT: Rgba = rgb(0xa6efc7);
@@ -45,7 +45,7 @@ fn surface(cx: &mut Context<'_>, base: Rgba, hover: Rgba) -> Div {
         .on_hover(move |inside, cx| cx.set(color, if inside { hover } else { base }.into()))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn source(input: PathBuf) -> Result<MediaSource> {
     if let Some(text) = input.to_str()
         && let Some((scheme, _)) = text.split_once("://")
@@ -56,7 +56,7 @@ fn source(input: PathBuf) -> Result<MediaSource> {
     Ok(input.into())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn run() -> Result<()> {
     let mut args = Command::new("video")
         .arg(
