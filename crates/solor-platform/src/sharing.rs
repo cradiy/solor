@@ -69,12 +69,32 @@ pub fn incoming_shares() -> Result<IncomingShares> {
 /// Shares text and files through the system share sheet.
 ///
 /// On Android this requires the `sharing` Cargo feature and returns after the
-/// share sheet opens. On Web, first poll during user activation. Browser support
-/// varies by payload and success follows the browser's share result.
+/// share sheet opens. On macOS this opens AppKit's sharing service picker on
+/// the active window and shared files must expose local paths. On Web, first
+/// poll during user activation. Browser support varies by payload and success
+/// follows the browser's share result.
 pub async fn share(options: ShareOptions) -> Result<()> {
     #[cfg(all(target_os = "android", feature = "sharing"))]
     {
         solor_android::share(options.title, options.text, options.files).await
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let paths = options
+            .files
+            .iter()
+            .map(|file| {
+                file.path()
+                    .map(std::path::Path::to_path_buf)
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::Unsupported,
+                            "sharing on macOS requires local file paths",
+                        )
+                    })
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        solor_macos::share(options.title, options.text, paths).await
     }
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     {
@@ -82,6 +102,7 @@ pub async fn share(options: ShareOptions) -> Result<()> {
     }
     #[cfg(not(any(
         all(target_os = "android", feature = "sharing"),
+        target_os = "macos",
         all(target_arch = "wasm32", target_os = "unknown")
     )))]
     {

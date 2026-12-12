@@ -1,9 +1,11 @@
 //! AppKit `NSWindow`, `NSView`, input routing, IME, file drop, and CPU presentation.
 use crate::{
+    accessibility::AccessibilityBridge,
     buffer::CpuLayerPresenter,
     clipboard::MacClipboard,
     cursor::CursorState,
     display_link::DisplayLink,
+    drag::{INTERNAL_DRAG_PASTEBOARD_TYPE, read_internal_drag_from_pasteboard},
     events::{
         MOUSE_POINTER_ID, key_event_from_ns_event, modifier_key_transition,
         pointer_button_from_number, pointer_sample_from_event_in_view, scroll_delta_from_raw,
@@ -11,19 +13,22 @@ use crate::{
     },
     ime::Document,
     life::WindowLife,
+    popup::{InputRegion, compute_popup_frame, validate_popup_size},
     wake::{MacWake, invoke_main_tick},
 };
 use anyhow::{Context as _, Result};
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class,
+    msg_send,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject, Sel},
 };
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSButton, NSColor, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent,
-    NSEventModifierFlags, NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardReadingOptionKey,
-    NSPasteboardTypeFileURL, NSScreen, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions,
+    NSAccessibilityGroupRole, NSAccessibilityRole, NSAppearanceCustomization, NSApplication,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSDragOperation,
+    NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSFloatingWindowLevel,
+    NSNormalWindowLevel, NSPasteboardReadingOptionKey, NSPasteboardTypeFileURL,
+    NSPopUpMenuWindowLevel, NSScreen, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions,
     NSView, NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowDelegate,
     NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
@@ -37,11 +42,11 @@ use objc2_quartz_core::CALayer;
 use solor::{
     ResizeEdge,
     keyboard::KeyState,
-    layout::Size,
+    layout::{Origin, Size},
     platform::{
-        EventResponse, PendingContentSize, PlatformWindow, SurfaceRect, WindowBackground,
-        WindowContentSize, WindowControl, WindowEvent, WindowHandle, WindowHandler, WindowOptions,
-        WindowState,
+        EventResponse, PendingContentSize, PlatformWindow, PopupOptions, SurfaceRect, SystemDragId,
+        WindowBackground, WindowContentSize, WindowControl, WindowEvent, WindowHandle,
+        WindowHandler, WindowOptions, WindowState,
     },
     pointer::PointerInput,
     px,
@@ -137,6 +142,14 @@ impl WindowView {
         dispatch_view_ref!(self, h => h.text_input_session())
     }
 
+    fn text_input_mode(&self) -> solor::text::TextInputMode {
+        dispatch_view_ref!(self, h => h.text_input_mode())
+    }
+
+    fn text_input_ime_enabled(&self) -> bool {
+        dispatch_view_ref!(self, h => h.text_input_ime_enabled())
+    }
+
     fn poll_tasks(&mut self, waker: &Waker) -> Result<()> {
         dispatch_view_mut!(self, h => h.poll_tasks(waker))
     }
@@ -156,6 +169,26 @@ impl WindowView {
     fn next_redraw(&self) -> Option<Instant> {
         dispatch_view_ref!(self, h => h.next_redraw())
     }
+
+    fn set_semantics_enabled(&mut self, enabled: bool) -> Result<()> {
+        dispatch_view_mut!(self, h => h.set_semantics_enabled(enabled))
+    }
+
+    fn semantic_tree(&mut self) -> Result<Option<solor::SemanticTree>> {
+        dispatch_view_mut!(self, h => h.semantic_tree())
+    }
+
+    fn take_semantic_updates(&mut self) -> Result<Option<solor::SemanticUpdate>> {
+        dispatch_view_mut!(self, h => h.take_semantic_updates())
+    }
+
+    fn dispatch_semantic_action(
+        &mut self,
+        target: solor::SemanticNodeId,
+        action: solor::SemanticAction,
+    ) -> Result<bool> {
+        dispatch_view_mut!(self, h => h.dispatch_semantic_action(target, action))
+    }
 }
 
 struct PendingPresentation {
@@ -165,8 +198,54 @@ struct PendingPresentation {
     parent: Option<Weak<RefCell<WindowRecord>>>,
 }
 
+pub(crate) type DismissGrabbingCallback = Rc<dyn Fn(Option<&WindowHandle>)>;
+pub(crate) type InternalDragMoveCallback =
+    Rc<dyn Fn(SystemDragId, &Rc<RefCell<WindowRecord>>, Origin) -> bool>;
+pub(crate) type InternalDragLeaveCallback = Rc<dyn Fn(SystemDragId, &Rc<RefCell<WindowRecord>>)>;
+
+#[derive(Clone, Default)]
+pub(crate) struct AppHostHooks {
+    pub(crate) active_input: Rc<RefCell<Option<WindowHandle>>>,
+    pub(crate) dismiss_grabbing_popups: Rc<RefCell<Option<DismissGrabbingCallback>>>,
+    pub(crate) on_internal_drag_enter: Rc<RefCell<Option<InternalDragMoveCallback>>>,
+    pub(crate) on_internal_drag_move: Rc<RefCell<Option<InternalDragMoveCallback>>>,
+    pub(crate) on_internal_drag_leave: Rc<RefCell<Option<InternalDragLeaveCallback>>>,
+    pub(crate) on_internal_drag_drop: Rc<RefCell<Option<InternalDragMoveCallback>>>,
+}
+
+struct InputScope {
+    slot: Rc<RefCell<Option<WindowHandle>>>,
+    previous: Option<WindowHandle>,
+}
+
+impl InputScope {
+    fn enter(slot: &Rc<RefCell<Option<WindowHandle>>>, current: WindowHandle) -> Self {
+        let previous = slot.borrow_mut().replace(current);
+        Self {
+            slot: slot.clone(),
+            previous,
+        }
+    }
+}
+
+impl Drop for InputScope {
+    fn drop(&mut self) {
+        *self.slot.borrow_mut() = self.previous.take();
+    }
+}
+
+pub(crate) struct PopupState {
+    pub(crate) parent: Weak<RefCell<WindowRecord>>,
+    pub(crate) options: PopupOptions,
+    pub(crate) grab: bool,
+    pub(crate) input_region: InputRegion,
+}
+
 pub(crate) struct WindowRecord {
     pending_presentation: Option<PendingPresentation>,
+    popup: Option<PopupState>,
+    popup_child: Option<Weak<RefCell<WindowRecord>>>,
+    host: AppHostHooks,
     pub(crate) life: Rc<WindowLife>,
     ns_window: Retained<SolorWindow>,
     ns_view: Retained<SolorView>,
@@ -200,6 +279,8 @@ pub(crate) struct WindowRecord {
     blur_dirty: bool,
     blur_views: Vec<Retained<NSVisualEffectView>>,
     file_drop_hover: Option<solor::NodeId>,
+    internal_drag_hover: Option<SystemDragId>,
+    pub(crate) accessibility: AccessibilityBridge,
     presented_once: bool,
     revisit: Rc<Cell<bool>>,
     wake: Arc<MacWake>,
@@ -207,6 +288,8 @@ pub(crate) struct WindowRecord {
 
 struct WindowIvars {
     record: RefCell<Weak<RefCell<WindowRecord>>>,
+    can_become_key: Cell<bool>,
+    can_become_main: Cell<bool>,
 }
 
 define_class!(
@@ -220,12 +303,12 @@ define_class!(
     impl SolorWindow {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key_window(&self) -> bool {
-            true
+            self.ivars().can_become_key.get()
         }
 
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main_window(&self) -> bool {
-            true
+            self.ivars().can_become_main.get()
         }
     }
 
@@ -281,15 +364,22 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
-            let state = {
+            let (state, handle, dismiss) = {
                 let mut rec = record.borrow_mut();
                 rec.sync_traffic_lights();
-                rec.sync_window_state()
+                (
+                    rec.sync_window_state(),
+                    rec.life.handle(),
+                    rec.host.dismiss_grabbing_popups.borrow().clone(),
+                )
             };
             if let Some(state) = state {
                 WindowRecord::dispatch_event(&record, WindowEvent::StateChanged(state));
             }
             WindowRecord::dispatch_event(&record, WindowEvent::KeyboardFocus(true));
+            if let Some(dismiss) = dismiss {
+                dismiss(Some(&handle));
+            }
             invoke_main_tick();
         }
 
@@ -523,15 +613,22 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
-            let (blocked, view_height) = {
-                let rec = record.borrow();
-                (rec.life.blocked(), f64::from(rec.size.height))
-            };
-            if blocked {
-                return;
-            }
             let local_point = self.convertPoint_fromView(event.locationInWindow(), None);
-            let sample = pointer_sample_from_event_in_view(event, local_point, view_height);
+            let sample = {
+                let rec = record.borrow();
+                if rec.life.blocked() || !rec.life.is_open() {
+                    return;
+                }
+                let sample = pointer_sample_from_event_in_view(
+                    event,
+                    local_point,
+                    f64::from(rec.size.height),
+                );
+                if !rec.accepts_pointer_at(sample.position) {
+                    return;
+                }
+                sample
+            };
             let delta = scroll_delta_from_raw(
                 event.scrollingDeltaX(),
                 event.scrollingDeltaY(),
@@ -584,6 +681,33 @@ define_class!(
                 WindowRecord::dispatch_event(&record, WindowEvent::Key(key_event));
                 invoke_main_tick();
             }
+        }
+
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_accessibility_element(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method_id(accessibilityRole))]
+        fn accessibility_role(&self) -> Option<Retained<NSAccessibilityRole>> {
+            #[allow(unsafe_code)]
+            // SAFETY: `NSAccessibilityGroupRole` is an immutable AppKit constant.
+            Some(unsafe { NSAccessibilityGroupRole }.retain())
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray>> {
+            self.impl_accessibility_children()
+        }
+
+        #[unsafe(method_id(accessibilityFocusedUIElement))]
+        fn accessibility_focused_ui_element(&self) -> Option<Retained<AnyObject>> {
+            self.impl_accessibility_focused_ui_element()
+        }
+
+        #[unsafe(method_id(accessibilityHitTest:))]
+        fn accessibility_hit_test(&self, point: NSPoint) -> Option<Retained<AnyObject>> {
+            self.impl_accessibility_hit_test(point)
         }
     }
 
@@ -673,6 +797,15 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            let ime_enabled = record
+                .borrow()
+                .view
+                .as_ref()
+                .is_some_and(WindowView::text_input_ime_enabled);
+            if !ime_enabled {
+                record.borrow_mut().marked_input = None;
+                return;
+            }
             let text = extract_ns_text(string);
             {
                 let mut rec = record.borrow_mut();
@@ -695,6 +828,15 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            let ime_enabled = record
+                .borrow()
+                .view
+                .as_ref()
+                .is_some_and(WindowView::text_input_ime_enabled);
+            if !ime_enabled {
+                record.borrow_mut().marked_input = None;
+                return;
+            }
             let text = extract_ns_text(string);
             let selection = utf16_range_to_bytes(&text, selected_range).map(|(anchor, head)| {
                 TextSelection { anchor, head }
@@ -752,11 +894,17 @@ define_class!(
     unsafe impl NSDraggingDestination for SolorView {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if let Some(op) = self.handle_internal_drag_motion(sender, true) {
+                return op;
+            }
             self.update_file_drop_hover(sender)
         }
 
         #[unsafe(method(draggingUpdated:))]
         fn dragging_updated(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if let Some(op) = self.handle_internal_drag_motion(sender, false) {
+                return op;
+            }
             self.update_file_drop_hover(sender)
         }
 
@@ -765,6 +913,20 @@ define_class!(
             let Some(record) = self.ivars().record.borrow().upgrade() else {
                 return;
             };
+            let (internal_id, on_leave) = {
+                let mut rec = record.borrow_mut();
+                (
+                    rec.internal_drag_hover.take(),
+                    rec.host.on_internal_drag_leave.borrow().clone(),
+                )
+            };
+            if let Some(id) = internal_id {
+                if let Some(cb) = on_leave {
+                    cb(id, &record);
+                }
+                invoke_main_tick();
+                return;
+            }
             let prev = record.borrow_mut().file_drop_hover.take();
             if let Some(target) = prev {
                 WindowRecord::dispatch_event(
@@ -780,7 +942,11 @@ define_class!(
 
         #[unsafe(method(performDragOperation:))]
         fn perform_drag_operation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            self.perform_file_drop(sender)
+            if let Some(accepted) = self.handle_internal_drag_drop(sender) {
+                accepted
+            } else {
+                self.perform_file_drop(sender)
+            }
         }
     }
 );
@@ -815,28 +981,44 @@ impl SolorView {
         let Some(record) = self.ivars().record.borrow().upgrade() else {
             return;
         };
-        if state == KeyState::Up {
+        if state == KeyState::Down {
+            let (handle, dismiss) = {
+                let rec = record.borrow();
+                (
+                    rec.life.handle(),
+                    rec.host.dismiss_grabbing_popups.borrow().clone(),
+                )
+            };
+            if let Some(dismiss) = dismiss {
+                dismiss(Some(&handle));
+            }
+        } else {
             let mut rec = record.borrow_mut();
             if rec.resize_drag.take().is_some() {
                 return;
             }
         }
-        let (blocked, view_height) = {
-            let rec = record.borrow();
-            (rec.life.blocked(), f64::from(rec.size.height))
-        };
-        if blocked {
-            return;
-        }
         let Some(button) = pointer_button_from_number(event.buttonNumber()) else {
             return;
         };
         let local_point = self.convertPoint_fromView(event.locationInWindow(), None);
-        let sample = pointer_sample_from_event_in_view(event, local_point, view_height);
+        let (sample, active_input, handle) = {
+            let rec = record.borrow();
+            if rec.life.blocked() || !rec.life.is_open() {
+                return;
+            }
+            let sample =
+                pointer_sample_from_event_in_view(event, local_point, f64::from(rec.size.height));
+            if !rec.accepts_pointer_at(sample.position) {
+                return;
+            }
+            (sample, rec.host.active_input.clone(), rec.life.handle())
+        };
         let input = match state {
             KeyState::Down => PointerInput::Down(sample, button),
             KeyState::Up => PointerInput::Up(sample, button),
         };
+        let _scope = InputScope::enter(&active_input, handle);
         WindowRecord::dispatch_event(&record, WindowEvent::Pointer(input));
         invoke_main_tick();
     }
@@ -850,16 +1032,20 @@ impl SolorView {
             apply_resize_drag(&record, drag);
             return;
         }
-        let (blocked, view_height) = {
+        let local_point = self.convertPoint_fromView(event.locationInWindow(), None);
+        let sample = {
             let mut rec = record.borrow_mut();
             rec.cursor_inside = true;
-            (rec.life.blocked(), f64::from(rec.size.height))
+            if rec.life.blocked() || !rec.life.is_open() {
+                return;
+            }
+            let sample =
+                pointer_sample_from_event_in_view(event, local_point, f64::from(rec.size.height));
+            if !rec.accepts_pointer_at(sample.position) {
+                return;
+            }
+            sample
         };
-        if blocked {
-            return;
-        }
-        let local_point = self.convertPoint_fromView(event.locationInWindow(), None);
-        let sample = pointer_sample_from_event_in_view(event, local_point, view_height);
         WindowRecord::dispatch_event(&record, WindowEvent::Pointer(PointerInput::Move(sample)));
         invoke_main_tick();
     }
@@ -896,27 +1082,31 @@ impl SolorView {
             return false;
         }
 
-        let (has_text_session, has_marked) = {
+        let (has_text_session, ime_enabled, has_marked) = {
             let mut rec = record.borrow_mut();
-            (
-                rec.view
-                    .as_ref()
-                    .and_then(WindowView::text_input_session)
-                    .is_some(),
-                rec.has_marked_text(),
-            )
+            let has_text_session = rec
+                .view
+                .as_ref()
+                .and_then(WindowView::text_input_session)
+                .is_some();
+            let ime_enabled = rec
+                .view
+                .as_ref()
+                .is_some_and(WindowView::text_input_ime_enabled);
+            let has_marked = rec.has_marked_text();
+            (has_text_session, ime_enabled, has_marked)
         };
-        let printable_for_ime = !key_event.modifiers.control
-            && !key_event.modifiers.meta
-            && matches!(
-                key_event.key,
-                solor::keyboard::Key::Character(_) | solor::keyboard::Key::Text(_)
-            );
+        if !ime_enabled && let Some(input_context) = self.inputContext() {
+            input_context.discardMarkedText();
+        }
 
-        if has_text_session
-            && (has_marked || printable_for_ime)
-            && !key_equivalent
-            && let Some(input_context) = self.inputContext()
+        if should_route_key_to_ime(
+            has_text_session,
+            ime_enabled,
+            has_marked,
+            &key_event,
+            key_equivalent,
+        ) && let Some(input_context) = self.inputContext()
         {
             {
                 let mut rec = record.borrow_mut();
@@ -934,6 +1124,10 @@ impl SolorView {
             }
         }
 
+        let _input_scope = (!key_event.repeat).then(|| {
+            let rec = record.borrow();
+            InputScope::enter(&rec.host.active_input, rec.life.handle())
+        });
         WindowRecord::dispatch_event(&record, WindowEvent::Key(key_event));
         invoke_main_tick();
         true
@@ -992,6 +1186,74 @@ impl SolorView {
         }
     }
 
+    fn handle_internal_drag_motion(
+        &self,
+        sender: &ProtocolObject<dyn NSDraggingInfo>,
+        enter: bool,
+    ) -> Option<NSDragOperation> {
+        let (pid, id) = read_internal_drag_from_pasteboard(sender)?;
+        if pid != std::process::id() {
+            return None;
+        }
+        let record = self.ivars().record.borrow().upgrade()?;
+        let (blocked, view_height, cb) = {
+            let mut rec = record.borrow_mut();
+            let cb = if enter {
+                rec.host.on_internal_drag_enter.borrow().clone()
+            } else {
+                rec.host.on_internal_drag_move.borrow().clone()
+            };
+            if rec.life.is_open() && !rec.life.blocked() {
+                rec.internal_drag_hover = Some(id);
+            }
+            (
+                rec.life.blocked() || !rec.life.is_open(),
+                f64::from(rec.size.height),
+                cb,
+            )
+        };
+        if blocked {
+            return Some(NSDragOperation::None);
+        }
+        let local_point = self.convertPoint_fromView(sender.draggingLocation(), None);
+        let pos = view_point_to_solor(local_point, view_height);
+        let accepted = cb.is_some_and(|cb| cb(id, &record, pos));
+        invoke_main_tick();
+        Some(if accepted {
+            NSDragOperation::Move
+        } else {
+            NSDragOperation::None
+        })
+    }
+
+    fn handle_internal_drag_drop(
+        &self,
+        sender: &ProtocolObject<dyn NSDraggingInfo>,
+    ) -> Option<bool> {
+        let (pid, id) = read_internal_drag_from_pasteboard(sender)?;
+        if pid != std::process::id() {
+            return None;
+        }
+        let record = self.ivars().record.borrow().upgrade()?;
+        let (blocked, view_height, cb) = {
+            let mut rec = record.borrow_mut();
+            rec.internal_drag_hover = None;
+            (
+                rec.life.blocked() || !rec.life.is_open(),
+                f64::from(rec.size.height),
+                rec.host.on_internal_drag_drop.borrow().clone(),
+            )
+        };
+        if blocked {
+            return Some(false);
+        }
+        let local_point = self.convertPoint_fromView(sender.draggingLocation(), None);
+        let pos = view_point_to_solor(local_point, view_height);
+        let accepted = cb.is_some_and(|cb| cb(id, &record, pos));
+        invoke_main_tick();
+        Some(accepted)
+    }
+
     fn perform_file_drop(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
         let Some(record) = self.ivars().record.borrow().upgrade() else {
             return false;
@@ -1034,12 +1296,47 @@ impl SolorView {
         invoke_main_tick();
         handled
     }
+
+    fn impl_accessibility_children(&self) -> Option<Retained<NSArray>> {
+        let record = self.ivars().record.borrow().upgrade()?;
+        let mtm = MainThreadMarker::from(self);
+        WindowRecord::ensure_accessibility_enabled(&record, mtm);
+        let rec = record.borrow();
+        Some(rec.accessibility.root_children_array())
+    }
+
+    fn impl_accessibility_focused_ui_element(&self) -> Option<Retained<AnyObject>> {
+        let record = self.ivars().record.borrow().upgrade()?;
+        let mtm = MainThreadMarker::from(self);
+        WindowRecord::ensure_accessibility_enabled(&record, mtm);
+        let rec = record.borrow();
+        if let Some(elem) = rec.accessibility.focused_element() {
+            return Some((&*elem as &AnyObject).retain());
+        }
+        let self_obj: &AnyObject = self;
+        Some(self_obj.retain())
+    }
+
+    fn impl_accessibility_hit_test(&self, point: NSPoint) -> Option<Retained<AnyObject>> {
+        let record = self.ivars().record.borrow().upgrade()?;
+        let mtm = MainThreadMarker::from(self);
+        WindowRecord::ensure_accessibility_enabled(&record, mtm);
+        let rec = record.borrow();
+        let solor_pt = rec.screen_point_to_solor(point);
+        if let Some(elem) = rec.accessibility.hit_test_element(solor_pt) {
+            return Some((&*elem as &AnyObject).retain());
+        }
+        let self_obj: &AnyObject = self;
+        Some(self_obj.retain())
+    }
 }
 
 impl WindowRecord {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create(
         options: WindowOptions<'_>,
         modal_parent: Option<&Rc<RefCell<Self>>>,
+        host: AppHostHooks,
         revisit: Rc<Cell<bool>>,
         wake: Arc<MacWake>,
         mtm: MainThreadMarker,
@@ -1064,10 +1361,27 @@ impl WindowRecord {
         let backing_layer = CALayer::layer();
         let (ns_window, ns_view) = init_native_window_and_view(options, &backing_layer, mtm)?;
         let presenter = CpuLayerPresenter::new()?;
+        let pending_presentation = match options.content_pixels {
+            Some(WindowContentSize::Pending(dimensions)) => Some(PendingPresentation {
+                dimensions: dimensions.clone(),
+                fallback: options.size,
+                fraction: options.content_bounds_fraction,
+                parent: modal_parent.map(Rc::downgrade),
+            }),
+            _ => None,
+        };
         Ok(Self::finalize_created(
             life,
-            options,
-            modal_parent,
+            pending_presentation,
+            None,
+            modal_parent.filter(|_| options.modal),
+            modal_parent.filter(|_| options.modal),
+            options.title.to_owned(),
+            options.background,
+            options.resizable,
+            options.min_size,
+            options.max_size,
+            host,
             revisit,
             wake,
             mtm,
@@ -1084,6 +1398,7 @@ impl WindowRecord {
         gpu: &Rc<RefCell<crate::gpu::GpuContext>>,
         options: WindowOptions<'_>,
         modal_parent: Option<&Rc<RefCell<Self>>>,
+        host: AppHostHooks,
         revisit: Rc<Cell<bool>>,
         wake: Arc<MacWake>,
         mtm: MainThreadMarker,
@@ -1112,6 +1427,7 @@ impl WindowRecord {
             options.background,
             trace_submissions,
         )?;
+        life.set_video_output(presenter.video_output());
         let max_dimension = presenter.max_dimension();
         let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
         let mut view = WindowView::Gpu {
@@ -1121,10 +1437,151 @@ impl WindowRecord {
         view.set_clipboard(Rc::new(MacClipboard));
         view.set_window_resizable(options.resizable)?;
 
+        let pending_presentation = match options.content_pixels {
+            Some(WindowContentSize::Pending(dimensions)) => Some(PendingPresentation {
+                dimensions: dimensions.clone(),
+                fallback: options.size,
+                fraction: options.content_bounds_fraction,
+                parent: modal_parent.map(Rc::downgrade),
+            }),
+            _ => None,
+        };
         Ok(Self::finalize_created(
             life,
+            pending_presentation,
+            None,
+            modal_parent.filter(|_| options.modal),
+            modal_parent.filter(|_| options.modal),
+            options.title.to_owned(),
+            options.background,
+            options.resizable,
+            options.min_size,
+            options.max_size,
+            host,
+            revisit,
+            wake,
+            mtm,
+            ns_window,
+            ns_view,
+            None,
+            view,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_popup(
+        options: PopupOptions,
+        frame: NSRect,
+        parent: &Rc<RefCell<Self>>,
+        host: AppHostHooks,
+        revisit: Rc<Cell<bool>>,
+        wake: Arc<MacWake>,
+        mtm: MainThreadMarker,
+        build: impl FnOnce(WindowHandle) -> Result<Box<dyn WindowHandler<Rgba8>>>,
+    ) -> Result<Rc<RefCell<Self>>> {
+        let wake_clone = wake.clone();
+        let life =
+            WindowLife::new_popup(revisit.clone(), Rc::new(move || wake_clone.schedule_tick()));
+        life.initialize_appearance(mtm);
+        let handle = life.handle();
+        let mut view = WindowView::Cpu(build(handle)?, None);
+        view.set_clipboard(Rc::new(MacClipboard));
+        view.set_window_resizable(false)?;
+
+        let backing_layer = CALayer::layer();
+        let (ns_window, ns_view) =
+            init_native_popup_window_and_view(frame, &options, &backing_layer, mtm)?;
+        let presenter = CpuLayerPresenter::new()?;
+        let grab = options.grab;
+        let background = options.background;
+        let popup_state = PopupState {
+            parent: Rc::downgrade(parent),
             options,
-            modal_parent,
+            grab,
+            input_region: InputRegion::Full,
+        };
+        Ok(Self::finalize_created(
+            life,
+            None,
+            Some(popup_state),
+            Some(parent),
+            None,
+            String::new(),
+            background,
+            false,
+            None,
+            None,
+            host,
+            revisit,
+            wake,
+            mtm,
+            ns_window,
+            ns_view,
+            Some(presenter),
+            view,
+        ))
+    }
+
+    #[cfg(feature = "gpu")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_gpu_popup<R: solor::Render>(
+        gpu: &Rc<RefCell<crate::gpu::GpuContext>>,
+        options: PopupOptions,
+        frame: NSRect,
+        parent: &Rc<RefCell<Self>>,
+        host: AppHostHooks,
+        revisit: Rc<Cell<bool>>,
+        wake: Arc<MacWake>,
+        mtm: MainThreadMarker,
+        trace_submissions: bool,
+        ui: solor::Ui,
+        root: impl FnOnce(WindowHandle) -> R,
+    ) -> Result<Rc<RefCell<Self>>> {
+        let wake_clone = wake.clone();
+        let life =
+            WindowLife::new_popup(revisit.clone(), Rc::new(move || wake_clone.schedule_tick()));
+        life.initialize_appearance(mtm);
+        let handle = life.handle();
+        let metal_layer = objc2_quartz_core::CAMetalLayer::layer();
+        let (ns_window, ns_view) =
+            init_native_popup_window_and_view(frame, &options, &metal_layer, mtm)?;
+        metal_layer.setContentsScale(window_scale(&ns_window).0);
+        let presenter = crate::gpu::Presenter::new(
+            &mut gpu.borrow_mut(),
+            metal_layer,
+            options.background,
+            trace_submissions,
+        )?;
+        life.set_video_output(presenter.video_output());
+        let max_dimension = presenter.max_dimension();
+        let ui_window = solor::platform::UiWindow::with_renderer(ui, root(handle), presenter)?;
+        let mut view = WindowView::Gpu {
+            handler: Box::new(ui_window),
+            max_dimension,
+        };
+        view.set_clipboard(Rc::new(MacClipboard));
+        view.set_window_resizable(false)?;
+
+        let grab = options.grab;
+        let background = options.background;
+        let popup_state = PopupState {
+            parent: Rc::downgrade(parent),
+            options,
+            grab,
+            input_region: InputRegion::Full,
+        };
+        Ok(Self::finalize_created(
+            life,
+            None,
+            Some(popup_state),
+            Some(parent),
+            None,
+            String::new(),
+            background,
+            false,
+            None,
+            None,
+            host,
             revisit,
             wake,
             mtm,
@@ -1138,8 +1595,16 @@ impl WindowRecord {
     #[allow(clippy::too_many_arguments)]
     fn finalize_created(
         life: Rc<WindowLife>,
-        options: WindowOptions<'_>,
+        pending_presentation: Option<PendingPresentation>,
+        popup: Option<PopupState>,
+        child_parent: Option<&Rc<RefCell<Self>>>,
         modal_parent: Option<&Rc<RefCell<Self>>>,
+        title: String,
+        background: WindowBackground,
+        resizable: bool,
+        min_size: Option<Size>,
+        max_size: Option<Size>,
+        host: AppHostHooks,
         revisit: Rc<Cell<bool>>,
         wake: Arc<MacWake>,
         mtm: MainThreadMarker,
@@ -1150,28 +1615,24 @@ impl WindowRecord {
     ) -> Rc<RefCell<Self>> {
         let initial_scale = window_scale(&ns_window);
         let initial_size = view_size(&ns_view);
+        let has_pending = pending_presentation.is_some();
 
         let record = Rc::new(RefCell::new(Self {
-            pending_presentation: match options.content_pixels {
-                Some(WindowContentSize::Pending(dimensions)) => Some(PendingPresentation {
-                    dimensions: dimensions.clone(),
-                    fallback: options.size,
-                    fraction: options.content_bounds_fraction,
-                    parent: modal_parent.map(Rc::downgrade),
-                }),
-                _ => None,
-            },
+            pending_presentation,
+            popup,
+            popup_child: None,
+            host,
             life: life.clone(),
             ns_window: ns_window.clone(),
             ns_view: ns_view.clone(),
             presenter,
             display_link: None,
             view: Some(view),
-            title: options.title.to_owned(),
-            background: options.background,
-            resizable: options.resizable,
-            min_size: options.min_size,
-            max_size: options.max_size,
+            title,
+            background,
+            resizable,
+            min_size,
+            max_size,
             size: initial_size,
             scale: initial_scale,
             dirty: true,
@@ -1194,6 +1655,8 @@ impl WindowRecord {
             blur_dirty: false,
             blur_views: Vec::new(),
             file_drop_hover: None,
+            internal_drag_hover: None,
+            accessibility: AccessibilityBridge::default(),
             presented_once: false,
             revisit,
             wake,
@@ -1219,19 +1682,26 @@ impl WindowRecord {
         );
         record.borrow_mut().display_link = Some(display_link);
 
-        if options.modal
-            && let Some(parent) = modal_parent
-        {
+        if let Some(parent) = modal_parent {
             life.attach_modal(&parent.borrow().life);
         }
-        if record.borrow().pending_presentation.is_none() {
-            Self::show(&record, modal_parent);
+        if !has_pending {
+            Self::show(&record, child_parent);
         }
         record
     }
 
     fn show(record: &Rc<RefCell<Self>>, parent: Option<&Rc<RefCell<Self>>>) {
-        let ns_window = record.borrow().ns_window.clone();
+        let (ns_window, popup_grab, input_transparent) = {
+            let rec = record.borrow();
+            (
+                rec.ns_window.clone(),
+                rec.popup.as_ref().map(|p| p.grab),
+                rec.popup
+                    .as_ref()
+                    .is_some_and(|p| p.options.input_transparent),
+            )
+        };
         if let Some(parent) = parent {
             let parent_win = parent.borrow().ns_window.clone();
             #[allow(unsafe_code)]
@@ -1243,7 +1713,10 @@ impl WindowRecord {
 
         // Present the first frame before showing the window to avoid an unrendered flash.
         WindowRecord::present_if_dirty(record);
-        ns_window.makeKeyAndOrderFront(None);
+        match popup_grab {
+            Some(grab) if !grab || input_transparent => ns_window.orderFront(None),
+            _ => ns_window.makeKeyAndOrderFront(None),
+        }
         let initial_state = {
             let mut rec = record.borrow_mut();
             rec.sync_traffic_lights();
@@ -1339,6 +1812,293 @@ impl WindowRecord {
         ns_window.setTitle(&title);
     }
 
+    pub(crate) fn apply_fullscreen_request(record: &Rc<RefCell<Self>>) {
+        let ns_window = {
+            let rec = record.borrow();
+            let Some(requested) = rec.life.take_fullscreen_request() else {
+                return;
+            };
+            if !rec.life.is_open() || rec.is_fullscreen() == requested {
+                return;
+            }
+            rec.ns_window.clone()
+        };
+        ns_window.toggleFullScreen(None);
+    }
+
+    pub(crate) fn is_key_window(&self) -> bool {
+        self.ns_window.isKeyWindow()
+    }
+
+    pub(crate) fn ns_view(&self) -> Retained<NSView> {
+        let view: &NSView = &self.ns_view;
+        view.retain()
+    }
+
+    pub(crate) fn ns_window(&self) -> Retained<NSWindow> {
+        let window: &NSWindow = &self.ns_window;
+        window.retain()
+    }
+
+    pub(crate) fn semantic_rect_to_screen(&self, rect: SurfaceRect) -> NSRect {
+        let view_h = f64::from(self.size.height);
+        let w = f64::from(rect.size.width).max(0.0);
+        let h = f64::from(rect.size.height).max(0.0);
+        let x = f64::from(rect.origin.x);
+        let y = view_h - f64::from(rect.origin.y) - h;
+        let view_rect = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let win_rect = self.ns_view.convertRect_toView(view_rect, None);
+        self.ns_window.convertRectToScreen(win_rect)
+    }
+
+    pub(crate) fn screen_point_to_solor(&self, screen_point: NSPoint) -> Origin {
+        let win_point = self.ns_window.convertPointFromScreen(screen_point);
+        let local = self.ns_view.convertPoint_fromView(win_point, None);
+        view_point_to_solor(local, f64::from(self.size.height))
+    }
+
+    pub(crate) fn ensure_accessibility_enabled(record: &Rc<RefCell<Self>>, mtm: MainThreadMarker) {
+        let (already_enabled, open, mut view) = {
+            let mut rec = record.borrow_mut();
+            let already = rec.accessibility.is_enabled();
+            let open = rec.life.is_open() && rec.failure.is_none();
+            let view = if !already && open {
+                rec.view.take()
+            } else {
+                None
+            };
+            (already, open, view)
+        };
+        if already_enabled || !open {
+            return;
+        }
+        let Some(ref mut v) = view else {
+            return;
+        };
+        let tree_result = v
+            .set_semantics_enabled(true)
+            .and_then(|()| v.semantic_tree());
+        let (pending, view_obj) = {
+            let mut rec = record.borrow_mut();
+            rec.view = view;
+            match tree_result {
+                Ok(Some(tree)) => {
+                    let pending =
+                        rec.accessibility
+                            .apply_initial(tree, &Rc::downgrade(record), mtm);
+                    (Some(pending), Some(rec.ns_view()))
+                }
+                Ok(None) => (None, None),
+                Err(error) => {
+                    rec.record_failure(error.context("enabling accessibility semantics"));
+                    (None, None)
+                }
+            }
+        };
+        if let (Some(pending), Some(ns_view)) = (pending, view_obj) {
+            pending.post(&ns_view);
+        }
+    }
+
+    pub(crate) fn sync_accessibility(record: &Rc<RefCell<Self>>, mtm: MainThreadMarker) {
+        let mut view = {
+            let mut rec = record.borrow_mut();
+            if !rec.accessibility.is_enabled() || !rec.life.is_open() || rec.failure.is_some() {
+                return;
+            }
+            rec.view.take()
+        };
+        let Some(ref mut v) = view else {
+            return;
+        };
+        let update_result = v.take_semantic_updates();
+        let (pending, view_obj) = {
+            let mut rec = record.borrow_mut();
+            rec.view = view;
+            match update_result {
+                Ok(Some(update)) => {
+                    let pending =
+                        rec.accessibility
+                            .apply_update(update, &Rc::downgrade(record), mtm);
+                    (Some(pending), Some(rec.ns_view()))
+                }
+                Ok(None) => (None, None),
+                Err(error) => {
+                    rec.record_failure(error.context("syncing accessibility updates"));
+                    (None, None)
+                }
+            }
+        };
+        if let (Some(pending), Some(ns_view)) = (pending, view_obj) {
+            pending.post(&ns_view);
+        }
+    }
+
+    pub(crate) fn dispatch_semantic_action(
+        record: &Rc<RefCell<Self>>,
+        target: solor::SemanticNodeId,
+        action: solor::SemanticAction,
+        mtm: MainThreadMarker,
+    ) -> bool {
+        let mut view = {
+            let mut rec = record.borrow_mut();
+            if !rec.life.is_open() || rec.life.blocked() || rec.failure.is_some() {
+                return false;
+            }
+            rec.view.take()
+        };
+        let Some(ref mut v) = view else {
+            return false;
+        };
+        let result = v.dispatch_semantic_action(target, action);
+        let handled = {
+            let mut rec = record.borrow_mut();
+            rec.view = view;
+            match result {
+                Ok(handled) => {
+                    if handled {
+                        rec.dirty = true;
+                    }
+                    handled
+                }
+                Err(error) => {
+                    rec.record_failure(error.context("dispatching accessibility action"));
+                    false
+                }
+            }
+        };
+        if handled {
+            Self::sync_accessibility(record, mtm);
+            invoke_main_tick();
+        }
+        handled
+    }
+
+    pub(crate) fn raster_scale(&self) -> RasterScale {
+        self.scale
+    }
+
+    pub(crate) fn set_hidden_for_drag(&self, hidden: bool) {
+        self.ns_window.setAlphaValue(if hidden { 0.0 } else { 1.0 });
+        let ignores_mouse = hidden
+            || self
+                .popup
+                .as_ref()
+                .is_some_and(|p| p.options.input_transparent || p.input_region.is_empty());
+        self.ns_window.setIgnoresMouseEvents(ignores_mouse);
+    }
+
+    pub(crate) fn is_popup(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    pub(crate) fn set_popup_child(&mut self, child: Option<Weak<RefCell<Self>>>) {
+        self.popup_child = child;
+    }
+
+    pub(crate) fn take_popup_child(&mut self) -> Option<Rc<RefCell<Self>>> {
+        self.popup_child.take().and_then(|w| w.upgrade())
+    }
+
+    pub(crate) fn popup_child_handle(&self) -> Option<Rc<RefCell<Self>>> {
+        self.popup_child.as_ref().and_then(|w| w.upgrade())
+    }
+
+    pub(crate) fn content_screen_rect(&self) -> NSRect {
+        self.ns_window
+            .contentRectForFrameRect(self.ns_window.frame())
+    }
+
+    pub(crate) fn screen_visible_frame(&self, mtm: MainThreadMarker) -> NSRect {
+        self.ns_window
+            .screen()
+            .or_else(|| NSScreen::mainScreen(mtm))
+            .map_or(
+                NSRect::new(NSPoint::ZERO, NSSize::new(1440.0, 900.0)),
+                |s| s.visibleFrame(),
+            )
+    }
+
+    fn accepts_pointer_at(&self, pos: solor::layout::Origin) -> bool {
+        self.popup.as_ref().is_none_or(|popup| {
+            !popup.options.input_transparent && popup.input_region.contains(pos)
+        })
+    }
+
+    pub(crate) fn resize_popup(
+        record: &Rc<RefCell<Self>>,
+        size: Size,
+        mtm: MainThreadMarker,
+    ) -> Result<()> {
+        let size = validate_popup_size(size)?;
+        let (ns_window, frame) = {
+            let mut rec = record.borrow_mut();
+            let parent = {
+                let popup = rec
+                    .popup
+                    .as_mut()
+                    .context("window is not an anchored popup")?;
+                if popup.options.size == size {
+                    return Ok(());
+                }
+                popup.options.size = size;
+                popup
+                    .parent
+                    .upgrade()
+                    .context("popup parent window is closed")?
+            };
+            let parent_content_screen = parent.borrow().content_screen_rect();
+            let screen_visible = parent.borrow().screen_visible_frame(mtm);
+            let options = rec
+                .popup
+                .as_ref()
+                .expect("popup verified above")
+                .options
+                .clone();
+            let frame = compute_popup_frame(&options, parent_content_screen, screen_visible)?;
+            (rec.ns_window.clone(), frame)
+        };
+        ns_window.setFrame_display(frame, true);
+        let state = {
+            let mut rec = record.borrow_mut();
+            rec.sync_geometry_from_appkit();
+            rec.sync_window_state()
+        };
+        if let Some(state) = state {
+            Self::dispatch_event(record, WindowEvent::StateChanged(state));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_popup_input_region(
+        record: &Rc<RefCell<Self>>,
+        region: InputRegion,
+    ) -> Result<()> {
+        let (ns_window, ignores_mouse) = {
+            let mut rec = record.borrow_mut();
+            let popup = rec
+                .popup
+                .as_mut()
+                .context("window is not an anchored popup")?;
+            let ignores_mouse = popup.options.input_transparent || region.is_empty();
+            popup.input_region = region;
+            (rec.ns_window.clone(), ignores_mouse)
+        };
+        ns_window.setIgnoresMouseEvents(ignores_mouse);
+        Ok(())
+    }
+
+    pub(crate) fn dismiss_popup_tree(record: &Rc<RefCell<Self>>) {
+        let (child, life) = {
+            let mut rec = record.borrow_mut();
+            (rec.take_popup_child(), rec.life.clone())
+        };
+        if let Some(child) = child {
+            Self::dismiss_popup_tree(&child);
+        }
+        life.close();
+    }
+
     pub(crate) fn next_redraw(&self) -> Option<Instant> {
         if self.failure.is_some() || !self.life.is_open() {
             return None;
@@ -1406,14 +2166,14 @@ impl WindowRecord {
                 if force_upload {
                     frame.damage = Damage::from_rect(Clip::canvas(physical));
                 }
-                let rec = record.borrow();
+                let mut rec = record.borrow_mut();
                 let layer = rec
                     .ns_view
                     .layer()
                     .context("SolorView backing CALayer missing")?;
                 let presenter = rec
                     .presenter
-                    .as_ref()
+                    .as_mut()
                     .context("CPU presenter missing on CPU window")?;
                 presenter.present(
                     &layer,
@@ -1545,17 +2305,33 @@ impl WindowRecord {
     }
 
     pub(crate) fn destroy(record: &Rc<RefCell<Self>>) {
-        let (ns_window, ns_view, view, display_link, blur_views) = {
+        let (ns_window, ns_view, view, display_link, blur_views, popup_child, popup_parent) = {
             let mut rec = record.borrow_mut();
             rec.life.close();
+            rec.accessibility.clear();
             (
                 rec.ns_window.clone(),
                 rec.ns_view.clone(),
                 rec.view.take(),
                 rec.display_link.take(),
                 std::mem::take(&mut rec.blur_views),
+                rec.take_popup_child(),
+                rec.popup.as_ref().and_then(|p| p.parent.upgrade()),
             )
         };
+        if let Some(child) = popup_child {
+            Self::dismiss_popup_tree(&child);
+        }
+        if let Some(parent) = popup_parent {
+            let mut parent_ref = parent.borrow_mut();
+            if parent_ref
+                .popup_child
+                .as_ref()
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), Rc::as_ptr(record)))
+            {
+                parent_ref.popup_child = None;
+            }
+        }
         for effect_view in blur_views {
             effect_view.removeFromSuperview();
         }
@@ -1661,9 +2437,10 @@ impl WindowRecord {
                 ns_window.zoom(None);
             }
             WindowControl::ToggleDecorations => {
-                if ns_window
-                    .styleMask()
-                    .contains(NSWindowStyleMask::FullScreen)
+                if life.is_popup()
+                    || ns_window
+                        .styleMask()
+                        .contains(NSWindowStyleMask::FullScreen)
                 {
                     return;
                 }
@@ -1849,19 +2626,31 @@ impl WindowRecord {
         let Some(view) = self.view.as_mut() else {
             return false;
         };
-        dispatch_view_mut!(view, handler => {
-            if let Some(input) = handler.input_method_state() {
-                input.preedit().is_some()
+        let (ime_enabled, has_marked) = dispatch_view_mut!(view, handler => {
+            if !handler.text_input_ime_enabled() {
+                (false, false)
+            } else if let Some(input) = handler.input_method_state() {
+                (true, input.preedit().is_some())
             } else {
-                self.marked_input.as_ref().is_some_and(|(session, _)| {
+                let marked = self.marked_input.as_ref().is_some_and(|(session, _)| {
                     handler.text_input_session() == Some(*session)
-                })
+                });
+                (true, marked)
             }
-        })
+        });
+        if !ime_enabled {
+            self.marked_input = None;
+        }
+        has_marked
     }
 
     fn with_ime_document<T>(&mut self, read: impl FnOnce(Document<'_>) -> T) -> Option<T> {
         let view = self.view.as_mut()?;
+        if view.text_input_mode() == solor::text::TextInputMode::Password
+            || !view.text_input_ime_enabled()
+        {
+            return None;
+        }
         dispatch_view_mut!(view, handler => {
             if let Some(input) = handler.input_method_state() {
                 let parts = input.display_segments();
@@ -1894,21 +2683,18 @@ impl WindowRecord {
     }
 }
 
-fn init_native_window_and_view(
-    options: WindowOptions<'_>,
-    backing_layer: &CALayer,
+fn alloc_solor_window(
+    content_rect: NSRect,
+    style_mask: NSWindowStyleMask,
+    can_become_key: bool,
+    can_become_main: bool,
+    background: WindowBackground,
     mtm: MainThreadMarker,
-) -> Result<(Retained<SolorWindow>, Retained<SolorView>)> {
-    let style_mask = style_mask_for(options.native_decorations, options.resizable);
-    let pixels = match options.content_pixels {
-        Some(WindowContentSize::Known(pixels)) => Some(pixels),
-        _ => None,
-    };
-    let content_rect =
-        centered_content_rect(options.size, pixels, options.content_bounds_fraction, mtm);
-
+) -> Retained<SolorWindow> {
     let ns_window = mtm.alloc::<SolorWindow>().set_ivars(WindowIvars {
         record: RefCell::new(Weak::new()),
+        can_become_key: Cell::new(can_become_key),
+        can_become_main: Cell::new(can_become_main),
     });
     #[allow(unsafe_code)]
     // SAFETY: Valid `NSWindow` initializer with `Buffered` backing store on main thread.
@@ -1926,29 +2712,23 @@ fn init_native_window_and_view(
     unsafe {
         ns_window.setReleasedWhenClosed(false);
     }
-    ns_window.setTitle(&NSString::from_str(options.title));
-    apply_window_titlebar_appearance(&ns_window, !options.native_decorations, false);
     ns_window.setAcceptsMouseMovedEvents(true);
-    if let Some(min) = options.min_size {
-        ns_window.setContentMinSize(NSSize::new(f64::from(min.width), f64::from(min.height)));
-    }
-    if let Some(max) = options.max_size {
-        ns_window.setContentMaxSize(NSSize::new(f64::from(max.width), f64::from(max.height)));
-    }
-    if options.background == WindowBackground::Transparent {
+    if background == WindowBackground::Transparent {
         ns_window.setOpaque(false);
         ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
     } else {
         ns_window.setOpaque(true);
         ns_window.setBackgroundColor(Some(&NSColor::whiteColor()));
     }
-    let level: NSWindowLevel = if options.always_on_top {
-        NSFloatingWindowLevel
-    } else {
-        NSNormalWindowLevel
-    };
-    ns_window.setLevel(level);
+    ns_window
+}
 
+fn create_backing_view(
+    ns_window: &NSWindow,
+    backing_layer: &CALayer,
+    register_drag: bool,
+    mtm: MainThreadMarker,
+) -> Result<Retained<SolorView>> {
     let content_view = ns_window
         .contentView()
         .context("NSWindow created without a contentView")?;
@@ -1983,15 +2763,84 @@ fn init_native_window_and_view(
     };
     ns_view.addTrackingArea(&tracking);
 
-    #[allow(unsafe_code)]
-    // SAFETY: `NSPasteboardTypeFileURL` is a static AppKit constant.
-    let file_url_type = unsafe { NSPasteboardTypeFileURL };
-    let dragged_types = NSArray::from_slice(&[file_url_type]);
-    ns_view.registerForDraggedTypes(&dragged_types);
+    let internal_drag_type = NSString::from_str(INTERNAL_DRAG_PASTEBOARD_TYPE);
+    if register_drag {
+        #[allow(unsafe_code)]
+        // SAFETY: `NSPasteboardTypeFileURL` is a static AppKit constant.
+        let file_url_type = unsafe { NSPasteboardTypeFileURL };
+        let dragged_types = NSArray::from_slice(&[&*internal_drag_type, file_url_type]);
+        ns_view.registerForDraggedTypes(&dragged_types);
+    } else {
+        let dragged_types = NSArray::from_slice(&[&*internal_drag_type]);
+        ns_view.registerForDraggedTypes(&dragged_types);
+    }
 
     content_view.addSubview(&ns_view);
     ns_window.makeFirstResponder(Some(&ns_view));
 
+    Ok(ns_view)
+}
+
+fn init_native_window_and_view(
+    options: WindowOptions<'_>,
+    backing_layer: &CALayer,
+    mtm: MainThreadMarker,
+) -> Result<(Retained<SolorWindow>, Retained<SolorView>)> {
+    let style_mask = style_mask_for(options.native_decorations, options.resizable);
+    let pixels = match options.content_pixels {
+        Some(WindowContentSize::Known(pixels)) => Some(pixels),
+        _ => None,
+    };
+    let content_rect =
+        centered_content_rect(options.size, pixels, options.content_bounds_fraction, mtm);
+
+    let ns_window = alloc_solor_window(
+        content_rect,
+        style_mask,
+        true,
+        true,
+        options.background,
+        mtm,
+    );
+    ns_window.setTitle(&NSString::from_str(options.title));
+    apply_window_titlebar_appearance(&ns_window, !options.native_decorations, false);
+    if let Some(min) = options.min_size {
+        ns_window.setContentMinSize(NSSize::new(f64::from(min.width), f64::from(min.height)));
+    }
+    if let Some(max) = options.max_size {
+        ns_window.setContentMaxSize(NSSize::new(f64::from(max.width), f64::from(max.height)));
+    }
+    let level: NSWindowLevel = if options.always_on_top {
+        NSFloatingWindowLevel
+    } else {
+        NSNormalWindowLevel
+    };
+    ns_window.setLevel(level);
+
+    let ns_view = create_backing_view(&ns_window, backing_layer, true, mtm)?;
+    Ok((ns_window, ns_view))
+}
+
+fn init_native_popup_window_and_view(
+    content_rect: NSRect,
+    options: &PopupOptions,
+    backing_layer: &CALayer,
+    mtm: MainThreadMarker,
+) -> Result<(Retained<SolorWindow>, Retained<SolorView>)> {
+    let can_become_key = options.grab && !options.input_transparent;
+    let ns_window = alloc_solor_window(
+        content_rect,
+        NSWindowStyleMask::Borderless,
+        can_become_key,
+        false,
+        options.background,
+        mtm,
+    );
+    ns_window.setLevel(NSPopUpMenuWindowLevel);
+    ns_window.setHasShadow(options.background != WindowBackground::Transparent);
+    ns_window.setIgnoresMouseEvents(options.input_transparent);
+
+    let ns_view = create_backing_view(&ns_window, backing_layer, false, mtm)?;
     Ok((ns_window, ns_view))
 }
 
@@ -2264,6 +3113,26 @@ fn dropped_file_paths(dragging_info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec
     paths
 }
 
+fn should_route_key_to_ime(
+    has_text_session: bool,
+    ime_enabled: bool,
+    has_marked: bool,
+    key_event: &solor::keyboard::KeyEvent,
+    key_equivalent: bool,
+) -> bool {
+    let printable_for_ime = !key_event.modifiers.control
+        && !key_event.modifiers.meta
+        && matches!(
+            key_event.key,
+            solor::keyboard::Key::Character(_) | solor::keyboard::Key::Text(_)
+        );
+    !key_equivalent && has_text_session && ime_enabled && (has_marked || printable_for_ime)
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/titlebar.rs"]
 mod titlebar_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/ime.rs"]
+mod ime_tests;

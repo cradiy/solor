@@ -11,8 +11,9 @@ use objc2_foundation::NSArray;
 use solor::{
     Rgba,
     platform::{
-        ColorScheme, PlatformWindow, SurfaceRect, TitleBarControls, WindowHandle, WindowListeners,
-        WindowState, WindowSubscription,
+        AppMenu, AppMenuPresentation, ColorScheme, PlatformWindow, SurfaceRect, SystemDragEvent,
+        SystemDragResponse, TitleBarControls, WindowHandle, WindowListeners, WindowState,
+        WindowSubscription,
     },
 };
 use std::{
@@ -20,9 +21,12 @@ use std::{
     rc::{Rc, Weak},
 };
 
+type DragEventHandler = Rc<RefCell<dyn FnMut(SystemDragEvent) -> SystemDragResponse>>;
+
 /// Shared UI-thread lifecycle and modal tracking for a macOS window.
 pub struct WindowLife {
     open: Cell<bool>,
+    is_popup: bool,
     should_close: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     state: Cell<Option<WindowState>>,
     state_listeners: WindowListeners<WindowState>,
@@ -41,7 +45,16 @@ pub struct WindowLife {
     cancel_pointer: Cell<bool>,
     activate_requested: Cell<bool>,
     pending_title: Cell<Option<String>>,
+    pending_fullscreen: Cell<Option<bool>>,
     blur_region: RefCell<Option<Vec<SurfaceRect>>>,
+    app_menu: RefCell<Option<AppMenu>>,
+    app_menu_generation: Cell<u64>,
+    app_menu_presentation: Cell<AppMenuPresentation>,
+    app_menu_presentation_listeners: WindowListeners<AppMenuPresentation>,
+    app_menu_action_listeners: WindowListeners<String>,
+    system_drag_handler: Rc<RefCell<Option<(u64, DragEventHandler)>>>,
+    next_drag_handler_token: Cell<u64>,
+    video_output: std::cell::OnceCell<std::sync::Arc<dyn solor::platform::VideoOutput>>,
     revisit: Rc<Cell<bool>>,
     on_wake: Rc<dyn Fn()>,
 }
@@ -54,8 +67,23 @@ impl WindowLife {
         client_decorations: bool,
         on_wake: Rc<dyn Fn()>,
     ) -> Rc<Self> {
+        Self::create_with_role(revisit, modal_parent, client_decorations, false, on_wake)
+    }
+
+    pub(crate) fn new_popup(revisit: Rc<Cell<bool>>, on_wake: Rc<dyn Fn()>) -> Rc<Self> {
+        Self::create_with_role(revisit, Weak::new(), false, true, on_wake)
+    }
+
+    fn create_with_role(
+        revisit: Rc<Cell<bool>>,
+        modal_parent: Weak<Self>,
+        client_decorations: bool,
+        is_popup: bool,
+        on_wake: Rc<dyn Fn()>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             open: Cell::new(true),
+            is_popup,
             should_close: RefCell::default(),
             state: Cell::default(),
             state_listeners: WindowListeners::default(),
@@ -74,10 +102,27 @@ impl WindowLife {
             cancel_pointer: Cell::default(),
             activate_requested: Cell::default(),
             pending_title: Cell::default(),
+            pending_fullscreen: Cell::default(),
             blur_region: RefCell::default(),
+            app_menu: RefCell::default(),
+            app_menu_generation: Cell::default(),
+            app_menu_presentation: Cell::default(),
+            app_menu_presentation_listeners: WindowListeners::default(),
+            app_menu_action_listeners: WindowListeners::default(),
+            system_drag_handler: Rc::default(),
+            next_drag_handler_token: Cell::new(1),
+            video_output: std::cell::OnceCell::default(),
             revisit,
             on_wake,
         })
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn set_video_output(
+        &self,
+        output: std::sync::Arc<dyn solor::platform::VideoOutput>,
+    ) {
+        let _ = self.video_output.set(output);
     }
 
     /// Returns a weak handle referencing this window.
@@ -232,6 +277,51 @@ impl WindowLife {
         self.pending_title.take()
     }
 
+    pub(crate) fn take_fullscreen_request(&self) -> Option<bool> {
+        self.pending_fullscreen.take()
+    }
+
+    pub(crate) fn app_menu(&self) -> Option<AppMenu> {
+        self.app_menu.borrow().clone()
+    }
+
+    pub(crate) fn has_app_menu(&self) -> bool {
+        self.app_menu.borrow().is_some()
+    }
+
+    pub(crate) fn app_menu_generation(&self) -> u64 {
+        self.app_menu_generation.get()
+    }
+
+    pub(crate) fn notify_app_menu_action(&self, action_id: String) {
+        if self.is_open() && !self.blocked() {
+            self.app_menu_action_listeners.notify(action_id);
+            self.mark_revisit();
+        }
+    }
+
+    pub(crate) fn is_popup(&self) -> bool {
+        self.is_popup
+    }
+
+    pub(crate) fn dispatch_system_drag(&self, event: SystemDragEvent) -> SystemDragResponse {
+        if !self.is_open() || self.blocked() {
+            return SystemDragResponse::reject();
+        }
+        let handler = self
+            .system_drag_handler
+            .borrow()
+            .as_ref()
+            .map(|(_, cb)| cb.clone());
+        match handler {
+            Some(cb) => {
+                self.mark_revisit();
+                (cb.borrow_mut())(event)
+            }
+            None => SystemDragResponse::reject(),
+        }
+    }
+
     /// Consumes pending background blur rectangles requested for this window.
     pub fn take_blur_region(&self) -> Option<Vec<SurfaceRect>> {
         self.blur_region.borrow_mut().take()
@@ -245,8 +335,12 @@ impl WindowLife {
 
 impl PlatformWindow for WindowLife {
     fn title_bar_controls(&self) -> TitleBarControls {
-        TitleBarControls::NativeLeading {
-            inset: solor::px(72.0),
+        if self.is_popup {
+            TitleBarControls::None
+        } else {
+            TitleBarControls::NativeLeading {
+                inset: solor::px(72.0),
+            }
         }
     }
 
@@ -254,13 +348,44 @@ impl PlatformWindow for WindowLife {
         self.open.get()
     }
 
+    fn video_output(&self) -> Option<std::sync::Arc<dyn solor::platform::VideoOutput>> {
+        self.video_output.get().cloned()
+    }
+
     fn set_title(&self, title: &str) -> std::io::Result<()> {
+        if !self.is_open() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "window closed",
+            ));
+        }
+        if self.is_popup {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         self.pending_title.set(Some(title.to_owned()));
         self.mark_revisit();
         Ok(())
     }
 
+    fn set_fullscreen(&self, fullscreen: bool) -> std::io::Result<()> {
+        if !self.is_open() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "window closed",
+            ));
+        }
+        if self.is_popup {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        self.pending_fullscreen.set(Some(fullscreen));
+        self.mark_revisit();
+        Ok(())
+    }
+
     fn activate(&self) {
+        if self.is_popup {
+            return;
+        }
         if let Some(modal) = self.modal_activation_target() {
             if modal.is_open() {
                 modal.activate_requested.set(true);
@@ -323,17 +448,83 @@ impl PlatformWindow for WindowLife {
         self.accent_color_listeners.observe(listener)
     }
 
+    fn set_app_menu(&self, menu: Option<AppMenu>) -> std::io::Result<()> {
+        if !self.is_open() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "window closed",
+            ));
+        }
+        if self.is_popup {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        let presentation = if menu.is_some() {
+            AppMenuPresentation::Global
+        } else {
+            AppMenuPresentation::Local
+        };
+        *self.app_menu.borrow_mut() = menu;
+        self.app_menu_generation
+            .set(self.app_menu_generation.get().wrapping_add(1).max(1));
+        if self.app_menu_presentation.replace(presentation) != presentation {
+            self.app_menu_presentation_listeners.notify(presentation);
+        }
+        self.mark_revisit();
+        Ok(())
+    }
+
+    fn app_menu_presentation(&self) -> AppMenuPresentation {
+        self.app_menu_presentation.get()
+    }
+
+    fn observe_app_menu_presentation(
+        &self,
+        listener: Box<dyn FnMut(AppMenuPresentation)>,
+    ) -> WindowSubscription {
+        self.app_menu_presentation_listeners.observe(listener)
+    }
+
+    fn observe_app_menu_actions(&self, listener: Box<dyn FnMut(String)>) -> WindowSubscription {
+        self.app_menu_action_listeners.observe(listener)
+    }
+
+    fn set_system_drag_handler(
+        &self,
+        handler: Box<dyn FnMut(SystemDragEvent) -> SystemDragResponse>,
+    ) -> WindowSubscription {
+        if !self.is_open() {
+            return WindowSubscription::default();
+        }
+        let token = self.next_drag_handler_token.get();
+        self.next_drag_handler_token
+            .set(token.wrapping_add(1).max(1));
+        *self.system_drag_handler.borrow_mut() = Some((token, Rc::new(RefCell::new(handler))));
+        let slot = self.system_drag_handler.clone();
+        WindowSubscription::new(move || {
+            let mut guard = slot.borrow_mut();
+            if guard.as_ref().is_some_and(|(t, _)| *t == token) {
+                *guard = None;
+            }
+        })
+    }
+
     fn set_close_guard(&self, handler: Rc<dyn Fn() -> bool>) {
         self.should_close.replace(Some(handler));
     }
 
     fn close(&self) {
         if self.open.replace(false) {
+            self.pending_fullscreen.set(None);
+            *self.app_menu.borrow_mut() = None;
+            self.app_menu_presentation.set(AppMenuPresentation::Local);
             self.state_listeners.clear();
             self.decoration_listeners.clear();
             self.motion_listeners.clear();
             self.color_scheme_listeners.clear();
             self.accent_color_listeners.clear();
+            self.app_menu_presentation_listeners.clear();
+            self.app_menu_action_listeners.clear();
+            *self.system_drag_handler.borrow_mut() = None;
             self.motion_observer.take();
             self.accent_observer.take();
             if let Some(parent) = self.modal_parent.upgrade() {

@@ -1,11 +1,17 @@
 //! macOS platform implementation for Solor using AppKit, Core Graphics, and optional Metal.
 #![cfg(target_os = "macos")]
 
+mod accessibility;
 mod app;
+mod audio_outputs;
+pub use audio_outputs::{
+    AudioOutputUpdates, authorize_audio_outputs, observe_audio_outputs, request_audio_output,
+};
 mod buffer;
 mod clipboard;
 mod cursor;
 mod display_link;
+mod drag;
 mod events;
 mod file_picker;
 mod font;
@@ -14,13 +20,23 @@ pub use file_picker::{select_directories, select_files, select_save_path};
 mod gpu;
 mod ime;
 mod life;
+mod menu;
 mod motion;
+mod popup;
+mod resources;
+mod sharing;
+mod url_requests;
 mod wake;
 mod window;
 
 pub use app::{MacApplication, MacOs};
 pub use font::system_ui_font;
+pub use resources::{
+    app_lifecycle, observe_app_lifecycle, observe_memory_trim, observe_thermal_state, thermal_state,
+};
+pub use sharing::share;
 pub use solor::platform::ApplicationSender;
+pub use url_requests::{UrlRequests, open_url_requests};
 
 /// Opens a URL with the default application through AppKit.
 pub fn open_url(url: &str) -> anyhow::Result<()> {

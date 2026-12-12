@@ -2470,6 +2470,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-uniform-type-identifiers",
@@ -2576,6 +2577,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags",
+ "libc",
  "objc2",
  "objc2-core-foundation",
 ]
@@ -2590,6 +2592,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-foundation",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -3546,12 +3549,16 @@ dependencies = [
  "block2",
  "dispatch2",
  "futures-channel",
+ "futures-core",
  "log",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-io-surface",
  "objc2-quartz-core",
  "objc2-uniform-type-identifiers",
  "pollster",
@@ -3587,6 +3594,7 @@ name = "solor-media"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "block2",
  "blocking",
  "event-listener",
  "futures-channel",
@@ -3596,6 +3604,9 @@ dependencies = [
  "js-sys",
  "log",
  "mpris-server",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "solor",
  "solor-android",
  "solor-media-core",
@@ -3610,7 +3621,10 @@ name = "solor-media-backend"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "block2",
  "bytes",
+ "dispatch2",
+ "futures-channel",
  "futures-util",
  "gstreamer",
  "gstreamer-allocators",
@@ -3619,6 +3633,10 @@ dependencies = [
  "h264-reader",
  "js-sys",
  "log",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
  "rodio",
  "roxmltree 0.21.2",
  "solor-android",
@@ -3694,6 +3712,9 @@ dependencies = [
  "js-sys",
  "log",
  "naga",
+ "objc2",
+ "objc2-io-surface",
+ "objc2-metal",
  "pollster",
  "rustix",
  "solor",

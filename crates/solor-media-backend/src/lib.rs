@@ -1,5 +1,5 @@
 //! System media playback backends.
-#[cfg(all(feature = "video", target_os = "linux"))]
+#[cfg(all(feature = "video", any(target_os = "linux", target_os = "macos")))]
 const MAX_COVER_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(all(
@@ -28,15 +28,17 @@ pub mod network;
 
 #[cfg(all(feature = "video", target_arch = "wasm32", target_os = "unknown"))]
 mod browser_video;
+#[cfg(all(feature = "video", target_os = "macos"))]
+mod macos_video;
 #[cfg(all(feature = "video", target_os = "linux"))]
 mod video;
 #[cfg(all(feature = "video", target_os = "android"))]
 pub use solor_android::SystemVideoBackend;
-/// Video playback through GStreamer on Linux or the browser's media element on Web.
+/// Video playback through GStreamer on Linux, AVFoundation on macOS, or the browser's media element on Web.
 #[cfg(all(feature = "video", not(target_os = "android")))]
 #[derive(Default)]
 pub struct SystemVideoBackend {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     subtitle_cues: bool,
 }
 
@@ -50,7 +52,7 @@ impl SystemVideoBackend {
     /// backend composites subtitles directly into its video frames.
     pub fn with_subtitle_cues() -> Self {
         Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             subtitle_cues: true,
         }
     }
@@ -59,7 +61,7 @@ impl SystemVideoBackend {
 #[cfg(all(
     feature = "video",
     not(target_family = "wasm"),
-    not(any(target_os = "linux", target_os = "android"))
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
 ))]
 impl solor_media_core::VideoBackend for SystemVideoBackend {
     fn open(

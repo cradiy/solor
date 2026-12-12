@@ -134,6 +134,13 @@ impl Presenter {
         self.device.limits().max_texture_dimension_2d
     }
 
+    pub(crate) fn video_output(&self) -> std::sync::Arc<dyn solor::platform::VideoOutput> {
+        std::sync::Arc::new(solor_render_gpu::video::WindowVideoOutput::new(
+            self.device.clone(),
+            self.queue.clone(),
+        ))
+    }
+
     pub(crate) fn new(
         context: &mut GpuContext,
         metal_layer: Retained<CAMetalLayer>,

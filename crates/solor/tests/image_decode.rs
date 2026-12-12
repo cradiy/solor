@@ -68,6 +68,25 @@ fn shared_rgba_preserves_opaque_storage_and_premultiplies_translucent_pixels() -
     let image = ImageAsset::from_shared_rgba8(1, 1, translucent.clone())?;
     assert_eq!(image.pixels(), &[[16, 32, 128, 128]]);
     assert_eq!(&*translucent, &[32, 64, 255, 128]);
+
+    // Exercise 32-byte blocks plus tail pixels for opaque and translucent detection.
+    let mut pixels = vec![255_u8; 11 * 4];
+    let opaque_wide = Bytes::from(pixels.clone());
+    let shared_wide = ImageAsset::from_shared_rgba8(11, 1, opaque_wide.clone())?;
+    assert_eq!(
+        shared_wide.pixels().as_flattened().as_ptr(),
+        opaque_wide.as_ptr()
+    );
+
+    for pos in [0, 3, 7, 8, 10] {
+        pixels.fill(255);
+        pixels[pos * 4] = 200;
+        pixels[pos * 4 + 3] = 128;
+        let tested = Bytes::from(pixels.clone());
+        let converted = ImageAsset::from_shared_rgba8(11, 1, tested)?;
+        assert_ne!(converted.pixels()[pos], [200, 255, 255, 128]);
+        assert_eq!(converted.pixels()[pos][3], 128);
+    }
     Ok(())
 }
 

@@ -18,11 +18,16 @@ system-controls = [
     "solor-media-core/controls",
     "futures-util/alloc",
     "dep:anyhow",
+    "dep:block2",
     "dep:blocking",
+    "dep:futures-channel",
     "dep:futures-lite",
     "dep:js-sys",
     "dep:log",
     "dep:mpris-server",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-foundation",
     "dep:solor-android",
     "dep:tempfile",
     "dep:wasm-bindgen",
@@ -47,6 +52,27 @@ tempfile = { version = "3", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 solor-android = { workspace = true, features = ["system-controls"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6.2", optional = true }
+objc2 = { version = "0.6.5", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSImage",
+    "objc2-core-foundation",
+], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSGeometry",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSValue",
+], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = { version = "0.3", optional = true }

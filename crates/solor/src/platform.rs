@@ -307,6 +307,16 @@ pub trait VideoOutput: Send + Sync {
     ) -> anyhow::Result<crate::DisplayImage>;
 }
 
+/// Worker-thread importer sharing the destination window's Metal rendering device.
+#[cfg(target_os = "macos")]
+pub trait VideoOutput: Send + Sync {
+    /// Wraps one `IOSurface`-backed decoder frame as a drawable texture on this device.
+    fn import(
+        &self,
+        frame: solor_media_core::frame::IoSurfaceVideoFrame,
+    ) -> anyhow::Result<crate::DisplayImage>;
+}
+
 /// How a window presents its controls when the application draws the title bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TitleBarControls {
@@ -327,7 +337,7 @@ pub trait PlatformWindow: std::any::Any {
     /// Returns true while the window accepts input and frame requests, including during startup.
     fn is_open(&self) -> bool;
     /// Native video output for this window's rendering device.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
         None
     }
@@ -479,7 +489,7 @@ impl WindowHandle {
     }
 
     /// Returns a worker-thread importer when this open window supports native video.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn video_output(&self) -> Option<std::sync::Arc<dyn VideoOutput>> {
         self.0
             .upgrade()

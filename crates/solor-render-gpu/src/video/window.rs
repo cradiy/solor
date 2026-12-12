@@ -1,13 +1,28 @@
+#[cfg(target_os = "linux")]
 use super::{ChromaLocation, Nv12Converter, YuvMatrix, YuvRange};
 use anyhow::{Context, Result, ensure};
+#[cfg(target_os = "macos")]
+use objc2_io_surface::IOSurfaceRef;
+#[cfg(target_os = "macos")]
+use objc2_metal::{
+    MTLDevice, MTLPixelFormat, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
+};
+#[cfg(target_os = "linux")]
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use solor::{DisplayImage, ImageAsset, ImageSurface, platform::VideoOutput, raster::DeviceSize};
+#[cfg(target_os = "linux")]
 use solor_media_core::frame::DmaBufVideoFrame;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+#[cfg(target_os = "macos")]
+use solor_media_core::frame::IoSurfaceVideoFrame;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
+use std::sync::{Arc, OnceLock, mpsc};
 
+#[cfg(target_os = "linux")]
 type ColorEncoding = (YuvMatrix, YuvRange, ChromaLocation);
 
 /// Imports decoder frames on the worker using the window's queue.
+#[cfg(target_os = "linux")]
 pub struct WindowVideoOutput {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -16,6 +31,7 @@ pub struct WindowVideoOutput {
     converters: Mutex<Vec<(ColorEncoding, Arc<Nv12Converter>)>>,
 }
 
+#[cfg(target_os = "linux")]
 impl WindowVideoOutput {
     /// Creates an output for a Vulkan device configured for native NV12 import.
     ///
@@ -35,6 +51,7 @@ impl WindowVideoOutput {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl VideoOutput for WindowVideoOutput {
     fn modifiers(&self) -> &[u64] {
         &self.modifiers
@@ -103,6 +120,110 @@ impl VideoOutput for WindowVideoOutput {
         unsafe {
             converter.submit_dma_buf(&self.queue, image, &texture, orientation)?;
         }
+        Ok(DisplayImage::Surface(Arc::new(WindowTexture {
+            texture,
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            thumbnail_pipeline: self.thumbnail_pipeline.clone(),
+            pixels: OnceLock::new(),
+        })))
+    }
+}
+
+/// Imports macOS `IOSurface` video frames onto the window's Metal device without CPU copies.
+#[cfg(target_os = "macos")]
+pub struct WindowVideoOutput {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    thumbnail_pipeline: Arc<OnceLock<wgpu::ComputePipeline>>,
+}
+
+#[cfg(target_os = "macos")]
+impl WindowVideoOutput {
+    /// Creates an output bound to the Metal rendering device and queue.
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self {
+            device,
+            queue,
+            thumbnail_pipeline: Arc::default(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl VideoOutput for WindowVideoOutput {
+    #[allow(unsafe_code)]
+    fn import(&self, frame: IoSurfaceVideoFrame) -> Result<DisplayImage> {
+        let [width, height] = frame.size;
+        let max_dim = self.device.limits().max_texture_dimension_2d;
+        ensure!(
+            width > 0 && height > 0 && width.max(height) <= max_dim,
+            "video extent {}x{} exceeds device texture limit {max_dim}",
+            width,
+            height
+        );
+        let lease = frame.into_lease();
+        let mtl_texture = {
+            // SAFETY: Borrowing the Metal HAL device only to create a Metal texture backed by
+            // `lease`'s pinned `IOSurface`; the HAL guard is dropped before `create_texture_from_hal`.
+            let hal_device = unsafe { self.device.as_hal::<wgpu::hal::api::Metal>() }
+                .context("macOS video output requires a Metal wgpu device")?;
+            let mtl_device = hal_device.raw_device();
+            // SAFETY: Valid non-zero 2D dimensions and `BGRA8Unorm` pixel format.
+            let descriptor = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    MTLPixelFormat::BGRA8Unorm,
+                    width as usize,
+                    height as usize,
+                    false,
+                )
+            };
+            descriptor.setUsage(MTLTextureUsage::ShaderRead);
+            // SAFETY: `lease.iosurface_ptr()` is a live `IOSurfaceRef` valid until `lease` drops.
+            let iosurface = unsafe { &*lease.iosurface_ptr().as_ptr().cast::<IOSurfaceRef>() };
+            mtl_device
+                .newTextureWithDescriptor_iosurface_plane(&descriptor, iosurface, 0)
+                .context("Metal failed to wrap IOSurface video plane")?
+        };
+        // SAFETY: `mtl_texture` is a newly created 2D `BGRA8Unorm` Metal texture backed by `lease`,
+        // which stays alive inside the `DropCallback` until Metal/wgpu releases the HAL texture.
+        let hal_texture = unsafe {
+            wgpu::hal::metal::Device::texture_from_raw(
+                mtl_texture,
+                wgpu::TextureFormat::Bgra8Unorm,
+                MTLTextureType::Type2D,
+                1,
+                1,
+                wgpu::hal::CopyExtent {
+                    width,
+                    height,
+                    depth: 1,
+                },
+                Some(Box::new(move || drop(lease))),
+            )
+        };
+        // SAFETY: `hal_texture` matches the descriptor dimensions, format, and `TEXTURE_BINDING` usage.
+        let texture = unsafe {
+            self.device
+                .create_texture_from_hal::<wgpu::hal::api::Metal>(
+                    hal_texture,
+                    &wgpu::TextureDescriptor {
+                        label: Some("macOS IOSurface video frame"),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Bgra8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                    wgpu::TextureUses::RESOURCE,
+                )
+        };
         Ok(DisplayImage::Surface(Arc::new(WindowTexture {
             texture,
             device: self.device.clone(),
@@ -202,11 +323,14 @@ impl WindowTexture {
         };
         let readback = crate::readback::Readback::new(&self.device, size)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let thumbnail = (target != self.dimensions()).then(|| self.thumbnail(&mut encoder, size));
+        let needs_convert = target != self.dimensions()
+            || self.texture.format() != wgpu::TextureFormat::Rgba8Unorm
+            || !self.texture.usage().contains(wgpu::TextureUsages::COPY_SRC);
+        let converted = needs_convert.then(|| self.thumbnail(&mut encoder, size));
         let (send, recv) = mpsc::sync_channel(1);
         readback.copy(
             &mut encoder,
-            thumbnail.as_ref().unwrap_or(&self.texture),
+            converted.as_ref().unwrap_or(&self.texture),
             move |pixels| {
                 let _ = send.send(pixels);
             },
