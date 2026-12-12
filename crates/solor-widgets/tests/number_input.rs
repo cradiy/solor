@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use solor::{
-    NodeId, Styled, Ui, ViewId, component, div,
+    IntoElement, NodeId, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::Size,
     pointer::{
@@ -18,8 +18,8 @@ use solor::{
     style::Cursor,
 };
 use solor_widgets::{
-    Button, ControlSize, NumberInput, NumberInputAction, NumberInputPart, NumberStepperStyle,
-    ResolveContext, ThemeRuntime, ThemeStore, WidgetStyled, default_styles, default_theme,
+    Button, ControlSize, NumberInput, NumberInputAction, NumberInputSpec, NumberInputState,
+    NumberStepperStyle, ThemeRuntime, ThemeStore, UnstyledTheme, WidgetTheme, default_theme,
     provide_theme,
 };
 
@@ -91,34 +91,40 @@ fn find_button_by_label(ui: &Ui, view: ViewId, label: &str) -> Result<NodeId> {
 }
 
 #[test]
-fn number_input_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+fn number_input_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
+    let mut ui = Ui::new();
+    for variant in ["default", "invalid", "filled", "subtle"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let style = UnstyledTheme.number_input_style(
+                NumberInputSpec {
+                    variant: Some(variant),
+                    size,
+                    full_width: false,
+                },
+                NumberInputState::default(),
+            );
+            assert!(style.height.get() > 0.0);
+            assert!(style.stepper_width.get() > 0.0);
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "invalid", "filled"] {
-            let widget = NumberInput::new()
+            let _widget = NumberInput::new()
                 .variant(variant)
-                .size(ControlSize::Sm)
-                .part(NumberInputPart::Input, |s| s.px(px(8.0)))
-                .part(NumberInputPart::Placeholder, |s| s.text_size(px(12.0)))
-                .part(NumberInputPart::Caret, |s| s.w(px(2.0)))
-                .part(NumberInputPart::Selection, |s| s.opacity(0.9))
-                .part(NumberInputPart::Prefix, |s| s.px(px(6.0)))
-                .part(NumberInputPart::Suffix, |s| s.pr(px(6.0)))
-                .part(NumberInputPart::Stepper, |s| s.w(px(22.0)))
-                .part(NumberInputPart::StepperButton, |s| s.opacity(0.85));
-            widget.validate(&ctx, &styles)?;
+                .size(size)
+                .w(px(180.0))
+                .style_with(|s, _| {
+                    s.input_padding_x = px(8.0);
+                    s.stepper_width = px(22.0);
+                })
+                .decorate(|d, _| Ok(d.into_element()));
         }
-        assert!(
-            NumberInput::new()
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
+    let view = ui.mount(component(|_| {
+        NumberInput::new()
+            .variant("filled")
+            .size(ControlSize::Sm)
+            .w(px(180.0))
+            .style_with(|s, _| s.stepper_width = px(22.0))
+    }))?;
+    accept(&mut ui, view, 320.0, 120.0)?;
     Ok(())
 }
 

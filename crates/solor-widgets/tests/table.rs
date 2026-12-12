@@ -18,9 +18,10 @@ use solor::{
     style::Cursor,
 };
 use solor_widgets::{
-    ControlSize, ResolveContext, Table, TableAction, TableAlign, TableColumn,
-    TableContextMenuEvent, TablePart, TableRow, TableSelectionMode, TableSort, TableSortDirection,
-    Tag, ThemeRuntime, ThemeStore, WidgetStyled, default_styles, default_theme, provide_theme,
+    ControlSize, Table, TableAction, TableAlign, TableCheckboxState, TableColumn,
+    TableContextMenuEvent, TableHeaderState, TableRow, TableRowState, TableSelectionMode,
+    TableSort, TableSortDirection, TableSpec, Tag, ThemeRuntime, ThemeStore, UnstyledTheme,
+    WidgetTheme, default_theme, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32, modifiers: Modifiers) -> PointerSample {
@@ -96,32 +97,33 @@ fn sample_columns() -> Vec<TableColumn> {
 }
 
 #[test]
-fn table_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+fn table_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
+    for variant in ["default", "plain", "compact", "comfortable"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let spec = TableSpec {
+                variant: Some(variant),
+                size,
+            };
+            let style = UnstyledTheme.table_style(spec, false, false);
+            assert!(style.header_height.get() >= 20.0);
+            assert!(style.row_height.get() >= 20.0);
+            let hc = UnstyledTheme.table_header_cell_style(spec, TableHeaderState::default());
+            assert!(hc.font_size.get() > 0.0);
+            let row = UnstyledTheme.table_row_style(spec, TableRowState::default());
+            assert_eq!(row.opacity, 1.0);
+            let cb = UnstyledTheme.table_checkbox_style(spec, TableCheckboxState::default());
+            assert!(cb.size.get() > 0.0);
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "plain", "compact", "comfortable"] {
-            let table = Table::new(sample_columns(), [TableRow::new("r1", ["API", "OK", "12"])])
+            let _table = Table::new(sample_columns(), [TableRow::new("r1", ["API", "OK", "12"])])
                 .variant(variant)
-                .size(ControlSize::Sm)
-                .part(TablePart::Header, |s| s.h(px(32.0)))
-                .part(TablePart::HeaderCell, |s| s.px(px(10.0)))
-                .part(TablePart::ResizeHandle, |s| s.w(px(6.0)))
-                .part(TablePart::Row, |s| s.h(px(28.0)))
-                .part(TablePart::Cell, |s| s.px(px(10.0)))
-                .part(TablePart::Checkbox, |s| s.w(px(15.0)).h(px(15.0)))
-                .part(TablePart::Empty, |s| s.py(px(20.0)));
-            table.validate(&ctx, &styles)?;
+                .size(size)
+                .w(px(600.0))
+                .style_with(|s| s.header_height = px(32.0))
+                .header_cell_style_with(|s, _| s.padding_x = px(10.0))
+                .row_style_with(|s, _| s.opacity = 0.95)
+                .checkbox_style_with(|s, _| s.size = px(15.0))
+                .decorate(|d, _| Ok(d));
         }
-        assert!(
-            Table::new(sample_columns(), Vec::<TableRow>::new())
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }

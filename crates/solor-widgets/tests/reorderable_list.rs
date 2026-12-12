@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    Draw, SharedString, Styled, Ui, ViewId, component, div,
+    Draw, IntoElement, SharedString, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey},
     layout::{Origin, Size},
     platform::SurfaceRect,
@@ -19,8 +19,9 @@ use solor::{
     text,
 };
 use solor_widgets::{
-    ReorderEvent, ReorderState, ReorderableList, ReorderableListPart, ResolveContext, ThemeRuntime,
-    ThemeStore, WidgetStyled, apply_reorder, default_styles, default_theme, provide_theme,
+    ReorderEvent, ReorderRowState, ReorderState, ReorderableList, ReorderableListSpec,
+    ThemeRuntime, ThemeStore, UnstyledTheme, WidgetTheme, apply_reorder, default_theme,
+    provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -130,34 +131,35 @@ fn border_widths(ui: &mut Ui, view: ViewId, node: solor::NodeId) -> Result<Vec<s
 }
 
 #[test]
-fn reorderable_list_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
+fn reorderable_list_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
     let mut ui = Ui::new();
     let state = ReorderState::new(&mut ui.context());
     let items = ui.context().signal(vec![SharedString::from("a")]);
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "plain"] {
-            let mut list = ReorderableList::new(state.clone(), items, |id, _| text(id.clone()))
-                .variant(variant);
-            for part in [
-                ReorderableListPart::Viewport,
-                ReorderableListPart::Row,
-                ReorderableListPart::Handle,
-                ReorderableListPart::Indicator,
-            ] {
-                list = list.part(part, |s| s.opacity(0.95));
-            }
-            list.validate(&ctx, &styles)?;
-        }
+    for variant in ["default", "plain", "compact"] {
+        let spec = ReorderableListSpec {
+            variant: Some(variant),
+        };
+        let rest = UnstyledTheme.reorderable_list_style(spec, ReorderRowState::default());
+        let drag = UnstyledTheme.reorderable_list_style(
+            spec,
+            ReorderRowState {
+                dragging: true,
+                focused: false,
+                handle_hovered: false,
+            },
+        );
+        assert_eq!(
+            rest.row_border_width,
+            if variant == "plain" { px(0.0) } else { px(1.0) }
+        );
+        assert!(!drag.row_shadows.is_empty());
 
-        let unknown =
-            ReorderableList::new(state.clone(), items, |id, _| text(id.clone())).variant("bogus");
-        assert!(unknown.validate(&ctx, &styles).is_err());
+        let _list = ReorderableList::new(state.clone(), items, |id, _| text(id.clone()))
+            .variant(variant)
+            .w(px(300.0))
+            .style_with(|s, _| s.row_radius = px(10.0))
+            .decorate(|d, _| Ok(d.into_element()));
     }
 
     Ok(())

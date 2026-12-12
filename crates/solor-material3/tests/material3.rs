@@ -2484,3 +2484,136 @@ fn material3_m3d_structural_widgets_use_expressive_roles_and_switch_live() -> Re
     assert!(has_fill(f_dark.draws(), dark_surface_container));
     Ok(())
 }
+
+#[test]
+fn material3_theme_renders_m3e_data_widgets_and_switches_live() -> Result<()> {
+    use solor::{Draw, Fill, SharedString, Styled, component, div, layout::Size, px, rgb};
+    use solor_widgets::{
+        AlphaSlider, ColorPicker, ColorPickerState, ColorPickerTrigger, Combobox, ComboboxOption,
+        CommandItem, CommandPalette, NumberInput, ReorderState, ReorderableList, TabItem, TabStrip,
+        Table, TableColumn, TableRow, TagsInput, TagsInputState, TreeNode, TreeView,
+        WidgetThemeRuntime, provide_widget_theme,
+    };
+
+    let mut ui = Ui::new();
+    let light = Material3Theme::light();
+    let dark = Material3Theme::dark();
+    let light_secondary_container = light.roles().secondary_container;
+    let light_surface_container = light.roles().surface_container;
+    let light_surface_container_high = light.roles().surface_container_high;
+    let dark_secondary_container = dark.roles().secondary_container;
+    let dark_surface_container = dark.roles().surface_container;
+    let dark_surface_container_high = dark.roles().surface_container_high;
+    assert_ne!(light_surface_container, dark_surface_container);
+
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+
+    let color_state = ColorPickerState::new(&mut ui.context(), rgb(0x6750a4));
+    let tags_state = TagsInputState::new(&mut ui.context());
+    let _ = tags_state.set_tags(&mut ui.context(), ["material3", "expressive"])?;
+    let reorder_state = ReorderState::new(&mut ui.context());
+    let reorder_items = ui.context().signal(vec![
+        SharedString::from("Layer 1"),
+        SharedString::from("Layer 2"),
+    ]);
+    let tabs = ui.context().signal(vec![
+        TabItem::new("tokens", "Tokens"),
+        TabItem::new("components", "Components"),
+    ]);
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(960.0))
+                .p(px(16.0))
+                .flex_col()
+                .gap(px(12.0))
+                .child(TabStrip::new(tabs))
+                .child(
+                    NumberInput::new()
+                        .variant("filled")
+                        .default_value(24.0)
+                        .prefix("Pad")
+                        .suffix("dp"),
+                )
+                .child(Combobox::new(
+                    Some("tonal"),
+                    vec![ComboboxOption::new("tonal", "Tonal Spot")],
+                ))
+                .child(CommandPalette::inline(vec![
+                    CommandItem::new("theme", "Switch Theme"),
+                    CommandItem::new("contrast", "Toggle Contrast"),
+                ]))
+                .child(ColorPickerTrigger::from_state(color_state))
+                .child(ColorPicker::new(color_state))
+                .child(AlphaSlider::new(color_state))
+                .child(TagsInput::new(tags_state.clone()))
+                .child(
+                    ReorderableList::new(reorder_state.clone(), reorder_items, |id, _| {
+                        div().h(px(36.0)).px(px(10.0)).child(id.clone())
+                    })
+                    .h(px(100.0)),
+                )
+                .child(
+                    Table::new(
+                        [
+                            TableColumn::new("role", "Role").width(px(180.0)),
+                            TableColumn::new("tone", "Tone").width(px(100.0)),
+                        ],
+                        [
+                            TableRow::new("r1", ["primary", "40"]),
+                            TableRow::new("r2", ["secondaryContainer", "90"]),
+                        ],
+                    )
+                    .default_selected(["r1"])
+                    .checkable(true)
+                    .h(px(120.0)),
+                )
+                .child(
+                    TreeView::new(vec![
+                        TreeNode::new("m3", "Material 3")
+                            .children([TreeNode::new("shape", "ShapeScale")]),
+                    ])
+                    .default_expand_all(true)
+                    .selected("m3")
+                    .h(px(120.0)),
+                ),
+        )
+    }))?;
+
+    let viewport = Size {
+        width: px(960.0),
+        height: px(1600.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        for _ in 0..2 {
+            ui.flush()?;
+            ui.layout(view, viewport)?;
+        }
+        ui.record_frame(view)
+    };
+    fn has_fill(draws: &[Draw], target: solor::Rgba) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Fill {
+                fill: Fill::Solid(c),
+                ..
+            } => *c == target,
+            Draw::Group { draws, .. } => has_fill(draws, target),
+            _ => false,
+        })
+    }
+
+    let f_light = present(&mut ui)?;
+    assert!(has_fill(f_light.draws(), light_secondary_container));
+    assert!(has_fill(f_light.draws(), light_surface_container));
+    assert!(has_fill(f_light.draws(), light_surface_container_high));
+
+    runtime.set(&mut ui.context(), dark)?;
+    let f_dark = present(&mut ui)?;
+    assert!(has_fill(f_dark.draws(), dark_secondary_container));
+    assert!(has_fill(f_dark.draws(), dark_surface_container));
+    assert!(has_fill(f_dark.draws(), dark_surface_container_high));
+    Ok(())
+}

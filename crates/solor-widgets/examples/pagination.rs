@@ -8,8 +8,8 @@ use solor::{
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     Button, ControlSize, Pagination, ResolveContext, ScrollArea, ScrollAreaAxis, Switch, Table,
-    TableAlign, TableColumn, TableRow, ThemeRuntime, ThemeStore, Token, WidgetStyled,
-    default_theme, provide_theme,
+    TableAlign, TableColumn, TableRow, ThemeRuntime, ThemeStore, Token, default_theme,
+    provide_theme,
 };
 
 fn token_color(

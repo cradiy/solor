@@ -5,13 +5,14 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnchorHandle, AnchorOptions, Context, Fill, FocusHandle, IntoElement, Length,
-    ListScrollHandle, Overlay, OverlayPlacement, ParentElement, Pixels, ReadContext, Render, Rgba,
-    ScrollAlignment, SemanticHandle, SharedString, Signal, Styled, component, div,
+    AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Context, Div, FocusHandle,
+    IntoElement, Length, ListScrollHandle, Overlay, OverlayPlacement, ParentElement, Pixels,
+    ReadContext, Render, ScrollAlignment, SemanticHandle, SharedString, Signal, StyleRefinement,
+    Styled, component, div,
     keyboard::{Key, NamedKey, Shortcut},
-    px, rgb,
+    px,
     semantics::{Role, SemanticActionKind},
-    style::{Background, BorderStyle, BoxShadow, Cursor, Display, Property},
+    style::{Background, BorderStyle, Cursor, Display, Property},
     text,
     text::TextInputState,
     variable_list,
@@ -24,20 +25,17 @@ use super::{
         step_picker_enabled,
     },
     shared::{
-        EntranceMotion, IntoSelectionValue, PatchValidationCache, SelectionValue,
-        build_resolve_context, build_state_selector, key_context, placement_entrance_transform,
-        read_dynamic_style, resolve_with_layers, resolved_color, resolved_opacity, resolved_px,
-        resolved_shadows, validate_component_style,
+        EntranceMotion, IntoSelectionValue, SelectionValue, key_context,
+        placement_entrance_transform,
     },
 };
 use crate::{
+    appearance::{
+        ComboboxOptionState, ComboboxOptionStyle, ComboboxSpec, ComboboxStyle, UnstyledTheme,
+        WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
+    },
     icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{
-        ComputedStyle, ControlSize, Part, Resolved, ResolvedGradient, StylePatch, WidgetStyled,
-    },
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+    style::ControlSize,
 };
 
 type ChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
@@ -45,18 +43,10 @@ type ClearCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
 type QueryChangeCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type SubmitCallback = Rc<dyn Fn(SharedString, &mut Context<'_>) -> Result<()>>;
 type OpenChangeCallback = Rc<dyn Fn(bool, &mut Context<'_>) -> Result<()>>;
-type ResolvedComboboxParts = std::result::Result<(Vec<ComputedStyle>, bool), StyleError>;
-
-const COMBOBOX_PARTS: &[&str] = &[
-    "popup",
-    "group",
-    "option",
-    "option_description",
-    "check",
-    "icon",
-    "chevron",
-    "empty",
-];
+type ComboboxStyleHook = Rc<dyn Fn(&mut ComboboxStyle, &ReadContext<'_>) -> Result<()>>;
+type ComboboxOptionStyleHook =
+    Rc<dyn Fn(&mut ComboboxOptionStyle, ComboboxOptionState, &ReadContext<'_>) -> Result<()>>;
+type ComboboxDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 const DEFAULT_ROW_ESTIMATE_PX: f32 = 34.0;
 const DESCRIPTION_EXTRA_HEIGHT_PX: f32 = 16.0;
@@ -214,388 +204,91 @@ fn default_combobox_bindings() -> Vec<(Shortcut, ComboboxAction)> {
     ]
 }
 
-/// Sub-part selectors exposed by [`Combobox`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ComboboxPart {
-    /// Floating anchored popup container.
-    Popup,
-    /// Section group header row inside the popup.
-    Group,
-    /// Individual selectable option row inside the popup.
-    Option,
-    /// Secondary description text inside an option row.
-    OptionDescription,
-    /// Leading checkmark shown on the currently selected option row.
-    Check,
-    /// Optional leading icon inside an option row.
-    Icon,
-    /// Trailing chevron toggle icon inside the input slot.
-    Chevron,
-    /// Empty or loading message displayed inside the popup.
-    Empty,
-}
-
-impl Part for ComboboxPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Popup => "popup",
-            Self::Group => "group",
-            Self::Option => "option",
-            Self::OptionDescription => "option_description",
-            Self::Check => "check",
-            Self::Icon => "icon",
-            Self::Chevron => "chevron",
-            Self::Empty => "empty",
-        }
-    }
-}
-
 #[derive(Clone)]
-struct ComboboxStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct ComboboxStyleResolver {
+    runtime: Option<WidgetThemeRuntime>,
+    explicit_theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
     full_width: bool,
     transition_duration: Duration,
-}
-
-impl ComboboxStyleConfig {
-    fn resolve_parts(
-        &self,
-        r: &ReadContext<'_>,
-        states: &crate::style::StateSelector,
-        parts: &[Option<&str>],
-    ) -> Result<ResolvedComboboxParts> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<_, StyleError> {
-            let recipe = state.styles.recipe("combobox")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !COMBOBOX_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "combobox.parts",
-                    "unsupported combobox part",
-                ));
-            }
-
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                COMBOBOX_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, COMBOBOX_PARTS)?;
-            }
-
-            let variant = self.variant.as_deref();
-            let size_layer = recipe.size(self.size);
-            let mut resolved = Vec::with_capacity(parts.len());
-            for part in parts {
-                resolved.push(resolve_with_layers(
-                    recipe,
-                    variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    states,
-                    *part,
-                )?);
-            }
-            Ok((
-                resolved,
-                !state.reduced_motion && !self.transition_duration.is_zero(),
-            ))
-        };
-
-        Ok(build())
-    }
+    style_hook: Option<ComboboxStyleHook>,
+    option_style_hook: Option<ComboboxOptionStyleHook>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct ComboboxVisual {
-    width: Length,
-    min_width: Length,
-    chevron_size: Length,
-    chevron_fg: Rgba,
-    popup_padding_x: AbsoluteLength,
-    popup_padding_y: Pixels,
-    popup_radius: AbsoluteLength,
-    popup_border_width: AbsoluteLength,
-    popup_border_style: BorderStyle,
-    popup_border_color: Rgba,
-    popup_bg: Fill,
-    popup_shadows: Rc<[BoxShadow]>,
-    group_min_height: Pixels,
-    group_padding_top: AbsoluteLength,
-    group_padding_bottom: AbsoluteLength,
-    group_padding_left: AbsoluteLength,
-    group_padding_right: AbsoluteLength,
-    group_font_size: AbsoluteLength,
-    group_font_weight: u16,
-    group_fg: Rgba,
-    empty_px: AbsoluteLength,
-    empty_py: AbsoluteLength,
-    empty_font_size: AbsoluteLength,
-    empty_fg: Rgba,
-    option_min_height: Pixels,
+    style: ComboboxStyle,
     animations_enabled: bool,
 }
 
-impl ComboboxVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: px(240.0).into(),
-            min_width: px(140.0).into(),
-            chevron_size: Length::from(px(14.0)),
-            chevron_fg: rgb(0x626c7b),
-            popup_padding_x: px(4.0).into(),
-            popup_padding_y: px(4.0),
-            popup_radius: px(8.0).into(),
-            popup_border_width: px(1.0).into(),
-            popup_border_style: BorderStyle::Solid,
-            popup_border_color: err,
-            popup_bg: Fill::Solid(rgb(0xffffff)),
-            popup_shadows: Rc::from([]),
-            group_min_height: px(24.0),
-            group_padding_top: px(6.0).into(),
-            group_padding_bottom: px(3.0).into(),
-            group_padding_left: px(10.0).into(),
-            group_padding_right: px(10.0).into(),
-            group_font_size: px(11.5).into(),
-            group_font_weight: 600,
-            group_fg: rgb(0x626c7b),
-            empty_px: px(12.0).into(),
-            empty_py: px(14.0).into(),
-            empty_font_size: px(13.0).into(),
-            empty_fg: err,
-            option_min_height: px(32.0),
-            animations_enabled: false,
+impl ComboboxStyleResolver {
+    fn spec(&self) -> ComboboxSpec<'_> {
+        ComboboxSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
+            full_width: self.full_width,
         }
     }
-}
 
-fn fill_of(gradient: &Option<ResolvedGradient>, bg: &Resolved<Rgba>, default: Rgba) -> Fill {
-    if let Some(grad) = gradient {
-        Fill::Gradient(grad.to_solor(0.0))
-    } else {
-        Fill::Solid(resolved_color(bg, default))
-    }
-}
-
-fn compute_combobox_visual(
-    r: &ReadContext<'_>,
-    cfg: &ComboboxStyleConfig,
-    disabled_prop: &Property<bool>,
-) -> Result<ComboboxVisual> {
-    let disabled = r.read_prop(disabled_prop)?;
-    let states = build_state_selector(disabled, false, false, false, false, false);
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        &[
-            None,
-            Some("chevron"),
-            Some("popup"),
-            Some("group"),
-            Some("option"),
-            Some("empty"),
-        ],
-    )?;
-
-    let Ok((parts, animations_enabled)) = resolved else {
-        return Ok(ComboboxVisual::error_fallback());
-    };
-
-    let root = &parts[0];
-    let chevron = &parts[1];
-    let popup = &parts[2];
-    let group = &parts[3];
-    let option = &parts[4];
-    let empty = &parts[5];
-
-    let width = if cfg.full_width {
-        Length::Percent(100.0)
-    } else {
-        match root.width {
-            Resolved::Value(w) => Length::from(w),
-            Resolved::Clear => Length::Auto,
-            Resolved::Unset => Length::from(px(240.0)),
-        }
-    };
-
-    Ok(ComboboxVisual {
-        width,
-        min_width: Length::from(resolved_px(&root.min_width, 140.0)),
-        chevron_size: Length::from(resolved_px(&chevron.width, 14.0)),
-        chevron_fg: resolved_color(&chevron.foreground, rgb(0x626c7b)),
-        popup_padding_x: resolved_px(&popup.padding_left, 4.0).into(),
-        popup_padding_y: resolved_px(&popup.padding_top, 4.0),
-        popup_radius: resolved_px(&popup.radius, 8.0).into(),
-        popup_border_width: resolved_px(&popup.border_width, 1.0).into(),
-        popup_border_style: popup.border_style.unwrap_or(BorderStyle::Solid),
-        popup_border_color: resolved_color(&popup.border_color, rgb(0xe7e9ee)),
-        popup_bg: fill_of(&popup.background_gradient, &popup.background, rgb(0xffffff)),
-        popup_shadows: resolved_shadows(&popup.shadows),
-        group_min_height: resolved_px(&group.min_height, 24.0),
-        group_padding_top: resolved_px(&group.padding_top, 6.0).into(),
-        group_padding_bottom: resolved_px(&group.padding_bottom, 3.0).into(),
-        group_padding_left: resolved_px(&group.padding_left, 10.0).into(),
-        group_padding_right: resolved_px(&group.padding_right, 10.0).into(),
-        group_font_size: resolved_px(&group.font_size, 11.5).into(),
-        group_font_weight: group.font_weight.unwrap_or(600),
-        group_fg: resolved_color(&group.foreground, rgb(0x626c7b)),
-        empty_px: resolved_px(&empty.padding_left, 12.0).into(),
-        empty_py: resolved_px(&empty.padding_top, 14.0).into(),
-        empty_font_size: resolved_px(&empty.font_size, 13.0).into(),
-        empty_fg: resolved_color(&empty.foreground, rgb(0x626c7b)),
-        option_min_height: resolved_px(&option.min_height, 32.0),
-        animations_enabled,
-    })
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ComboboxOptionVisual {
-    min_height: AbsoluteLength,
-    padding_x: AbsoluteLength,
-    padding_y: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    opacity: f32,
-    fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    desc_fg: Rgba,
-    desc_font_size: AbsoluteLength,
-    check_size: Length,
-    check_fg: Rgba,
-    icon_size: Length,
-    icon_fg: Rgba,
-    cursor: Cursor,
-}
-
-impl ComboboxOptionVisual {
-    fn error_fallback(disabled: bool, selected: bool, highlighted: bool) -> Self {
-        let bg = if selected {
-            rgb(0xeaf3ff)
-        } else if highlighted && !disabled {
-            rgb(0xe9ecf1)
-        } else {
-            Rgba::new(0, 0, 0, 0)
+    fn resolve_chrome(
+        &self,
+        r: &ReadContext<'_>,
+        disabled_prop: &Property<bool>,
+    ) -> Result<ComboboxVisual> {
+        let disabled = r.read_prop(disabled_prop)?;
+        let spec = self.spec();
+        let (mut style, animations_enabled) = match self.runtime {
+            Some(rt) => {
+                let theme_state = r.read(rt.state_signal())?;
+                (
+                    theme_state.theme.combobox_style(spec, disabled),
+                    !theme_state.reduced_motion && !self.transition_duration.is_zero(),
+                )
+            }
+            None => (
+                UnstyledTheme.combobox_style(spec, disabled),
+                !self.transition_duration.is_zero(),
+            ),
         };
-        let fg = if disabled {
-            rgb(0x929292)
-        } else if selected {
-            rgb(0x0958d9)
-        } else {
-            rgb(0x202126)
-        };
-        Self {
-            min_height: px(32.0).into(),
-            padding_x: px(10.0).into(),
-            padding_y: px(6.0).into(),
-            gap: px(8.0).into(),
-            radius: px(6.0).into(),
-            bg: Fill::Solid(bg),
-            opacity: if disabled { 0.55 } else { 1.0 },
-            fg,
-            font_size: px(14.0).into(),
-            font_weight: if selected { 500 } else { 400 },
-            desc_fg: rgb(0x626c7b),
-            desc_font_size: px(12.0).into(),
-            check_size: Length::from(px(14.0)),
-            check_fg: fg,
-            icon_size: Length::from(px(15.0)),
-            icon_fg: fg,
-            cursor: if disabled {
-                Cursor::NotAllowed
-            } else {
-                Cursor::Pointer
-            },
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, r)?;
         }
+        Ok(ComboboxVisual {
+            style,
+            animations_enabled,
+        })
     }
-}
 
-fn compute_option_visual(
-    r: &ReadContext<'_>,
-    cfg: &ComboboxStyleConfig,
-    disabled: bool,
-    selected: Signal<bool>,
-    highlighted: Signal<bool>,
-) -> Result<ComboboxOptionVisual> {
-    let is_selected = *r.read(selected)?;
-    let is_highlighted = !disabled && *r.read(highlighted)?;
-    let states = build_state_selector(disabled, is_highlighted, false, false, is_selected, false);
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        &[
-            Some("option"),
-            Some("option_description"),
-            Some("check"),
-            Some("icon"),
-        ],
-    )?;
-
-    let Ok((parts, _)) = resolved else {
-        return Ok(ComboboxOptionVisual::error_fallback(
+    fn resolve_option(
+        &self,
+        r: &ReadContext<'_>,
+        disabled: bool,
+        selected: Signal<bool>,
+        highlighted: Signal<bool>,
+    ) -> Result<ComboboxOptionStyle> {
+        let state = ComboboxOptionState {
+            selected: *r.read(selected)?,
+            highlighted: !disabled && *r.read(highlighted)?,
             disabled,
-            is_selected,
-            is_highlighted,
-        ));
-    };
-
-    let option = &parts[0];
-    let desc = &parts[1];
-    let check = &parts[2];
-    let icon = &parts[3];
-    let fg = resolved_color(&option.foreground, rgb(0x202126));
-
-    Ok(ComboboxOptionVisual {
-        min_height: resolved_px(&option.min_height, 32.0).into(),
-        padding_x: resolved_px(&option.padding_left, 10.0).into(),
-        padding_y: resolved_px(&option.padding_top, 6.0).into(),
-        gap: resolved_px(&option.gap, 8.0).into(),
-        radius: resolved_px(&option.radius, 6.0).into(),
-        bg: fill_of(
-            &option.background_gradient,
-            &option.background,
-            Rgba::new(0, 0, 0, 0),
-        ),
-        opacity: resolved_opacity(&option.opacity, 1.0),
-        fg,
-        font_size: resolved_px(&option.font_size, 14.0).into(),
-        font_weight: option.font_weight.unwrap_or(400),
-        desc_fg: resolved_color(&desc.foreground, rgb(0x626c7b)),
-        desc_font_size: resolved_px(&desc.font_size, 12.0).into(),
-        check_size: Length::from(resolved_px(&check.width, 14.0)),
-        check_fg: resolved_color(&check.foreground, fg),
-        icon_size: Length::from(resolved_px(&icon.width, 15.0)),
-        icon_fg: resolved_color(&icon.foreground, fg),
-        cursor: if disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        },
-    })
+        };
+        let spec = self.spec();
+        let mut style = match self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .combobox_option_style(spec, state),
+            None => UnstyledTheme.combobox_option_style(spec, state),
+        };
+        if let Some(hook) = &self.option_style_hook {
+            hook(&mut style, state, r)?;
+        }
+        Ok(style)
+    }
 }
 
 /// Searchable dropdown selection widget with virtualized popup options, optional grouping,
-/// custom free-text support, and customizable keyboard bindings (`"combobox"` recipe).
+/// custom free-text support, and customizable keyboard bindings.
 pub struct Combobox {
     value: SelectionValue,
     options: ComboboxOptionsSource,
@@ -615,7 +308,7 @@ pub struct Combobox {
     on_query_change: Option<QueryChangeCallback>,
     on_submit: Option<SubmitCallback>,
     on_open_change: Option<OpenChangeCallback>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     full_width: bool,
     max_popup_height: Pixels,
     placement: OverlayPlacement,
@@ -625,10 +318,11 @@ pub struct Combobox {
     accessible_label: Option<Property<SharedString>>,
     focus_handle: Option<FocusHandle>,
     key_bindings: Vec<(Shortcut, ComboboxAction)>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<ComboboxStyleHook>,
+    option_style_hook: Option<ComboboxOptionStyleHook>,
+    decorator: Option<ComboboxDecorator>,
     transition_duration: Duration,
 }
 
@@ -654,7 +348,7 @@ impl Combobox {
             on_query_change: None,
             on_submit: None,
             on_open_change: None,
-            size: None,
+            size: ControlSize::Md,
             full_width: false,
             max_popup_height: px(280.0),
             placement: OverlayPlacement::Below,
@@ -664,10 +358,11 @@ impl Combobox {
             accessible_label: None,
             focus_handle: None,
             key_bindings: default_combobox_bindings(),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            option_style_hook: None,
+            decorator: None,
             transition_duration: Duration::from_millis(120),
         }
     }
@@ -782,7 +477,7 @@ impl Combobox {
 
     /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, `Lg`) to the input trigger.
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -855,21 +550,58 @@ impl Combobox {
         self
     }
 
-    /// Applies an instance theme scope (`"light"`, `"dark"`, style set, or overlay).
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Pins this combobox to a specific [`ThemeRuntime`] instead of resolving from context.
-    pub fn theme(mut self, theme: ThemeRuntime) -> Self {
+    /// Pins this combobox to a specific [`WidgetThemeRuntime`] instead of inheriting from context.
+    pub fn theme(mut self, theme: WidgetThemeRuntime) -> Self {
         self.theme = Some(theme);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ComboboxStyle`] container and popup chrome.
+    pub fn style_with(mut self, f: impl Fn(&mut ComboboxStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes the resolved [`ComboboxStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ComboboxStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each resolved [`ComboboxOptionStyle`] row.
+    pub fn option_style_with(
+        mut self,
+        f: impl Fn(&mut ComboboxOptionStyle, ComboboxOptionState) + 'static,
+    ) -> Self {
+        self.option_style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes each resolved [`ComboboxOptionStyle`] row with reactive [`ReadContext`] access.
+    pub fn option_style_with_cx(
+        mut self,
+        f: impl Fn(&mut ComboboxOptionStyle, ComboboxOptionState, &ReadContext<'_>) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.option_style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
         self
     }
 
@@ -878,30 +610,11 @@ impl Combobox {
         self.transition_duration = duration;
         self
     }
-
-    /// Validates this combobox's scopes, style overrides, and variant against `"combobox"`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "combobox",
-            COMBOBOX_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
-    }
 }
 
-impl WidgetStyled for Combobox {
-    type Part = ComboboxPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for Combobox {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
@@ -1008,20 +721,18 @@ fn set_input_text(
 
 impl Render for Combobox {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let resolved_icons = Rc::new(resolve_icons(cx, &self.icons));
-        let cfg = Rc::new(ComboboxStyleConfig {
+        let resolver = Rc::new(ComboboxStyleResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes.clone(),
+            explicit_theme,
             variant: self.variant.clone(),
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
             full_width: self.full_width,
             transition_duration: self.transition_duration,
+            style_hook: self.style_hook,
+            option_style_hook: self.option_style_hook,
         });
 
         let options_source = self.options;
@@ -1089,9 +800,9 @@ impl Render for Combobox {
 
         let combo_visual = cx
             .derived({
-                let cfg = Rc::clone(&cfg);
+                let resolver = Rc::clone(&resolver);
                 let disabled_prop = disabled_prop.clone();
-                move |r| compute_combobox_visual(r, &cfg, &disabled_prop)
+                move |r| resolver.resolve_chrome(r, &disabled_prop)
             })
             .expect("combobox visual");
 
@@ -1174,8 +885,8 @@ impl Render for Combobox {
                 }
                 let VersionedOptions { ref options, .. } = *r.read(options_snapshot)?;
                 let cv = r.read(combo_visual)?;
-                let opt_h = cv.option_min_height.get();
-                let group_h = cv.group_min_height.get();
+                let opt_h = cv.style.option_min_height.get();
+                let group_h = cv.style.group_min_height.get();
                 let mut total = 0.0f32;
                 for row in &snap.filtered.rows {
                     match row {
@@ -1332,9 +1043,10 @@ impl Render for Combobox {
 
         let chevron_down = resolved_icons.resolve(BuiltinIcon::ChevronDown);
         let chevron_up = resolved_icons.resolve(BuiltinIcon::ChevronUp);
-        let chevron_size = Property::from_signal(combo_visual, |v| v.chevron_size);
+        let chevron_size =
+            Property::from_signal(combo_visual, |v| Length::from(v.style.chevron_size));
         let chevron_fg = cx
-            .derived(move |r| Ok(r.read(combo_visual)?.chevron_fg))
+            .derived(move |r| Ok(r.read(combo_visual)?.style.chevron_fg))
             .expect("combobox chevron color");
 
         let accessible_label = self
@@ -1427,15 +1139,16 @@ impl Render for Combobox {
                 }
             });
 
-        if let Some(size) = self.size {
-            text_input = text_input.size(size);
+        text_input = text_input.size(self.size);
+        if let Some(rt) = explicit_theme {
+            text_input = text_input.theme(rt);
         }
 
         match self.variant.as_deref() {
             Some("invalid") => {
                 text_input = text_input.invalid(true);
             }
-            Some(v @ ("filled" | "subtle")) => {
+            Some(v @ ("filled" | "subtle" | "outlined")) => {
                 text_input = text_input.variant(v);
             }
             _ => {}
@@ -1497,7 +1210,7 @@ impl Render for Combobox {
         let loading_prop_overlay = self.loading.clone();
 
         let popup_overlay = Overlay::new(Property::from_signal(effective_open, |&open| open), {
-            let cfg = Rc::clone(&cfg);
+            let resolver = Rc::clone(&resolver);
             let resolved_icons = Rc::clone(&resolved_icons);
             let list_scroll = list_scroll.clone();
             let commit_index = Rc::clone(&commit_index);
@@ -1505,7 +1218,7 @@ impl Render for Combobox {
             let loading_label = loading_label.clone();
             let loading_prop_overlay = loading_prop_overlay.clone();
             move || {
-                let cfg = Rc::clone(&cfg);
+                let resolver = Rc::clone(&resolver);
                 let resolved_icons = Rc::clone(&resolved_icons);
                 let list_scroll = list_scroll.clone();
                 let commit_index = Rc::clone(&commit_index);
@@ -1514,34 +1227,37 @@ impl Render for Combobox {
                 let loading_prop_overlay = loading_prop_overlay.clone();
                 component(move |cx| {
                     let cv = cx.read(combo_visual).expect("combobox visual").clone();
-                    let entrance =
-                        EntranceMotion::new(cx, cv.animations_enabled, cfg.transition_duration);
+                    let entrance = EntranceMotion::new(
+                        cx,
+                        cv.animations_enabled,
+                        resolver.transition_duration,
+                    );
                     let check_icon = resolved_icons.resolve(BuiltinIcon::Check);
 
-                    let cfg_row = Rc::clone(&cfg);
+                    let resolver_row = Rc::clone(&resolver);
                     let commit_for_row = Rc::clone(&commit_index);
                     let list_view =
                         variable_list(row_keys, px(DEFAULT_ROW_ESTIMATE_PX), move |key| {
-                            let cfg = Rc::clone(&cfg_row);
+                            let resolver = Rc::clone(&resolver_row);
                             let check_icon = check_icon.clone();
                             let commit_for_row = Rc::clone(&commit_for_row);
                             component(move |cx| match &key {
                                 PickerRowKey::Group { name, .. } => div()
                                     .w_full()
                                     .min_h(Property::from_signal(combo_visual, |v| {
-                                        Length::from(v.group_min_height)
+                                        Length::from(v.style.group_min_height)
                                     }))
                                     .pt(Property::from_signal(combo_visual, |v| {
-                                        v.group_padding_top
+                                        AbsoluteLength::from(v.style.group_padding.top)
                                     }))
                                     .pb(Property::from_signal(combo_visual, |v| {
-                                        v.group_padding_bottom
+                                        AbsoluteLength::from(v.style.group_padding.bottom)
                                     }))
                                     .pl(Property::from_signal(combo_visual, |v| {
-                                        v.group_padding_left
+                                        AbsoluteLength::from(v.style.group_padding.left)
                                     }))
                                     .pr(Property::from_signal(combo_visual, |v| {
-                                        v.group_padding_right
+                                        AbsoluteLength::from(v.style.group_padding.right)
                                     }))
                                     .flex()
                                     .flex_row()
@@ -1551,13 +1267,13 @@ impl Render for Combobox {
                                     .child(
                                         text(name.clone())
                                             .text_size(Property::from_signal(combo_visual, |v| {
-                                                v.group_font_size
+                                                AbsoluteLength::from(v.style.group_font_size)
                                             }))
                                             .font_weight(Property::from_signal(combo_visual, |v| {
-                                                v.group_font_weight
+                                                v.style.group_font_weight
                                             }))
                                             .text_color(Property::from_signal(combo_visual, |v| {
-                                                v.group_fg
+                                                v.style.group_fg
                                             }))
                                             .truncate(),
                                     ),
@@ -1590,11 +1306,10 @@ impl Render for Combobox {
                                         .expect("option highlighted");
                                     let opt_visual = cx
                                         .derived({
-                                            let cfg = Rc::clone(&cfg);
+                                            let resolver = Rc::clone(&resolver);
                                             move |r| {
-                                                compute_option_visual(
+                                                resolver.resolve_option(
                                                     r,
-                                                    &cfg,
                                                     opt_disabled,
                                                     is_selected,
                                                     is_highlighted,
@@ -1613,15 +1328,19 @@ impl Render for Combobox {
                                     let check_el = check_icon.render(
                                         &IconContext {
                                             size: Property::from_signal(opt_visual, |v| {
-                                                v.check_size
+                                                Length::from(v.check_size)
                                             }),
                                             color: check_fg,
                                         },
                                         cx,
                                     );
                                     let check_slot = div()
-                                        .w(Property::from_signal(opt_visual, |v| v.check_size))
-                                        .h(Property::from_signal(opt_visual, |v| v.check_size))
+                                        .w(Property::from_signal(opt_visual, |v| {
+                                            Length::from(v.check_size)
+                                        }))
+                                        .h(Property::from_signal(opt_visual, |v| {
+                                            Length::from(v.check_size)
+                                        }))
                                         .flex()
                                         .flex_row()
                                         .items_center()
@@ -1652,7 +1371,7 @@ impl Render for Combobox {
                                         .child(
                                             text(opt.label.clone())
                                                 .text_size(Property::from_signal(opt_visual, |v| {
-                                                    v.font_size
+                                                    AbsoluteLength::from(v.font_size)
                                                 }))
                                                 .font_weight(Property::from_signal(
                                                     opt_visual,
@@ -1668,11 +1387,11 @@ impl Render for Combobox {
                                         label_col = label_col.child(
                                             text(desc.clone())
                                                 .text_size(Property::from_signal(opt_visual, |v| {
-                                                    v.desc_font_size
+                                                    AbsoluteLength::from(v.description_font_size)
                                                 }))
                                                 .text_color(Property::from_signal(
                                                     opt_visual,
-                                                    |v| v.desc_fg,
+                                                    |v| v.description_fg,
                                                 ))
                                                 .truncate(),
                                         );
@@ -1680,11 +1399,21 @@ impl Render for Combobox {
 
                                     let mut row = div()
                                         .w_full()
-                                        .min_h(Property::from_signal(opt_visual, |v| v.min_height))
-                                        .px(Property::from_signal(opt_visual, |v| v.padding_x))
-                                        .py(Property::from_signal(opt_visual, |v| v.padding_y))
-                                        .gap(Property::from_signal(opt_visual, |v| v.gap))
-                                        .rounded(Property::from_signal(opt_visual, |v| v.radius))
+                                        .min_h(Property::from_signal(opt_visual, |v| {
+                                            Length::from(v.min_height)
+                                        }))
+                                        .px(Property::from_signal(opt_visual, |v| {
+                                            AbsoluteLength::from(v.padding_x)
+                                        }))
+                                        .py(Property::from_signal(opt_visual, |v| {
+                                            AbsoluteLength::from(v.padding_y)
+                                        }))
+                                        .gap(Property::from_signal(opt_visual, |v| {
+                                            AbsoluteLength::from(v.gap)
+                                        }))
+                                        .rounded(Property::from_signal(opt_visual, |v| {
+                                            AbsoluteLength::from(v.radius)
+                                        }))
                                         .bg(Property::from_signal(opt_visual, |v| {
                                             Background::Fixed(v.bg.clone())
                                         }))
@@ -1703,7 +1432,7 @@ impl Render for Combobox {
                                         let icon_el = icon.render(
                                             &IconContext {
                                                 size: Property::from_signal(opt_visual, |v| {
-                                                    v.icon_size
+                                                    Length::from(v.icon_size)
                                                 }),
                                                 color: icon_fg,
                                             },
@@ -1759,6 +1488,13 @@ impl Render for Combobox {
                         .expect("combobox popup status text")
                     };
 
+                    let mut scrollbar = ThemedScrollbar::for_list(&list_scroll)
+                        .variant("thin")
+                        .overlay_vertical(px(2.0), px(2.0), px(2.0));
+                    if let Some(rt) = resolver.explicit_theme {
+                        scrollbar = scrollbar.theme(rt);
+                    }
+
                     let list_section = div()
                         .relative()
                         .w_full()
@@ -1768,16 +1504,16 @@ impl Render for Combobox {
                         .flex_col()
                         .items_stretch()
                         .child(list_view)
-                        .child(
-                            ThemedScrollbar::for_list(&list_scroll)
-                                .variant("thin")
-                                .overlay_vertical(px(2.0), px(2.0), px(2.0)),
-                        );
+                        .child(scrollbar);
 
                     let empty_section = div()
                         .w_full()
-                        .px(Property::from_signal(combo_visual, |v| v.empty_px))
-                        .py(Property::from_signal(combo_visual, |v| v.empty_py))
+                        .px(Property::from_signal(combo_visual, |v| {
+                            AbsoluteLength::from(v.style.empty_padding_x)
+                        }))
+                        .py(Property::from_signal(combo_visual, |v| {
+                            AbsoluteLength::from(v.style.empty_padding_y)
+                        }))
                         .display(Property::from_signal(has_rows, |&show| {
                             if show { Display::None } else { Display::Flex }
                         }))
@@ -1787,34 +1523,44 @@ impl Render for Combobox {
                         .child(
                             text(Property::from_signal(status_text, |s| s.clone()))
                                 .text_size(Property::from_signal(combo_visual, |v| {
-                                    v.empty_font_size
+                                    AbsoluteLength::from(v.style.empty_font_size)
                                 }))
-                                .text_color(Property::from_signal(combo_visual, |v| v.empty_fg)),
+                                .text_color(Property::from_signal(combo_visual, |v| {
+                                    v.style.empty_fg
+                                })),
                         );
 
                     div()
                         .w_full()
                         .min_w(px(140.0))
                         .max_h(max_popup_height)
-                        .px(Property::from_signal(combo_visual, |v| v.popup_padding_x))
-                        .py(Property::from_signal(combo_visual, |v| {
-                            AbsoluteLength::from(v.popup_padding_y)
+                        .px(Property::from_signal(combo_visual, |v| {
+                            AbsoluteLength::from(v.style.popup_padding_x)
                         }))
-                        .rounded(Property::from_signal(combo_visual, |v| v.popup_radius))
+                        .py(Property::from_signal(combo_visual, |v| {
+                            AbsoluteLength::from(v.style.popup_padding_y)
+                        }))
+                        .rounded(Property::from_signal(combo_visual, |v| {
+                            AbsoluteLength::from(v.style.popup_radius)
+                        }))
                         .bg(Property::from_signal(combo_visual, |v| {
-                            Background::Fixed(v.popup_bg.clone())
+                            Background::Fixed(v.style.popup_bg.clone())
                         }))
                         .border(Property::from_signal(combo_visual, |v| {
-                            v.popup_border_width
+                            AbsoluteLength::from(v.style.popup_border_width)
                         }))
                         .border_style(Property::from_signal(combo_visual, |v| {
-                            v.popup_border_style
+                            if v.style.popup_border_width.get() > 0.0 {
+                                v.style.popup_border_style
+                            } else {
+                                BorderStyle::None
+                            }
                         }))
                         .border_color(Property::from_signal(combo_visual, |v| {
-                            v.popup_border_color
+                            v.style.popup_border_color
                         }))
                         .shadow(Property::from_signal(combo_visual, |v| {
-                            v.popup_shadows.clone()
+                            v.style.popup_shadows.clone()
                         }))
                         .opacity(Property::from_signal(entrance.progress(), |&p| p))
                         .transform(Property::from_signal(entrance.progress(), move |&p| {
@@ -1856,9 +1602,10 @@ impl Render for Combobox {
         let on_submit = self.on_submit.clone();
         let loading_prop_key = self.loading;
 
-        div()
-            .w(Property::from_signal(combo_visual, |v| v.width))
-            .min_w(Property::from_signal(combo_visual, |v| v.min_width))
+        let mut root = div()
+            .bind_base_style(combo_visual, true, |v, s| {
+                s.w(v.style.width).min_w(v.style.min_width)
+            })
             .flex()
             .flex_row()
             .items_center()
@@ -2011,6 +1758,12 @@ impl Render for Combobox {
                 }
                 Ok(())
             })
-            .child(text_input)
+            .child(text_input);
+
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().into_element());
+        }
+        root.into_element()
     }
 }

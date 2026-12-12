@@ -16,45 +16,34 @@ use std::{
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnchorOptions, AnyElement, Context, Fill, FocusHandle, IntoElement, Length,
-    Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels, ReadContext, Render, Rgba,
-    ScrollHandle, ScrollMetrics, SharedString, Signal, component, div,
+    AbsoluteLength, AnchorOptions, AnyElement, Context, Div, Fill, FocusHandle, IntoElement,
+    Length, Overlay, OverlayAlignment, OverlayPlacement, ParentElement, Pixels, ReadContext,
+    Render, Rgba, ScrollHandle, ScrollMetrics, SharedString, Signal, StyleRefinement, component,
+    div,
     keyboard::{Key, NamedKey},
     layout::{Origin, Size},
     platform::SurfaceRect,
     pointer::PointerButton,
     px, rgb,
     semantics::{Orientation, Role},
-    style::{Background, BorderStyle, BoxShadow, Cursor, Property, Styled},
+    style::{Background, Cursor, Property, Styled},
     text,
 };
 
-use super::shared::{
-    PatchValidationCache, SelectionValue, build_resolve_context, build_state_selector, key_context,
-    read_dynamic_style, resolve_with_layers, resolved_color, resolved_px, resolved_shadows,
-    validate_component_style,
-};
+use super::shared::{SelectionValue, key_context};
 use crate::{
     BuiltinIcon, IntoSelectionValue, WidgetIcons,
-    icon::IconContext,
-    provide_theme, resolve_icons,
-    style::{ControlSize, Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        TabStripSpec, TabStripStyle, TabStripTabPaint, UnstyledTheme, WidgetTheme,
+        WidgetThemeRuntime, provide_widget_theme, resolve_widget_theme,
     },
+    icon::IconContext,
+    resolve_icons,
+    style::ControlSize,
 };
 
-const TAB_STRIP_PARTS: &[&str] = &[
-    "track",
-    "tab",
-    "tab_icon",
-    "tab_label",
-    "close_button",
-    "divider",
-    "add_button",
-    "drop_indicator",
-    "preview_card",
-];
+type TabStripStyleHook = Rc<dyn Fn(&mut TabStripStyle, &ReadContext<'_>) -> Result<()>>;
+type TabStripDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 const DEFAULT_MIN_TAB_WIDTH_PX: f32 = 110.0;
 const DEFAULT_MAX_TAB_WIDTH_PX: f32 = 220.0;
@@ -145,45 +134,6 @@ impl TabItem {
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
-    }
-}
-
-/// Sub-part selectors exposed by [`TabStrip`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TabStripPart {
-    /// Scrollable inner track holding all positioned tabs.
-    Track,
-    /// Individual tab surface.
-    Tab,
-    /// Leading icon container inside each default tab.
-    TabIcon,
-    /// Title text leaf inside each default tab.
-    TabLabel,
-    /// Per-tab close button.
-    CloseButton,
-    /// Hairline separator drawn between adjacent resting inactive tabs.
-    Divider,
-    /// Trailing new-tab (`+`) trigger rendered when `on_add` is provided.
-    AddButton,
-    /// Visual insertion preview capsule shown while an external drag hovers over the strip.
-    DropIndicator,
-    /// Floating hover preview card anchored beneath hovered inactive tabs.
-    PreviewCard,
-}
-
-impl Part for TabStripPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Track => "track",
-            Self::Tab => "tab",
-            Self::TabIcon => "tab_icon",
-            Self::TabLabel => "tab_label",
-            Self::CloseButton => "close_button",
-            Self::Divider => "divider",
-            Self::AddButton => "add_button",
-            Self::DropIndicator => "drop_indicator",
-            Self::PreviewCard => "preview_card",
-        }
     }
 }
 
@@ -702,316 +652,29 @@ impl TabStripHandle {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct TabVisualState {
-    bg: Fill,
-    fg: Rgba,
-    opacity: f32,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TabButtonPaint {
-    bg: Fill,
-    fg: Rgba,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TabStripVisual {
-    height: Pixels,
-    root_bg: Fill,
-    root_gap: Pixels,
-    root_px: AbsoluteLength,
-    track_px: Pixels,
-    track_gap: Pixels,
-    tab_height: Pixels,
-    tab_px: AbsoluteLength,
-    tab_gap: AbsoluteLength,
-    tab_radius: AbsoluteLength,
-    tab_rest: TabVisualState,
-    tab_hover: TabVisualState,
-    tab_selected: TabVisualState,
-    tab_disabled_opacity: f32,
-    icon_size: Length,
-    label_size: AbsoluteLength,
-    label_weight: u16,
-    close_size: Pixels,
-    close_radius: AbsoluteLength,
-    close_rest: TabButtonPaint,
-    close_hover: TabButtonPaint,
-    divider_w: Pixels,
-    divider_h: Pixels,
-    divider_bg: Rgba,
-    add_size: Pixels,
-    add_radius: AbsoluteLength,
-    add_rest: TabButtonPaint,
-    add_hover: TabButtonPaint,
-    add_pressed: TabButtonPaint,
-    drop_bg: Fill,
-    drop_border_width: AbsoluteLength,
-    drop_border_style: BorderStyle,
-    drop_border_color: Rgba,
-    drop_radius: AbsoluteLength,
-    preview_w: Pixels,
-    preview_p: AbsoluteLength,
-    preview_gap: AbsoluteLength,
-    preview_radius: AbsoluteLength,
-    preview_bg: Fill,
-    preview_border_w: AbsoluteLength,
-    preview_border_color: Rgba,
-    preview_fg: Rgba,
-    preview_muted: Rgba,
-    preview_shadows: Rc<[BoxShadow]>,
-}
-
-impl TabStripVisual {
-    fn fallback() -> Self {
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let fg = rgb(0x202126);
-        let muted = rgb(0x626c7b);
-        Self {
-            height: px(38.0),
-            root_bg: Fill::from(transparent),
-            root_gap: px(4.0),
-            root_px: px(4.0).into(),
-            track_px: px(8.0),
-            track_gap: px(1.0),
-            tab_height: px(32.0),
-            tab_px: px(10.0).into(),
-            tab_gap: px(8.0).into(),
-            tab_radius: px(10.0).into(),
-            tab_rest: TabVisualState {
-                bg: Fill::from(transparent),
-                fg: muted,
-                opacity: 1.0,
-            },
-            tab_hover: TabVisualState {
-                bg: Fill::from(rgb(0xe9ecf1)),
-                fg,
-                opacity: 1.0,
-            },
-            tab_selected: TabVisualState {
-                bg: Fill::from(rgb(0xffffff)),
-                fg,
-                opacity: 1.0,
-            },
-            tab_disabled_opacity: 0.45,
-            icon_size: px(14.0).into(),
-            label_size: px(13.0).into(),
-            label_weight: 500,
-            close_size: px(18.0),
-            close_radius: px(9.0).into(),
-            close_rest: TabButtonPaint {
-                bg: Fill::from(transparent),
-                fg: muted,
-            },
-            close_hover: TabButtonPaint {
-                bg: Fill::from(rgb(0xdce1e8)),
-                fg,
-            },
-            divider_w: px(1.0),
-            divider_h: px(16.0),
-            divider_bg: rgb(0xd9d9d9),
-            add_size: px(26.0),
-            add_radius: px(13.0).into(),
-            add_rest: TabButtonPaint {
-                bg: Fill::from(transparent),
-                fg: muted,
-            },
-            add_hover: TabButtonPaint {
-                bg: Fill::from(rgb(0xe9ecf1)),
-                fg,
-            },
-            add_pressed: TabButtonPaint {
-                bg: Fill::from(rgb(0xdce1e8)),
-                fg,
-            },
-            drop_bg: Fill::from(Rgba::new(59, 130, 246, 52)),
-            drop_border_width: px(1.5).into(),
-            drop_border_style: BorderStyle::Dashed,
-            drop_border_color: rgb(0x3b82f6),
-            drop_radius: px(8.0).into(),
-            preview_w: px(256.0),
-            preview_p: px(12.0).into(),
-            preview_gap: px(4.0).into(),
-            preview_radius: px(12.0).into(),
-            preview_bg: Fill::from(rgb(0xffffff)),
-            preview_border_w: px(1.0).into(),
-            preview_border_color: rgb(0xd1d5db),
-            preview_fg: fg,
-            preview_muted: muted,
-            preview_shadows: Rc::from([]),
-        }
-    }
-}
-
 #[derive(Clone)]
-struct TabStripStyleContext {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct TabStripStyleResolver {
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    style_hook: Option<TabStripStyleHook>,
 }
 
-fn compute_tab_strip_visual(
-    r: &ReadContext<'_>,
-    style_cx: &TabStripStyleContext,
-) -> Result<TabStripVisual> {
-    let state = r.read(style_cx.runtime.state_signal())?;
-    let dynamic_style = read_dynamic_style(r, style_cx.dynamic_patch)?;
-
-    let build = || -> Result<TabStripVisual, StyleError> {
-        let recipe = state.styles.recipe("tab_strip")?;
-        if recipe
-            .parts
-            .iter()
-            .any(|p| !TAB_STRIP_PARTS.contains(&p.as_str()))
-        {
-            return Err(StyleError::new(
-                "tab_strip.parts",
-                "unsupported tab_strip part",
-            ));
-        }
-
-        let context =
-            build_resolve_context(state, &style_cx.ancestor_scopes, &style_cx.instance_scopes)?;
-        style_cx.validation_cache.validate(
-            state.revision,
-            &style_cx.instance_patch,
-            &context,
-            TAB_STRIP_PARTS,
-        )?;
-        if let Some(dynamic) = dynamic_style {
-            dynamic.validate(&context, TAB_STRIP_PARTS)?;
-        }
-
-        let variant = style_cx.variant.as_deref();
-        let size_layer = recipe.size(style_cx.size);
-        let rest_sel = build_state_selector(false, false, false, false, false, false);
-        let hover_sel = build_state_selector(false, true, false, false, false, false);
-        let press_sel = build_state_selector(false, true, true, false, false, false);
-        let selected_sel = build_state_selector(false, false, false, false, true, false);
-        let disabled_sel = build_state_selector(true, false, false, false, false, false);
-
-        let resolve_part = |part_name: Option<&str>, selector: &crate::style::StateSelector| {
-            resolve_with_layers(
-                recipe,
-                variant,
-                size_layer,
-                &style_cx.instance_patch,
-                dynamic_style,
-                &context,
-                selector,
-                part_name,
-            )
+impl TabStripStyleResolver {
+    fn resolve(&self, r: &ReadContext<'_>) -> Result<TabStripStyle> {
+        let spec = TabStripSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
         };
-
-        let root = resolve_part(None, &rest_sel)?;
-        let track = resolve_part(Some("track"), &rest_sel)?;
-        let tab_r = resolve_part(Some("tab"), &rest_sel)?;
-        let tab_h = resolve_part(Some("tab"), &hover_sel)?;
-        let tab_s = resolve_part(Some("tab"), &selected_sel)?;
-        let tab_d = resolve_part(Some("tab"), &disabled_sel)?;
-        let icon = resolve_part(Some("tab_icon"), &rest_sel)?;
-        let label = resolve_part(Some("tab_label"), &rest_sel)?;
-        let close_r = resolve_part(Some("close_button"), &rest_sel)?;
-        let close_h = resolve_part(Some("close_button"), &hover_sel)?;
-        let divider = resolve_part(Some("divider"), &rest_sel)?;
-        let add_r = resolve_part(Some("add_button"), &rest_sel)?;
-        let add_h = resolve_part(Some("add_button"), &hover_sel)?;
-        let add_p = resolve_part(Some("add_button"), &press_sel)?;
-        let drop = resolve_part(Some("drop_indicator"), &rest_sel)?;
-        let preview = resolve_part(Some("preview_card"), &rest_sel)?;
-
-        let transparent = Rgba::new(0, 0, 0, 0);
-        let fg = rgb(0x202126);
-        let muted = rgb(0x626c7b);
-
-        let close_size = resolved_px(&close_r.width, 18.0);
-        let add_size = resolved_px(&add_r.width, 26.0);
-
-        Ok(TabStripVisual {
-            height: resolved_px(&root.height, 38.0),
-            root_bg: Fill::from(resolved_color(&root.background, transparent)),
-            root_gap: resolved_px(&root.gap, 4.0),
-            root_px: resolved_px(&root.padding_left, 4.0).into(),
-            track_px: resolved_px(&track.padding_left, 8.0),
-            track_gap: resolved_px(&track.gap, 1.0),
-            tab_height: resolved_px(&tab_r.height, 32.0),
-            tab_px: resolved_px(&tab_r.padding_left, 10.0).into(),
-            tab_gap: resolved_px(&tab_r.gap, 8.0).into(),
-            tab_radius: resolved_px(&tab_r.radius, 10.0).into(),
-            tab_rest: TabVisualState {
-                bg: Fill::from(resolved_color(&tab_r.background, transparent)),
-                fg: resolved_color(&tab_r.foreground, muted),
-                opacity: super::shared::resolved_opacity(&tab_r.opacity, 1.0),
-            },
-            tab_hover: TabVisualState {
-                bg: Fill::from(resolved_color(&tab_h.background, rgb(0xe9ecf1))),
-                fg: resolved_color(&tab_h.foreground, fg),
-                opacity: super::shared::resolved_opacity(&tab_h.opacity, 1.0),
-            },
-            tab_selected: TabVisualState {
-                bg: Fill::from(resolved_color(&tab_s.background, rgb(0xffffff))),
-                fg: resolved_color(&tab_s.foreground, fg),
-                opacity: super::shared::resolved_opacity(&tab_s.opacity, 1.0),
-            },
-            tab_disabled_opacity: super::shared::resolved_opacity(&tab_d.opacity, 0.45),
-            icon_size: Length::from(resolved_px(&icon.width, 14.0)),
-            label_size: resolved_px(&label.font_size, 13.0).into(),
-            label_weight: label.font_weight.unwrap_or(500),
-            close_size,
-            close_radius: resolved_px(&close_r.radius, close_size.get() * 0.5).into(),
-            close_rest: TabButtonPaint {
-                bg: Fill::from(resolved_color(&close_r.background, transparent)),
-                fg: resolved_color(&close_r.foreground, muted),
-            },
-            close_hover: TabButtonPaint {
-                bg: Fill::from(resolved_color(&close_h.background, rgb(0xdce1e8))),
-                fg: resolved_color(&close_h.foreground, fg),
-            },
-            divider_w: resolved_px(&divider.width, 1.0),
-            divider_h: resolved_px(&divider.height, 16.0),
-            divider_bg: resolved_color(&divider.background, rgb(0xd9d9d9)),
-            add_size,
-            add_radius: resolved_px(&add_r.radius, add_size.get() * 0.5).into(),
-            add_rest: TabButtonPaint {
-                bg: Fill::from(resolved_color(&add_r.background, transparent)),
-                fg: resolved_color(&add_r.foreground, muted),
-            },
-            add_hover: TabButtonPaint {
-                bg: Fill::from(resolved_color(&add_h.background, rgb(0xe9ecf1))),
-                fg: resolved_color(&add_h.foreground, fg),
-            },
-            add_pressed: TabButtonPaint {
-                bg: Fill::from(resolved_color(&add_p.background, rgb(0xdce1e8))),
-                fg: resolved_color(&add_p.foreground, fg),
-            },
-            drop_bg: Fill::from(resolved_color(
-                &drop.background,
-                Rgba::new(59, 130, 246, 52),
-            )),
-            drop_border_width: resolved_px(&drop.border_width, 1.5).into(),
-            drop_border_style: drop.border_style.unwrap_or(BorderStyle::Dashed),
-            drop_border_color: resolved_color(&drop.border_color, rgb(0x3b82f6)),
-            drop_radius: resolved_px(&drop.radius, 8.0).into(),
-            preview_w: resolved_px(&preview.width, 256.0),
-            preview_p: resolved_px(&preview.padding_left, 12.0).into(),
-            preview_gap: resolved_px(&preview.gap, 4.0).into(),
-            preview_radius: resolved_px(&preview.radius, 12.0).into(),
-            preview_bg: Fill::from(resolved_color(&preview.background, rgb(0xffffff))),
-            preview_border_w: resolved_px(&preview.border_width, 1.0).into(),
-            preview_border_color: resolved_color(&preview.border_color, rgb(0xd1d5db)),
-            preview_fg: resolved_color(&preview.foreground, fg),
-            preview_muted: resolved_color(&tab_r.foreground, muted),
-            preview_shadows: resolved_shadows(&preview.shadows),
-        })
-    };
-
-    Ok(build().unwrap_or_else(|_| TabStripVisual::fallback()))
+        let mut style = match self.runtime {
+            Some(rt) => r.read(rt.state_signal())?.theme.tab_strip_style(spec),
+            None => UnstyledTheme.tab_strip_style(spec),
+        };
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, r)?;
+        }
+        Ok(style)
+    }
 }
 
 struct SpringManager {
@@ -1226,12 +889,12 @@ pub struct TabStrip {
     spring_animations: bool,
     accessible_label: Option<SharedString>,
     icons: WidgetIcons,
-    theme: Option<ThemeRuntime>,
-    scopes: Vec<ThemeScope>,
+    theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    size: ControlSize,
+    user_style: StyleRefinement,
+    style_hook: Option<TabStripStyleHook>,
+    decorator: Option<TabStripDecorator>,
 }
 
 impl TabStrip {
@@ -1267,11 +930,11 @@ impl TabStrip {
             accessible_label: None,
             icons: WidgetIcons::default(),
             theme: None,
-            scopes: Vec::new(),
             variant: None,
-            size: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            size: ControlSize::Md,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -1457,19 +1120,13 @@ impl TabStrip {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading it from ancestor `provide_theme`.
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Selects a named recipe variant (`"chrome"`, `"default"`, `"pill"`, `"compact"`).
+    /// Selects a named variant (`"chrome"`, `"default"`, `"pill"`, `"compact"`).
     pub fn variant(mut self, name: impl Into<String>) -> Self {
         self.variant = Some(name.into());
         self
@@ -1477,66 +1134,64 @@ impl TabStrip {
 
     /// Applies a semantic control size (`Sm`, `Md`, `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static instance overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`TabStripStyle`] before rendering.
+    pub fn style_with(mut self, f: impl Fn(&mut TabStripStyle) + 'static) -> Self {
+        self.style_hook = Some(Rc::new(move |style, _| {
+            f(style);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates style patches against the resolved theme and `"tab_strip"` recipe.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "tab_strip",
-            TAB_STRIP_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`TabStripStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut TabStripStyle, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for TabStrip {
-    type Part = TabStripPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for TabStrip {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for TabStrip {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let icons = resolve_icons(cx, &self.icons);
         let use_wings = self
             .chrome_wings
             .unwrap_or(!matches!(self.variant.as_deref(), Some("pill" | "compact")));
 
-        let style_cx = Rc::new(TabStripStyleContext {
+        let resolver = Rc::new(TabStripStyleResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_hook: self.style_hook,
         });
 
         let visual = cx
             .derived({
-                let style_cx = Rc::clone(&style_cx);
-                move |r| compute_tab_strip_visual(r, &style_cx)
+                let resolver = Rc::clone(&resolver);
+                move |r| resolver.resolve(r)
             })
             .expect("tab_strip visual");
 
@@ -1640,8 +1295,8 @@ impl Render for TabStrip {
                 let metrics = r.read(scroll_metrics_sig)?;
                 let ext = *r.read(external_hover_sig)?;
                 let inputs = LayoutInputs {
-                    track_pad_left: vis.track_px,
-                    track_pad_right: vis.track_px,
+                    track_pad_left: vis.track_padding_x,
+                    track_pad_right: vis.track_padding_x,
                     tab_gap: vis.track_gap,
                     pinned_tab_width: pinned_tab_w,
                     min_tab_width: min_tab_w,
@@ -1660,9 +1315,8 @@ impl Render for TabStrip {
             .expect("tab_strip layout");
 
         let animating_sig = cx.signal(false);
-        let initial_reduced_motion = cx
-            .read(runtime.state_signal())
-            .map(|s| s.reduced_motion)
+        let initial_reduced_motion = runtime
+            .and_then(|rt| cx.read(rt.state_signal()).ok().map(|s| s.reduced_motion))
             .unwrap_or(false);
         let spring_enabled = self.spring_animations && !initial_reduced_motion;
         let spring_mgr = Rc::new(RefCell::new(SpringManager::new(spring_enabled)));
@@ -2010,7 +1664,7 @@ impl Render for TabStrip {
                                 } else {
                                     &vis.tab_rest
                                 };
-                                Ok(TabVisualState {
+                                Ok(TabStripTabPaint {
                                     bg: state.bg.clone(),
                                     fg: state.fg,
                                     opacity: if item.disabled {
@@ -2076,8 +1730,12 @@ impl Render for TabStrip {
 
                         if use_wings {
                             tab_box = tab_box
-                                .rounded_tl(Property::from_signal(visual, |v| v.tab_radius))
-                                .rounded_tr(Property::from_signal(visual, |v| v.tab_radius))
+                                .rounded_tl(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.tab_radius)
+                                }))
+                                .rounded_tr(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.tab_radius)
+                                }))
                                 .rounded_bl(px(0.0))
                                 .rounded_br(px(0.0));
                             let wing_fill = cx
@@ -2087,8 +1745,9 @@ impl Render for TabStrip {
                                 .child(chrome_wing_element(true, is_selected, wing_fill))
                                 .child(chrome_wing_element(false, is_selected, wing_fill));
                         } else {
-                            tab_box =
-                                tab_box.rounded(Property::from_signal(visual, |v| v.tab_radius));
+                            tab_box = tab_box.rounded(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(v.tab_radius)
+                            }));
                         }
 
                         if let Some(builder) = custom_tab {
@@ -2111,9 +1770,15 @@ impl Render for TabStrip {
                                 .flex_row()
                                 .items_center()
                                 .justify_center()
-                                .pl(Property::from_signal(visual, |v| v.tab_px))
-                                .pr(Property::from_signal(visual, |v| v.tab_px))
-                                .gap(Property::from_signal(visual, |v| v.tab_gap));
+                                .pl(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.tab_padding_x)
+                                }))
+                                .pr(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.tab_padding_x)
+                                }))
+                                .gap(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.tab_gap)
+                                }));
 
                             if let Some(icon_builder) = custom_icon {
                                 inner = inner.child(icon_builder(&initial_item, &render_state, cx));
@@ -2139,13 +1804,15 @@ impl Render for TabStrip {
                             }
 
                             let label_weight =
-                                cx.read(visual).map(|v| v.label_weight).unwrap_or(500);
+                                cx.read(visual).map(|v| v.label_font_weight).unwrap_or(500);
                             inner = inner.child_when(show_title, move || {
                                 div().flex_1().min_w(px(0.0)).child(
                                     text(Property::from_signal(item_sig, |i| i.title.clone()))
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .text_size(Property::from_signal(visual, |v| v.label_size))
+                                        .text_size(Property::from_signal(visual, |v| {
+                                            AbsoluteLength::from(v.label_font_size)
+                                        }))
                                         .font_weight(label_weight)
                                         .text_color(Property::from_signal(tab_fg, |c| *c)),
                                 )
@@ -2207,7 +1874,9 @@ impl Render for TabStrip {
                                         .h(Property::from_signal(visual, |v| {
                                             Length::from(v.close_size)
                                         }))
-                                        .rounded(Property::from_signal(visual, |v| v.close_radius))
+                                        .rounded(Property::from_signal(visual, |v| {
+                                            AbsoluteLength::from(v.close_radius)
+                                        }))
                                         .bg(Property::from_signal(close_paint, |p| {
                                             Background::from(p.bg.clone())
                                         }))
@@ -2252,8 +1921,12 @@ impl Render for TabStrip {
                                 .absolute()
                                 .right(px(-1.0))
                                 .top(px(8.0))
-                                .w(Property::from_signal(visual, |v| Length::from(v.divider_w)))
-                                .h(Property::from_signal(visual, |v| Length::from(v.divider_h)))
+                                .w(Property::from_signal(visual, |v| {
+                                    Length::from(v.divider_width)
+                                }))
+                                .h(Property::from_signal(visual, |v| {
+                                    Length::from(v.divider_height)
+                                }))
                                 .bg(Property::from_signal(visual, |v| {
                                     Background::from(v.divider_bg)
                                 }))
@@ -2625,12 +2298,16 @@ impl Render for TabStrip {
                             });
 
                         if let Some(tip) = tab_tooltip {
+                            let mut tooltip = crate::Tooltip::new(tip, tab_box);
+                            if let Some(rt) = explicit_theme {
+                                tooltip = tooltip.theme(rt);
+                            }
                             div()
                                 .absolute()
                                 .left(Property::from_signal(displayed_x, |x| Length::from(*x)))
                                 .bottom(Property::from_signal(tab_bottom, |b| Length::from(*b)))
                                 .z_index(Property::from_signal(z_sig, |z| *z))
-                                .child(crate::Tooltip::new(tip, tab_box))
+                                .child(tooltip)
                                 .into_element()
                         } else {
                             tab_box
@@ -2664,11 +2341,15 @@ impl Render for TabStrip {
                 .h(Property::from_signal(visual, |v| {
                     Length::from(v.tab_height)
                 }))
-                .rounded(Property::from_signal(visual, |v| v.drop_radius))
-                .bg(Property::from_signal(visual, |v| {
-                    Background::from(v.drop_bg.clone())
+                .rounded(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.drop_radius)
                 }))
-                .border(Property::from_signal(visual, |v| v.drop_border_width))
+                .bg(Property::from_signal(visual, |v| {
+                    Background::from(v.drop_bg)
+                }))
+                .border(Property::from_signal(visual, |v| {
+                    AbsoluteLength::from(v.drop_border_width)
+                }))
                 .border_style(Property::from_signal(visual, |v| v.drop_border_style))
                 .border_color(Property::from_signal(visual, |v| v.drop_border_color))
                 .z_index(15)
@@ -2712,7 +2393,9 @@ impl Render for TabStrip {
                 let add_button = div()
                     .w(Property::from_signal(visual, |v| Length::from(v.add_size)))
                     .h(Property::from_signal(visual, |v| Length::from(v.add_size)))
-                    .rounded(Property::from_signal(visual, |v| v.add_radius))
+                    .rounded(Property::from_signal(visual, |v| {
+                        AbsoluteLength::from(v.add_radius)
+                    }))
                     .bg(Property::from_signal(add_paint, |p| {
                         Background::from(p.bg.clone())
                     }))
@@ -2740,13 +2423,17 @@ impl Render for TabStrip {
                     .on_pointer_cancel(move |_, cx| cx.set(add_pressed, false))
                     .on_click(move |cx| on_add(cx))
                     .child(add_icon_src.render(&icon_cx, cx));
+                let mut add_tooltip = crate::Tooltip::new("New tab", add_button);
+                if let Some(rt) = explicit_theme {
+                    add_tooltip = add_tooltip.theme(rt);
+                }
                 div()
                     .absolute()
                     .left(Property::from_signal(layout_sig, |l| {
                         Length::from(l.add_button_x)
                     }))
                     .bottom(Property::from_signal(add_bottom, |b| Length::from(*b)))
-                    .child(crate::Tooltip::new("New tab", add_button))
+                    .child(add_tooltip)
             });
             track = track.child(add_btn);
         }
@@ -2766,16 +2453,14 @@ impl Render for TabStrip {
             .child(track);
 
         let mut root = div()
-            .w_full()
-            .h(Property::from_signal(visual, |v| Length::from(v.height)))
-            .bg(Property::from_signal(visual, |v| {
-                Background::from(v.root_bg.clone())
-            }))
-            .pl(Property::from_signal(visual, |v| v.root_px))
-            .pr(Property::from_signal(visual, |v| v.root_px))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.root_gap)
-            }))
+            .bind_base_style(visual, true, |v, s| {
+                s.w_full()
+                    .h(v.height)
+                    .bg(Background::from(v.root_bg.clone()))
+                    .pl(v.root_padding_x)
+                    .pr(v.root_padding_x)
+                    .gap(v.root_gap)
+            })
             .flex()
             .flex_row()
             .items_center()
@@ -2863,17 +2548,22 @@ impl Render for TabStrip {
                 })
                 .expect("tab_strip preview accent flag");
 
-            let overlay_runtime = style_cx.runtime;
             let custom_preview = custom_preview.clone();
             let preview_overlay =
                 Overlay::new(Property::from_signal(preview_open, |&v| v), move || {
                     let mut card = div()
-                        .w(Property::from_signal(visual, |v| Length::from(v.preview_w)))
-                        .rounded(Property::from_signal(visual, |v| v.preview_radius))
+                        .w(Property::from_signal(visual, |v| {
+                            Length::from(v.preview_width)
+                        }))
+                        .rounded(Property::from_signal(visual, |v| {
+                            AbsoluteLength::from(v.preview_radius)
+                        }))
                         .bg(Property::from_signal(visual, |v| {
                             Background::from(v.preview_bg.clone())
                         }))
-                        .border(Property::from_signal(visual, |v| v.preview_border_w))
+                        .border(Property::from_signal(visual, |v| {
+                            AbsoluteLength::from(v.preview_border_width)
+                        }))
                         .border_solid()
                         .border_color(Property::from_signal(visual, |v| v.preview_border_color))
                         .shadow(Property::from_signal(visual, |v| v.preview_shadows.clone()))
@@ -2899,8 +2589,12 @@ impl Render for TabStrip {
                         });
                     } else {
                         card = card
-                            .p(Property::from_signal(visual, |v| v.preview_p))
-                            .gap(Property::from_signal(visual, |v| v.preview_gap))
+                            .p(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(v.preview_padding)
+                            }))
+                            .gap(Property::from_signal(visual, |v| {
+                                AbsoluteLength::from(v.preview_gap)
+                            }))
                             .child(
                                 div()
                                     .w_full()
@@ -2946,12 +2640,18 @@ impl Render for TabStrip {
                                             .unwrap_or_default()
                                     }))
                                     .text_size(px(12.0))
-                                    .text_color(Property::from_signal(visual, |v| v.preview_muted)),
+                                    .text_color(
+                                        Property::from_signal(visual, |v| v.preview_muted_fg),
+                                    ),
                                 )
                             });
                     }
 
-                    provide_theme(overlay_runtime, card)
+                    if let Some(rt) = runtime {
+                        provide_widget_theme(rt, card).into_element()
+                    } else {
+                        card.into_element()
+                    }
                 })
                 .at_point(
                     Property::from_signal(preview_anchor_point, |&p| p),
@@ -2976,6 +2676,10 @@ impl Render for TabStrip {
             root = root.overlay(preview_overlay);
         }
 
-        root
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().into_element());
+        }
+        root.into_element()
     }
 }

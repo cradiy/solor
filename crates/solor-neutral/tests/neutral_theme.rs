@@ -7,15 +7,18 @@ use solor::{
 };
 use solor_neutral::NeutralTheme;
 use solor_widgets::{
-    Accordion, AccordionItem, Alert, AppBar, Avatar, AvatarGroup, Badge, BottomSheet, Breadcrumb,
-    BreadcrumbItem, Button, ButtonGroup, ButtonGroupItem, Calendar, CalendarState, Card, Checkbox,
-    DatePicker, Dialog, Disclosure, Divider, DropdownMenu, EmptyState, FloatingToolbar, ListItem,
-    MenuItem, NavigationBar, NavigationBarItem, NavigationRail, NavigationRailItem, Pagination,
-    Progress, ProgressShape, RadioGroup, RadioOption, ScrollArea, SearchBar, Segment, Segmented,
-    Select, SelectOption, Skeleton, Slider, SplitButton, SplitPane, Switch, Tab, Tabs, Tag,
-    TextArea, TextInput, ThemeMode, TitleBar, TitleBarPlatform, TitleBarWindowControls, Toast,
-    ToastHandle, ToastHost, ToolbarItem, WidgetTheme, WidgetThemeRuntime, YearCalendar, YearMonth,
-    ZoomState, ZoomView, provide_widget_theme,
+    Accordion, AccordionItem, Alert, AlphaSlider, AppBar, Avatar, AvatarGroup, Badge, BottomSheet,
+    Breadcrumb, BreadcrumbItem, Button, ButtonGroup, ButtonGroupItem, Calendar, CalendarState,
+    Card, Checkbox, ColorPicker, ColorPickerState, ColorPickerTrigger, Combobox, ComboboxOption,
+    CommandItem, CommandPalette, DatePicker, Dialog, Disclosure, Divider, DropdownMenu, EmptyState,
+    FloatingToolbar, ListItem, MenuItem, NavigationBar, NavigationBarItem, NavigationRail,
+    NavigationRailItem, NumberInput, Pagination, Progress, ProgressShape, RadioGroup, RadioOption,
+    ReorderState, ReorderableList, ScrollArea, SearchBar, Segment, Segmented, Select, SelectOption,
+    Skeleton, Slider, SplitButton, SplitPane, Switch, Tab, TabItem, TabStrip, Table, TableColumn,
+    TableRow, Tabs, Tag, TagsInput, TagsInputState, TextArea, TextInput, ThemeMode, TitleBar,
+    TitleBarPlatform, TitleBarWindowControls, Toast, ToastHandle, ToastHost, ToolbarItem, TreeNode,
+    TreeView, WidgetTheme, WidgetThemeRuntime, YearCalendar, YearMonth, ZoomState, ZoomView,
+    provide_widget_theme,
 };
 
 #[test]
@@ -446,5 +449,125 @@ fn neutral_theme_renders_m3d_structural_widgets_and_switches_live() -> Result<()
     let f_dark = present(&mut ui)?;
     assert!(has_fill(f_dark.draws(), dark_surface));
     assert!(has_fill(f_dark.draws(), dark_primary));
+    Ok(())
+}
+
+#[test]
+fn neutral_theme_renders_m3e_data_widgets_and_switches_live() -> Result<()> {
+    let mut ui = Ui::new();
+    let light = NeutralTheme::light();
+    let dark = NeutralTheme::dark();
+    let light_surface = light.palette().surface;
+    let dark_surface = dark.palette().surface;
+    let light_primary_subtle = light.palette().primary_subtle;
+    let dark_primary_subtle = dark.palette().primary_subtle;
+    assert_ne!(light_surface, dark_surface);
+    assert_ne!(light_primary_subtle, dark_primary_subtle);
+
+    let runtime = WidgetThemeRuntime::new(&mut ui.context(), light);
+    runtime.set_reduced_motion(&mut ui.context(), true)?;
+
+    let color_state = ColorPickerState::new(&mut ui.context(), rgb(0x3b82f6));
+    let tags_state = TagsInputState::new(&mut ui.context());
+    let _ = tags_state.set_tags(&mut ui.context(), ["rust", "gui"])?;
+    let reorder_state = ReorderState::new(&mut ui.context());
+    let reorder_items = ui.context().signal(vec![
+        SharedString::from("Alpha"),
+        SharedString::from("Beta"),
+    ]);
+    let tabs = ui.context().signal(vec![
+        TabItem::new("home", "Home"),
+        TabItem::new("data", "Data"),
+    ]);
+
+    let view = ui.mount(component(move |_| {
+        provide_widget_theme(
+            runtime,
+            div()
+                .w(px(960.0))
+                .p(px(16.0))
+                .flex_col()
+                .gap(px(12.0))
+                .child(TabStrip::new(tabs))
+                .child(
+                    NumberInput::new()
+                        .default_value(42.0)
+                        .prefix("Qty")
+                        .suffix("px"),
+                )
+                .child(Combobox::new(
+                    Some("us"),
+                    vec![ComboboxOption::new("us", "US West")],
+                ))
+                .child(CommandPalette::inline(vec![
+                    CommandItem::new("open", "Open File"),
+                    CommandItem::new("save", "Save All"),
+                ]))
+                .child(ColorPickerTrigger::from_state(color_state))
+                .child(ColorPicker::new(color_state))
+                .child(AlphaSlider::new(color_state))
+                .child(TagsInput::new(tags_state.clone()))
+                .child(
+                    ReorderableList::new(reorder_state.clone(), reorder_items, |id, _| {
+                        div().h(px(36.0)).px(px(10.0)).child(id.clone())
+                    })
+                    .h(px(100.0)),
+                )
+                .child(
+                    Table::new(
+                        [
+                            TableColumn::new("name", "Name").width(px(160.0)),
+                            TableColumn::new("status", "Status").width(px(120.0)),
+                        ],
+                        [
+                            TableRow::new("r1", ["API", "Healthy"]),
+                            TableRow::new("r2", ["Worker", "Idle"]),
+                        ],
+                    )
+                    .default_selected(["r1"])
+                    .checkable(true)
+                    .h(px(120.0)),
+                )
+                .child(
+                    TreeView::new(vec![
+                        TreeNode::new("src", "src").children([TreeNode::new("main", "main.rs")]),
+                    ])
+                    .default_expand_all(true)
+                    .selected("src")
+                    .h(px(120.0)),
+                ),
+        )
+    }))?;
+
+    let viewport = Size {
+        width: px(960.0),
+        height: px(1600.0),
+    };
+    let present = |ui: &mut Ui| -> Result<solor::ViewFrame> {
+        for _ in 0..2 {
+            ui.flush()?;
+            ui.layout(view, viewport)?;
+        }
+        ui.record_frame(view)
+    };
+    fn has_fill(draws: &[Draw], target: solor::Rgba) -> bool {
+        draws.iter().any(|d| match d {
+            Draw::Fill {
+                fill: Fill::Solid(c),
+                ..
+            } => *c == target,
+            Draw::Group { draws, .. } => has_fill(draws, target),
+            _ => false,
+        })
+    }
+
+    let f_light = present(&mut ui)?;
+    assert!(has_fill(f_light.draws(), light_surface));
+    assert!(has_fill(f_light.draws(), light_primary_subtle));
+
+    runtime.set(&mut ui.context(), dark)?;
+    let f_dark = present(&mut ui)?;
+    assert!(has_fill(f_dark.draws(), dark_surface));
+    assert!(has_fill(f_dark.draws(), dark_primary_subtle));
     Ok(())
 }

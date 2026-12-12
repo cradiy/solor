@@ -34,8 +34,7 @@ use solor_platform::{
 use solor_platform::{DragSourceWindowPolicy, SystemDragEnd, SystemDragOptions};
 use solor_widgets::{
     Button, ControlSize, ResolveContext, TabDetachOutcome, TabDetachRequest, TabItem, TabStrip,
-    TabStripHandle, TabStripPart, ThemeRuntime, ThemeStore, TitleBar, Token, WidgetStyled,
-    default_theme, provide_theme,
+    TabStripHandle, ThemeRuntime, ThemeStore, TitleBar, Token, default_theme, provide_theme,
 };
 
 const PALETTE: [u32; 6] = [0x3b82f6, 0x8b5cf6, 0x06b6d4, 0x22c55e, 0xf59e0b, 0xec4899];
@@ -361,8 +360,10 @@ fn open_browser_window(
                     .active(active_sig)
                     .handle(&strip_handle)
                     .h(px(42.0))
-                    .part(TabStripPart::Tab, |s| s.h(px(34.0)))
-                    .part(TabStripPart::PreviewCard, |s| s.w(px(264.0)))
+                    .style_with(|s| {
+                        s.tab_height = px(34.0);
+                        s.preview_width = px(264.0);
+                    })
                     .render_preview(move |item, _| {
                         let accent = item.accent.unwrap_or(rgb(0x3b82f6));
                         let preview_tint = Rgba::new(accent.red, accent.green, accent.blue, 26);

@@ -19,10 +19,10 @@ use solor::{
     text,
 };
 use solor_widgets::{
-    BuiltinIcon, Button, ControlSize, ResolveContext, ThemeRuntime, ThemeStore, TreeCheckMode,
-    TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode, TreeRowContext,
-    TreeSelectionMode, TreeView, TreeViewAction, TreeViewPart, WidgetStyled, apply_tree_drop,
-    default_styles, default_theme, key_context, provide_theme,
+    BuiltinIcon, Button, ControlSize, ThemeRuntime, ThemeStore, TreeCheckMode, TreeCheckboxState,
+    TreeContextMenuEvent, TreeDropEvent, TreeDropPosition, TreeNode, TreeRowContext, TreeRowState,
+    TreeSelectionMode, TreeView, TreeViewAction, TreeViewSpec, UnstyledTheme, WidgetTheme,
+    apply_tree_drop, default_theme, key_context, provide_theme,
 };
 
 fn mouse_sample(id: u64, x: f32, y: f32) -> PointerSample {
@@ -148,35 +148,29 @@ fn sample_workspace_tree() -> Vec<TreeNode> {
 }
 
 #[test]
-fn tree_view_recipe_validates_variants_sizes_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
+fn tree_view_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
+    for variant in ["default", "plain", "compact", "comfortable"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let spec = TreeViewSpec {
+                variant: Some(variant),
+                size,
+            };
+            let style = UnstyledTheme.tree_view_style(spec, false, false);
+            assert!(style.default_row_height.get() >= 16.0);
+            let row = UnstyledTheme.tree_row_style(spec, TreeRowState::default());
+            assert!(row.min_height.get() >= 16.0);
+            let cb = UnstyledTheme.tree_checkbox_style(spec, TreeCheckboxState::default());
+            assert_eq!(cb.size, px(15.0));
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["default", "plain", "compact", "comfortable"] {
-            for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
-                let widget = TreeView::new(sample_workspace_tree())
-                    .variant(variant)
-                    .size(size)
-                    .part(TreeViewPart::Row, |s| s.min_h(px(30.0)))
-                    .part(TreeViewPart::Chevron, |s| s.w(px(14.0)))
-                    .part(TreeViewPart::Icon, |s| s.w(px(15.0)))
-                    .part(TreeViewPart::Label, |s| s.font_weight(500))
-                    .part(TreeViewPart::Badge, |s| s.text_size(px(11.0)))
-                    .part(TreeViewPart::IndentGuide, |s| s.w(px(1.0)))
-                    .part(TreeViewPart::Checkbox, |s| s.w(px(15.0)))
-                    .part(TreeViewPart::DropIndicator, |s| s.h(px(2.0)))
-                    .part(TreeViewPart::Empty, |s| s.text_size(px(13.0)));
-                widget.validate(&ctx, &styles)?;
-            }
+            let _widget = TreeView::new(sample_workspace_tree())
+                .variant(variant)
+                .size(size)
+                .w(px(280.0))
+                .style_with(|s| s.guide_width = px(1.0))
+                .row_style_with(|s, _| s.min_height = px(30.0))
+                .checkbox_style_with(|s, _| s.size = px(15.0))
+                .decorate(|d, _| Ok(d));
         }
-        assert!(
-            TreeView::new(Vec::new())
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }

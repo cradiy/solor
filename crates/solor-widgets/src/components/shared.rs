@@ -17,6 +17,7 @@ use crate::{
     theme::{ResolveContext, StyleError, ThemeRuntimeState, ThemeScope},
 };
 
+#[allow(dead_code)]
 pub(crate) fn resolved_px(prop: &Resolved<Pixels>, default: f32) -> Pixels {
     match prop {
         Resolved::Value(v) => *v,
@@ -25,6 +26,7 @@ pub(crate) fn resolved_px(prop: &Resolved<Pixels>, default: f32) -> Pixels {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn resolved_color(prop: &Resolved<Rgba>, default: Rgba) -> Rgba {
     match prop {
         Resolved::Value(c) => *c,
@@ -33,6 +35,7 @@ pub(crate) fn resolved_color(prop: &Resolved<Rgba>, default: Rgba) -> Rgba {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn resolved_opacity(prop: &Resolved<f32>, default: f32) -> f32 {
     match prop {
         Resolved::Value(v) => *v,
@@ -40,6 +43,7 @@ pub(crate) fn resolved_opacity(prop: &Resolved<f32>, default: f32) -> f32 {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn resolved_background(
     style: &crate::style::ComputedStyle,
     default: Rgba,
@@ -51,6 +55,7 @@ pub(crate) fn resolved_background(
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn resolved_border_fill(
     style: &crate::style::ComputedStyle,
     default: Rgba,
@@ -62,6 +67,7 @@ pub(crate) fn resolved_border_fill(
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn resolved_shadows(prop: &Resolved<Rc<[BoxShadow]>>) -> Rc<[BoxShadow]> {
     match prop {
         Resolved::Value(shadows) => shadows.clone(),
@@ -69,6 +75,7 @@ pub(crate) fn resolved_shadows(prop: &Resolved<Rc<[BoxShadow]>>) -> Rc<[BoxShado
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn build_resolve_context<'a>(
     state: &'a ThemeRuntimeState,
     ancestor_scopes: &'a [ThemeScope],
@@ -85,6 +92,7 @@ pub(crate) fn build_resolve_context<'a>(
     Ok(context)
 }
 
+#[allow(dead_code)]
 pub(crate) fn build_state_selector(
     disabled: bool,
     hovered: bool,
@@ -116,6 +124,7 @@ pub(crate) fn build_state_selector(
     states
 }
 
+#[allow(dead_code)]
 pub(crate) fn validate_component_style(
     context: &ResolveContext<'_>,
     styles: &crate::style::ComponentStyles,
@@ -142,6 +151,7 @@ pub(crate) fn validate_component_style(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) fn focus_ring(
     focus_visible: bool,
     disabled: bool,
@@ -170,6 +180,7 @@ pub(crate) fn focus_ring(
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn read_dynamic_style<'a>(
     r: &'a ReadContext<'_>,
     dynamic_patch: Option<Signal<StylePatch>>,
@@ -186,6 +197,7 @@ pub(crate) struct StyleLayers<'a> {
     len: usize,
 }
 
+#[allow(dead_code)]
 impl<'a> StyleLayers<'a> {
     const EMPTY: &'a StylePatch = &StylePatch::EMPTY;
 
@@ -240,16 +252,19 @@ impl<'a> StyleLayers<'a> {
     }
 }
 
+#[allow(dead_code)]
 type CachedValidation = (u64, Result<(), StyleError>);
 
 /// Caches static [`StylePatch::validate`] outcomes per theme runtime `revision`.
 ///
 /// Cloning shares the underlying cache cell across derived visual signals on the same widget instance.
+#[allow(dead_code)]
 #[derive(Clone, Default)]
 pub(crate) struct PatchValidationCache {
     cached: Rc<RefCell<Option<CachedValidation>>>,
 }
 
+#[allow(dead_code)]
 impl PatchValidationCache {
     pub(crate) fn validate(
         &self,
@@ -273,7 +288,7 @@ impl PatchValidationCache {
 }
 
 /// Resolves a component recipe cleanly across `(size, instance, dynamic)` layers without cloning patches.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn resolve_with_layers(
     recipe: &crate::style::Recipe,
     variant: Option<&str>,

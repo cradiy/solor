@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    NodeId, Styled, Ui, ViewId,
+    IntoElement, NodeId, Styled, Ui, ViewId,
     clipboard::{ClipboardRead, PlatformClipboard},
     component, div,
     keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey, with_command_modifier},
@@ -20,9 +20,9 @@ use solor::{
     text::{Preedit, TextInputEvent},
 };
 use solor_widgets::{
-    ControlSize, ResolveContext, TagSuggestion, TagsInput, TagsInputError, TagsInputOptions,
-    TagsInputPart, TagsInputState, ThemeRuntime, ThemeStore, WidgetStyled, default_styles,
-    default_theme, provide_theme,
+    ControlSize, TagChipState, TagSuggestion, TagSuggestionState, TagsInput, TagsInputError,
+    TagsInputFrameState, TagsInputOptions, TagsInputSpec, TagsInputState, ThemeRuntime, ThemeStore,
+    UnstyledTheme, WidgetTheme, default_theme, provide_theme,
 };
 
 const FONT: &[u8] = include_bytes!("../../../fixtures/fonts/NotoSansCJKsc-fixture.otf");
@@ -175,40 +175,34 @@ fn find_button_bounds(ui: &Ui, view: ViewId, label: &str) -> Result<Option<Surfa
 }
 
 #[test]
-fn tags_input_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
+fn tags_input_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
     let mut ui = Ui::new();
     let state = TagsInputState::new(&mut ui.context());
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["outline", "filled", "subtle", "invalid"] {
-            TagsInput::new(state.clone())
+    for variant in ["outline", "filled", "subtle", "invalid"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let spec = TagsInputSpec {
+                variant: Some(variant),
+                size,
+                full_width: false,
+                pill_tags: false,
+            };
+            let frame = UnstyledTheme.tags_input_style(spec, TagsInputFrameState::default());
+            assert!(frame.min_height.get() > 0.0);
+            let chip = UnstyledTheme.tag_chip_style(spec, TagChipState::default());
+            assert!(chip.height.get() > 0.0);
+            let sug = UnstyledTheme.tag_suggestion_style(spec, TagSuggestionState::default());
+            assert!(sug.min_height.get() > 0.0);
+
+            let _widget = TagsInput::new(state.clone())
                 .variant(variant)
-                .part(TagsInputPart::Tag, |s| s.px(px(10.0)))
-                .part(TagsInputPart::TagLabel, |s| s.text_size(px(13.0)))
-                .part(TagsInputPart::TagRemove, |s| s.w(px(16.0)))
-                .part(TagsInputPart::Input, |s| s.min_w(px(90.0)))
-                .part(TagsInputPart::Placeholder, |s| s.opacity(0.8))
-                .part(TagsInputPart::Caret, |s| s.w(px(2.0)))
-                .part(TagsInputPart::Selection, |s| s.opacity(0.5))
-                .part(TagsInputPart::ClearButton, |s| s.w(px(20.0)))
-                .part(TagsInputPart::Popup, |s| s.p(px(6.0)))
-                .part(TagsInputPart::Group, |s| s.min_h(px(26.0)))
-                .part(TagsInputPart::Option, |s| s.min_h(px(34.0)))
-                .part(TagsInputPart::OptionDescription, |s| s.text_size(px(11.5)))
-                .part(TagsInputPart::Empty, |s| s.py(px(12.0)))
-                .validate(&ctx, &styles)?;
+                .size(size)
+                .w(px(320.0))
+                .style_with(|s, _| s.input_min_width = px(90.0))
+                .chip_style_with(|s, _| s.padding_left = px(10.0))
+                .suggestion_style_with(|s, _| s.min_height = px(34.0))
+                .decorate(|d, _| Ok(d.into_element()));
         }
-        assert!(
-            TagsInput::new(state.clone())
-                .variant("nonexistent")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }

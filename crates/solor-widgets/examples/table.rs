@@ -13,8 +13,8 @@ use solor::{
 use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     BuiltinIcon, Button, ResolveContext, ScrollArea, Table, TableAlign, TableColumn, TableRow,
-    TableSelectionMode, TableSort, Tag, TextInput, ThemeRuntime, ThemeStore, Token, WidgetStyled,
-    default_theme, provide_theme,
+    TableSelectionMode, TableSort, Tag, TextInput, ThemeRuntime, ThemeStore, Token, default_theme,
+    provide_theme,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]

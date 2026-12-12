@@ -20,7 +20,7 @@ use crate::{
         PaginationStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime, resolve_widget_theme,
     },
     icon::{BuiltinIcon, IconContext, WidgetIcons, resolve_icons},
-    style::{ControlSize, WidgetStyled},
+    style::ControlSize,
 };
 
 type PageChangeCallback = Rc<dyn Fn(usize, &mut Context<'_>) -> Result<()>>;
@@ -1071,7 +1071,7 @@ impl Render for Pagination {
                     if simple {
                         let apply_page = Rc::clone(&apply_page);
                         let read_total_pages_now = read_total_pages_now.clone();
-                        let input = NumberInput::new()
+                        let mut input = NumberInput::new()
                             .value(Property::from_signal(active_page_sig, |&p| p as f64))
                             .min(1.0)
                             .precision(0)
@@ -1092,6 +1092,9 @@ impl Render for Pagination {
                                 };
                                 apply_page(target, cx)
                             });
+                        if let Some(rt) = explicit_theme {
+                            input = input.theme(rt);
+                        }
 
                         let total_label = cx
                             .derived(move |r| {
@@ -1561,7 +1564,7 @@ impl Render for Pagination {
                     if !simple && show_quick_jumper {
                         let apply_page = Rc::clone(&apply_page);
                         let read_total_pages_now = read_total_pages_now.clone();
-                        let jumper = NumberInput::new()
+                        let mut jumper = NumberInput::new()
                             .value(Property::from_signal(active_page_sig, |&p| p as f64))
                             .min(1.0)
                             .precision(0)
@@ -1582,6 +1585,9 @@ impl Render for Pagination {
                                 };
                                 apply_page(target, cx)
                             });
+                        if let Some(rt) = explicit_theme {
+                            jumper = jumper.theme(rt);
+                        }
 
                         row = row.child(
                             div()

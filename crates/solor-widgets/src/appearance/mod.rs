@@ -7,6 +7,7 @@
 //! `solor-material3`) implementing [`WidgetTheme`].
 mod calendar;
 mod controls;
+mod data;
 mod overlays;
 mod structural;
 mod widgets;
@@ -31,6 +32,17 @@ pub use controls::{
     RadioStyle, SegmentItemStyle, SegmentState, SegmentedSpec, SegmentedStyle, SliderSpec,
     SliderState, SliderStyle, TabItemState, TabItemStyle, TabsSpec, TabsStyle, TagSpec, TagState,
     TagStyle,
+};
+pub use data::{
+    ColorPickerSpec, ColorPickerStyle, ColorPickerTriggerState, ColorPickerTriggerStyle,
+    ComboboxOptionState, ComboboxOptionStyle, ComboboxSpec, ComboboxStyle, CommandItemState,
+    CommandItemStyle, CommandPaletteSpec, CommandPaletteStyle, NumberInputSpec, NumberInputState,
+    NumberInputStyle, ReorderRowState, ReorderableListSpec, ReorderableListStyle,
+    TabStripButtonPaint, TabStripSpec, TabStripStyle, TabStripTabPaint, TableCheckboxState,
+    TableCheckboxStyle, TableHeaderCellStyle, TableHeaderState, TableRowState, TableRowStyle,
+    TableSpec, TableStyle, TagChipState, TagChipStyle, TagSuggestionState, TagSuggestionStyle,
+    TagsInputFrameState, TagsInputSpec, TagsInputStyle, TreeCheckboxState, TreeCheckboxStyle,
+    TreeRowState, TreeRowStyle, TreeViewSpec, TreeViewStyle,
 };
 pub use overlays::{
     BottomSheetSpec, BottomSheetStyle, DialogSpec, DialogStyle, DrawerSpec, DrawerStyle,
@@ -581,6 +593,146 @@ pub trait WidgetTheme: 'static {
     /// Resolves typed styles for a [`crate::ZoomView`] viewport container.
     fn zoom_view_style(&self, spec: ZoomViewSpec<'_>) -> ZoomViewStyle {
         ZoomViewStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed styles for a [`crate::NumberInput`].
+    fn number_input_style(
+        &self,
+        spec: NumberInputSpec<'_>,
+        state: NumberInputState,
+    ) -> NumberInputStyle {
+        NumberInputStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed container & popup chrome styles for a [`crate::Combobox`].
+    fn combobox_style(&self, spec: ComboboxSpec<'_>, disabled: bool) -> ComboboxStyle {
+        ComboboxStyle::from_palette(self.palette(), self.mode(), spec, disabled)
+    }
+
+    /// Resolves typed option row styles for a [`crate::Combobox`].
+    fn combobox_option_style(
+        &self,
+        spec: ComboboxSpec<'_>,
+        state: ComboboxOptionState,
+    ) -> ComboboxOptionStyle {
+        ComboboxOptionStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed dialog surface & chrome styles for a [`crate::CommandPalette`].
+    fn command_palette_style(&self, spec: CommandPaletteSpec<'_>) -> CommandPaletteStyle {
+        CommandPaletteStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed command row styles for a [`crate::CommandPalette`].
+    fn command_item_style(
+        &self,
+        spec: CommandPaletteSpec<'_>,
+        state: CommandItemState,
+    ) -> CommandItemStyle {
+        CommandItemStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for [`crate::ColorPicker`] and [`crate::AlphaSlider`].
+    fn color_picker_style(&self, spec: ColorPickerSpec<'_>, disabled: bool) -> ColorPickerStyle {
+        ColorPickerStyle::from_palette(self.palette(), self.mode(), spec, disabled)
+    }
+
+    /// Resolves typed styles for a [`crate::ColorPickerTrigger`] swatch button.
+    fn color_picker_trigger_style(
+        &self,
+        spec: ColorPickerSpec<'_>,
+        state: ColorPickerTriggerState,
+    ) -> ColorPickerTriggerStyle {
+        ColorPickerTriggerStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed frame & popup chrome styles for a [`crate::TagsInput`].
+    fn tags_input_style(
+        &self,
+        spec: TagsInputSpec<'_>,
+        state: TagsInputFrameState,
+    ) -> TagsInputStyle {
+        TagsInputStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed chip styles for a [`crate::TagsInput`] item.
+    fn tag_chip_style(&self, spec: TagsInputSpec<'_>, state: TagChipState) -> TagChipStyle {
+        TagChipStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed autocomplete suggestion row styles for a [`crate::TagsInput`].
+    fn tag_suggestion_style(
+        &self,
+        spec: TagsInputSpec<'_>,
+        state: TagSuggestionState,
+    ) -> TagSuggestionStyle {
+        TagSuggestionStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a [`crate::ReorderableList`] viewport, row card, and handle.
+    fn reorderable_list_style(
+        &self,
+        spec: ReorderableListSpec<'_>,
+        state: ReorderRowState,
+    ) -> ReorderableListStyle {
+        ReorderableListStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed styles for a [`crate::TabStrip`] bar, tabs, and preview card.
+    fn tab_strip_style(&self, spec: TabStripSpec<'_>) -> TabStripStyle {
+        TabStripStyle::from_palette(self.palette(), self.mode(), spec)
+    }
+
+    /// Resolves typed container & chrome styles for a [`crate::Table`].
+    fn table_style(&self, spec: TableSpec<'_>, focused: bool, disabled: bool) -> TableStyle {
+        TableStyle::from_palette(self.palette(), self.mode(), spec, focused, disabled)
+    }
+
+    /// Resolves typed column header cell styles for a [`crate::Table`].
+    fn table_header_cell_style(
+        &self,
+        spec: TableSpec<'_>,
+        state: TableHeaderState,
+    ) -> TableHeaderCellStyle {
+        TableHeaderCellStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed data row styles for a [`crate::Table`].
+    fn table_row_style(&self, spec: TableSpec<'_>, state: TableRowState) -> TableRowStyle {
+        TableRowStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed inline checkbox styles for a [`crate::Table`].
+    fn table_checkbox_style(
+        &self,
+        spec: TableSpec<'_>,
+        state: TableCheckboxState,
+    ) -> TableCheckboxStyle {
+        TableCheckboxStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed container & chrome styles for a [`crate::TreeView`].
+    fn tree_view_style(
+        &self,
+        spec: TreeViewSpec<'_>,
+        focused: bool,
+        disabled: bool,
+    ) -> TreeViewStyle {
+        TreeViewStyle::from_palette(self.palette(), self.mode(), spec, focused, disabled)
+    }
+
+    /// Resolves typed node row styles for a [`crate::TreeView`].
+    fn tree_row_style(&self, spec: TreeViewSpec<'_>, state: TreeRowState) -> TreeRowStyle {
+        TreeRowStyle::from_palette(self.palette(), self.mode(), spec, state)
+    }
+
+    /// Resolves typed inline checkbox styles for a [`crate::TreeView`].
+    fn tree_checkbox_style(
+        &self,
+        spec: TreeViewSpec<'_>,
+        state: TreeCheckboxState,
+    ) -> TreeCheckboxStyle {
+        TreeCheckboxStyle::from_palette(self.palette(), self.mode(), spec, state)
     }
 }
 

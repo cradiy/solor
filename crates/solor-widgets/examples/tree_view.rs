@@ -15,7 +15,7 @@ use solor_platform::{WindowOptions, run_window};
 use solor_widgets::{
     BuiltinIcon, Button, ControlSize, ResolveContext, ScrollArea, ThemeRuntime, ThemeStore, Token,
     TreeCheckMode, TreeNode, TreeRowContext, TreeSelectionMode, TreeView, TreeViewAction,
-    WidgetStyled, apply_tree_drop, default_theme, provide_theme,
+    apply_tree_drop, default_theme, provide_theme,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

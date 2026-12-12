@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use anyhow::Result;
 use solor::{
-    NodeId, SharedString, Styled, Ui, ViewId, component, div,
+    IntoElement, NodeId, SharedString, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, NamedKey},
     layout::Size,
     pointer::{
@@ -17,8 +17,8 @@ use solor::{
     text::TextInputState,
 };
 use solor_widgets::{
-    BuiltinIcon, Button, CommandItem, CommandPalette, CommandPaletteAction, CommandPalettePart,
-    ResolveContext, ThemeRuntime, ThemeStore, WidgetStyled, default_styles, default_theme,
+    BuiltinIcon, Button, CommandItem, CommandItemState, CommandPalette, CommandPaletteAction,
+    CommandPaletteSpec, ThemeRuntime, ThemeStore, UnstyledTheme, WidgetTheme, default_theme,
     key_context, provide_theme,
 };
 
@@ -100,30 +100,32 @@ fn sample_commands() -> Vec<CommandItem> {
 }
 
 #[test]
-fn command_palette_recipe_validates_default_and_variants() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
-
-    let ctx = ResolveContext::new(&theme, "light", "neutral")?;
+fn command_palette_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
     let mut ui = Ui::new();
     let open = ui.context().signal(false);
 
     for variant in ["default", "compact", "wide"] {
-        let palette = CommandPalette::new(open, sample_commands())
-            .variant(variant)
-            .part(CommandPalettePart::Surface, |s| s.w(px(600.0)))
-            .part(CommandPalettePart::Item, |s| s.px(px(12.0)))
-            .part(CommandPalettePart::Shortcut, |s| s.px(px(8.0)));
-        palette.validate(&ctx, &styles)?;
-    }
+        let spec = CommandPaletteSpec {
+            variant: Some(variant),
+        };
+        let style = UnstyledTheme.command_palette_style(spec);
+        assert!(style.surface_width.get() > 0.0);
+        let item = UnstyledTheme.command_item_style(
+            spec,
+            CommandItemState {
+                active: true,
+                disabled: false,
+            },
+        );
+        assert!(item.min_height.get() > 0.0);
 
-    assert!(
-        CommandPalette::inline(sample_commands())
-            .variant("nonexistent")
-            .validate(&ctx, &styles)
-            .is_err()
-    );
+        let _palette = CommandPalette::new(open, sample_commands())
+            .variant(variant)
+            .w(px(600.0))
+            .style_with(|s| s.surface_width = px(600.0))
+            .item_style_with(|s, _| s.padding_x = px(12.0))
+            .decorate(|d, _| Ok(d.into_element()));
+    }
     Ok(())
 }
 

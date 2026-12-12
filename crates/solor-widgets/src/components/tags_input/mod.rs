@@ -11,16 +11,14 @@ use std::{
 use crate::{Interactive, Pressable};
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Context, Fill, FocusHandle,
+    AbsoluteLength, AnchorHandle, AnchorOptions, AnyElement, Context, Div, FocusHandle,
     IntoElement, Length, ListScrollHandle, Overlay, OverlayPlacement, ParentElement, Pixels,
-    ReadContext, Render, Rgba, ScrollAlignment, SemanticHandle, SharedString, Signal, Styled,
-    Transition, TransitionProperty, component, div,
+    ReadContext, Render, ScrollAlignment, SemanticHandle, SharedString, Signal, StyleRefinement,
+    Styled, Transition, TransitionProperty, component, div,
     keyboard::{Key, KeyDownContext, KeyEvent, NamedKey},
-    percent, px, rgb,
+    percent, px,
     semantics::{Role, SemanticActionKind},
-    style::{
-        Background, BorderStyle, BoxShadow, Cursor, Display, PointerEvents, Property, WhiteSpace,
-    },
+    style::{Background, BorderStyle, Cursor, Display, PointerEvents, Property, WhiteSpace},
     text,
     text::{CaretMove, TextInputAction, TextInputPurpose, TextInputState, TextSelection},
     variable_list,
@@ -35,19 +33,16 @@ use super::{
         FilteredPicker, PickerCandidate, PickerRow, PickerRowKey, filter_and_group,
         step_picker_enabled,
     },
-    shared::{
-        EntranceMotion, PatchValidationCache, build_resolve_context, build_state_selector,
-        focus_ring, key_context, placement_entrance_transform, read_dynamic_style,
-        resolve_with_layers, resolved_background, resolved_border_fill, resolved_color,
-        resolved_opacity, resolved_px, resolved_shadows, validate_component_style,
-    },
+    shared::{EntranceMotion, key_context, placement_entrance_transform},
 };
 use crate::{
-    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
-    style::{ControlSize, Part, Resolved, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
+    appearance::{
+        TagChipState, TagChipStyle, TagSuggestionState, TagSuggestionStyle, TagsInputFrameState,
+        TagsInputSpec, TagsInputStyle, UnstyledTheme, WidgetTheme, WidgetThemeRuntime,
+        resolve_widget_theme,
     },
+    icon::{BuiltinIcon, IconContext, IconSource, WidgetIcons, resolve_icons},
+    style::ControlSize,
 };
 
 type TagsChangeCallback = Rc<dyn Fn(&[SharedString], &mut Context<'_>) -> Result<()>>;
@@ -55,77 +50,16 @@ type TagEventCallback = Rc<dyn Fn(&SharedString, &mut Context<'_>) -> Result<()>
 type TagErrorCallback = Rc<dyn Fn(&TagsInputError, &mut Context<'_>) -> Result<()>>;
 type DraftChangeCallback = Rc<dyn Fn(&str, &mut Context<'_>) -> Result<()>>;
 type VoidCallback = Rc<dyn Fn(&mut Context<'_>) -> Result<()>>;
+type TagsInputStyleHook =
+    Rc<dyn Fn(&mut TagsInputStyle, TagsInputFrameState, &ReadContext<'_>) -> Result<()>>;
+type TagChipStyleHook = Rc<dyn Fn(&mut TagChipStyle, TagChipState, &ReadContext<'_>) -> Result<()>>;
+type TagSuggestionStyleHook =
+    Rc<dyn Fn(&mut TagSuggestionStyle, TagSuggestionState, &ReadContext<'_>) -> Result<()>>;
+type TagsInputDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 const DEFAULT_ROW_ESTIMATE_PX: f32 = 34.0;
 const DESCRIPTION_EXTRA_HEIGHT_PX: f32 = 16.0;
 const POPUP_VERTICAL_PADDING_PX: f32 = 10.0;
-
-const TAGS_INPUT_PARTS: &[&str] = &[
-    "tag",
-    "tag_label",
-    "tag_remove",
-    "input",
-    "placeholder",
-    "caret",
-    "selection",
-    "clear_button",
-    "popup",
-    "group",
-    "option",
-    "option_description",
-    "empty",
-];
-
-/// Sub-part selectors exposed by [`TagsInput`] through [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TagsInputPart {
-    /// Individual committed tag chip container.
-    Tag,
-    /// Text label inside each tag chip.
-    TagLabel,
-    /// Trailing dismiss button inside each tag chip.
-    TagRemove,
-    /// Inline draft text input element.
-    Input,
-    /// Placeholder text rendered when the draft buffer is empty.
-    Placeholder,
-    /// Focused text insertion caret (`text_color` controls color, `w` controls width).
-    Caret,
-    /// Draft text selection highlight (`bg` controls fill color).
-    Selection,
-    /// Trailing clear-all button rendered when [`TagsInput::clearable`] is enabled.
-    ClearButton,
-    /// Floating anchored autocomplete suggestions popup.
-    Popup,
-    /// Section group heading inside the suggestions popup.
-    Group,
-    /// Individual selectable suggestion row inside the popup.
-    Option,
-    /// Secondary description text inside a suggestion row.
-    OptionDescription,
-    /// Empty or loading message displayed inside the suggestions popup.
-    Empty,
-}
-
-impl Part for TagsInputPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Tag => "tag",
-            Self::TagLabel => "tag_label",
-            Self::TagRemove => "tag_remove",
-            Self::Input => "input",
-            Self::Placeholder => "placeholder",
-            Self::Caret => "caret",
-            Self::Selection => "selection",
-            Self::ClearButton => "clear_button",
-            Self::Popup => "popup",
-            Self::Group => "group",
-            Self::Option => "option",
-            Self::OptionDescription => "option_description",
-            Self::Empty => "empty",
-        }
-    }
-}
 
 /// One autocomplete suggestion shown inside an optional [`TagsInput`] popup.
 #[derive(Clone, Debug)]
@@ -293,20 +227,18 @@ impl IntoTagSuggestions for Vec<String> {
 }
 
 #[derive(Clone)]
-struct TagsInputStyleConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct TagsInputStyleResolver {
+    runtime: Option<WidgetThemeRuntime>,
+    explicit_theme: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    size: Option<ControlSize>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    size: ControlSize,
     full_width: bool,
+    pill_tags: bool,
     transition_duration: Duration,
+    style_hook: Option<TagsInputStyleHook>,
+    chip_style_hook: Option<TagChipStyleHook>,
+    suggestion_style_hook: Option<TagSuggestionStyleHook>,
 }
-
-type ResolvedTagParts = std::result::Result<(Vec<crate::style::ComputedStyle>, bool), StyleError>;
 
 struct PopupOverlaySpec {
     model: SuggestionsModel,
@@ -320,567 +252,118 @@ struct PopupOverlaySpec {
     listbox_sem: SemanticHandle,
 }
 
-impl TagsInputStyleConfig {
-    fn resolve_parts(
-        &self,
-        r: &ReadContext<'_>,
-        states: &crate::style::StateSelector,
-        effective_variant: Option<&str>,
-        parts: &[Option<&str>],
-    ) -> Result<ResolvedTagParts> {
-        let theme_state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let result = (|| -> std::result::Result<(Vec<_>, bool), StyleError> {
-            let recipe = theme_state.styles.recipe("tags_input")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !TAGS_INPUT_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "tags_input.parts",
-                    "unsupported tags_input part",
-                ));
-            }
-            let context =
-                build_resolve_context(theme_state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                theme_state.revision,
-                &self.instance_patch,
-                &context,
-                TAGS_INPUT_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, TAGS_INPUT_PARTS)?;
-            }
-            let size_layer = recipe.size(self.size);
-            let mut out = Vec::with_capacity(parts.len());
-            for part in parts {
-                out.push(resolve_with_layers(
-                    recipe,
-                    effective_variant,
-                    size_layer,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    states,
-                    *part,
-                )?);
-            }
-            Ok((out, !theme_state.reduced_motion))
-        })();
-
-        Ok(result)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct TagsInputVisual {
-    width: Length,
-    min_width: Length,
-    min_height: Length,
-    padding_top: Pixels,
-    padding_right: Pixels,
-    padding_bottom: Pixels,
-    padding_left: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    fg: Rgba,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    outline_style: BorderStyle,
-    outline_width: AbsoluteLength,
-    outline_offset: AbsoluteLength,
-    outline_color: Rgba,
-    input_min_width: Pixels,
-    input_font_size: Pixels,
-    input_font_weight: u16,
-    input_fg: Rgba,
-    placeholder_fg: Rgba,
-    caret_fg: Rgba,
-    caret_width: Pixels,
-    selection_bg: Rgba,
-    clear_size: Pixels,
-    clear_radius: Pixels,
-    clear_bg: Fill,
-    clear_fg: Rgba,
-    chip_height: Pixels,
-    popup_padding_x: AbsoluteLength,
-    popup_padding_y: Pixels,
-    popup_radius: AbsoluteLength,
-    popup_border_width: AbsoluteLength,
-    popup_border_style: BorderStyle,
-    popup_border_color: Rgba,
-    popup_bg: Fill,
-    popup_shadows: Rc<[BoxShadow]>,
-    group_min_height: Pixels,
-    group_padding_top: AbsoluteLength,
-    group_padding_bottom: AbsoluteLength,
-    group_padding_left: AbsoluteLength,
-    group_padding_right: AbsoluteLength,
-    group_font_size: AbsoluteLength,
-    group_font_weight: u16,
-    group_fg: Rgba,
-    empty_px: AbsoluteLength,
-    empty_py: AbsoluteLength,
-    empty_font_size: AbsoluteLength,
-    empty_fg: Rgba,
-    option_min_height: Pixels,
+    style: TagsInputStyle,
     animations_enabled: bool,
 }
 
-impl TagsInputVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            width: px(320.0).into(),
-            min_width: px(160.0).into(),
-            min_height: px(36.0).into(),
-            padding_top: px(4.0),
-            padding_right: px(8.0),
-            padding_bottom: px(4.0),
-            padding_left: px(8.0),
-            gap: px(6.0),
-            radius: px(8.0).into(),
-            bg: Fill::Solid(rgb(0xffffff)),
-            fg: rgb(0x202126),
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(err),
-            opacity: 1.0,
-            outline_style: BorderStyle::None,
-            outline_width: px(0.0).into(),
-            outline_offset: px(0.0).into(),
-            outline_color: Rgba::new(0, 0, 0, 0),
-            input_min_width: px(88.0),
-            input_font_size: px(13.5),
-            input_font_weight: 400,
-            input_fg: rgb(0x202126),
-            placeholder_fg: rgb(0x626c7b),
-            caret_fg: rgb(0x1677ff),
-            caret_width: px(1.5),
-            selection_bg: Rgba::new(22, 119, 255, 56),
-            clear_size: px(20.0),
-            clear_radius: px(4.0),
-            clear_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            clear_fg: rgb(0x626c7b),
-            chip_height: px(24.0),
-            popup_padding_x: px(4.0).into(),
-            popup_padding_y: px(4.0),
-            popup_radius: px(8.0).into(),
-            popup_border_width: px(1.0).into(),
-            popup_border_style: BorderStyle::Solid,
-            popup_border_color: rgb(0xe7e9ee),
-            popup_bg: Fill::Solid(rgb(0xffffff)),
-            popup_shadows: Rc::from([]),
-            group_min_height: px(24.0),
-            group_padding_top: px(6.0).into(),
-            group_padding_bottom: px(3.0).into(),
-            group_padding_left: px(10.0).into(),
-            group_padding_right: px(10.0).into(),
-            group_font_size: px(11.5).into(),
-            group_font_weight: 600,
-            group_fg: rgb(0x626c7b),
-            empty_px: px(12.0).into(),
-            empty_py: px(14.0).into(),
-            empty_font_size: px(13.0).into(),
-            empty_fg: rgb(0x626c7b),
-            option_min_height: px(32.0),
-            animations_enabled: false,
+impl TagsInputStyleResolver {
+    fn spec(&self) -> TagsInputSpec<'_> {
+        TagsInputSpec {
+            variant: self.variant.as_deref(),
+            size: self.size,
+            full_width: self.full_width,
+            pill_tags: self.pill_tags,
         }
     }
-}
 
-#[derive(Clone, Debug, PartialEq)]
-struct ChipVisual {
-    height: Pixels,
-    padding_left: Pixels,
-    padding_right: Pixels,
-    gap: Pixels,
-    radius: AbsoluteLength,
-    bg: Fill,
-    border_width: Pixels,
-    border_style: BorderStyle,
-    border_fill: Fill,
-    opacity: f32,
-    label_fg: Rgba,
-    label_size: Pixels,
-    label_weight: u16,
-    remove_size: Pixels,
-    remove_radius: Pixels,
-    remove_bg: Fill,
-    remove_fg: Rgba,
-}
-
-impl ChipVisual {
-    fn error_fallback(pill: bool) -> Self {
-        Self {
-            height: px(24.0),
-            padding_left: px(8.0),
-            padding_right: px(4.0),
-            gap: px(4.0),
-            radius: px(if pill { 999.0 } else { 6.0 }).into(),
-            bg: Fill::Solid(rgb(0xf0f2f5)),
-            border_width: px(1.0),
-            border_style: BorderStyle::Solid,
-            border_fill: Fill::Solid(rgb(0xd9dde5)),
-            opacity: 1.0,
-            label_fg: rgb(0x202126),
-            label_size: px(12.5),
-            label_weight: 500,
-            remove_size: px(16.0),
-            remove_radius: px(4.0),
-            remove_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            remove_fg: rgb(0x626c7b),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct SuggestionOptionVisual {
-    min_height: AbsoluteLength,
-    padding_x: AbsoluteLength,
-    padding_y: AbsoluteLength,
-    gap: AbsoluteLength,
-    radius: AbsoluteLength,
-    bg: Fill,
-    opacity: f32,
-    fg: Rgba,
-    font_size: AbsoluteLength,
-    font_weight: u16,
-    desc_fg: Rgba,
-    desc_font_size: AbsoluteLength,
-    icon_size: Length,
-    icon_fg: Rgba,
-    cursor: Cursor,
-}
-
-impl SuggestionOptionVisual {
-    fn error_fallback(disabled: bool, highlighted: bool) -> Self {
-        let bg = if highlighted && !disabled {
-            rgb(0xe9ecf1)
-        } else {
-            Rgba::new(0, 0, 0, 0)
-        };
-        let fg = if disabled {
-            rgb(0x929292)
-        } else {
-            rgb(0x202126)
-        };
-        Self {
-            min_height: px(32.0).into(),
-            padding_x: px(10.0).into(),
-            padding_y: px(6.0).into(),
-            gap: px(8.0).into(),
-            radius: px(6.0).into(),
-            bg: Fill::Solid(bg),
-            opacity: if disabled { 0.55 } else { 1.0 },
-            fg,
-            font_size: px(13.5).into(),
-            font_weight: 400,
-            desc_fg: rgb(0x626c7b),
-            desc_font_size: px(12.0).into(),
-            icon_size: Length::from(px(15.0)),
-            icon_fg: fg,
-            cursor: if disabled {
-                Cursor::NotAllowed
-            } else {
-                Cursor::Pointer
-            },
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_tags_input_visual(
-    r: &ReadContext<'_>,
-    cfg: &TagsInputStyleConfig,
-    disabled_prop: &Property<bool>,
-    invalid_sig: Signal<bool>,
-    hovered: Signal<bool>,
-    focused: Signal<bool>,
-    focus_visible: Signal<bool>,
-    clear_hovered: Signal<bool>,
-    clear_pressed: Signal<bool>,
-) -> Result<TagsInputVisual> {
-    let disabled = r.read_prop(disabled_prop)?;
-    let is_invalid = *r.read(invalid_sig)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_focused = !disabled && *r.read(focused)?;
-    let is_focus_visible = !disabled && *r.read(focus_visible)?;
-    let is_clear_hovered = !disabled && *r.read(clear_hovered)?;
-    let is_clear_pressed = !disabled && *r.read(clear_pressed)?;
-
-    let effective_variant = if is_invalid {
-        Some("invalid")
-    } else {
-        cfg.variant.as_deref()
-    };
-
-    let states = build_state_selector(
-        disabled,
-        is_hovered,
-        false,
-        is_focus_visible,
-        is_focused,
-        false,
-    );
-    let clear_states = build_state_selector(
-        disabled,
-        is_clear_hovered,
-        is_clear_pressed,
-        false,
-        false,
-        false,
-    );
-
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        effective_variant,
-        &[
-            None,
-            Some("input"),
-            Some("placeholder"),
-            Some("caret"),
-            Some("selection"),
-            Some("tag"),
-            Some("popup"),
-            Some("group"),
-            Some("option"),
-            Some("empty"),
-        ],
-    )?;
-
-    let Ok((parts, animations_enabled)) = resolved else {
-        return Ok(TagsInputVisual::error_fallback());
-    };
-    let clear_resolved =
-        cfg.resolve_parts(r, &clear_states, effective_variant, &[Some("clear_button")])?;
-    let Ok((clear_parts, _)) = clear_resolved else {
-        return Ok(TagsInputVisual::error_fallback());
-    };
-
-    let root = &parts[0];
-    let input = &parts[1];
-    let placeholder = &parts[2];
-    let caret = &parts[3];
-    let selection = &parts[4];
-    let tag = &parts[5];
-    let popup = &parts[6];
-    let group = &parts[7];
-    let option = &parts[8];
-    let empty = &parts[9];
-    let clear_btn = &clear_parts[0];
-
-    let width = if cfg.full_width {
-        percent(100.0)
-    } else {
-        match root.width {
-            Resolved::Value(w) => Length::from(w),
-            Resolved::Clear => Length::Auto,
-            Resolved::Unset => Length::from(px(320.0)),
-        }
-    };
-    let min_width = match root.min_width {
-        Resolved::Value(w) => Length::from(w),
-        Resolved::Clear => Length::Auto,
-        Resolved::Unset => Length::from(px(160.0)),
-    };
-    let min_height = match root.min_height {
-        Resolved::Value(h) => Length::from(h),
-        Resolved::Clear => Length::Auto,
-        Resolved::Unset => Length::from(px(36.0)),
-    };
-
-    let fg = resolved_color(&root.foreground, rgb(0x202126));
-    let (outline_style, outline_width, outline_offset, outline_color) =
-        focus_ring(is_focus_visible, disabled, &root.focus_ring_color);
-
-    Ok(TagsInputVisual {
-        width,
-        min_width,
-        min_height,
-        padding_top: resolved_px(&root.padding_top, 4.0),
-        padding_right: resolved_px(&root.padding_right, 8.0),
-        padding_bottom: resolved_px(&root.padding_bottom, 4.0),
-        padding_left: resolved_px(&root.padding_left, 8.0),
-        gap: resolved_px(&root.gap, 6.0),
-        radius: resolved_px(&root.radius, 8.0).into(),
-        bg: resolved_background(root, rgb(0xffffff)),
-        fg,
-        border_width: resolved_px(&root.border_width, 1.0),
-        border_style: root.border_style.unwrap_or(BorderStyle::Solid),
-        border_fill: resolved_border_fill(root, rgb(0xd9d9d9)),
-        opacity: resolved_opacity(&root.opacity, 1.0),
-        outline_style,
-        outline_width,
-        outline_offset,
-        outline_color,
-        input_min_width: resolved_px(&input.min_width, 88.0),
-        input_font_size: resolved_px(&input.font_size, 13.5),
-        input_font_weight: input.font_weight.unwrap_or(400),
-        input_fg: resolved_color(&input.foreground, fg),
-        placeholder_fg: resolved_color(&placeholder.foreground, rgb(0x626c7b)),
-        caret_fg: resolved_color(&caret.foreground, rgb(0x1677ff)),
-        caret_width: resolved_px(&caret.width, 1.5).max(px(0.5)),
-        selection_bg: resolved_color(&selection.background, Rgba::new(22, 119, 255, 56)),
-        clear_size: resolved_px(&clear_btn.width, 20.0),
-        clear_radius: resolved_px(&clear_btn.radius, 4.0),
-        clear_bg: resolved_background(clear_btn, Rgba::new(0, 0, 0, 0)),
-        clear_fg: resolved_color(&clear_btn.foreground, rgb(0x626c7b)),
-        chip_height: resolved_px(&tag.height, 24.0),
-        popup_padding_x: resolved_px(&popup.padding_left, 4.0).into(),
-        popup_padding_y: resolved_px(&popup.padding_top, 4.0),
-        popup_radius: resolved_px(&popup.radius, 8.0).into(),
-        popup_border_width: resolved_px(&popup.border_width, 1.0).into(),
-        popup_border_style: popup.border_style.unwrap_or(BorderStyle::Solid),
-        popup_border_color: resolved_color(&popup.border_color, rgb(0xe7e9ee)),
-        popup_bg: resolved_background(popup, rgb(0xffffff)),
-        popup_shadows: resolved_shadows(&popup.shadows),
-        group_min_height: resolved_px(&group.min_height, 24.0),
-        group_padding_top: resolved_px(&group.padding_top, 6.0).into(),
-        group_padding_bottom: resolved_px(&group.padding_bottom, 3.0).into(),
-        group_padding_left: resolved_px(&group.padding_left, 10.0).into(),
-        group_padding_right: resolved_px(&group.padding_right, 10.0).into(),
-        group_font_size: resolved_px(&group.font_size, 11.5).into(),
-        group_font_weight: group.font_weight.unwrap_or(600),
-        group_fg: resolved_color(&group.foreground, rgb(0x626c7b)),
-        empty_px: resolved_px(&empty.padding_left, 12.0).into(),
-        empty_py: resolved_px(&empty.padding_top, 14.0).into(),
-        empty_font_size: resolved_px(&empty.font_size, 13.0).into(),
-        empty_fg: resolved_color(&empty.foreground, rgb(0x626c7b)),
-        option_min_height: resolved_px(&option.min_height, 32.0),
-        animations_enabled,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compute_chip_visual(
-    r: &ReadContext<'_>,
-    cfg: &TagsInputStyleConfig,
-    disabled_sig: Signal<bool>,
-    hovered: Signal<bool>,
-    selected: Signal<bool>,
-    remove_hovered: Signal<bool>,
-    remove_pressed: Signal<bool>,
-    pill: bool,
-) -> Result<ChipVisual> {
-    let disabled = *r.read(disabled_sig)?;
-    let is_hovered = !disabled && *r.read(hovered)?;
-    let is_selected = *r.read(selected)?;
-    let is_remove_hovered = !disabled && *r.read(remove_hovered)?;
-    let is_remove_pressed = !disabled && *r.read(remove_pressed)?;
-
-    let chip_states = build_state_selector(disabled, is_hovered, false, false, is_selected, false);
-    let remove_states = build_state_selector(
-        disabled,
-        is_remove_hovered,
-        is_remove_pressed,
-        false,
-        is_selected,
-        false,
-    );
-
-    let effective_variant = cfg.variant.as_deref();
-    let chip_resolved = cfg.resolve_parts(
-        r,
-        &chip_states,
-        effective_variant,
-        &[Some("tag"), Some("tag_label")],
-    )?;
-    let Ok((chip_parts, _)) = chip_resolved else {
-        return Ok(ChipVisual::error_fallback(pill));
-    };
-    let remove_resolved =
-        cfg.resolve_parts(r, &remove_states, effective_variant, &[Some("tag_remove")])?;
-    let Ok((remove_parts, _)) = remove_resolved else {
-        return Ok(ChipVisual::error_fallback(pill));
-    };
-
-    let tag = &chip_parts[0];
-    let label = &chip_parts[1];
-    let remove = &remove_parts[0];
-
-    let tag_fg = resolved_color(&tag.foreground, rgb(0x202126));
-    let radius = if pill {
-        px(999.0).into()
-    } else {
-        resolved_px(&tag.radius, 6.0).into()
-    };
-
-    Ok(ChipVisual {
-        height: resolved_px(&tag.height, 24.0),
-        padding_left: resolved_px(&tag.padding_left, 8.0),
-        padding_right: resolved_px(&tag.padding_right, 4.0),
-        gap: resolved_px(&tag.gap, 4.0),
-        radius,
-        bg: resolved_background(tag, rgb(0xf0f2f5)),
-        border_width: resolved_px(&tag.border_width, 1.0),
-        border_style: tag.border_style.unwrap_or(BorderStyle::Solid),
-        border_fill: resolved_border_fill(tag, rgb(0xd9dde5)),
-        opacity: resolved_opacity(&tag.opacity, 1.0),
-        label_fg: resolved_color(&label.foreground, tag_fg),
-        label_size: resolved_px(&label.font_size, resolved_px(&tag.font_size, 12.5).get()),
-        label_weight: label.font_weight.or(tag.font_weight).unwrap_or(500),
-        remove_size: resolved_px(&remove.width, 16.0),
-        remove_radius: resolved_px(&remove.radius, 4.0),
-        remove_bg: resolved_background(remove, Rgba::new(0, 0, 0, 0)),
-        remove_fg: resolved_color(&remove.foreground, tag_fg),
-    })
-}
-
-fn compute_suggestion_option_visual(
-    r: &ReadContext<'_>,
-    cfg: &TagsInputStyleConfig,
-    disabled: bool,
-    highlighted: Signal<bool>,
-) -> Result<SuggestionOptionVisual> {
-    let is_highlighted = !disabled && *r.read(highlighted)?;
-    let states = build_state_selector(disabled, is_highlighted, false, false, false, false);
-    let resolved = cfg.resolve_parts(
-        r,
-        &states,
-        cfg.variant.as_deref(),
-        &[Some("option"), Some("option_description")],
-    )?;
-
-    let Ok((parts, _)) = resolved else {
-        return Ok(SuggestionOptionVisual::error_fallback(
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_frame(
+        &self,
+        r: &ReadContext<'_>,
+        disabled_prop: &Property<bool>,
+        invalid_sig: Signal<bool>,
+        hovered: Signal<bool>,
+        focused: Signal<bool>,
+        focus_visible: Signal<bool>,
+        clear_hovered: Signal<bool>,
+        clear_pressed: Signal<bool>,
+    ) -> Result<TagsInputVisual> {
+        let disabled = r.read_prop(disabled_prop)?;
+        let state = TagsInputFrameState {
+            hovered: !disabled && *r.read(hovered)?,
+            focused: !disabled && *r.read(focused)?,
+            focus_visible: !disabled && *r.read(focus_visible)?,
             disabled,
-            is_highlighted,
-        ));
-    };
+            invalid: *r.read(invalid_sig)?,
+            clear_hovered: !disabled && *r.read(clear_hovered)?,
+            clear_pressed: !disabled && *r.read(clear_pressed)?,
+        };
+        let spec = self.spec();
+        let (mut style, animations_enabled) = match self.runtime {
+            Some(rt) => {
+                let theme_state = r.read(rt.state_signal())?;
+                (
+                    theme_state.theme.tags_input_style(spec, state),
+                    !theme_state.reduced_motion && !self.transition_duration.is_zero(),
+                )
+            }
+            None => (
+                UnstyledTheme.tags_input_style(spec, state),
+                !self.transition_duration.is_zero(),
+            ),
+        };
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, state, r)?;
+        }
+        Ok(TagsInputVisual {
+            style,
+            animations_enabled,
+        })
+    }
 
-    let option = &parts[0];
-    let desc = &parts[1];
-    let fg = resolved_color(&option.foreground, rgb(0x202126));
+    fn resolve_chip(
+        &self,
+        r: &ReadContext<'_>,
+        disabled_sig: Signal<bool>,
+        hovered: Signal<bool>,
+        selected: Signal<bool>,
+        remove_hovered: Signal<bool>,
+        remove_pressed: Signal<bool>,
+    ) -> Result<TagChipStyle> {
+        let disabled = *r.read(disabled_sig)?;
+        let state = TagChipState {
+            hovered: !disabled && *r.read(hovered)?,
+            selected: *r.read(selected)?,
+            disabled,
+            remove_hovered: !disabled && *r.read(remove_hovered)?,
+            remove_pressed: !disabled && *r.read(remove_pressed)?,
+        };
+        let spec = self.spec();
+        let mut style = match self.runtime {
+            Some(rt) => r.read(rt.state_signal())?.theme.tag_chip_style(spec, state),
+            None => UnstyledTheme.tag_chip_style(spec, state),
+        };
+        if let Some(hook) = &self.chip_style_hook {
+            hook(&mut style, state, r)?;
+        }
+        Ok(style)
+    }
 
-    Ok(SuggestionOptionVisual {
-        min_height: resolved_px(&option.min_height, 32.0).into(),
-        padding_x: resolved_px(&option.padding_left, 10.0).into(),
-        padding_y: resolved_px(&option.padding_top, 6.0).into(),
-        gap: resolved_px(&option.gap, 8.0).into(),
-        radius: resolved_px(&option.radius, 6.0).into(),
-        bg: resolved_background(option, Rgba::new(0, 0, 0, 0)),
-        opacity: resolved_opacity(&option.opacity, 1.0),
-        fg,
-        font_size: resolved_px(&option.font_size, 13.5).into(),
-        font_weight: option.font_weight.unwrap_or(400),
-        desc_fg: resolved_color(&desc.foreground, rgb(0x626c7b)),
-        desc_font_size: resolved_px(&desc.font_size, 12.0).into(),
-        icon_size: Length::from(px(15.0)),
-        icon_fg: fg,
-        cursor: if disabled {
-            Cursor::NotAllowed
-        } else {
-            Cursor::Pointer
-        },
-    })
+    fn resolve_suggestion(
+        &self,
+        r: &ReadContext<'_>,
+        disabled: bool,
+        highlighted: Signal<bool>,
+    ) -> Result<TagSuggestionStyle> {
+        let state = TagSuggestionState {
+            highlighted: !disabled && *r.read(highlighted)?,
+            disabled,
+        };
+        let spec = self.spec();
+        let mut style = match self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .tag_suggestion_style(spec, state),
+            None => UnstyledTheme.tag_suggestion_style(spec, state),
+        };
+        if let Some(hook) = &self.suggestion_style_hook {
+            hook(&mut style, state, r)?;
+        }
+        Ok(style)
+    }
 }
 
 fn sanitize_single_line(raw: &str) -> String {
@@ -1560,7 +1043,7 @@ fn handle_key_down(
     Ok(())
 }
 
-/// Wrapping multi-tag chip input widget (`"tags_input"` recipe) bound to a [`TagsInputState`].
+/// Wrapping multi-tag chip input widget bound to a [`TagsInputState`].
 pub struct TagsInput {
     state: TagsInputState,
     placeholder: Property<SharedString>,
@@ -1584,12 +1067,14 @@ pub struct TagsInput {
     on_blur: Option<VoidCallback>,
     full_width: bool,
     variant: Option<String>,
-    size: Option<ControlSize>,
+    size: ControlSize,
     icons: WidgetIcons,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<TagsInputStyleHook>,
+    chip_style_hook: Option<TagChipStyleHook>,
+    suggestion_style_hook: Option<TagSuggestionStyleHook>,
+    decorator: Option<TagsInputDecorator>,
     transition_duration: Duration,
 }
 
@@ -1619,12 +1104,14 @@ impl TagsInput {
             on_blur: None,
             full_width: false,
             variant: None,
-            size: None,
+            size: ControlSize::Md,
             icons: WidgetIcons::default(),
-            scopes: Vec::new(),
             theme: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            chip_style_hook: None,
+            suggestion_style_hook: None,
+            decorator: None,
             transition_duration: Duration::from_millis(140),
         }
     }
@@ -1853,7 +1340,7 @@ impl TagsInput {
         self
     }
 
-    /// Selects a named recipe variant (`"outline"`, `"filled"`, `"subtle"`, or `"invalid"`).
+    /// Selects a named variant (`"outline"`, `"filled"`, `"subtle"`, or `"invalid"`).
     pub fn variant(mut self, variant: impl Into<String>) -> Self {
         self.variant = Some(variant.into());
         self
@@ -1861,7 +1348,7 @@ impl TagsInput {
 
     /// Applies a [`ControlSize`] density layer (`Sm`, `Md`, or `Lg`).
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.size = Some(size);
+        self.size = size;
         self
     }
 
@@ -1883,54 +1370,96 @@ impl TagsInput {
         self
     }
 
-    /// Pushes an instance-level [`ThemeScope`] override.
-    pub fn scope(mut self, scope: ThemeScope) -> Self {
-        self.scopes.push(scope);
-        self
-    }
-
-    /// Overrides the [`ThemeRuntime`] instead of reading the nearest ancestor [`crate::provide_theme`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Overrides the [`WidgetThemeRuntime`] instead of inheriting from [`crate::provide_widget_theme`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Attaches a live reactive [`StylePatch`] signal layered above static overrides.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`TagsInputStyle`] frame and popup chrome.
+    pub fn style_with(
+        mut self,
+        f: impl Fn(&mut TagsInputStyle, TagsInputFrameState) + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates this widget's scopes, style patch, and optional variant against `context`.
-    pub fn validate(
-        &self,
-        context: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            context,
-            styles,
-            "tags_input",
-            TAGS_INPUT_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`TagsInputStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut TagsInputStyle, TagsInputFrameState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each resolved [`TagChipStyle`] tag chip.
+    pub fn chip_style_with(
+        mut self,
+        f: impl Fn(&mut TagChipStyle, TagChipState) + 'static,
+    ) -> Self {
+        self.chip_style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes each resolved [`TagChipStyle`] with reactive [`ReadContext`] access.
+    pub fn chip_style_with_cx(
+        mut self,
+        f: impl Fn(&mut TagChipStyle, TagChipState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.chip_style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Customizes each resolved [`TagSuggestionStyle`] autocomplete row.
+    pub fn suggestion_style_with(
+        mut self,
+        f: impl Fn(&mut TagSuggestionStyle, TagSuggestionState) + 'static,
+    ) -> Self {
+        self.suggestion_style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
+        self
+    }
+
+    /// Customizes each resolved [`TagSuggestionStyle`] with reactive [`ReadContext`] access.
+    pub fn suggestion_style_with_cx(
+        mut self,
+        f: impl Fn(&mut TagSuggestionStyle, TagSuggestionState, &ReadContext<'_>) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.suggestion_style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for TagsInput {
-    type Part = TagsInputPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for TagsInput {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for TagsInput {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
         let resolved_icons = resolve_icons(cx, &self.icons);
 
         let hovered = cx.signal(false);
@@ -1975,27 +1504,26 @@ impl Render for TagsInput {
             })
             .expect("tags_input invalid signal");
 
-        let style_cfg = Rc::new(TagsInputStyleConfig {
+        let resolver = Rc::new(TagsInputStyleResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
+            explicit_theme,
             variant: self.variant,
             size: self.size,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
             full_width: self.full_width,
+            pill_tags: self.pill_tags,
             transition_duration: self.transition_duration,
+            style_hook: self.style_hook,
+            chip_style_hook: self.chip_style_hook,
+            suggestion_style_hook: self.suggestion_style_hook,
         });
 
         let visual = cx
             .derived({
-                let cfg = Rc::clone(&style_cfg);
+                let resolver = Rc::clone(&resolver);
                 let disabled_prop = disabled_prop.clone();
                 move |r| {
-                    compute_tags_input_visual(
+                    resolver.resolve_frame(
                         r,
-                        &cfg,
                         &disabled_prop,
                         effective_invalid,
                         hovered,
@@ -2185,7 +1713,7 @@ impl Render for TagsInput {
                 .derived(move |r| {
                     let snap = r.read(suggestions_sig)?;
                     let filtered = r.read(filtered_sig)?;
-                    let tv = r.read(visual)?;
+                    let tv = &r.read(visual)?.style;
                     let row_h = tv.option_min_height.get().max(24.0);
                     let group_h = tv.group_min_height.get().max(20.0);
                     let total: f32 = filtered
@@ -2246,13 +1774,12 @@ impl Render for TagsInput {
             popup: popup_ctrl.clone(),
         };
 
-        let pill_tags = self.pill_tags;
         let remove_icon_source = resolved_icons.resolve(BuiltinIcon::Clear);
         let clear_icon_source = remove_icon_source.clone();
 
         let prefix_el: Option<AnyElement> = self.prefix_icon.map(|source| {
             let fg = cx
-                .derived(move |r| Ok(r.read(visual)?.clear_fg))
+                .derived(move |r| Ok(r.read(visual)?.style.clear_fg))
                 .expect("tags_input prefix icon color");
             div()
                 .flex_shrink(0.0)
@@ -2330,15 +1857,15 @@ impl Render for TagsInput {
                 text(draft_sig)
                     .w_full()
                     .white_space(WhiteSpace::Pre)
-                    .text_color(Property::from_signal(visual, |v| v.input_fg))
+                    .text_color(Property::from_signal(visual, |v| v.style.input_fg))
                     .text_size(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.input_font_size)
+                        AbsoluteLength::from(v.style.input_font_size)
                     }))
-                    .font_weight(Property::from_signal(visual, |v| v.input_font_weight))
-                    .selection_color(Property::from_signal(visual, |v| v.selection_bg))
-                    .caret_color(Property::from_signal(visual, |v| v.caret_fg))
+                    .font_weight(Property::from_signal(visual, |v| v.style.input_font_weight))
+                    .selection_color(Property::from_signal(visual, |v| v.style.selection_bg))
+                    .caret_color(Property::from_signal(visual, |v| v.style.caret_fg))
                     .caret_width(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.caret_width)
+                        AbsoluteLength::from(v.style.caret_width)
                     })),
             )
             .child_when(show_placeholder, move || {
@@ -2353,11 +1880,13 @@ impl Render for TagsInput {
                     .child(
                         text(placeholder.clone())
                             .whitespace_nowrap()
-                            .text_color(Property::from_signal(visual, |v| v.placeholder_fg))
+                            .text_color(Property::from_signal(visual, |v| v.style.placeholder_fg))
                             .text_size(Property::from_signal(visual, |v| {
-                                AbsoluteLength::from(v.input_font_size)
+                                AbsoluteLength::from(v.style.input_font_size)
                             }))
-                            .font_weight(Property::from_signal(visual, |v| v.input_font_weight)),
+                            .font_weight(Property::from_signal(visual, |v| {
+                                v.style.input_font_weight
+                            })),
                     )
             });
 
@@ -2371,11 +1900,11 @@ impl Render for TagsInput {
             .items_center()
             .flex_1()
             .min_w(Property::from_signal(visual, |v| {
-                Length::from(v.input_min_width)
+                Length::from(v.style.input_min_width)
             }))
             .max_w(percent(100.0))
             .h(Property::from_signal(visual, |v| {
-                Length::from(v.chip_height)
+                Length::from(v.style.chip_height)
             }))
             .child(editable);
 
@@ -2387,16 +1916,16 @@ impl Render for TagsInput {
             .flex_1()
             .min_w(px(0.0))
             .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.gap)
+                AbsoluteLength::from(v.style.gap)
             }))
             .keyed_children(entries_sig, {
-                let style_cfg = Rc::clone(&style_cfg);
+                let resolver = Rc::clone(&resolver);
                 let state = state.clone();
                 let callbacks = callbacks.clone();
                 let remove_icon_source = remove_icon_source.clone();
                 let disabled_prop = disabled_prop.clone();
                 move |entry: TagEntry| {
-                    let style_cfg = Rc::clone(&style_cfg);
+                    let resolver = Rc::clone(&resolver);
                     let state = state.clone();
                     let callbacks = callbacks.clone();
                     let remove_icon_source = remove_icon_source.clone();
@@ -2410,17 +1939,15 @@ impl Render for TagsInput {
                             .expect("chip selected");
                         let chip_visual = cx
                             .derived({
-                                let style_cfg = Rc::clone(&style_cfg);
+                                let resolver = Rc::clone(&resolver);
                                 move |r| {
-                                    compute_chip_visual(
+                                    resolver.resolve_chip(
                                         r,
-                                        &style_cfg,
                                         disabled_sig,
                                         chip_hovered,
                                         is_selected,
                                         remove_hovered,
                                         remove_pressed,
-                                        pill_tags,
                                     )
                                 }
                             })
@@ -2559,17 +2086,23 @@ impl Render for TagsInput {
                             .gap(Property::from_signal(chip_visual, |v| {
                                 AbsoluteLength::from(v.gap)
                             }))
-                            .rounded(Property::from_signal(chip_visual, |v| v.radius))
+                            .rounded(Property::from_signal(chip_visual, |v| {
+                                AbsoluteLength::from(v.radius)
+                            }))
                             .bg(Property::from_signal(chip_visual, |v| {
                                 Background::Fixed(v.bg.clone())
                             }))
                             .border(Property::from_signal(chip_visual, |v| {
                                 AbsoluteLength::from(v.border_width)
                             }))
-                            .border_style(Property::from_signal(chip_visual, |v| v.border_style))
-                            .border_fill(Property::from_signal(chip_visual, |v| {
-                                v.border_fill.clone()
+                            .border_style(Property::from_signal(chip_visual, |v| {
+                                if v.border_width.get() > 0.0 {
+                                    v.border_style
+                                } else {
+                                    BorderStyle::None
+                                }
                             }))
+                            .border_color(Property::from_signal(chip_visual, |v| v.border_color))
                             .opacity(Property::from_signal(chip_visual, |v| v.opacity))
                             .role(Role::Group)
                             .label(entry.text.clone())
@@ -2584,11 +2117,11 @@ impl Render for TagsInput {
 
         let clear_btn_section = if self.clearable {
             let clear_fg = cx
-                .derived(move |r| Ok(r.read(visual)?.clear_fg))
+                .derived(move |r| Ok(r.read(visual)?.style.clear_fg))
                 .expect("tags_input clear fg");
             let clear_icon_size = cx
                 .derived(move |r| {
-                    let s = (r.read(visual)?.clear_size.get() * 0.65).max(8.0);
+                    let s = (r.read(visual)?.style.clear_size.get() * 0.65).max(8.0);
                     Ok(Length::from(px(s)))
                 })
                 .expect("tags_input clear icon size");
@@ -2636,16 +2169,16 @@ impl Render for TagsInput {
                     .items_center()
                     .justify_center()
                     .w(Property::from_signal(visual, |v| {
-                        Length::from(v.clear_size)
+                        Length::from(v.style.clear_size)
                     }))
                     .h(Property::from_signal(visual, |v| {
-                        Length::from(v.clear_size)
+                        Length::from(v.style.clear_size)
                     }))
                     .rounded(Property::from_signal(visual, |v| {
-                        AbsoluteLength::from(v.clear_radius)
+                        AbsoluteLength::from(v.style.clear_radius)
                     }))
                     .bg(Property::from_signal(visual, |v| {
-                        Background::Fixed(v.clear_bg.clone())
+                        Background::Fixed(v.style.clear_bg.clone())
                     }))
                     .cursor(disabled_prop.clone().map(|d| {
                         if d {
@@ -2673,38 +2206,31 @@ impl Render for TagsInput {
             .flex_row()
             .items_center()
             .when(!self.full_width, |d| d.flex_shrink(0.0))
-            .w(Property::from_signal(visual, |v| v.width))
-            .min_w(Property::from_signal(visual, |v| v.min_width))
-            .min_h(Property::from_signal(visual, |v| v.min_height))
-            .pt(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_top)
-            }))
-            .pr(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_right)
-            }))
-            .pb(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_bottom)
-            }))
-            .pl(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.padding_left)
-            }))
-            .gap(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.gap)
-            }))
-            .rounded(Property::from_signal(visual, |v| v.radius))
-            .bg(Property::from_signal(visual, |v| {
-                Background::Fixed(v.bg.clone())
-            }))
-            .border(Property::from_signal(visual, |v| {
-                AbsoluteLength::from(v.border_width)
-            }))
-            .border_style(Property::from_signal(visual, |v| v.border_style))
-            .border_fill(Property::from_signal(visual, |v| v.border_fill.clone()))
-            .opacity(Property::from_signal(visual, |v| v.opacity))
-            .outline_style(Property::from_signal(visual, |v| v.outline_style))
-            .outline_width(Property::from_signal(visual, |v| v.outline_width))
-            .outline_offset(Property::from_signal(visual, |v| v.outline_offset))
-            .outline_color(Property::from_signal(visual, |v| v.outline_color))
+            .bind_base_style(visual, true, |v, s| {
+                let st = &v.style;
+                s.w(st.width)
+                    .min_w(st.min_width)
+                    .min_h(st.min_height)
+                    .pt(st.padding.top)
+                    .pr(st.padding.right)
+                    .pb(st.padding.bottom)
+                    .pl(st.padding.left)
+                    .gap(st.gap)
+                    .rounded(st.radius)
+                    .bg(Background::Fixed(st.bg.clone()))
+                    .border(st.border_width)
+                    .border_style(if st.border_width.get() > 0.0 {
+                        st.border_style
+                    } else {
+                        BorderStyle::None
+                    })
+                    .border_color(st.border_color)
+                    .opacity(st.opacity)
+                    .outline_style(st.focus_ring.style)
+                    .outline_width(st.focus_ring.width)
+                    .outline_offset(st.focus_ring.offset)
+                    .outline_color(st.focus_ring.color)
+            })
             .transition(
                 [
                     TransitionProperty::BackgroundColor,
@@ -2805,7 +2331,7 @@ impl Render for TagsInput {
         {
             let popup_overlay =
                 Overlay::new(Property::from_signal(popup.open_sig, |&open| open), {
-                    let style_cfg = Rc::clone(&style_cfg);
+                    let resolver = Rc::clone(&resolver);
                     let state = state.clone();
                     let callbacks = callbacks.clone();
                     let popup_ctrl = popup.clone();
@@ -2815,7 +2341,7 @@ impl Render for TagsInput {
                     let max_popup_height = suggestions_model.max_popup_height;
                     let overlay_placement = suggestions_model.placement;
                     move || {
-                        let style_cfg = Rc::clone(&style_cfg);
+                        let resolver = Rc::clone(&resolver);
                         let state = state.clone();
                         let callbacks = callbacks.clone();
                         let popup_ctrl = popup_ctrl.clone();
@@ -2827,15 +2353,15 @@ impl Render for TagsInput {
                             let entrance = EntranceMotion::new(
                                 cx,
                                 tv.animations_enabled,
-                                style_cfg.transition_duration,
+                                resolver.transition_duration,
                             );
                             let list_view = variable_list(row_keys, px(DEFAULT_ROW_ESTIMATE_PX), {
-                                let style_cfg = Rc::clone(&style_cfg);
+                                let resolver = Rc::clone(&resolver);
                                 let state = state.clone();
                                 let callbacks = callbacks.clone();
                                 let popup_ctrl = popup_ctrl.clone();
                                 move |key| {
-                                    let style_cfg = Rc::clone(&style_cfg);
+                                    let resolver = Rc::clone(&resolver);
                                     let state = state.clone();
                                     let callbacks = callbacks.clone();
                                     let popup_ctrl = popup_ctrl.clone();
@@ -2843,19 +2369,19 @@ impl Render for TagsInput {
                                         PickerRowKey::Group { name, .. } => div()
                                             .w_full()
                                             .min_h(Property::from_signal(visual, |v| {
-                                                Length::from(v.group_min_height)
+                                                Length::from(v.style.group_min_height)
                                             }))
                                             .pt(Property::from_signal(visual, |v| {
-                                                v.group_padding_top
+                                                AbsoluteLength::from(v.style.group_padding.top)
                                             }))
                                             .pb(Property::from_signal(visual, |v| {
-                                                v.group_padding_bottom
+                                                AbsoluteLength::from(v.style.group_padding.bottom)
                                             }))
                                             .pl(Property::from_signal(visual, |v| {
-                                                v.group_padding_left
+                                                AbsoluteLength::from(v.style.group_padding.left)
                                             }))
                                             .pr(Property::from_signal(visual, |v| {
-                                                v.group_padding_right
+                                                AbsoluteLength::from(v.style.group_padding.right)
                                             }))
                                             .flex()
                                             .flex_row()
@@ -2865,15 +2391,17 @@ impl Render for TagsInput {
                                             .child(
                                                 text(name.clone())
                                                     .text_size(Property::from_signal(visual, |v| {
-                                                        v.group_font_size
+                                                        AbsoluteLength::from(
+                                                            v.style.group_font_size,
+                                                        )
                                                     }))
                                                     .font_weight(Property::from_signal(
                                                         visual,
-                                                        |v| v.group_font_weight,
+                                                        |v| v.style.group_font_weight,
                                                     ))
                                                     .text_color(Property::from_signal(
                                                         visual,
-                                                        |v| v.group_fg,
+                                                        |v| v.style.group_fg,
                                                     ))
                                                     .truncate(),
                                             ),
@@ -2896,11 +2424,10 @@ impl Render for TagsInput {
                                                 .expect("suggestion highlighted");
                                             let opt_visual = cx
                                                 .derived({
-                                                    let style_cfg = Rc::clone(&style_cfg);
+                                                    let resolver = Rc::clone(&resolver);
                                                     move |r| {
-                                                        compute_suggestion_option_visual(
+                                                        resolver.resolve_suggestion(
                                                             r,
-                                                            &style_cfg,
                                                             opt_disabled,
                                                             is_highlighted,
                                                         )
@@ -2922,7 +2449,7 @@ impl Render for TagsInput {
                                                     text(opt.label.clone())
                                                         .text_size(Property::from_signal(
                                                             opt_visual,
-                                                            |v| v.font_size,
+                                                            |v| AbsoluteLength::from(v.font_size),
                                                         ))
                                                         .font_weight(Property::from_signal(
                                                             opt_visual,
@@ -2939,11 +2466,15 @@ impl Render for TagsInput {
                                                     text(desc.clone())
                                                         .text_size(Property::from_signal(
                                                             opt_visual,
-                                                            |v| v.desc_font_size,
+                                                            |v| {
+                                                                AbsoluteLength::from(
+                                                                    v.description_font_size,
+                                                                )
+                                                            },
                                                         ))
                                                         .text_color(Property::from_signal(
                                                             opt_visual,
-                                                            |v| v.desc_fg,
+                                                            |v| v.description_fg,
                                                         ))
                                                         .truncate(),
                                                 );
@@ -2952,17 +2483,19 @@ impl Render for TagsInput {
                                             let mut row = div()
                                                 .w_full()
                                                 .min_h(Property::from_signal(opt_visual, |v| {
-                                                    v.min_height
+                                                    Length::from(v.min_height)
                                                 }))
                                                 .px(Property::from_signal(opt_visual, |v| {
-                                                    v.padding_x
+                                                    AbsoluteLength::from(v.padding_x)
                                                 }))
                                                 .py(Property::from_signal(opt_visual, |v| {
-                                                    v.padding_y
+                                                    AbsoluteLength::from(v.padding_y)
                                                 }))
-                                                .gap(Property::from_signal(opt_visual, |v| v.gap))
+                                                .gap(Property::from_signal(opt_visual, |v| {
+                                                    AbsoluteLength::from(v.gap)
+                                                }))
                                                 .rounded(Property::from_signal(opt_visual, |v| {
-                                                    v.radius
+                                                    AbsoluteLength::from(v.radius)
                                                 }))
                                                 .bg(Property::from_signal(opt_visual, |v| {
                                                     Background::Fixed(v.bg.clone())
@@ -2985,7 +2518,7 @@ impl Render for TagsInput {
                                                     &IconContext {
                                                         size: Property::from_signal(
                                                             opt_visual,
-                                                            |v| v.icon_size,
+                                                            |v| Length::from(v.icon_size),
                                                         ),
                                                         color: icon_fg,
                                                     },
@@ -3074,6 +2607,13 @@ impl Render for TagsInput {
                                 .expect("tags_input popup status text")
                             };
 
+                            let mut scrollbar = ThemedScrollbar::for_list(&popup_ctrl.scroll)
+                                .variant("thin")
+                                .overlay_vertical(px(2.0), px(2.0), px(2.0));
+                            if let Some(rt) = resolver.explicit_theme {
+                                scrollbar = scrollbar.theme(rt);
+                            }
+
                             let list_section = div()
                                 .relative()
                                 .w_full()
@@ -3083,16 +2623,16 @@ impl Render for TagsInput {
                                 .flex_col()
                                 .items_stretch()
                                 .child(list_view)
-                                .child(
-                                    ThemedScrollbar::for_list(&popup_ctrl.scroll)
-                                        .variant("thin")
-                                        .overlay_vertical(px(2.0), px(2.0), px(2.0)),
-                                );
+                                .child(scrollbar);
 
                             let empty_section = div()
                                 .w_full()
-                                .px(Property::from_signal(visual, |v| v.empty_px))
-                                .py(Property::from_signal(visual, |v| v.empty_py))
+                                .px(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.style.empty_padding_x)
+                                }))
+                                .py(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.style.empty_padding_y)
+                                }))
                                 .display(Property::from_signal(has_rows, |&show| {
                                     if show { Display::None } else { Display::Flex }
                                 }))
@@ -3102,31 +2642,45 @@ impl Render for TagsInput {
                                 .child(
                                     text(Property::from_signal(status_text, |s| s.clone()))
                                         .text_size(Property::from_signal(visual, |v| {
-                                            v.empty_font_size
+                                            AbsoluteLength::from(v.style.empty_font_size)
                                         }))
-                                        .text_color(Property::from_signal(visual, |v| v.empty_fg)),
+                                        .text_color(Property::from_signal(visual, |v| {
+                                            v.style.empty_fg
+                                        })),
                                 );
 
                             div()
                                 .w_full()
                                 .min_w(px(140.0))
                                 .max_h(max_popup_height)
-                                .px(Property::from_signal(visual, |v| v.popup_padding_x))
+                                .px(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.style.popup_padding_x)
+                                }))
                                 .py(Property::from_signal(visual, |v| {
-                                    AbsoluteLength::from(v.popup_padding_y)
+                                    AbsoluteLength::from(v.style.popup_padding_y)
                                 }))
-                                .rounded(Property::from_signal(visual, |v| v.popup_radius))
+                                .rounded(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.style.popup_radius)
+                                }))
                                 .bg(Property::from_signal(visual, |v| {
-                                    Background::Fixed(v.popup_bg.clone())
+                                    Background::Fixed(v.style.popup_bg.clone())
                                 }))
-                                .border(Property::from_signal(visual, |v| v.popup_border_width))
+                                .border(Property::from_signal(visual, |v| {
+                                    AbsoluteLength::from(v.style.popup_border_width)
+                                }))
                                 .border_style(Property::from_signal(visual, |v| {
-                                    v.popup_border_style
+                                    if v.style.popup_border_width.get() > 0.0 {
+                                        v.style.popup_border_style
+                                    } else {
+                                        BorderStyle::None
+                                    }
                                 }))
                                 .border_color(Property::from_signal(visual, |v| {
-                                    v.popup_border_color
+                                    v.style.popup_border_color
                                 }))
-                                .shadow(Property::from_signal(visual, |v| v.popup_shadows.clone()))
+                                .shadow(Property::from_signal(visual, |v| {
+                                    v.style.popup_shadows.clone()
+                                }))
                                 .opacity(Property::from_signal(entrance.progress(), |&p| p))
                                 .transform(Property::from_signal(entrance.progress(), move |&p| {
                                     placement_entrance_transform(overlay_placement, p, 6.0)
@@ -3170,6 +2724,10 @@ impl Render for TagsInput {
                 .overlay(popup_overlay);
         }
 
-        frame
+        frame.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(frame, cx).unwrap_or_else(|_| div().into_element());
+        }
+        frame.into_element()
     }
 }

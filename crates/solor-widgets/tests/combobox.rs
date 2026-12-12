@@ -1,7 +1,7 @@
 //! Integration tests for [`Combobox`] searchable dropdown selection and custom key bindings.
 use anyhow::Result;
 use solor::{
-    NodeId, SharedString, Styled, Ui, ViewId, component, div,
+    IntoElement, NodeId, SharedString, Styled, Ui, ViewId, component, div,
     keyboard::{Key, KeyBinding, KeyEvent, KeyState, Modifier, Modifiers, NamedKey},
     layout::Size,
     pointer::{
@@ -15,8 +15,8 @@ use solor::{
     text::TextInputState,
 };
 use solor_widgets::{
-    BuiltinIcon, Button, Combobox, ComboboxAction, ComboboxOption, ComboboxPart, ControlSize,
-    ResolveContext, ThemeRuntime, ThemeStore, WidgetStyled, default_styles, default_theme,
+    BuiltinIcon, Button, Combobox, ComboboxAction, ComboboxOption, ComboboxOptionState,
+    ComboboxSpec, ControlSize, ThemeRuntime, ThemeStore, UnstyledTheme, WidgetTheme, default_theme,
     key_context, provide_theme,
 };
 
@@ -99,33 +99,34 @@ fn region_options() -> Vec<ComboboxOption> {
 }
 
 #[test]
-fn combobox_recipe_validates_variants_parts_and_modes() -> Result<()> {
-    let theme = default_theme();
-    let styles = default_styles();
-    styles.validate(&theme)?;
+fn combobox_appearance_styles_and_custom_hooks_resolve() -> Result<()> {
+    for variant in ["outline", "filled", "subtle", "invalid"] {
+        for size in [ControlSize::Sm, ControlSize::Md, ControlSize::Lg] {
+            let spec = ComboboxSpec {
+                variant: Some(variant),
+                size,
+                full_width: false,
+            };
+            let chrome = UnstyledTheme.combobox_style(spec, false);
+            assert!(chrome.option_min_height.get() > 0.0);
+            let opt = UnstyledTheme.combobox_option_style(
+                spec,
+                ComboboxOptionState {
+                    selected: true,
+                    highlighted: false,
+                    disabled: false,
+                },
+            );
+            assert!(opt.min_height.get() > 0.0);
 
-    for mode in ["light", "dark"] {
-        let ctx = ResolveContext::new(&theme, mode, "neutral")?;
-        for variant in ["outline", "filled", "subtle", "invalid"] {
-            let combo = Combobox::new(Some("us-west"), region_options())
+            let _combo = Combobox::new(Some("us-west"), region_options())
                 .variant(variant)
-                .size(ControlSize::Md)
-                .part(ComboboxPart::Popup, |s| s.p(px(6.0)))
-                .part(ComboboxPart::Group, |s| s.px(px(12.0)))
-                .part(ComboboxPart::Option, |s| s.px(px(12.0)))
-                .part(ComboboxPart::OptionDescription, |s| s.text_size(px(12.0)))
-                .part(ComboboxPart::Check, |s| s.w(px(14.0)))
-                .part(ComboboxPart::Icon, |s| s.w(px(15.0)))
-                .part(ComboboxPart::Chevron, |s| s.w(px(14.0)))
-                .part(ComboboxPart::Empty, |s| s.py(px(16.0)));
-            combo.validate(&ctx, &styles)?;
+                .size(size)
+                .w(px(260.0))
+                .style_with(|s| s.popup_padding_x = px(6.0))
+                .option_style_with(|s, _| s.padding_x = px(12.0))
+                .decorate(|d, _| Ok(d.into_element()));
         }
-        assert!(
-            Combobox::new(None::<SharedString>, region_options())
-                .variant("unknown")
-                .validate(&ctx, &styles)
-                .is_err()
-        );
     }
     Ok(())
 }

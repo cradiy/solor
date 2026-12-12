@@ -6,195 +6,50 @@ use std::{rc::Rc, time::Duration};
 
 use anyhow::Result;
 use solor::{
-    AbsoluteLength, AnyElement, Context, Fill, FocusHandle, IntoElement, ListItems, Pixels,
-    ReadContext, Render, Rgba, SharedString, Signal, Styled, div,
+    AbsoluteLength, AnyElement, Context, Div, Fill, FocusHandle, IntoElement, ListItems, Pixels,
+    ReadContext, Render, Rgba, SharedString, Signal, StyleRefinement, Styled, div,
     keyboard::{Key, KeyState, NamedKey},
     layout::Origin,
-    px, rgb,
+    px,
     semantics::Role,
-    style::{Background, BorderStyle, BoxShadow, Cursor, Property, Transform},
+    style::{Background, BorderStyle, Cursor, Property, Transform},
 };
 use state::ReorderSetup;
 pub use state::{ReorderEvent, ReorderState, apply_reorder};
 
-use super::{
-    ScrollArea, ScrollAreaAxis,
-    shared::{
-        PatchValidationCache, build_resolve_context, build_state_selector, focus_ring,
-        read_dynamic_style, resolve_with_layers, resolved_background, resolved_border_fill,
-        resolved_color, resolved_px, resolved_shadows, validate_component_style,
-    },
-};
-use crate::{
-    style::{Part, StylePatch, WidgetStyled},
-    theme::{
-        ResolveContext, StyleError, ThemeRuntime, ThemeScope, resolve_runtime, resolve_scope_stack,
-    },
+use super::{ScrollArea, ScrollAreaAxis};
+use crate::appearance::{
+    ReorderRowState, ReorderableListSpec, ReorderableListStyle, UnstyledTheme, WidgetTheme,
+    WidgetThemeRuntime, resolve_widget_theme,
 };
 
-const REORDER_PARTS: &[&str] = &["viewport", "row", "handle", "indicator"];
-
-/// Sub-part selectors exposed by [`ReorderableList`] via [`WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ReorderableListPart {
-    /// Scrollable outer list viewport.
-    Viewport,
-    /// Individual row wrapper container.
-    Row,
-    /// Interactive drag grip target ([`ReorderHandle`]).
-    Handle,
-    /// Insertion accent indicator token slot.
-    Indicator,
-}
-
-impl Part for ReorderableListPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Viewport => "viewport",
-            Self::Row => "row",
-            Self::Handle => "handle",
-            Self::Indicator => "indicator",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ReorderVisual {
-    viewport_padding: Pixels,
-    viewport_gap: Pixels,
-    viewport_radius: Pixels,
-    viewport_bg: Fill,
-    row_radius: Pixels,
-    row_bg: Fill,
-    row_border_width: Pixels,
-    row_border_style: BorderStyle,
-    row_border_fill: Fill,
-    row_shadows: Rc<[BoxShadow]>,
-    row_outline_style: BorderStyle,
-    row_outline_width: AbsoluteLength,
-    row_outline_offset: AbsoluteLength,
-    row_outline_color: Rgba,
-    handle_padding: Pixels,
-    handle_radius: Pixels,
-    handle_bg: Fill,
-    handle_fg: Rgba,
-}
-
-impl ReorderVisual {
-    fn error_fallback() -> Self {
-        let err = rgb(0xb91c1c);
-        Self {
-            viewport_padding: px(4.0),
-            viewport_gap: px(8.0),
-            viewport_radius: px(10.0),
-            viewport_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            row_radius: px(10.0),
-            row_bg: Fill::Solid(rgb(0xffffff)),
-            row_border_width: px(1.0),
-            row_border_style: BorderStyle::Solid,
-            row_border_fill: Fill::Solid(err),
-            row_shadows: Rc::from([]),
-            row_outline_style: BorderStyle::None,
-            row_outline_width: px(0.0).into(),
-            row_outline_offset: px(0.0).into(),
-            row_outline_color: Rgba::new(0, 0, 0, 0),
-            handle_padding: px(6.0),
-            handle_radius: px(6.0),
-            handle_bg: Fill::Solid(Rgba::new(0, 0, 0, 0)),
-            handle_fg: err,
-        }
-    }
-}
+type ReorderableListStyleHook =
+    Rc<dyn Fn(&mut ReorderableListStyle, ReorderRowState, &ReadContext<'_>) -> Result<()>>;
+type ReorderableListDecorator = Box<dyn FnOnce(Div, &mut Context<'_>) -> Result<AnyElement>>;
 
 #[derive(Clone)]
-struct ReorderConfig {
-    runtime: ThemeRuntime,
-    ancestor_scopes: Rc<[ThemeScope]>,
-    instance_scopes: Vec<ThemeScope>,
+struct ReorderResolver {
+    runtime: Option<WidgetThemeRuntime>,
     variant: Option<String>,
-    instance_patch: StylePatch,
-    validation_cache: PatchValidationCache,
-    dynamic_patch: Option<Signal<StylePatch>>,
+    style_hook: Option<ReorderableListStyleHook>,
 }
 
-impl ReorderConfig {
-    fn compute(
-        &self,
-        r: &ReadContext<'_>,
-        row_selected: bool,
-        row_focus_visible: bool,
-        handle_hovered: bool,
-    ) -> Result<ReorderVisual> {
-        let state = r.read(self.runtime.state_signal())?;
-        let dynamic_style = read_dynamic_style(r, self.dynamic_patch)?;
-
-        let build = || -> std::result::Result<ReorderVisual, StyleError> {
-            let recipe = state.styles.recipe("reorderable_list")?;
-            if recipe
-                .parts
-                .iter()
-                .any(|part| !REORDER_PARTS.contains(&part.as_str()))
-            {
-                return Err(StyleError::new(
-                    "reorderable_list.parts",
-                    "unsupported reorderable_list part",
-                ));
-            }
-            let context =
-                build_resolve_context(state, &self.ancestor_scopes, &self.instance_scopes)?;
-            self.validation_cache.validate(
-                state.revision,
-                &self.instance_patch,
-                &context,
-                REORDER_PARTS,
-            )?;
-            if let Some(dynamic) = dynamic_style {
-                dynamic.validate(&context, REORDER_PARTS)?;
-            }
-            let resolve = |part: Option<&str>, selected: bool, fv: bool, hovered: bool| {
-                let states = build_state_selector(false, hovered, false, fv, selected, false);
-                resolve_with_layers(
-                    recipe,
-                    self.variant.as_deref(),
-                    None,
-                    &self.instance_patch,
-                    dynamic_style,
-                    &context,
-                    &states,
-                    part,
-                )
-            };
-
-            let vp = resolve(Some("viewport"), false, false, false)?;
-            let row = resolve(Some("row"), row_selected, row_focus_visible, false)?;
-            let handle = resolve(Some("handle"), false, false, handle_hovered)?;
-            let (row_outline_style, row_outline_width, row_outline_offset, row_outline_color) =
-                focus_ring(row_focus_visible, false, &row.focus_ring_color);
-            let transparent = Rgba::new(0, 0, 0, 0);
-
-            Ok(ReorderVisual {
-                viewport_padding: resolved_px(&vp.padding_left, 4.0),
-                viewport_gap: resolved_px(&vp.gap, 8.0),
-                viewport_radius: resolved_px(&vp.radius, 10.0),
-                viewport_bg: resolved_background(&vp, transparent),
-                row_radius: resolved_px(&row.radius, 10.0),
-                row_bg: resolved_background(&row, rgb(0xffffff)),
-                row_border_width: resolved_px(&row.border_width, 1.0),
-                row_border_style: row.border_style.unwrap_or(BorderStyle::Solid),
-                row_border_fill: resolved_border_fill(&row, rgb(0xd9d9d9)),
-                row_shadows: resolved_shadows(&row.shadows),
-                row_outline_style,
-                row_outline_width,
-                row_outline_offset,
-                row_outline_color,
-                handle_padding: resolved_px(&handle.padding_left, 6.0),
-                handle_radius: resolved_px(&handle.radius, 6.0),
-                handle_bg: resolved_background(&handle, transparent),
-                handle_fg: resolved_color(&handle.foreground, rgb(0x6b7280)),
-            })
+impl ReorderResolver {
+    fn resolve(&self, r: &ReadContext<'_>, state: ReorderRowState) -> Result<ReorderableListStyle> {
+        let spec = ReorderableListSpec {
+            variant: self.variant.as_deref(),
         };
-
-        Ok(build().unwrap_or_else(|_| ReorderVisual::error_fallback()))
+        let mut style = match self.runtime {
+            Some(rt) => r
+                .read(rt.state_signal())?
+                .theme
+                .reorderable_list_style(spec, state),
+            None => UnstyledTheme.reorderable_list_style(spec, state),
+        };
+        if let Some(hook) = &self.style_hook {
+            hook(&mut style, state, r)?;
+        }
+        Ok(style)
     }
 }
 
@@ -394,10 +249,10 @@ pub struct ReorderableList {
     accessible_label: Property<SharedString>,
     on_reorder: Option<state::ReorderCallback>,
     variant: Option<String>,
-    style: StylePatch,
-    dynamic_style: Option<Signal<StylePatch>>,
-    scopes: Vec<ThemeScope>,
-    theme: Option<ThemeRuntime>,
+    theme: Option<WidgetThemeRuntime>,
+    user_style: StyleRefinement,
+    style_hook: Option<ReorderableListStyleHook>,
+    decorator: Option<ReorderableListDecorator>,
 }
 
 impl ReorderableList {
@@ -418,10 +273,10 @@ impl ReorderableList {
             accessible_label: Property::from(SharedString::from("Reorderable list")),
             on_reorder: None,
             variant: None,
-            style: StylePatch::default(),
-            dynamic_style: None,
-            scopes: Vec::new(),
             theme: None,
+            user_style: StyleRefinement::default(),
+            style_hook: None,
+            decorator: None,
         }
     }
 
@@ -470,63 +325,58 @@ impl ReorderableList {
         self
     }
 
-    /// Attaches a theme scope layer to this widget.
-    pub fn scope(mut self, scope: impl Into<ThemeScope>) -> Self {
-        self.scopes.push(scope.into());
-        self
-    }
-
-    /// Pins this widget to an explicit [`ThemeRuntime`].
-    pub fn theme(mut self, runtime: ThemeRuntime) -> Self {
+    /// Pins this widget to an explicit [`WidgetThemeRuntime`].
+    pub fn theme(mut self, runtime: WidgetThemeRuntime) -> Self {
         self.theme = Some(runtime);
         self
     }
 
-    /// Binds a reactive [`StylePatch`] override signal.
-    pub fn dynamic_style(mut self, patch: Signal<StylePatch>) -> Self {
-        self.dynamic_style = Some(patch);
+    /// Customizes the resolved [`ReorderableListStyle`] before rendering.
+    pub fn style_with(
+        mut self,
+        f: impl Fn(&mut ReorderableListStyle, ReorderRowState) + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(move |style, state, _| {
+            f(style, state);
+            Ok(())
+        }));
         self
     }
 
-    /// Validates variant, part overrides, and scopes against `ctx` and `styles`.
-    pub fn validate(
-        &self,
-        ctx: &ResolveContext<'_>,
-        styles: &crate::style::ComponentStyles,
-    ) -> std::result::Result<(), StyleError> {
-        validate_component_style(
-            ctx,
-            styles,
-            "reorderable_list",
-            REORDER_PARTS,
-            &self.scopes,
-            &self.style,
-            self.variant.as_deref(),
-        )
+    /// Customizes the resolved [`ReorderableListStyle`] with reactive [`ReadContext`] access.
+    pub fn style_with_cx(
+        mut self,
+        f: impl Fn(&mut ReorderableListStyle, ReorderRowState, &ReadContext<'_>) -> Result<()> + 'static,
+    ) -> Self {
+        self.style_hook = Some(Rc::new(f));
+        self
+    }
+
+    /// Wraps or replaces the built root [`Div`] before returning it.
+    pub fn decorate(
+        mut self,
+        f: impl FnOnce(Div, &mut Context<'_>) -> Result<AnyElement> + 'static,
+    ) -> Self {
+        self.decorator = Some(Box::new(f));
+        self
     }
 }
 
-impl WidgetStyled for ReorderableList {
-    type Part = ReorderableListPart;
-
-    fn style_mut(&mut self) -> &mut StylePatch {
-        &mut self.style
+impl Styled for ReorderableList {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.user_style
     }
 }
 
 impl Render for ReorderableList {
     fn render(self, cx: &mut Context<'_>) -> impl IntoElement {
-        let runtime = resolve_runtime(cx, self.theme);
-        let ancestor_scopes = resolve_scope_stack(cx).unwrap_or_else(|| Rc::from([]));
+        let explicit_theme = self.theme;
+        let runtime = resolve_widget_theme(cx, explicit_theme);
 
-        let cfg = ReorderConfig {
+        let resolver = ReorderResolver {
             runtime,
-            ancestor_scopes,
-            instance_scopes: self.scopes,
             variant: self.variant,
-            instance_patch: self.style,
-            validation_cache: PatchValidationCache::default(),
-            dynamic_patch: self.dynamic_style,
+            style_hook: self.style_hook,
         };
 
         let enabled_prop = self.enabled;
@@ -541,8 +391,8 @@ impl Render for ReorderableList {
 
         let base_visual = cx
             .derived({
-                let cfg = cfg.clone();
-                move |r| cfg.compute(r, false, false, false)
+                let resolver = resolver.clone();
+                move |r| resolver.resolve(r, ReorderRowState::default())
             })
             .expect("reorderable list base visual");
 
@@ -621,11 +471,11 @@ impl Render for ReorderableList {
             .gap(Property::from_signal(gap_sig, |&g| AbsoluteLength::from(g)))
             .keyed_children(ListItems::from(items), {
                 let state = state.clone();
-                let cfg = cfg.clone();
+                let resolver = resolver.clone();
                 let render_row = Rc::clone(&render_row);
                 move |key: SharedString| {
                     let state = state.clone();
-                    let cfg = cfg.clone();
+                    let resolver = resolver.clone();
                     let render_row = Rc::clone(&render_row);
 
                     solor::component(move |cx| {
@@ -649,13 +499,15 @@ impl Render for ReorderableList {
 
                         let row_visual = cx
                             .derived({
-                                let cfg = cfg.clone();
+                                let resolver = resolver.clone();
                                 move |r| {
-                                    cfg.compute(
+                                    resolver.resolve(
                                         r,
-                                        *r.read(is_dragging)?,
-                                        *r.read(focus_visible)?,
-                                        *r.read(handle_hovered)?,
+                                        ReorderRowState {
+                                            dragging: *r.read(is_dragging)?,
+                                            focused: *r.read(focus_visible)?,
+                                            handle_hovered: *r.read(handle_hovered)?,
+                                        },
                                     )
                                 }
                             })
@@ -722,10 +574,14 @@ impl Render for ReorderableList {
                             .border(Property::from_signal(row_visual, |v| {
                                 AbsoluteLength::from(v.row_border_width)
                             }))
-                            .border_style(Property::from_signal(row_visual, |v| v.row_border_style))
-                            .border_fill(Property::from_signal(row_visual, |v| {
-                                v.row_border_fill.clone()
+                            .border_style(Property::from_signal(row_visual, |v| {
+                                if v.row_border_width.get() > 0.0 {
+                                    v.row_border_style
+                                } else {
+                                    BorderStyle::None
+                                }
                             }))
+                            .border_color(Property::from_signal(row_visual, |v| v.row_border_color))
                             .shadow(Property::from_signal(row_visual, |v| v.row_shadows.clone()))
                             .child(inner_content);
 
@@ -736,16 +592,16 @@ impl Render for ReorderableList {
                                 .w_full()
                                 .flex_shrink(0.0)
                                 .outline_style(Property::from_signal(row_visual, |v| {
-                                    v.row_outline_style
+                                    v.row_focus_ring.style
                                 }))
                                 .outline_width(Property::from_signal(row_visual, |v| {
-                                    v.row_outline_width
+                                    AbsoluteLength::from(v.row_focus_ring.width)
                                 }))
                                 .outline_offset(Property::from_signal(row_visual, |v| {
-                                    v.row_outline_offset
+                                    AbsoluteLength::from(v.row_focus_ring.offset)
                                 }))
                                 .outline_color(Property::from_signal(row_visual, |v| {
-                                    v.row_outline_color
+                                    v.row_focus_ring.color
                                 }))
                                 .transform(Property::from_signal(transform_sig, Clone::clone))
                                 .z_index(Property::from_signal(is_elevated, |&e| {
@@ -854,15 +710,22 @@ impl Render for ReorderableList {
             });
 
         let scroll_handle = state.scroll_handle();
-        div()
+        let mut scroll_area = ScrollArea::new(track)
+            .scroll_handle(&scroll_handle)
+            .axis(ScrollAreaAxis::Vertical)
             .w_full()
-            .h_full()
-            .rounded(Property::from_signal(base_visual, |v| {
-                AbsoluteLength::from(v.viewport_radius)
-            }))
-            .bg(Property::from_signal(base_visual, |v| {
-                Background::Fixed(v.viewport_bg.clone())
-            }))
+            .h_full();
+        if let Some(rt) = explicit_theme {
+            scroll_area = scroll_area.theme(rt);
+        }
+
+        let mut root = div()
+            .bind_base_style(base_visual, true, |v, s| {
+                s.w_full()
+                    .h_full()
+                    .rounded(v.viewport_radius)
+                    .bg(Background::Fixed(v.viewport_bg.clone()))
+            })
             .role(Role::List)
             .label(self.accessible_label)
             .paint({
@@ -882,12 +745,12 @@ impl Render for ReorderableList {
                 }
                 Ok(())
             })
-            .child(
-                ScrollArea::new(track)
-                    .scroll_handle(&scroll_handle)
-                    .axis(ScrollAreaAxis::Vertical)
-                    .w_full()
-                    .h_full(),
-            )
+            .child(scroll_area);
+
+        root.style().refine(&self.user_style);
+        if let Some(decorator) = self.decorator {
+            return decorator(root, cx).unwrap_or_else(|_| div().into_element());
+        }
+        root.into_element()
     }
 }

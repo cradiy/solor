@@ -1,44 +1,6 @@
 //! Pure numeric model, formatting, parsing, stepping, and key-binding definitions for [`super::NumberInput`].
 use solor::keyboard::{Key, Modifier, NamedKey, Shortcut};
 
-use crate::style::Part;
-
-/// Sub-part selectors exposed by [`super::NumberInput`] through [`crate::style::WidgetStyled::part`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NumberInputPart {
-    /// Editable numeric field container.
-    Input,
-    /// Placeholder text rendered when the field is empty.
-    Placeholder,
-    /// Focused text insertion caret.
-    Caret,
-    /// Text selection highlight fill.
-    Selection,
-    /// Optional leading label slot (scrubbable horizontally by default).
-    Prefix,
-    /// Optional trailing unit/suffix label slot.
-    Suffix,
-    /// Stepper button container column or side borders.
-    Stepper,
-    /// Individual increment/decrement button inside the stepper.
-    StepperButton,
-}
-
-impl Part for NumberInputPart {
-    fn name(&self) -> &str {
-        match self {
-            Self::Input => "input",
-            Self::Placeholder => "placeholder",
-            Self::Caret => "caret",
-            Self::Selection => "selection",
-            Self::Prefix => "prefix",
-            Self::Suffix => "suffix",
-            Self::Stepper => "stepper",
-            Self::StepperButton => "stepper_button",
-        }
-    }
-}
-
 /// Visual layout of increment/decrement stepper controls on [`super::NumberInput`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NumberStepperStyle {
