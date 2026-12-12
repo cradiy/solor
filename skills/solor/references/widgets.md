@@ -71,6 +71,7 @@ Interactive controls accept a `Signal<T>` and update it directly on user input. 
 | Selection and ranges | `Checkbox`, `Switch`, `RadioGroup`, `Slider` (supports `.wavy(bool)` and `.wavy_animated(...)`), `Segmented`, `Tabs` |
 | Dates and schedules | `Calendar`, `DatePicker`, `YearCalendar` driven by retained `CalendarState` (single-date or `CalendarSelectionMode::Range`, `jiff` civil dates, `"default"` / `"plain"` / `"compact"` calendar variants) |
 | Data and structure | `Table`, `TreeView`, `ReorderableList`, `Accordion`, `Disclosure`, `SplitPane`, `ZoomView`, `Avatar` |
+| Text and reading | `TextView` (read-only selectable text, styled runs, clickable ranges, `TextSelectionHandle`), `SelectionArea` (cross-node selection scope) |
 | Surfaces and feedback | `Card`, `ListItem`, `Progress` (`ProgressShape::Line`, `Ring`, `Wavy`, `WavyRing`, `.animated(...)`), `Badge`, `Tag`, `Alert`, `Skeleton`, `EmptyState`, `Divider`, `ScrollArea` |
 | Navigation and bars | `AppBar`, `NavigationBar`, `NavigationRail`, `FloatingToolbar`, `Breadcrumb`, `Pagination`, `TabStrip`, `TitleBar` |
 | Overlays | `Dialog`, `AlertDialog`, `BottomSheet`, `Drawer`, `DropdownMenu`, `ContextMenu`, `Popover`, `CommandPalette`, `ToastHost`, `Tooltip` |
