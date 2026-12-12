@@ -2279,5 +2279,82 @@ fn notebook_preview_supports_text_selection_and_copy() -> Result<()> {
         copied.starts_with("Friday mor"),
         "expected copied notebook preview selection, got {copied:?}"
     );
+
+    // Clicking or dragging a checklist item's text must select text without toggling its checkbox.
+    let mut item_origin = None;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let frame = ui.record_frame(view)?;
+    visit_live_draws(frame.draws(), &mut |draw| {
+        if let solor::Draw::Text {
+            paragraph, origin, ..
+        } = draw
+            && paragraph.text.as_str() == "Charge the recorder"
+        {
+            item_origin = Some(*origin);
+        }
+    });
+    ui.accept_pointer_frame(frame.into_pointer_frame())?;
+    let item = item_origin.expect("checklist item text visible");
+    let ix = item.x.get() + 6.0;
+    let iy = item.y.get() + 10.0;
+    let before_click = ui.semantic_tree(view)?;
+    let was_checked = before_click
+        .nodes
+        .values()
+        .find(|n| n.label.as_deref() == Some("Charge the recorder"))
+        .and_then(|n| n.checked);
+    assert_eq!(was_checked, Some(solor::semantics::Checked::from(true)));
+
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_at(ix, iy), PointerButton::Primary),
+    )?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_at(ix, iy), PointerButton::Primary),
+    )?;
+    submit_labels(&mut ui, view)?;
+
+    let after_click = ui.semantic_tree(view)?;
+    let still_checked = after_click
+        .nodes
+        .values()
+        .find(|n| n.label.as_deref() == Some("Charge the recorder"))
+        .and_then(|n| n.checked);
+    assert_eq!(
+        still_checked,
+        Some(solor::semantics::Checked::from(true)),
+        "clicking checklist text must not toggle its checkbox"
+    );
+
+    // Drag across checklist text and copy.
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Down(mouse_at(ix, iy), PointerButton::Primary),
+    )?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(view, PointerInput::Move(mouse_at(ix + 70.0, iy)))?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_pointer(
+        view,
+        PointerInput::Up(mouse_at(ix + 70.0, iy), PointerButton::Primary),
+    )?;
+    submit_labels(&mut ui, view)?;
+    ui.dispatch_key(
+        view,
+        &KeyEvent {
+            key: Key::Character('c'),
+            state: KeyState::Down,
+            repeat: false,
+            modifiers,
+        },
+    )?;
+    let item_copied = clipboard.0.borrow().clone();
+    assert!(
+        item_copied.starts_with("harge") || item_copied.starts_with("Charge"),
+        "expected copied checklist text selection, got {item_copied:?}"
+    );
     Ok(())
 }

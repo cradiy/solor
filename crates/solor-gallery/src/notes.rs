@@ -158,19 +158,33 @@ fn preview(
             let checked = Property::from_signal(draft, move |doc| {
                 matches!(doc.text().as_bytes().get(marker), Some(b'x' | b'X'))
             });
-            page.child(Checkbox::new(checked).label(label.to_owned()).on_change(
-                move |checked, cx| {
-                    cx.update_in_place(draft, |doc| -> anyhow::Result<()> {
-                        doc.select(TextSelection {
-                            anchor: marker,
-                            head: marker + 1,
-                        })?;
-                        doc.commit(if checked { "x" } else { " " });
-                        Ok(())
-                    })??;
-                    cx.set(status, "".into())
-                },
-            ))
+            page.child(
+                div()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(9.))
+                    .child(
+                        Checkbox::new(checked)
+                            .accessible_label(label.to_owned())
+                            .on_change(move |checked, cx| {
+                                cx.update_in_place(draft, |doc| -> anyhow::Result<()> {
+                                    doc.select(TextSelection {
+                                        anchor: marker,
+                                        head: marker + 1,
+                                    })?;
+                                    doc.commit(if checked { "x" } else { " " });
+                                    Ok(())
+                                })??;
+                                cx.set(status, "".into())
+                            }),
+                    )
+                    .child(
+                        TextView::new(label.to_owned())
+                            .flex_1()
+                            .min_w(px(0.))
+                            .line_height(px(24.)),
+                    ),
+            )
         } else if let Some(item) = line.strip_prefix("- ") {
             page.child(
                 div()
