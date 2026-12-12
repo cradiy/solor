@@ -2204,39 +2204,70 @@ impl Ui {
             let pending_snapshots = std::mem::take(&mut *self.snapshot_pending.borrow_mut());
             if !pending_snapshots.is_empty() {
                 for (view, owner, inner) in pending_snapshots {
-                    let Some(pending) = inner.pending.borrow_mut().take() else {
+                    let Some(action) = inner.pending.borrow_mut().take() else {
                         continue;
                     };
-                    let has_layout = self
-                        .instances
-                        .get(&view)
-                        .is_some_and(|inst| inst.scene.geometry(owner).is_some());
-                    if has_layout && !pending.spec.duration.is_zero() {
-                        inner.capturing.set(true);
-                        let captured = self.record_subtree(view, owner);
-                        inner.capturing.set(false);
-                        let old_draws = captured?;
-                        let key = snapshot_transition::next_snapshot_key();
-                        *inner.active.borrow_mut() = Some(snapshot_transition::ActiveSnapshot {
-                            key,
-                            old_draws,
-                            spec: pending.spec,
-                            start_time: None,
-                        });
-                        {
-                            let mut cx = self.context();
-                            (pending.commit)(&mut cx)?;
-                            cx.set(inner.progress_sig, 0.0)?;
-                            cx.set(inner.active_sig, true)?;
+                    match action {
+                        snapshot_transition::PendingAction::SnapOnly => {
+                            snap_subtrees.push((view, owner));
                         }
-                        if let Some(inst) = self.instances.get_mut(&view) {
-                            inst.repaints.borrow_mut().invalidate(owner);
-                            inst.fixed_draws = Default::default();
+                        snapshot_transition::PendingAction::Capture {
+                            spec,
+                            commit,
+                            interactive,
+                        } => {
+                            let has_layout = self
+                                .instances
+                                .get(&view)
+                                .is_some_and(|inst| inst.scene.geometry(owner).is_some());
+                            if has_layout && (interactive || !spec.duration.is_zero()) {
+                                inner.capturing.set(true);
+                                let captured = self.record_subtree(view, owner);
+                                inner.capturing.set(false);
+                                let old_draws = captured?;
+                                let key = snapshot_transition::next_snapshot_key();
+                                let initial_eased = if interactive {
+                                    0.0
+                                } else {
+                                    spec.eval_easing(0.0)
+                                };
+                                let playback = if interactive {
+                                    snapshot_transition::TransitionPlayback::Interactive
+                                } else {
+                                    snapshot_transition::TransitionPlayback::Timed {
+                                        from: 0.0,
+                                        to: 1.0,
+                                        start_time: None,
+                                        duration: spec.duration,
+                                        rollback: None,
+                                    }
+                                };
+                                *inner.active.borrow_mut() =
+                                    Some(snapshot_transition::ActiveSnapshot {
+                                        key,
+                                        old_draws,
+                                        spec,
+                                        playback,
+                                        linear: 0.0,
+                                        eased: initial_eased,
+                                    });
+                                {
+                                    let mut cx = self.context();
+                                    commit(&mut cx)?;
+                                    cx.set(inner.progress_sig, 0.0)?;
+                                    cx.set(inner.active_sig, true)?;
+                                    cx.set(inner.animating_sig, !interactive)?;
+                                }
+                                if let Some(inst) = self.instances.get_mut(&view) {
+                                    inst.repaints.borrow_mut().invalidate(owner);
+                                    inst.fixed_draws = Default::default();
+                                }
+                                snap_subtrees.push((view, owner));
+                            } else {
+                                let mut cx = self.context();
+                                commit(&mut cx)?;
+                            }
                         }
-                        snap_subtrees.push((view, owner));
-                    } else {
-                        let mut cx = self.context();
-                        (pending.commit)(&mut cx)?;
                     }
                 }
                 continue;

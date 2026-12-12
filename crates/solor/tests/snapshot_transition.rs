@@ -277,3 +277,203 @@ fn zero_duration_and_reentrant_start_stay_bounded_and_clean() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn overshoot_easing_fn_and_dynamic_params_pass_unclamped_uniforms() -> Result<()> {
+    let mut ui = Ui::new();
+    let color_sig = ui.context().signal(rgb(0x111111));
+    let ctrl_slot = ui.context().signal(None::<SnapshotTransition>);
+
+    let view = ui.mount(component(move |cx| {
+        let ctrl = SnapshotTransition::new(cx);
+        let _ = cx.set(ctrl_slot, Some(ctrl.clone()));
+        snapshot_transition(ctrl, div().w_full().h_full().bg(color_sig))
+    }))?;
+
+    let size = Size {
+        width: px(160.0),
+        height: px(90.0),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let init = ui.record_frame(view)?;
+    ui.accept_pointer_frame(init.into_pointer_frame())?;
+
+    let ctrl = ui.context().read(ctrl_slot)?.clone().expect("controller");
+    let overshoot = 0.6_f32;
+    {
+        let mut cx = ui.context();
+        ctrl.start(
+            &mut cx,
+            SnapshotTransitionSpec::new(LayerShader::new(DUMMY_WGSL), Duration::from_millis(200))
+                .easing_fn(move |t| t + overshoot * (t * std::f32::consts::PI).sin())
+                .with_params_fn(|linear, eased| [eased, linear * 2.0, 0.25, 0.75]),
+            move |cx| cx.set(color_sig, rgb(0xeeeeee)),
+        )?;
+    }
+
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let frame0 = ui.record_frame(view)?;
+    ui.accept_pointer_frame(frame0.into_pointer_frame())?;
+
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    ui.flush()?;
+    // At t = 0.75 -> eased = 0.75 + 0.25 * sin(0.75 * pi) ≈ 0.9267; test at t = 0.9 -> eased > 1.0!
+    ui.dispatch_frame(view, Duration::from_millis(180))?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let frame_over = ui.record_frame(view)?;
+    match frame_over.draws() {
+        [Draw::LayerPair { params, .. }] => {
+            assert!(
+                params[0] > 1.0,
+                "overshoot easing must not be clamped to 1.0, got {}",
+                params[0]
+            );
+            assert!((params[1] - 1.8).abs() < 1e-4);
+            assert_eq!(params[2], 0.25);
+            assert_eq!(params[3], 0.75);
+        }
+        other => panic!("expected Draw::LayerPair, got {other:?}"),
+    }
+    Ok(())
+}
+
+#[test]
+fn interactive_scrub_finish_and_revert_with_rollback() -> Result<()> {
+    let mut ui = Ui::new();
+    let color_sig = ui.context().signal(rgb(0x0000ff));
+    let ctrl_slot = ui.context().signal(None::<SnapshotTransition>);
+
+    let view = ui.mount(component(move |cx| {
+        let ctrl = SnapshotTransition::new(cx);
+        let _ = cx.set(ctrl_slot, Some(ctrl.clone()));
+        snapshot_transition(ctrl, div().w_full().h_full().bg(color_sig))
+    }))?;
+
+    let size = Size {
+        width: px(160.0),
+        height: px(90.0),
+    };
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let init = ui.record_frame(view)?;
+    ui.accept_pointer_frame(init.into_pointer_frame())?;
+
+    let ctrl = ui.context().read(ctrl_slot)?.clone().expect("controller");
+
+    // 1. Start interactive scrub (blue -> red): active, does NOT request vsync frames while stationary.
+    {
+        let mut cx = ui.context();
+        ctrl.start_interactive(
+            &mut cx,
+            SnapshotTransitionSpec::new(LayerShader::new(DUMMY_WGSL), Duration::from_millis(200))
+                .easing(linear),
+            move |cx| cx.set(color_sig, rgb(0xff0000)),
+        )?;
+    }
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f0 = ui.record_frame(view)?;
+    assert!(ctrl.is_active());
+    assert!(
+        !f0.requests_animation_frame(),
+        "interactive scrub must not request vsync frames while stationary"
+    );
+    ui.accept_pointer_frame(f0.into_pointer_frame())?;
+
+    // Scrub manually to 0.4 -> exact 1:1 progress reflected in params[0].
+    {
+        let mut cx = ui.context();
+        ctrl.set_progress(&mut cx, 0.4)?;
+    }
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f_scrub = ui.record_frame(view)?;
+    assert!(!f_scrub.requests_animation_frame());
+    match f_scrub.draws() {
+        [Draw::LayerPair { params, .. }] => assert!((params[0] - 0.4).abs() < 1e-4),
+        other => panic!("expected Draw::LayerPair during scrub, got {other:?}"),
+    }
+    ui.accept_pointer_frame(f_scrub.into_pointer_frame())?;
+
+    // Revert smoothly back to 0.0 over 200ms and roll back color_sig to blue.
+    {
+        let mut cx = ui.context();
+        ctrl.revert(&mut cx, Duration::from_millis(200), move |cx| {
+            cx.set(color_sig, rgb(0x0000ff))
+        })?;
+    }
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f_rev_start = ui.record_frame(view)?;
+    assert!(f_rev_start.requests_animation_frame());
+    ui.accept_pointer_frame(f_rev_start.into_pointer_frame())?;
+
+    // Halfway through revert: progress should move smoothly from 0.4 -> 0.2.
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    ui.flush()?;
+    ui.dispatch_frame(view, Duration::from_millis(100))?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f_rev_mid = ui.record_frame(view)?;
+    match f_rev_mid.draws() {
+        [Draw::LayerPair { params, .. }] => assert!((params[0] - 0.2).abs() < 1e-4),
+        other => panic!("expected Draw::LayerPair mid-revert, got {other:?}"),
+    }
+    ui.accept_pointer_frame(f_rev_mid.into_pointer_frame())?;
+
+    // Complete revert: rollback runs, snapshot drops, color is back to blue.
+    ui.dispatch_frame(view, Duration::from_millis(200))?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f_rev_done = ui.record_frame(view)?;
+    assert!(!ctrl.is_active());
+    assert!(!f_rev_done.requests_animation_frame());
+    assert_eq!(*ui.context().read(color_sig)?, rgb(0x0000ff));
+    ui.accept_pointer_frame(f_rev_done.into_pointer_frame())?;
+
+    // 2. Interactive scrub -> finish(200ms) completes forward to green!
+    {
+        let mut cx = ui.context();
+        ctrl.start_interactive(
+            &mut cx,
+            SnapshotTransitionSpec::new(LayerShader::new(DUMMY_WGSL), Duration::from_millis(200))
+                .easing(linear),
+            move |cx| cx.set(color_sig, rgb(0x00ff00)),
+        )?;
+    }
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f2 = ui.record_frame(view)?;
+    ui.accept_pointer_frame(f2.into_pointer_frame())?;
+    {
+        let mut cx = ui.context();
+        ctrl.set_progress(&mut cx, 0.5)?;
+        ctrl.finish(&mut cx, Duration::from_millis(200))?;
+    }
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f_fin0 = ui.record_frame(view)?;
+    assert!(f_fin0.requests_animation_frame());
+    ui.accept_pointer_frame(f_fin0.into_pointer_frame())?;
+    ui.dispatch_frame(view, Duration::ZERO)?;
+    ui.flush()?;
+    ui.dispatch_frame(view, Duration::from_millis(100))?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f_fin_mid = ui.record_frame(view)?;
+    match f_fin_mid.draws() {
+        [Draw::LayerPair { params, .. }] => assert!((params[0] - 0.75).abs() < 1e-4),
+        other => panic!("expected Draw::LayerPair mid-finish, got {other:?}"),
+    }
+    ui.dispatch_frame(view, Duration::from_millis(200))?;
+    ui.flush()?;
+    ui.layout(view, size)?;
+    let f_fin_done = ui.record_frame(view)?;
+    assert!(!ctrl.is_active());
+    assert!(!f_fin_done.requests_animation_frame());
+    assert_eq!(*ui.context().read(color_sig)?, rgb(0x00ff00));
+    Ok(())
+}

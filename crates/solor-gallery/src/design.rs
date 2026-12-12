@@ -41,13 +41,15 @@ use crate::label;
 const DESIGNS: [(&str, &str); 2] = [("neutral", "Neutral"), ("material3", "Material 3")];
 const SEEDS: [u32; 6] = [0x6750a4, 0x0b57d0, 0x146c2e, 0xb3261e, 0x8c4f00, 0x006a6a];
 const CONTRASTS: [(&str, f32); 3] = [("Standard", 0.0), ("Medium", 0.5), ("High", 1.0)];
-const TRANSITIONS: [(&str, &str, TransitionPreset); 5] = [
+const TRANSITIONS: [(&str, &str, TransitionPreset); 7] = [
     (
         "circular",
         "Circular reveal",
         TransitionPreset::CircularReveal,
     ),
     ("wave", "Wave reveal", TransitionPreset::WaveReveal),
+    ("portal", "Portal zoom", TransitionPreset::PortalZoom),
+    ("blinds", "Blinds wipe", TransitionPreset::BlindsWipe),
     (
         "wipe",
         "Directional wipe",
@@ -507,7 +509,8 @@ impl DesignControls {
             TRANSITIONS
                 .map(|(id, label, _)| SelectOption::new(id, label))
                 .to_vec(),
-        );
+        )
+        .max_popup_height(px(360.));
         let transition_wrap = if compact {
             div().w_full().child(transition.full_width())
         } else {

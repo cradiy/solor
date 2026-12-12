@@ -5,7 +5,10 @@ use solor::{
     px,
     raster::{DeviceSize, RasterScale},
 };
-use solor_effects::{CircularReveal, CrossFade, DirectionalWipe, TransitionPreset, WaveReveal};
+use solor_effects::{
+    BlindsWipe, CircularReveal, CrossFade, DirectionalWipe, PortalZoom, TransitionPreset,
+    WaveReveal,
+};
 
 fn test_region(w: u32, h: u32) -> FilterRegion {
     FilterRegion {
@@ -113,4 +116,54 @@ fn wave_reveal_directional_wipe_and_crossfade_match_expected_spatial_masks() {
             .duration
             .is_zero()
     );
+}
+
+#[test]
+fn portal_zoom_and_blinds_wipe_preserve_endpoints_and_spatial_structure() {
+    let (w, h) = (128, 96);
+    let red = vec![[255, 0, 0, 255]; (w * h) as usize];
+    let blue = vec![[0, 0, 255, 255]; (w * h) as usize];
+
+    // PortalZoom: endpoints exact, center reveals before corner.
+    let portal = PortalZoom::new()
+        .origin(0.5, 0.5)
+        .strength(16.0)
+        .into_spec();
+    assert_eq!(run_cpu(&portal, &red, &blue, w, h, 0.0), red);
+    assert_eq!(run_cpu(&portal, &red, &blue, w, h, 1.0), blue);
+    let portal_mid = run_cpu(&portal, &red, &blue, w, h, 0.45);
+    assert_eq!(
+        portal_mid[((h / 2) * w + (w / 2)) as usize],
+        [0, 0, 255, 255]
+    );
+    assert_eq!(portal_mid[0], [255, 0, 0, 255]);
+
+    // PortalZoom chromatic dispersion produces separated RGB channels across a sharp contrast edge.
+    let mut striped = vec![[0, 0, 0, 255]; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            if (x / 8) % 2 == 0 {
+                striped[(y * w + x) as usize] = [255, 255, 255, 255];
+            }
+        }
+    }
+    let chroma = run_cpu(&portal, &red, &striped, w, h, 0.45);
+    assert!(
+        chroma.iter().any(|p| p[0] != p[2]),
+        "portal frontier should exhibit RGB chromatic dispersion across high-contrast edges"
+    );
+
+    // BlindsWipe: endpoints exact, early slat reveals ahead of late slat.
+    let blinds = BlindsWipe::new()
+        .slats(8)
+        .angle(0.0)
+        .feather(0.02)
+        .into_spec();
+    assert_eq!(run_cpu(&blinds, &red, &blue, w, h, 0.0), red);
+    assert_eq!(run_cpu(&blinds, &red, &blue, w, h, 1.0), blue);
+    let blinds_mid = run_cpu(&blinds, &red, &blue, w, h, 0.35);
+    // First slat starts at x=0 (delay=0 -> slat_t=0.636), so x=2 is already new (blue).
+    assert_eq!(blinds_mid[(h / 2 * w + 2) as usize], [0, 0, 255, 255]);
+    // Last slat has delay=0.45 > 0.35 -> slat_t=0, so x=w-2 is still old (red).
+    assert_eq!(blinds_mid[(h / 2 * w + w - 2) as usize], [255, 0, 0, 255]);
 }

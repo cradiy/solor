@@ -24,4 +24,7 @@ mod path_morph;
 pub use path_morph::PathMorph;
 
 mod transition;
-pub use transition::{CircularReveal, CrossFade, DirectionalWipe, TransitionPreset, WaveReveal};
+pub use transition::{
+    BlindsWipe, CircularReveal, CrossFade, DirectionalWipe, PortalZoom, TransitionPreset,
+    WaveReveal,
+};
