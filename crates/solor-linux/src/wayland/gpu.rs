@@ -1,4 +1,16 @@
+//! Wayland GPU presentation built on `wgpu`.
+//!
+//! By default, Linux GPU initialization creates a [`wgpu::Backends::VULKAN`]-only
+//! instance first and returns immediately once a hardware Vulkan adapter is found,
+//! avoiding loading EGL/OpenGL driver libraries unnecessarily. It falls back to a
+//! [`wgpu::Backends::GL`] instance only when Vulkan cannot provide a hardware adapter.
+//!
+//! Callers can override backend selection via `WGPU_BACKEND`. Avoiding software Vulkan
+//! ICDs (such as Mesa `lavapipe` / `libLLVM`) is left to the Vulkan Loader environment
+//! (for example `VK_LOADER_DRIVERS_DISABLE=*lvp*` on Vulkan Loader 1.3+) rather than
+//! hardcoding vendor ICD paths or mutating process-wide environment variables.
 use anyhow::{Context, Result, bail};
+use smallvec::SmallVec;
 use solor::{
     ViewFrame,
     layout::Size,
@@ -6,11 +18,13 @@ use solor::{
     raster::RasterScale,
 };
 use solor_render_gpu::Renderer;
-use std::{cell::OnceCell, ptr::NonNull, rc::Rc, sync::Arc};
+use std::{ptr::NonNull, rc::Rc, sync::Arc};
 use wayland_client::{Proxy, backend::Backend, protocol::wl_surface::WlSurface};
 use wgpu::{
     CurrentSurfaceTexture as Acquisition,
-    rwh::{WaylandDisplayHandle, WaylandWindowHandle},
+    rwh::{
+        DisplayHandle, HandleError, HasDisplayHandle, WaylandDisplayHandle, WaylandWindowHandle,
+    },
 };
 
 pub(super) struct Native;
@@ -18,19 +32,90 @@ impl Presentation for Native {
     type Frame<'a> = Option<(wgpu::Queue, wgpu::SurfaceTexture)>;
 }
 
+struct Initialized {
+    instance: wgpu::Instance,
+    hardware: Rc<Hardware>,
+}
+
 pub(super) struct GpuContext {
     memory_policy: GpuMemoryPolicy,
-    instance: OnceCell<wgpu::Instance>,
-    hardware: Option<Rc<Hardware>>,
+    initialized: Option<Initialized>,
 }
 impl GpuContext {
     pub(super) fn new(memory_policy: GpuMemoryPolicy) -> Self {
         Self {
             memory_policy,
-            instance: OnceCell::new(),
-            hardware: None,
+            initialized: None,
         }
     }
+}
+
+#[derive(Debug)]
+struct WaylandDisplay(Backend);
+
+#[allow(unsafe_code)]
+impl HasDisplayHandle for WaylandDisplay {
+    fn display_handle(&self) -> std::result::Result<DisplayHandle<'_>, HandleError> {
+        let display = NonNull::new(self.0.display_ptr().cast()).ok_or(HandleError::Unavailable)?;
+        // SAFETY: `self.0` keeps the Wayland client connection alive for the borrow
+        // lifetime `'self` of the returned `DisplayHandle<'_>`.
+        Ok(unsafe { DisplayHandle::borrow_raw(WaylandDisplayHandle::new(display).into()) })
+    }
+}
+
+fn probe_order(env_backends: Option<wgpu::Backends>) -> SmallVec<[wgpu::Backends; 2]> {
+    match env_backends {
+        Some(backends) if !backends.is_empty() => SmallVec::from_slice(&[backends]),
+        _ => SmallVec::from_slice(&[wgpu::Backends::VULKAN, wgpu::Backends::GL]),
+    }
+}
+
+fn is_hardware_adapter(device_type: wgpu::DeviceType) -> bool {
+    !matches!(device_type, wgpu::DeviceType::Cpu)
+}
+
+fn select_backend<T, E, F>(
+    candidates: &[wgpu::Backends],
+    mut probe: F,
+) -> std::result::Result<(wgpu::Backends, T), E>
+where
+    F: FnMut(wgpu::Backends) -> std::result::Result<(T, wgpu::DeviceType), E>,
+{
+    let mut software_fallback: Option<(wgpu::Backends, T)> = None;
+    let mut last_error: Option<E> = None;
+
+    for &backends in candidates {
+        match probe(backends) {
+            Ok((candidate, device_type)) => {
+                if is_hardware_adapter(device_type) {
+                    return Ok((backends, candidate));
+                }
+                if software_fallback.is_none() {
+                    software_fallback = Some((backends, candidate));
+                }
+            }
+            Err(error) => {
+                last_error = Some(error);
+            }
+        }
+    }
+
+    if let Some(fallback) = software_fallback {
+        return Ok(fallback);
+    }
+    Err(last_error.expect("probe_order always yields at least one backend"))
+}
+
+fn instance_for_backends(backends: wgpu::Backends, connection: &Backend) -> wgpu::Instance {
+    let mut descriptor = if backends.contains(wgpu::Backends::GL) {
+        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(WaylandDisplay(
+            connection.clone(),
+        )))
+    } else {
+        wgpu::InstanceDescriptor::new_without_display_handle()
+    };
+    descriptor.backends = backends;
+    wgpu::Instance::new(descriptor)
 }
 
 struct Hardware {
@@ -168,19 +253,37 @@ impl Presenter {
             .backend()
             .upgrade()
             .context("Wayland connection closed")?;
-        let instance = context
-            .instance
-            .get_or_init(|| {
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
-            })
-            .clone();
-        let surface = native_surface(&instance, window, &connection)?;
-        if context.hardware.is_none() {
-            let adapter =
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    compatible_surface: Some(&surface),
-                    ..Default::default()
-                }))?;
+        let (instance, surface, hardware) = if let Some(initialized) = &context.initialized {
+            let instance = initialized.instance.clone();
+            let surface = native_surface(&instance, window, &connection)?;
+            (instance, surface, initialized.hardware.clone())
+        } else {
+            let candidates = probe_order(wgpu::Backends::from_env());
+            let (_, (instance, surface, adapter)) = select_backend(&candidates, |backends| {
+                let probe = (|| -> Result<_> {
+                    let instance = instance_for_backends(backends, &connection);
+                    let surface = native_surface(&instance, window, &connection)?;
+                    let adapter = pollster::block_on(instance.request_adapter(
+                        &wgpu::RequestAdapterOptions {
+                            compatible_surface: Some(&surface),
+                            ..Default::default()
+                        },
+                    ))
+                    .with_context(|| format!("no compatible GPU adapter for {backends:?}"))?;
+                    let device_type = adapter.get_info().device_type;
+                    if !is_hardware_adapter(device_type) {
+                        log::debug!(
+                            "GPU backend {backends:?} returned software adapter {:?}; checking fallbacks",
+                            adapter.get_info().name
+                        );
+                    }
+                    Ok(((instance, surface, adapter), device_type))
+                })();
+                if let Err(ref error) = probe {
+                    log::debug!("GPU backend {backends:?} unavailable: {error:#}");
+                }
+                probe
+            })?;
             if trace {
                 eprintln!("gpu_adapter={:?}", adapter.get_info());
             }
@@ -191,9 +294,13 @@ impl Presenter {
                 },
                 ..Default::default()
             };
-            context.hardware = Some(Rc::new(Hardware::new(adapter, descriptor)?));
-        }
-        let hardware = context.hardware.as_ref().unwrap();
+            let hardware = Rc::new(Hardware::new(adapter, descriptor)?);
+            context.initialized = Some(Initialized {
+                instance: instance.clone(),
+                hardware: hardware.clone(),
+            });
+            (instance, surface, hardware)
+        };
         let adapter = &hardware.adapter;
         let caps = surface.get_capabilities(adapter);
         let mut config = surface
@@ -281,3 +388,7 @@ impl ViewRenderer for Presenter {
         Ok(Some((self.hardware.queue.clone(), texture)))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/gpu.rs"]
+mod tests;
